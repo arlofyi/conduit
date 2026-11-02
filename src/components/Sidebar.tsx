@@ -454,6 +454,7 @@ function SessionRow({
   // A `live` entry exists only once the session has emitted a hook, so its presence IS
   // "this session has started this run" — see glyphStateFor.
   const loaded = useStore((s) => s.live[session.id] !== undefined);
+  const diffWaiting = useStore((s) => s.pendingDiffs.some((d) => d.sessionId === session.id));
   const editing = useStore((s) => s.editingSessionId === session.id);
   const selectSession = useStore((s) => s.selectSession);
   const openMenu = useStore((s) => s.openMenu);
@@ -475,7 +476,11 @@ function SessionRow({
   // and any row that shows a live status accessory (running / needs-you / compacting /
   // done). Idle, unselected rows fold away. Same predicate StatusAccessory renders on.
   const hasAccessory =
-    status === "needsInput" || compacting || status === "running" || status === "done";
+    status === "needsInput" ||
+    compacting ||
+    status === "running" ||
+    status === "done" ||
+    diffWaiting;
   const hidden = collapsed && !selected && !hasAccessory;
 
   return (
@@ -606,7 +611,14 @@ function SessionRow({
           ⏻
         </span>
       ) : (
-        <StatusAccessory status={status} activity={activity} compacting={compacting} />
+        <>
+          {diffWaiting && (
+            <span className="pill-diff" title="Claude is waiting for you to review a diff">
+              diff
+            </span>
+          )}
+          <StatusAccessory status={status} activity={activity} compacting={compacting} />
+        </>
       )}
     </div>
     </div>
@@ -1141,6 +1153,20 @@ function SessionContextMenu() {
       >
         {menuSession?.stopped ? "Start session" : "Stop session"}
       </button>
+      {menuSession?.agent === "claude" && (
+        <button
+          onClick={() => {
+            // Bring the session forward first: the review covers ITS terminal.
+            const st = useStore.getState();
+            st.selectSession(menu.projectId, menuSession.id);
+            st.setTurnReview(menuSession.id);
+            closeMenu();
+          }}
+          title="See every file this session changed since your last prompt"
+        >
+          Review last turn
+        </button>
+      )}
       {menuSession && (
         <button
           onClick={() => {

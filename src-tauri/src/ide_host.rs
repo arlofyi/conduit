@@ -112,8 +112,6 @@ pub struct EditorContext {
     pub selection: Option<serde_json::Value>,
     /// `[{path, label, languageId, active}]`
     pub open_files: Vec<serde_json::Value>,
-    /// `[{uri, diagnostics: […]}]` per open model.
-    pub diagnostics: Vec<serde_json::Value>,
 }
 
 /// What the connection loop should do for one inbound message, in order.
@@ -127,8 +125,20 @@ pub enum Action {
         rpc_id: serde_json::Value,
         args: serde_json::Value,
     },
-    /// `openFile`: ask the frontend to open the file in the project's editor.
-    OpenFile { path: String },
+    /// `openFile`: ask the frontend to open the file in the project's editor, at the
+    /// first occurrence of `start_text` when claude names one.
+    OpenFile {
+        path: String,
+        start_text: Option<String>,
+    },
+    /// `getDiagnostics`: answered from the checker cache (`ide_diagnostics`) by the
+    /// connection loop, which owns the engine. `uri` set = the pre-edit baseline.
+    Diagnostics {
+        rpc_id: serde_json::Value,
+        uri: Option<String>,
+    },
+    /// `initialize`: a session connected -- warm its diagnostics cache.
+    Connected,
     /// `close_tab` (Some) / `closeAllDiffTabs` (None): drop pending reviews.
     CloseDiff { tab_name: Option<String> },
 }
@@ -210,16 +220,13 @@ fn call_tool(
             let body = serde_json::json!({"tabs": ctx.open_files});
             vec![Action::Reply(tool_result(id, &[&body.to_string()]))]
         }
-        "getDiagnostics" => {
-            let uri = args["uri"].as_str();
-            let list: Vec<&serde_json::Value> = ctx
-                .diagnostics
-                .iter()
-                .filter(|d| uri.is_none_or(|u| d["uri"] == u))
-                .collect();
-            let body = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
-            vec![Action::Reply(tool_result(id, &[&body]))]
-        }
+        "getDiagnostics" => vec![Action::Diagnostics {
+            rpc_id: id.clone(),
+            uri: args["uri"]
+                .as_str()
+                .filter(|u| !u.is_empty())
+                .map(str::to_string),
+        }],
         "checkDocumentDirty" => {
             // Conduit's editor autosaves; dirty is a state it does not keep.
             let body = serde_json::json!({"success": true, "isDirty": false});
@@ -231,8 +238,12 @@ fn call_tool(
         }
         "openFile" => {
             let path = args["filePath"].as_str().unwrap_or_default().to_string();
+            let start_text = args["startText"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .map(str::to_string);
             vec![
-                Action::OpenFile { path },
+                Action::OpenFile { path, start_text },
                 Action::Reply(tool_result(id, &["FILE_OPENED"])),
             ]
         }
@@ -281,14 +292,17 @@ pub fn dispatch(
             let proto = msg["params"]["protocolVersion"]
                 .as_str()
                 .unwrap_or("2025-11-25");
-            vec![Action::Reply(rpc_result(
-                id,
-                serde_json::json!({
-                    "protocolVersion": proto,
-                    "capabilities": {"tools": {"listChanged": true}},
-                    "serverInfo": {"name": "Conduit", "version": env!("CARGO_PKG_VERSION")},
-                }),
-            ))]
+            vec![
+                Action::Reply(rpc_result(
+                    id,
+                    serde_json::json!({
+                        "protocolVersion": proto,
+                        "capabilities": {"tools": {"listChanged": true}},
+                        "serverInfo": {"name": "Conduit", "version": env!("CARGO_PKG_VERSION")},
+                    }),
+                )),
+                Action::Connected,
+            ]
         }
         "tools/list" => vec![Action::Reply(rpc_result(
             id,
@@ -308,11 +322,119 @@ pub fn dispatch(
 }
 
 // ---------------------------------------------------------------------------
+// Selection routing (pure). claude keeps the LAST `selection_changed` it was sent until
+// its IDE connection resets, and turns it into a "the user has <file> open / selected
+// lines N-M" attachment on EVERY prompt. So two things must hold: a selection reaches
+// only the session the user is looking at, and a session that stops being that session
+// -- or whose file the editor let go of -- is told the selection is gone.
+// ---------------------------------------------------------------------------
+
+/// What one project's selection routing last did.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct SelRoute {
+    pub target: Option<String>,
+    pub sel: Option<serde_json::Value>,
+}
+
+pub enum SelInput {
+    /// The editor's selection changed; `target` is the session to tell.
+    Set {
+        target: Option<String>,
+        sel: serde_json::Value,
+    },
+    /// The editor let go of `path` (closed, or swapped to no file). Clears only when
+    /// `path` is what was last sent -- with two editor panes, one closing must not wipe
+    /// the other's live selection.
+    Release {
+        target: Option<String>,
+        path: String,
+    },
+    /// The session the user is looking at changed; the selection moves with it.
+    Retarget { target: Option<String> },
+}
+
+/// The params that make claude forget its selection: a range (the handler ignores a
+/// notification without one) with no text and no file. Both of claude's attachments
+/// (`selected_lines_in_ide`, `opened_file_in_ide`) then render nothing.
+pub fn cleared_selection() -> serde_json::Value {
+    serde_json::json!({
+        "text": "",
+        "selection": {
+            "start": {"line": 0, "character": 0},
+            "end": {"line": 0, "character": 0},
+            "isEmpty": true,
+        },
+    })
+}
+
+pub fn route_selection(
+    prev: &SelRoute,
+    input: SelInput,
+) -> (SelRoute, Vec<(String, serde_json::Value)>) {
+    let (target, sel, changed) = match input {
+        SelInput::Set { target, sel } => (target, Some(sel), true),
+        SelInput::Release { target, path } => {
+            let holds = prev
+                .sel
+                .as_ref()
+                .is_some_and(|s| s["filePath"].as_str() == Some(path.as_str()));
+            if holds {
+                (target, None, true)
+            } else {
+                (target, prev.sel.clone(), false)
+            }
+        }
+        SelInput::Retarget { target } => (target, prev.sel.clone(), false),
+    };
+    let mut sends = Vec::new();
+    let moved = prev.target != target;
+    if moved {
+        // The old target was told something (unless it was already cleared): take it back.
+        if let (Some(old), Some(_)) = (&prev.target, &prev.sel) {
+            sends.push((old.clone(), cleared_selection()));
+        }
+    }
+    if let Some(t) = &target {
+        match &sel {
+            Some(s) if changed || moved => sends.push((t.clone(), s.clone())),
+            None if changed && !moved => sends.push((t.clone(), cleared_selection())),
+            _ => {}
+        }
+    }
+    (SelRoute { target, sel }, sends)
+}
+
+/// How much of a file `openFile` will scan for `startText`.
+const OPEN_FILE_SCAN_CAP: u64 = 4 * 1024 * 1024;
+
+fn read_capped(path: &Path, cap: u64) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > cap {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+/// The 1-based `(line, column)` of the first occurrence of `needle` -- the VS Code
+/// extension's `startText` semantics. Columns count characters, not bytes, because the
+/// editor's are.
+pub fn locate_text(body: &str, needle: &str) -> Option<(u32, u32)> {
+    let at = body.find(needle)?;
+    let before = &body[..at];
+    let line = before.matches('\n').count() as u32 + 1;
+    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let col = body[line_start..at].chars().count() as u32 + 1;
+    Some((line, col))
+}
+
+// ---------------------------------------------------------------------------
 // The host: per-session listeners, lock files, connections, pending diffs.
 // ---------------------------------------------------------------------------
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::ide_diagnostics::DiagEngine;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -321,7 +443,9 @@ use std::time::Duration;
 /// socket (the `cli_open.rs` lesson).
 pub trait IdeEvents: Send + Sync + 'static {
     fn open_diff(&self, session_id: &str, diff_id: &str, args: &serde_json::Value);
-    fn open_file(&self, session_id: &str, path: &str);
+    /// `reveal` is the 1-based `(line, column)` of claude's `startText`, when it named
+    /// one and it was found.
+    fn open_file(&self, session_id: &str, path: &str, reveal: Option<(u32, u32)>);
     fn diff_closed(&self, session_id: &str, tab_name: Option<&str>);
 }
 
@@ -344,6 +468,7 @@ struct IdeSessionState {
     pending: Mutex<Vec<PendingDiff>>,
     shutdown: AtomicBool,
     connected: AtomicBool,
+    diagnostics: Arc<DiagEngine>,
 }
 
 impl IdeSessionState {
@@ -356,14 +481,30 @@ impl IdeSessionState {
     }
 }
 
-#[derive(Default)]
 pub struct IdeHost {
     sessions: Mutex<HashMap<String, Arc<IdeSessionState>>>,
+    /// Per-project selection routing (`route_selection`): which session was last told
+    /// about the project's editor selection, and what it was told.
+    routes: Mutex<HashMap<String, SelRoute>>,
+    diagnostics: Arc<DiagEngine>,
 }
 
 impl IdeHost {
     pub fn new() -> Arc<IdeHost> {
-        Arc::new(IdeHost::default())
+        Self::with_diagnostics(DiagEngine::new())
+    }
+
+    /// Test seam: an engine with a fake checker.
+    pub fn with_diagnostics(diagnostics: Arc<DiagEngine>) -> Arc<IdeHost> {
+        Arc::new(IdeHost {
+            sessions: Mutex::new(HashMap::new()),
+            routes: Mutex::new(HashMap::new()),
+            diagnostics,
+        })
+    }
+
+    pub fn diagnostics(&self) -> &Arc<DiagEngine> {
+        &self.diagnostics
     }
 
     /// Bind a listener for this session, write its lock file, start the accept
@@ -423,6 +564,7 @@ impl IdeHost {
             pending: Mutex::new(Vec::new()),
             shutdown: AtomicBool::new(false),
             connected: AtomicBool::new(false),
+            diagnostics: self.diagnostics.clone(),
         });
         if let Ok(mut map) = self.sessions.lock() {
             map.insert(session_id.to_string(), state.clone());
@@ -447,15 +589,12 @@ impl IdeHost {
         }
     }
 
-    /// Frontend context push, fanned to the named sessions. `selection_changed`
-    /// additionally queues the `selection_changed` notification claude uses for
-    /// its live footer.
-    pub fn update_context(
-        &self,
-        session_ids: &[String],
-        ctx: &EditorContext,
-        selection_changed: bool,
-    ) {
+    /// Frontend context push, fanned to the named sessions: the cache the read tools
+    /// answer from. It sends NO notification -- the live `selection_changed` is routed
+    /// to one session by `route` (claude puts it into every prompt, so a selection
+    /// fanned to the whole project told every agent about a file only one was being
+    /// shown).
+    pub fn update_context(&self, session_ids: &[String], ctx: &EditorContext) {
         let Ok(map) = self.sessions.lock() else {
             return;
         };
@@ -464,15 +603,32 @@ impl IdeHost {
             if let Ok(mut c) = s.context.lock() {
                 *c = ctx.clone();
             }
-            if selection_changed {
-                if let Some(sel) = &ctx.selection {
-                    let note = serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "method": "selection_changed",
-                        "params": sel,
-                    });
-                    s.send(note.to_string());
-                }
+        }
+    }
+
+    /// Route one project's editor selection (see `route_selection`) and send the
+    /// resulting `selection_changed` notifications.
+    pub fn route(&self, project_id: &str, input: SelInput) {
+        let sends = {
+            let Ok(mut routes) = self.routes.lock() else {
+                return;
+            };
+            let prev = routes.get(project_id).cloned().unwrap_or_default();
+            let (next, sends) = route_selection(&prev, input);
+            routes.insert(project_id.to_string(), next);
+            sends
+        };
+        let Ok(map) = self.sessions.lock() else {
+            return;
+        };
+        for (sid, params) in sends {
+            if let Some(s) = map.get(&sid) {
+                let note = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "selection_changed",
+                    "params": params,
+                });
+                s.send(note.to_string());
             }
         }
     }
@@ -516,6 +672,13 @@ impl IdeHost {
             return false;
         };
         let p = pending.remove(idx);
+        if keep {
+            // claude writes the accepted contents right after this reply; check them.
+            if let Ok(dir) = s.workspace_dir.lock() {
+                self.diagnostics
+                    .schedule(Path::new(dir.as_str()), crate::ide_diagnostics::EDIT_SETTLE);
+            }
+        }
         let reply = if keep {
             tool_result(&p.rpc_id, &["FILE_SAVED", contents.unwrap_or_default()])
         } else {
@@ -598,6 +761,22 @@ fn accept_loop(
                     st.connected.store(false, Ordering::SeqCst);
                     if let Ok(mut out) = st.outbound.lock() {
                         *out = None;
+                    }
+                    // Parked reviews belong to the connection that asked: their rpc ids
+                    // mean nothing on the next one (which numbers its diffs from d0
+                    // again), and the claude that asked has stopped waiting. Drop them
+                    // here and in the frontend's queue.
+                    let had = st
+                        .pending
+                        .lock()
+                        .map(|mut p| {
+                            let n = p.len();
+                            p.clear();
+                            n
+                        })
+                        .unwrap_or(0);
+                    if had > 0 {
+                        ev.diff_closed(&sid, None);
                     }
                 });
             }
@@ -734,7 +913,32 @@ fn connection_loop(
                             }
                             events.open_diff(session_id, &diff_id, &args);
                         }
-                        Action::OpenFile { path } => events.open_file(session_id, &path),
+                        Action::OpenFile { path, start_text } => {
+                            let reveal = start_text.and_then(|t| {
+                                let body = read_capped(Path::new(&path), OPEN_FILE_SCAN_CAP)?;
+                                locate_text(&body, &t)
+                            });
+                            events.open_file(session_id, &path, reveal);
+                        }
+                        Action::Diagnostics { rpc_id, uri } => {
+                            let dir = PathBuf::from(&workspace);
+                            let body = match uri {
+                                Some(u) => state
+                                    .diagnostics
+                                    .baseline(&dir, &crate::ide_diagnostics::path_for_uri(&u)),
+                                None => state
+                                    .diagnostics
+                                    .workspace(&dir, crate::ide_diagnostics::WORKSPACE_WAIT),
+                            };
+                            let reply = tool_result(&rpc_id, &[&body.to_string()]);
+                            if ws
+                                .send(tungstenite::Message::Text(reply.to_string()))
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        Action::Connected => state.diagnostics.warm(Path::new(&workspace)),
                         Action::CloseDiff { tab_name } => {
                             // The user may have answered the TERMINAL prompt instead of
                             // the overlay — claude resolves its side and closes the tab,
@@ -747,6 +951,12 @@ fn connection_loop(
                                 });
                             }
                             events.diff_closed(session_id, tab_name.as_deref());
+                            // A tab closes after a verdict either side gave -- an accepted
+                            // edit has just been written. Re-check.
+                            state.diagnostics.schedule(
+                                Path::new(&workspace),
+                                crate::ide_diagnostics::EDIT_SETTLE,
+                            );
                         }
                     }
                 }
@@ -837,6 +1047,10 @@ mod tests {
         let Action::Reply(r) = &a[0] else {
             panic!("expected reply")
         };
+        assert!(
+            matches!(a[1], Action::Connected),
+            "connect warms diagnostics"
+        );
         assert_eq!(r["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(r["result"]["serverInfo"]["name"], "Conduit");
         assert_eq!(r["id"], 0);
@@ -932,7 +1146,7 @@ mod tests {
             &EditorContext::default(),
             &mut n,
         );
-        assert!(matches!(&a[0], Action::OpenFile { path } if path == "/w/b.rs"));
+        assert!(matches!(&a[0], Action::OpenFile { path, start_text: None } if path == "/w/b.rs"));
         let Action::Reply(r) = &a[1] else { panic!() };
         assert_eq!(r["result"]["content"][0]["text"], "FILE_OPENED");
     }
@@ -1002,5 +1216,148 @@ mod tests {
             "other IDE's lock never touched"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn get_diagnostics_is_handed_to_the_engine() {
+        let mut n = 0;
+        let call = |args: serde_json::Value, n: &mut u64| {
+            dispatch(
+                &req(
+                    "tools/call",
+                    10,
+                    serde_json::json!({"name":"getDiagnostics","arguments":args}),
+                ),
+                "/w",
+                &EditorContext::default(),
+                n,
+            )
+        };
+        let a = call(serde_json::json!({"uri":"file:///w/a.ts"}), &mut n);
+        assert!(
+            matches!(&a[..], [Action::Diagnostics { uri: Some(u), .. }] if u == "file:///w/a.ts")
+        );
+        let a = call(serde_json::json!({}), &mut n);
+        assert!(matches!(&a[..], [Action::Diagnostics { uri: None, .. }]));
+    }
+
+    #[test]
+    fn open_file_carries_start_text() {
+        let mut n = 0;
+        let a = dispatch(
+            &req(
+                "tools/call",
+                11,
+                serde_json::json!({"name":"openFile","arguments":
+                    {"filePath":"/w/b.rs","startText":"fn main"}}),
+            ),
+            "/w",
+            &EditorContext::default(),
+            &mut n,
+        );
+        assert!(matches!(&a[0], Action::OpenFile { start_text: Some(t), .. } if t == "fn main"));
+    }
+
+    #[test]
+    fn locate_text_is_one_based_and_counts_chars() {
+        assert_eq!(locate_text("a\nbb\n  héllo world", "world"), Some((3, 9)));
+        assert_eq!(locate_text("x", "x"), Some((1, 1)));
+        assert_eq!(locate_text("x", "y"), None);
+    }
+
+    fn sel(path: &str) -> serde_json::Value {
+        serde_json::json!({"text":"t","filePath":path,
+            "selection":{"start":{"line":1,"character":0},"end":{"line":2,"character":0}}})
+    }
+
+    #[test]
+    fn selection_goes_only_to_the_target() {
+        let (r, sends) = route_selection(
+            &SelRoute::default(),
+            SelInput::Set {
+                target: Some("A".into()),
+                sel: sel("/w/x.ts"),
+            },
+        );
+        assert_eq!(sends, vec![("A".to_string(), sel("/w/x.ts"))]);
+        assert_eq!(r.target.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn retarget_clears_the_old_session_and_tells_the_new_one() {
+        let prev = SelRoute {
+            target: Some("A".into()),
+            sel: Some(sel("/w/x.ts")),
+        };
+        let (r, sends) = route_selection(
+            &prev,
+            SelInput::Retarget {
+                target: Some("B".into()),
+            },
+        );
+        assert_eq!(
+            sends,
+            vec![
+                ("A".to_string(), cleared_selection()),
+                ("B".to_string(), sel("/w/x.ts")),
+            ]
+        );
+        assert_eq!(r.sel, prev.sel);
+        // Retargeting to the same session is silent.
+        let (_, again) = route_selection(
+            &r,
+            SelInput::Retarget {
+                target: Some("B".into()),
+            },
+        );
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn release_clears_only_the_file_that_was_sent() {
+        let prev = SelRoute {
+            target: Some("A".into()),
+            sel: Some(sel("/w/x.ts")),
+        };
+        let (r, sends) = route_selection(
+            &prev,
+            SelInput::Release {
+                target: Some("A".into()),
+                path: "/w/other.ts".into(),
+            },
+        );
+        assert!(
+            sends.is_empty(),
+            "another pane's file: keep the live selection"
+        );
+        assert_eq!(r, prev);
+        let (r, sends) = route_selection(
+            &prev,
+            SelInput::Release {
+                target: Some("A".into()),
+                path: "/w/x.ts".into(),
+            },
+        );
+        assert_eq!(sends, vec![("A".to_string(), cleared_selection())]);
+        assert_eq!(r.sel, None);
+        // Moving on from a cleared route sends no second clear.
+        let (_, sends) = route_selection(
+            &r,
+            SelInput::Retarget {
+                target: Some("B".into()),
+            },
+        );
+        assert!(sends.is_empty());
+    }
+
+    #[test]
+    fn cleared_selection_has_a_range_but_no_text_or_file() {
+        let c = cleared_selection();
+        assert!(c["selection"]["start"].is_object() && c["selection"]["end"].is_object());
+        assert_eq!(c["text"], "");
+        assert!(
+            c.get("filePath").is_none(),
+            "claude's schema rejects a null filePath"
+        );
     }
 }

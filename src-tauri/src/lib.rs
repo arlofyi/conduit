@@ -46,6 +46,7 @@ mod hook_wait;
 mod hookbus;
 mod hooks;
 mod hotexit;
+pub mod ide_diagnostics;
 pub mod ide_host;
 mod local_llm;
 mod local_ports;
@@ -84,6 +85,7 @@ mod tmux;
 mod transcript;
 mod transcript_index;
 mod transcript_user;
+mod turn_review;
 mod updates;
 mod uploads;
 mod usage_tally;
@@ -716,10 +718,11 @@ impl crate::ide_host::IdeEvents for TauriIdeEvents {
             }),
         );
     }
-    fn open_file(&self, session_id: &str, path: &str) {
+    fn open_file(&self, session_id: &str, path: &str, reveal: Option<(u32, u32)>) {
+        let reveal = reveal.map(|(line, col)| serde_json::json!({"line": line, "col": col}));
         let _ = self.app.emit(
             "ide-open-file",
-            serde_json::json!({"sessionId": session_id, "filePath": path}),
+            serde_json::json!({"sessionId": session_id, "filePath": path, "reveal": reveal}),
         );
     }
     fn diff_closed(&self, session_id: &str, tab_name: Option<&str>) {
@@ -750,13 +753,67 @@ fn ide_diff_verdict(
 fn ide_editor_context(
     project_id: String,
     context: crate::ide_host::EditorContext,
-    selection_changed: bool,
     ide: State<Arc<crate::ide_host::IdeHost>>,
     store: State<Arc<Store>>,
 ) -> Result<(), String> {
     let session_ids = store.project_session_ids(&project_id);
-    ide.update_context(&session_ids, &context, selection_changed);
+    ide.update_context(&session_ids, &context);
     Ok(())
+}
+
+/// The editor's live selection, routed to ONE session (`ide_host::route_selection`).
+/// `kind`: `set` (with `selection`), `release` (with `path`: the editor let go of it), or
+/// `retarget` (the session the user is looking at changed).
+#[tauri::command]
+fn ide_selection(
+    project_id: String,
+    target_session_id: Option<String>,
+    kind: String,
+    selection: Option<serde_json::Value>,
+    path: Option<String>,
+    ide: State<Arc<crate::ide_host::IdeHost>>,
+) -> Result<(), String> {
+    use crate::ide_host::SelInput;
+    let target = target_session_id;
+    let input = match (kind.as_str(), selection, path) {
+        ("set", Some(sel), _) => SelInput::Set { target, sel },
+        ("release", _, Some(path)) => SelInput::Release { target, path },
+        ("retarget", _, _) => SelInput::Retarget { target },
+        _ => return Err(format!("bad ide_selection kind {kind:?}")),
+    };
+    ide.route(&project_id, input);
+    Ok(())
+}
+
+/// Which checkers feed `getDiagnostics` (Settings -> General). Per machine, so the
+/// frontend owns the pref and pushes it at boot and on change.
+#[tauri::command]
+fn ide_set_diagnostics_prefs(
+    typescript: bool,
+    rust: bool,
+    ide: State<Arc<crate::ide_host::IdeHost>>,
+) {
+    ide.diagnostics()
+        .set_prefs(crate::ide_diagnostics::Prefs { typescript, rust });
+}
+
+/// Every cached directory's diagnostics, for an editor that mounts after the runs
+/// already broadcast theirs.
+#[tauri::command]
+fn ide_diagnostics_snapshot(ide: State<Arc<crate::ide_host::IdeHost>>) -> serde_json::Value {
+    serde_json::Value::Array(
+        ide.diagnostics()
+            .snapshot()
+            .into_iter()
+            .map(|(dir, files)| serde_json::json!({"dir": dir, "files": files}))
+            .collect(),
+    )
+}
+
+/// The editor saved a file: re-check the session directories that contain it.
+#[tauri::command]
+fn ide_file_saved(path: String, ide: State<Arc<crate::ide_host::IdeHost>>) {
+    ide.diagnostics().file_saved(std::path::Path::new(&path));
 }
 
 /// Explicit "send this selection to claude" — an at_mentioned notification into one
@@ -3520,6 +3577,15 @@ pub fn run() {
             // longer answers. Off the main thread; each probe is a 300 ms TCP connect.
             {
                 let ide = app.state::<Arc<crate::ide_host::IdeHost>>().inner().clone();
+                // Checker results reach the editor as squiggles. Broadcast: every window
+                // may have the file open.
+                let diag_app = app.handle().clone();
+                ide.diagnostics().set_sink(Arc::new(move |dir, files| {
+                    let _ = diag_app.emit(
+                        "ide-diagnostics",
+                        serde_json::json!({"dir": dir, "files": files}),
+                    );
+                }));
                 pty.set_ide_host(ide);
                 let mut lock_dirs: Vec<std::path::PathBuf> = Vec::new();
                 let ambient_cfg = std::env::var("CLAUDE_CONFIG_DIR")
@@ -3676,7 +3742,12 @@ pub fn run() {
             stop_idle_sessions,
             ide_diff_verdict,
             ide_editor_context,
+            ide_selection,
+            ide_set_diagnostics_prefs,
+            ide_diagnostics_snapshot,
+            ide_file_saved,
             ide_at_mention,
+            turn_review::turn_changes,
             pty_is_running,
             tmux_available,
             session_context,

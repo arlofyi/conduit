@@ -65,8 +65,8 @@ This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app c
   WebdriverIO (`wdio.conf.ts`, `e2e/`); `.github/workflows/e2e.yml` runs it on
   `workflow_dispatch` and pushes to `main`, not on pull requests, because it costs a
   full app build per run. It does not replace launching the app by hand for UI work —
-  it covers three specific CLI-launcher assertions plus the conversation-continuity and
-  Continuity-view specs. Every spec runs with `CONTINUITY_DB_PATH` pointed at a hermetic
+  it covers three specific CLI-launcher assertions plus the conversation-continuity,
+  Continuity-view and IDE-review specs. Every spec runs with `CONTINUITY_DB_PATH` pointed at a hermetic
   fixture DB, but that covers **Conduit's own READS only**: the vendored continuity
   plugin's `hooks.json`/`.mcp.json` set `CONTINUITY_DB_PATH` from `${user_config.dbPath}`
   (falling back to `~/.continuity`), so a `claude` a spec spawns inside a GIT repo writes
@@ -960,6 +960,36 @@ protocol is UNDOCUMENTED and was pinned empirically against claude 2.1.267 — t
   hardcoded known-IDE `ps` grep that Conduit will never match. Conduit-spawned sessions
   bypass that via the env port match; don't chase external-discovery bugs.
 - Design: `docs/superpowers/specs/2026-09-23-ide-integration-design.md`.
+- **What claude 2.1.312 actually USES** (audited from the binary, then live): `openDiff`,
+  `close_tab`/`closeAllDiffTabs`, `openFile`, `getDiagnostics`, `selection_changed`,
+  `at_mentioned`. Only `mcp__ide__getDiagnostics`/`executeCode` reach the MODEL; the other
+  read tools are served for older CLIs and never called -- don't invest in them.
+- **Never reply `TAB_CLOSED` to an `openDiff` to "hand it back".** claude reads it as
+  "closed with the proposed contents" and ACCEPTS the edit. "Answer in terminal" sends
+  NOTHING: the terminal prompt runs in parallel and its answer makes claude `close_tab`.
+  Keep with every change reverted is a reject (zero edits) -- the button says so.
+- **Diagnostics come from a checker cache, never Monaco** (`ide_diagnostics.rs`; Monaco has
+  no language service). One cache per session dir, filled by the project's own
+  `tsc --noEmit --incremental` (opt-in `cargo check`, which takes the agent's target-dir
+  lock). claude's baseline (`{uri}`, 500 ms budget) is the "edit imminent" signal that
+  schedules a run (`EDIT_SETTLE` 300 ms); its workspace fetch (`{}`, 2 s) waits up to
+  `WORKSPACE_WAIT` 1.8 s. A file whose baseline was taken COLD is withheld from workspace
+  replies -- against an empty baseline every pre-existing error reads as new. Monaco
+  markers are drawn FROM the cache (`useIdeBridge.ts`) and must never be pushed back up.
+- **`selection_changed` goes to ONE session** (`route_selection`, pure): claude keeps the
+  last one for the life of the connection and attaches it to every prompt. A clear is
+  `{text: "", selection: {start,end}}` with NO `filePath` (zod rejects null) -- verified
+  live. Target = `ideTargetSession(layout)`, the same rule as "Send selection to Claude".
+- **Parked diffs die with their connection**: diff ids restart at `d0` per connection, so
+  a survivor collided with the next one (answered with a dead rpc id, or deduped away in
+  the frontend). `hiddenDiffs` is pruned on every queue change for the same reason.
+- **`claude -p` never connects to an IDE.** An end-to-end check of this protocol must drive
+  an INTERACTIVE claude (tmux), and must pass `CLAUDE_CONFIG_DIR` explicitly -- a tmux
+  server keeps its own environment.
+- **Review last turn** (`turn_review.rs`, `TurnReviewOverlay.tsx`) rebuilds the turn from the
+  transcript: last human prompt, then every Edit/Write result; the before-state is the first
+  `originalFile`, else the patches reverse-applied to disk, else honestly unknown. Read-only.
+- Design (this round): `docs/superpowers/specs/2026-11-03-ide-coverage-design.md`.
 
 ## Where root chat's orchestration lives
 

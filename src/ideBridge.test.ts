@@ -2,6 +2,9 @@ import { describe, expect, test } from "vitest";
 import {
   buildEditorContext,
   closeDiffs,
+  diffQueueInfo,
+  ideTargetSession,
+  toMarkers,
   popDiff,
   pushDiff,
   visibleDiff,
@@ -53,7 +56,6 @@ test("buildEditorContext shapes tabs and active file", () => {
       { path: "/w/README.md", language: "markdown", active: false },
     ],
     selection: null,
-    markers: [],
   });
   expect(c.activeFile).toBe("/w/src/a.ts");
   expect(c.selection).toBeNull();
@@ -74,8 +76,68 @@ test("buildEditorContext with no active file and a selection", () => {
       isEmpty: false,
     },
   };
-  const c = buildEditorContext({ openPaths: [], selection: sel, markers: [] });
+  const c = buildEditorContext({ openPaths: [], selection: sel });
   expect(c.activeFile).toBeNull();
   expect(c.selection).toEqual(sel);
-  expect(c.diagnostics).toEqual([]);
+});
+
+describe("ideTargetSession", () => {
+  const layout = (activeGroupId: string, groups: [string, string | null, [string, string][]][]) => ({
+    activeGroupId,
+    groups: groups.map(([id, activeRef, tabs]) => ({
+      id,
+      activeRef,
+      tabs: tabs.map(([kind, ref]) => ({ kind, ref })),
+    })),
+  });
+
+  test("the active group's active session tab wins", () => {
+    const l = layout("g2", [
+      ["g1", "s1", [["session", "s1"]]],
+      ["g2", "s2", [["session", "s2"], ["file", "/a"]]],
+    ]);
+    expect(ideTargetSession(l)).toBe("s2");
+  });
+
+  test("a file in front falls back to another group's visible session", () => {
+    const l = layout("g2", [
+      ["g1", "s1", [["session", "s1"]]],
+      ["g2", "/a", [["file", "/a"], ["session", "s2"]]],
+    ]);
+    expect(ideTargetSession(l)).toBe("s1");
+  });
+
+  test("no visible session: any session tab, active group first; none: null", () => {
+    const l = layout("g1", [["g1", "/a", [["file", "/a"], ["session", "s9"]]]]);
+    expect(ideTargetSession(l)).toBe("s9");
+    expect(ideTargetSession(layout("g1", [["g1", "/a", [["file", "/a"]]]]))).toBeNull();
+    expect(ideTargetSession(undefined)).toBeNull();
+  });
+});
+
+test("toMarkers is 1-based and widens a zero-width tsc range", () => {
+  const [m] = toMarkers([
+    {
+      message: "bad",
+      severity: "Error",
+      source: "ts",
+      code: "TS2322",
+      range: { start: { line: 2, character: 6 }, end: { line: 2, character: 6 } },
+    },
+  ]);
+  expect(m).toMatchObject({
+    severity: 8,
+    startLineNumber: 3,
+    startColumn: 7,
+    endLineNumber: 3,
+    endColumn: 8,
+    code: "TS2322",
+  });
+  expect(toMarkers([{ ...{ message: "w", source: null, code: null }, severity: "Warning", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } } }])[0]).toMatchObject({ severity: 4, endColumn: 5 });
+});
+
+test("diffQueueInfo counts one session's queue", () => {
+  const q = [d("s1", "a"), d("s1", "b"), d("s2", "c")];
+  expect(diffQueueInfo(q, "s1").total).toBe(2);
+  expect(diffQueueInfo(q, "s3").total).toBe(0);
 });

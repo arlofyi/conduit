@@ -35,6 +35,7 @@ import { awaitsUser, holdsOffWorking, notificationStatus } from "./statusRules";
 import { type ThemePref } from "./themes";
 import { useClaudeAmbient } from "./hooks/useClaudeAmbient";
 import { useAutoStopIdle } from "./hooks/useAutoStopIdle";
+import { useIdeBridge } from "./hooks/useIdeBridge";
 import { useSessionDirs } from "./hooks/useSessionDirs";
 import { useSessionContext } from "./hooks/useSessionContext";
 import { getLastFocusedEditor } from "./monaco/setup";
@@ -123,6 +124,7 @@ export default function App() {
   useClaudeAmbient();
   useAutoStopIdle();
   useSessionDirs();
+  useIdeBridge();
   useSessionContext();
   const projects = useStore((s) => s.projects);
   const selectedProjectId = useStore((s) => s.selectedProjectId);
@@ -853,14 +855,19 @@ export default function App() {
     const unDiff = listen<PendingDiff>("ide-open-diff", ({ payload }) => {
       useStore.getState().ideDiffArrived(payload);
     });
-    const unOpen = listen<{ sessionId: string; filePath: string }>(
-      "ide-open-file",
-      ({ payload }) => {
-        const st = useStore.getState();
-        const found = findSession(st.projects, payload.sessionId);
-        if (found) st.openFile(found.project.id, payload.filePath);
-      },
-    );
+    const unOpen = listen<{
+      sessionId: string;
+      filePath: string;
+      reveal: { line: number; col: number } | null;
+    }>("ide-open-file", ({ payload }) => {
+      const st = useStore.getState();
+      const found = findSession(st.projects, payload.sessionId);
+      // `reveal` is where claude's startText was found (Rust searched the file).
+      if (found)
+        st.openFile(found.project.id, payload.filePath, {
+          reveal: payload.reveal ?? undefined,
+        });
+    });
     const unClosed = listen<{ sessionId: string; tabName: string | null }>(
       "ide-diff-closed",
       ({ payload }) => {

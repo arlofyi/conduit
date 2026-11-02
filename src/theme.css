@@ -6405,6 +6405,150 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
   flex: 1 1 auto;
   min-height: 0;
 }
+.diff-review-queue {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--selection-bg);
+  color: var(--text-mid);
+  flex: 0 0 auto;
+}
+.diff-review-nav {
+  display: flex;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.diff-review-nav button {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-mid);
+  cursor: pointer;
+}
+.diff-review-nav button:hover {
+  color: var(--text-bright);
+  border-color: var(--text-dim);
+}
+.diff-review-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
+/* ---- Last-turn review (TurnReviewOverlay) ---- */
+.turn-review-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+.turn-review-files {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  width: 220px;
+  flex: 0 0 auto;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+}
+.turn-review-files button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-mid);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.turn-review-files button:hover { color: var(--text-bright); }
+.turn-review-files button.active { background: var(--selection-bg); color: var(--text-bright); }
+.turn-review-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.turn-review-status {
+  font-size: 10px;
+  font-weight: 600;
+  width: 12px;
+  flex: 0 0 auto;
+  color: var(--amber);
+}
+.turn-review-status.created { color: var(--green); }
+.turn-review-status.deleted { color: var(--red, #e06c75); }
+.turn-review-edits { font-size: 10px; color: var(--text-dim); flex: 0 0 auto; }
+.turn-review-diff {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.turn-review-empty {
+  padding: 24px;
+  font-size: 12px;
+  color: var(--text-dim);
+  max-width: 520px;
+}
+
+/* A review the user chose to answer in the terminal: hidden, still parked. The chip
+   brings it back. Bottom-right, above the terminal's content but out of its prompt. */
+.diff-waiting-chip {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--amber);
+  background: var(--panel-bg, #16161e);
+  color: var(--text-bright);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+.diff-waiting-chip button {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-mid);
+  cursor: pointer;
+}
+.diff-waiting-chip button:hover {
+  color: var(--text-bright);
+}
+
+/* "Diff waiting" marker on a sidebar row and a session tab. Amber like needs-you, but a
+   distinct word: a diff is answered differently (in the review, not the prompt). */
+.pill-diff {
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--amber);
+  color: var(--amber);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.tab-diff {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  flex: 0 0 auto;
+}
 
 /* ---- Continuity view: session avatars ---- */
 .session-avatar {

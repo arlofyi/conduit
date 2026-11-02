@@ -16,7 +16,7 @@ import {
 import type { TerminalRenderer } from "./terminalRenderer";
 import { initialProjectSelection, type OpenBehavior } from "./startup";
 import { insertTabAt, repairLayout } from "./layout";
-import { pushDiff, popDiff, closeDiffs, type PendingDiff } from "./ideBridge";
+import { pushDiff, popDiff, closeDiffs, pruneHidden, type PendingDiff } from "./ideBridge";
 import { mergeSlices } from "./storeSync";
 import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
@@ -727,6 +727,33 @@ function readAnnounceAsIde(): boolean {
     return true;
   }
 }
+// Which checkers fill the IDE channel's getDiagnostics (ide_diagnostics.rs). Per machine.
+// TypeScript defaults ON (incremental tsc, low priority); Rust defaults OFF because
+// `cargo check` takes the target dir's lock and would make an agent's own build wait.
+const IDE_DIAG_KEY = "conduit.ideDiagnostics";
+export type IdeDiagnosticsPrefs = { typescript: boolean; rust: boolean };
+function readIdeDiagnostics(): IdeDiagnosticsPrefs {
+  const fallback = { typescript: true, rust: false };
+  try {
+    const raw = localStorage.getItem(IDE_DIAG_KEY);
+    if (!raw) return fallback;
+    const v = JSON.parse(raw) as Partial<IdeDiagnosticsPrefs>;
+    return {
+      typescript: typeof v.typescript === "boolean" ? v.typescript : fallback.typescript,
+      rust: typeof v.rust === "boolean" ? v.rust : fallback.rust,
+    };
+  } catch {
+    return fallback;
+  }
+}
+function writeIdeDiagnostics(v: IdeDiagnosticsPrefs): void {
+  try {
+    localStorage.setItem(IDE_DIAG_KEY, JSON.stringify(v));
+  } catch {
+    /* quota — non-fatal */
+  }
+}
+
 function writeAnnounceAsIde(v: boolean): void {
   try {
     localStorage.setItem(ANNOUNCE_IDE_KEY, v ? "1" : "0");
@@ -1502,6 +1529,18 @@ interface AppState {
   ideDiffArrived: (d: PendingDiff) => void;
   ideDiffResolved: (sessionId: string, diffId: string) => void;
   ideDiffsClosed: (sessionId: string, tabName: string | null) => void;
+  /** Runtime-only: reviews the user chose to answer in the TERMINAL (`diffKey`). They
+   *  stay parked -- replying TAB_CLOSED would ACCEPT the edit (measured in the 2.1.312
+   *  binary) -- and claude's own close_tab drops them once the terminal prompt is
+   *  answered. Hidden only. */
+  hiddenDiffs: Record<string, true>;
+  setDiffHidden: (key: string, hidden: boolean) => void;
+  /** Persisted per machine: which checkers feed the IDE diagnostics. */
+  ideDiagnostics: IdeDiagnosticsPrefs;
+  setIdeDiagnostics: (v: IdeDiagnosticsPrefs) => void;
+  /** Runtime-only: the session whose last turn is open in TurnReviewOverlay. */
+  turnReviewSessionId: string | null;
+  setTurnReview: (sessionId: string | null) => void;
   /** Persisted. Whether a launch reopens the project you were last on ("last", the
    *  default) or opens nothing ("none"). Neither one reopens the topmost project as
    *  such — see `initialProjectSelection`. */
@@ -2066,6 +2105,9 @@ export const useStore = create<AppState>((set, get) => {
     launchResume: {},
     launchSessionIds: {},
     announceAsIde: readAnnounceAsIde(),
+    hiddenDiffs: {},
+    ideDiagnostics: readIdeDiagnostics(),
+    turnReviewSessionId: null,
     pendingDiffs: [],
     openBehavior: readOpenBehavior(),
     terminalRenderer: readTerminalRenderer(),
@@ -3542,6 +3584,8 @@ export const useStore = create<AppState>((set, get) => {
         const stat = await invoke<FileStat>("write_file", { path, content: value });
         registry.setSaved(path, { mtimeMs: stat.mtimeMs, size: stat.size }, writtenVersion);
         get().clearConflict(path);
+        // A hand edit changes what the diagnostics checkers would say; re-check.
+        void invoke("ide_file_saved", { path }).catch(() => {});
       } catch (e) {
         void invoke("notify_user", { title: "Conduit", body: `Save failed: ${String(e)}` }).catch(
           () => {},
@@ -3969,11 +4013,37 @@ export const useStore = create<AppState>((set, get) => {
       set({ announceAsIde: v });
     },
 
-    ideDiffArrived: (d) => set({ pendingDiffs: pushDiff(get().pendingDiffs, d) }),
+    // Every queue change prunes `hiddenDiffs` to what is still queued: diff ids restart
+    // at d0 per IDE connection, so a stale key would hide a reconnected session's
+    // first new review.
+    ideDiffArrived: (d) =>
+      set((s) => {
+        const pendingDiffs = pushDiff(s.pendingDiffs, d);
+        return { pendingDiffs, hiddenDiffs: pruneHidden(s.hiddenDiffs, pendingDiffs) };
+      }),
     ideDiffResolved: (sessionId, diffId) =>
-      set({ pendingDiffs: popDiff(get().pendingDiffs, sessionId, diffId) }),
+      set((s) => {
+        const pendingDiffs = popDiff(s.pendingDiffs, sessionId, diffId);
+        return { pendingDiffs, hiddenDiffs: pruneHidden(s.hiddenDiffs, pendingDiffs) };
+      }),
     ideDiffsClosed: (sessionId, tabName) =>
-      set({ pendingDiffs: closeDiffs(get().pendingDiffs, sessionId, tabName) }),
+      set((s) => {
+        const pendingDiffs = closeDiffs(s.pendingDiffs, sessionId, tabName);
+        return { pendingDiffs, hiddenDiffs: pruneHidden(s.hiddenDiffs, pendingDiffs) };
+      }),
+    setDiffHidden: (key, hidden) =>
+      set((s) => {
+        const hiddenDiffs = { ...s.hiddenDiffs };
+        if (hidden) hiddenDiffs[key] = true;
+        else delete hiddenDiffs[key];
+        return { hiddenDiffs };
+      }),
+    setIdeDiagnostics: (v) => {
+      writeIdeDiagnostics(v);
+      set({ ideDiagnostics: v });
+      void invoke("ide_set_diagnostics_prefs", v).catch(() => {});
+    },
+    setTurnReview: (sessionId) => set({ turnReviewSessionId: sessionId }),
 
     setOpenBehavior: (v) => {
       writeOpenBehavior(v);

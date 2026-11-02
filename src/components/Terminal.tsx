@@ -15,6 +15,8 @@ import { currentTerminalTheme, registerTerminal } from "../themes";
 import { useStore, type SessionRole } from "../store";
 import { SessionChat } from "./SessionChat";
 import { DiffReviewOverlay } from "./DiffReviewOverlay";
+import { TurnReviewOverlay } from "./TurnReviewOverlay";
+import { diffKey } from "../ideBridge";
 import { fontForZoom } from "../terminalZoom";
 import { isMacPlatform } from "../keyboardGuards";
 
@@ -106,6 +108,12 @@ export function TerminalView({
   const pendingIdeDiff = useStore(
     (s) => s.pendingDiffs.find((d) => d.sessionId === sessionId) ?? null,
   );
+  // Hidden = the user chose to answer claude's prompt in the terminal; still parked.
+  const ideDiffHidden = useStore(
+    (s) => !!pendingIdeDiff && !!s.hiddenDiffs[diffKey(pendingIdeDiff)],
+  );
+  const setDiffHidden = useStore((s) => s.setDiffHidden);
+  const turnReviewOpen = useStore((s) => s.turnReviewSessionId === sessionId);
   const toggleRichView = useStore((s) => s.toggleRichView);
   /** Read at reveal time by the fit/spawn effect. A REF, not a dep: adding chatOpen to
    *  that effect's deps would re-run a fit (and its spawn branch) on every toggle, which
@@ -927,8 +935,21 @@ export function TerminalView({
       )}
       {/* IDE diff review: same overlay contract as SessionChat above — covers, never
           replaces. Keyed by diffId so each review mounts a fresh Monaco diff. */}
-      {pendingIdeDiff && !shellOnly && (
+      {pendingIdeDiff && !shellOnly && !ideDiffHidden && (
         <DiffReviewOverlay key={pendingIdeDiff.diffId} diff={pendingIdeDiff} />
+      )}
+      {pendingIdeDiff && !shellOnly && ideDiffHidden && (
+        <div className="diff-waiting-chip">
+          <span>Diff review waiting — answer it in the terminal, or</span>
+          <button onClick={() => setDiffHidden(diffKey(pendingIdeDiff), false)}>
+            Show diff
+          </button>
+        </div>
+      )}
+      {/* Last-turn review: the same covers-never-replaces overlay contract. Below a
+          pending diff review in priority -- a live question beats a look back. */}
+      {turnReviewOpen && !shellOnly && !(pendingIdeDiff && !ideDiffHidden) && (
+        <TurnReviewOverlay sessionId={sessionId} />
       )}
     </div>
   );

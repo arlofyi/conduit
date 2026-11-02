@@ -732,6 +732,12 @@ function GroupTabStrip({
   const dropSessionIntoPane = useStore((s) => s.dropSessionIntoPane);
   const sessionDirs = useStore((s) => s.sessionDirs);
   const sessionContext = useStore((s) => s.sessionContext);
+  // Sessions with a parked diff review (the overlay may be hidden or off screen).
+  const pendingDiffs = useStore((s) => s.pendingDiffs);
+  const diffSessions = useMemo(
+    () => new Set(pendingDiffs.map((d) => d.sessionId)),
+    [pendingDiffs],
+  );
   const contextDisplay = useOrchestrationDisplay(projects.map((p) => p.id));
   const richSessionView = useStore((s) => s.richSessionView);
   const richViewOpen = useStore((s) => s.richViewOpen);
@@ -855,6 +861,9 @@ function GroupTabStrip({
                 which is knowledge the badge exists to remove. */}
             {mixed && <span className="tab-project">{ownerOf(t).name}</span>}
             <span className="tab-label">{label(t)}</span>
+            {t.kind === "session" && diffSessions.has(t.ref) && (
+              <span className="tab-diff" title="A diff is waiting for your review" />
+            )}
             {t.kind === "file" && dirty[t.ref] && (
               <span className="tab-dirty" title="Unsaved changes" />
             )}
@@ -1003,6 +1012,13 @@ function TabContextMenu({
   const layout = useStore((s) => s.layouts[projectId]);
   const group = layout?.groups.find((g) => g.id === menu.groupId);
   const isFile = menu.tab.kind === "file";
+  const setActiveTab = useStore((s) => s.setActiveTab);
+  const setTurnReview = useStore((s) => s.setTurnReview);
+  const isClaudeTab = useStore(
+    (s) =>
+      menu.tab.kind === "session" &&
+      findSession(s.projects, menu.tab.ref)?.session.agent === "claude",
+  );
 
   // Flip/clamp into the viewport before paint (FileTreeMenu pattern) — tab strips
   // can reach the right window edge.
@@ -1091,6 +1107,18 @@ function TabContextMenu({
             Reveal in Finder
           </button>
         </>
+      )}
+      {!isFile && isClaudeTab && (
+        <button
+          title="See every file this session changed since your last prompt"
+          onClick={() => {
+            onClose();
+            setActiveTab(projectId, menu.groupId, menu.tab.ref);
+            setTurnReview(menu.tab.ref);
+          }}
+        >
+          Review Last Turn
+        </button>
       )}
     </div>
   );

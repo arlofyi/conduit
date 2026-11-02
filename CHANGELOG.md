@@ -5,6 +5,31 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — Claude sees the type errors its edits introduce.** After a Claude session edits a
+  file, Conduit runs the project's own TypeScript checker in the background and tells Claude
+  about the errors that edit caused, the way VS Code does, so it can fix them in the same turn.
+  The same errors show as squiggles in Conduit's editor. Rust projects can opt in to
+  `cargo check` too (off by default, because it makes an agent's own builds wait). Settings →
+  General → "Check TypeScript for Claude" / "Check Rust for Claude".
+- **Added — Review last turn.** Right-click a Claude session (in the sidebar or its tab) →
+  "Review last turn" shows every file it changed since your last prompt as a read-only diff,
+  so edits it made with auto-accept on no longer go unseen. Works without git.
+- **Added — A better diff review.** When Claude asks you to approve an edit, the review now
+  shows how many more are waiting ("1 of 3"), jumps straight to the first change, lets you
+  step between changes, revert a single change from the margin arrow before keeping the rest,
+  and switch between side-by-side and inline. ⌘↩ keeps, Esc rejects. "Answer in terminal"
+  hides the review so you can answer Claude's own prompt instead.
+- **Added — "Diff waiting" badges.** A session with a diff review waiting for you is marked in
+  the sidebar and on its tab, so a review in a session you are not looking at is not missed.
+- **Changed — Your editor selection goes only to the session you are looking at.** Selecting
+  text in the editor used to tell every Claude session in the project, and Claude kept
+  mentioning a file you had already closed. Now only the session in front of you is told, it
+  forgets the selection when you close the file, and switching sessions moves it.
+- **Fixed — Claude opening a file lands on the right line.** When Claude opens a file in
+  Conduit's editor and names a passage, the editor now jumps to it.
+- **Fixed — A restarted Claude session no longer leaves a dead diff review behind.** A review
+  that was open when its session's connection dropped is cleared instead of waiting forever.
+
 ## 0.50.0 — 2026-11-01
 
 - **Added — Session controls on the phone.** One sheet (the tune button in a chat's header)
