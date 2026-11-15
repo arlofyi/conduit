@@ -1702,6 +1702,18 @@ pub fn write_settings_file(port: u16) -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
+/// Read the live port from the endpoint file, if there is one, before a POSIX hook posts.
+///
+/// The file is sourced in a SUBSHELL first and only for real if that succeeded. On a POSIX
+/// `sh` -- dash, which is `/bin/sh` on Debian and Ubuntu -- a syntax error in a `.`-sourced
+/// file is fatal to the whole non-interactive shell (exit 2), and exit 2 from a
+/// `UserPromptSubmit` hook BLOCKS the prompt. bash, macOS's `sh`, carries on, which is why
+/// this only ever showed on Linux. A corrupt file now falls through to the baked-in port.
+#[cfg(not(windows))]
+const ENDPOINT_PRELUDE: &str =
+    "[ -n \"$CONDUIT_HOOK_ENDPOINT\" ] && [ -r \"$CONDUIT_HOOK_ENDPOINT\" ] \
+     && ( . \"$CONDUIT_HOOK_ENDPOINT\" ) >/dev/null 2>&1 && . \"$CONDUIT_HOOK_ENDPOINT\";";
+
 /// A command hook that pipes the event JSON (stdin) to Conduit's server, tagged
 /// with this session via env vars resolved at run time.
 fn command(event: &str, port: u16) -> Value {
@@ -1744,7 +1756,7 @@ fn command(event: &str, port: u16) -> Value {
             "http://127.0.0.1:${{CONDUIT_HOOK_PORT:-{port}}}/hook?session=${{CONDUIT_SESSION_ID:-unknown}}&event={event}"
         );
         format!(
-            "[ -n \"$CONDUIT_HOOK_ENDPOINT\" ] && [ -r \"$CONDUIT_HOOK_ENDPOINT\" ] && . \"$CONDUIT_HOOK_ENDPOINT\"; \
+            "{ENDPOINT_PRELUDE} \
              curl -s -m 2 -X POST -H \"Content-Type: application/json\" --data-binary @- \"{url}\" >/dev/null 2>&1 || true"
         )
     };
@@ -1768,7 +1780,7 @@ fn ask_command(port: u16) -> Value {
             "http://127.0.0.1:${{CONDUIT_HOOK_PORT:-{port}}}/ask?session=${{CONDUIT_SESSION_ID:-unknown}}"
         );
         format!(
-            "[ -n \"$CONDUIT_HOOK_ENDPOINT\" ] && [ -r \"$CONDUIT_HOOK_ENDPOINT\" ] && . \"$CONDUIT_HOOK_ENDPOINT\"; \
+            "{ENDPOINT_PRELUDE} \
              curl -s -f -m {max} -X POST -H \"Content-Type: application/json\" --data-binary @- \"{url}\" 2>/dev/null || true"
         )
     };
@@ -1788,7 +1800,7 @@ fn permission_command(port: u16) -> Value {
             "http://127.0.0.1:${{CONDUIT_HOOK_PORT:-{port}}}/permission?session=${{CONDUIT_SESSION_ID:-unknown}}"
         );
         format!(
-            "[ -n \"$CONDUIT_HOOK_ENDPOINT\" ] && [ -r \"$CONDUIT_HOOK_ENDPOINT\" ] && . \"$CONDUIT_HOOK_ENDPOINT\"; \
+            "{ENDPOINT_PRELUDE} \
              curl -s -f -m {max} -X POST -H \"Content-Type: application/json\" --data-binary @- \"{url}\" 2>/dev/null || true"
         )
     };
@@ -2144,12 +2156,18 @@ mod tests {
             /// Run the generated hook command under `sh` with our fake curl first on
             /// PATH, and return the URL it was invoked with.
             fn run(&self, cmd: &str, env: &[(&str, &str)]) -> String {
+                self.run_in("sh", cmd, env)
+            }
+
+            /// `run` under a named shell, so a test can hold dash and bash to the same answer.
+            fn run_in(&self, shell: &str, cmd: &str, env: &[(&str, &str)]) -> String {
+                let _ = fs::remove_file(self.dir.join("url"));
                 let path = format!(
                     "{}:{}",
                     self.dir.display(),
                     std::env::var("PATH").unwrap_or_default()
                 );
-                let mut c = Command::new("sh");
+                let mut c = Command::new(shell);
                 c.arg("-c")
                     .arg(cmd)
                     .env("PATH", path)
@@ -2231,6 +2249,54 @@ mod tests {
                 ],
             );
             assert!(url.contains("127.0.0.1:8425"), "got {url}");
+        }
+
+        /// The same corrupt file under every POSIX shell this host has. dash (Ubuntu's
+        /// `/bin/sh`) treats a syntax error in a sourced file as fatal and exits 2 -- which
+        /// blocks a `UserPromptSubmit` -- while bash shrugs it off, so a macOS-only run
+        /// never saw it. A shell the host lacks is skipped, not failed.
+        #[test]
+        fn a_corrupt_endpoint_file_falls_through_under_every_posix_shell() {
+            let h = Harness::new("corrupt-shells");
+            let bad = h.dir.join("bad.sh");
+            fs::write(&bad, "this is not shell (((\n").unwrap();
+            let good = h.dir.join("good.sh");
+            fs::write(&good, "CONDUIT_HOOK_PORT=8431\n").unwrap();
+            let mut ran = 0;
+            for shell in ["dash", "bash", "sh"] {
+                let present = Command::new(shell)
+                    .args(["-c", "exit 0"])
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !present {
+                    continue;
+                }
+                ran += 1;
+                for event in ["UserPromptSubmit", "Stop"] {
+                    let cmd = command(event, 8423)["command"]
+                        .as_str()
+                        .unwrap()
+                        .to_string();
+                    let run_with = |endpoint: &std::path::Path| {
+                        let ep = endpoint.to_string_lossy().into_owned();
+                        h.run_in(
+                            shell,
+                            &cmd,
+                            &[
+                                ("CONDUIT_HOOK_ENDPOINT", ep.as_str()),
+                                ("CONDUIT_HOOK_PORT", "8425"),
+                                ("CONDUIT_SESSION_ID", "s1"),
+                            ],
+                        )
+                    };
+                    let url = run_with(&bad);
+                    assert!(url.contains("127.0.0.1:8425"), "{shell}/{event}: got {url}");
+                    // A valid file is still honoured: the guard must not swallow the read.
+                    let url = run_with(&good);
+                    assert!(url.contains("127.0.0.1:8431"), "{shell}/{event}: got {url}");
+                }
+            }
+            assert!(ran > 0, "no POSIX shell found");
         }
 
         #[test]
@@ -2665,6 +2731,13 @@ mod tests {
         assert_eq!(ask[0].matcher, Some("AskUserQuestion"));
     }
 
+    /// The curl invocation and what follows it. `ENDPOINT_PRELUDE` silences its own probe of
+    /// the endpoint file with `>/dev/null`; only curl's stdout is the blocking hook's answer.
+    #[cfg(not(windows))]
+    fn curl_part(cmd: &str) -> &str {
+        cmd.find("curl ").map_or(cmd, |i| &cmd[i..])
+    }
+
     #[test]
     fn only_the_blocking_entries_carry_a_timeout_and_a_long_curl() {
         let entries = entries_for(&claude_profile().rows, 8423);
@@ -2687,7 +2760,7 @@ mod tests {
                         assert!(cmd.contains("/permission?session=${CONDUIT_SESSION_ID:-unknown}"));
                         assert!(cmd.contains(" -f "), "an HTTP error must print nothing");
                         assert!(
-                            !cmd.contains(" >/dev/null"),
+                            !curl_part(cmd).contains(" >/dev/null"),
                             "the response body IS the hook's stdout"
                         );
                         assert!(cmd.contains("CONDUIT_HOOK_ENDPOINT"));
@@ -2712,7 +2785,7 @@ mod tests {
                         assert!(cmd.contains("/ask?session="));
                         assert!(cmd.contains(" -f "), "an HTTP error must print nothing");
                         assert!(
-                            !cmd.contains(" >/dev/null"),
+                            !curl_part(cmd).contains(" >/dev/null"),
                             "the response body IS the hook's stdout"
                         );
                     }
