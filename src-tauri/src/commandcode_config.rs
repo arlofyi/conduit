@@ -282,7 +282,7 @@ pub async fn command_code_models() -> Result<Vec<CommandCodeModel>, String> {
         };
         #[cfg(not(windows))]
         let out = {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+            let shell = crate::pty::login_shell();
             Command::new(shell)
                 .args(["-i", "-l", "-c", &cmd])
                 .env_remove("npm_config_prefix")

@@ -1967,7 +1967,7 @@ pub fn detect_agents() -> Vec<AgentInfo> {
 /// npm_config_prefix so detection sees the same PATH the spawned sessions will.
 #[cfg(not(windows))]
 pub fn detect_agents() -> Vec<AgentInfo> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    let shell = crate::pty::login_shell();
     let adapters = all_adapters();
     let bins: Vec<&str> = adapters.iter().map(|a| a.binary()).collect();
     // One shell prints "<binary>\t<resolved-path-or-empty>" for each binary.

@@ -492,7 +492,7 @@ impl PtyManager {
 
         #[cfg(not(windows))]
         let mut cmd = {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+            let shell = login_shell();
             let inner = if shell_only {
                 format!(
                     "cd {dir} 2>/dev/null; exec {shell} -i -l",
@@ -1206,6 +1206,84 @@ pub(crate) fn claude_projects_dir() -> Option<PathBuf> {
         Ok(cfg) if !cfg.is_empty() => Some(PathBuf::from(cfg).join("projects")),
         _ => dirs::home_dir().map(|h| h.join(".claude").join("projects")),
     }
+}
+
+/// The user's login shell, for every POSIX spawn that runs `<shell> -i -l -c ...`.
+///
+/// `$SHELL` first, as before. When it is unset or names a shell that is not there (a GUI
+/// launch with a scrubbed environment, a `.desktop` entry run by something other than the
+/// session manager), Linux reads the account's own shell from `/etc/passwd` by the uid in
+/// `/proc/self/status`. The last resort is per-platform: `/bin/zsh` is macOS's default
+/// shell, but a stock Ubuntu has no zsh at all, so falling back to it there made every
+/// session, agent probe and titler fail to start rather than run under the default shell.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn login_shell() -> String {
+    pick_login_shell(
+        std::env::var("SHELL").ok(),
+        passwd_shell(),
+        cfg!(target_os = "macos"),
+        |p| Path::new(p).is_file(),
+    )
+}
+
+/// `login_shell` with every input injected. Pure.
+#[cfg_attr(windows, allow(dead_code))]
+fn pick_login_shell(
+    env_shell: Option<String>,
+    passwd_shell: Option<String>,
+    macos: bool,
+    exists: impl Fn(&str) -> bool,
+) -> String {
+    let usable = |s: &Option<String>| {
+        s.as_deref()
+            .map(str::trim)
+            .filter(|s| s.starts_with('/') && exists(s))
+            .map(str::to_string)
+    };
+    if let Some(s) = usable(&env_shell).or_else(|| usable(&passwd_shell)) {
+        return s;
+    }
+    let defaults: &[&str] = if macos {
+        &["/bin/zsh", "/bin/bash", "/bin/sh"]
+    } else {
+        &["/bin/bash", "/usr/bin/bash", "/bin/sh"]
+    };
+    defaults
+        .iter()
+        .find(|d| exists(d))
+        .unwrap_or(&"/bin/sh")
+        .to_string()
+}
+
+/// This account's shell from `/etc/passwd`, matched by the real uid. Linux only: macOS keeps
+/// accounts in Directory Services, and its `/etc/passwd` lists only system users.
+#[cfg_attr(windows, allow(dead_code))]
+fn passwd_shell() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+        passwd_shell_for(&status, &passwd)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The shell field of the `/etc/passwd` line whose uid is the real uid in `status`
+/// (`/proc/self/status`'s `Uid:` line). Pure.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn passwd_shell_for(status: &str, passwd: &str) -> Option<String> {
+    let uid = status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .next()?;
+    passwd.lines().find_map(|line| {
+        let f: Vec<&str> = line.split(':').collect();
+        (f.len() >= 7 && f[2] == uid && !f[6].is_empty()).then(|| f[6].to_string())
+    })
 }
 
 /// Single-quote a string for safe interpolation into a /bin/sh -c command.
@@ -2934,5 +3012,74 @@ mod tests {
             false,
         );
         assert!(!without_plugin.contains("--plugin-dir"), "{without_plugin}");
+    }
+}
+
+#[cfg(test)]
+mod login_shell_tests {
+    use super::{passwd_shell_for, pick_login_shell};
+
+    fn on(present: &'static [&'static str]) -> impl Fn(&str) -> bool {
+        move |p| present.contains(&p)
+    }
+
+    #[test]
+    fn shell_env_wins_when_it_exists() {
+        let s = pick_login_shell(
+            Some("/usr/bin/fish".into()),
+            Some("/bin/bash".into()),
+            false,
+            on(&["/usr/bin/fish", "/bin/bash"]),
+        );
+        assert_eq!(s, "/usr/bin/fish");
+    }
+
+    #[test]
+    fn a_missing_or_relative_shell_env_falls_to_passwd() {
+        for env in [
+            None,
+            Some(String::new()),
+            Some("zsh".into()),
+            Some("/bin/zsh".into()),
+        ] {
+            let s = pick_login_shell(env, Some("/bin/bash".into()), false, on(&["/bin/bash"]));
+            assert_eq!(s, "/bin/bash");
+        }
+    }
+
+    /// The bug this exists for: a stock Ubuntu has no zsh, and the old fallback was zsh.
+    #[test]
+    fn linux_never_falls_back_to_a_zsh_it_does_not_have() {
+        let s = pick_login_shell(None, None, false, on(&["/bin/bash", "/bin/sh"]));
+        assert_eq!(s, "/bin/bash");
+        let s = pick_login_shell(None, None, false, on(&["/bin/sh"]));
+        assert_eq!(s, "/bin/sh");
+    }
+
+    #[test]
+    fn macos_keeps_zsh_as_its_default() {
+        let s = pick_login_shell(None, None, true, on(&["/bin/zsh", "/bin/bash"]));
+        assert_eq!(s, "/bin/zsh");
+    }
+
+    #[test]
+    fn nothing_present_still_names_a_shell() {
+        assert_eq!(pick_login_shell(None, None, false, |_| false), "/bin/sh");
+    }
+
+    #[test]
+    fn passwd_is_matched_by_the_real_uid_not_the_first_line() {
+        let status = "Name:\tconduit\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\n";
+        let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                      daemon:x:1:1::/usr/sbin:/usr/sbin/nologin\n\
+                      usman:x:1000:1000:Usman,,,:/home/usman:/usr/bin/zsh\n";
+        assert_eq!(
+            passwd_shell_for(status, passwd).as_deref(),
+            Some("/usr/bin/zsh")
+        );
+        // uid 10000 must not match 1000 by prefix.
+        let other = "Uid:\t10000\t10000\t10000\t10000\n";
+        assert_eq!(passwd_shell_for(other, passwd), None);
+        assert_eq!(passwd_shell_for("no uid here", passwd), None);
     }
 }
