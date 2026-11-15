@@ -22,6 +22,7 @@ import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
 import { AGENTS, type AgentId, type AgentInfo, DEFAULT_AGENT, type McpServer } from "./agents";
 import { check, type Update } from "@tauri-apps/plugin-updater";
+import { updateErrorText } from "./updateMessages";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { ask } from "@tauri-apps/plugin-dialog";
 import * as registry from "./monaco/registry";
@@ -4234,7 +4235,7 @@ export const useStore = create<AppState>((set, get) => {
         // Fail open. A background check that errors leaves any existing pending
         // update untouched and stays quiet; only a manual check surfaces the error.
         if (manual) {
-          set({ updatePhase: "error", updateError: String(e) });
+          set({ updatePhase: "error", updateError: updateErrorText(e, navigator.userAgent) });
         } else if (get().updatePhase === "checking") {
           set({ updatePhase: "idle" });
         }

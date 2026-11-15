@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import { THEMES, type ThemeId, type ThemePref } from "../themes";
+import { autoThemeLabel, desktopOs } from "../platform";
 
 const ORDER: ThemeId[] = ["warm-light", "warm-dim", "warm-near-black"];
 
@@ -59,7 +60,7 @@ export function ThemeSwitcher() {
           <div className="theme-popover-divider" />
           <button className="theme-row" onClick={() => pick("auto")}>
             <Swatches id={activeThemeId} />
-            <span className="theme-row-label">Auto · match macOS</span>
+            <span className="theme-row-label">{autoThemeLabel(desktopOs(navigator.userAgent))}</span>
             {themePref === "auto" && <span className="theme-check">✓</span>}
           </button>
         </div>

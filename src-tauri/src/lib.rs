@@ -2708,7 +2708,7 @@ fn claude_title(prompt: &str) -> Option<String> {
     };
     #[cfg(not(windows))]
     let mut builder = {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let shell = crate::pty::login_shell();
         let mut c = Command::new(shell);
         c.args(["-i", "-l", "-c", TITLER_COMMAND]);
         c
@@ -3094,7 +3094,7 @@ fn mcp_apply(
     };
     #[cfg(not(windows))]
     let out = {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let shell = crate::pty::login_shell();
         std::process::Command::new(shell)
             .args(["-i", "-l", "-c", &cmd])
             .env_remove("npm_config_prefix")
@@ -3134,7 +3134,7 @@ fn install_agent(agent: crate::agent::AgentId) -> Result<String, String> {
         .map_err(|e| format!("spawn installer: {e}"))?;
     #[cfg(not(windows))]
     let out = {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let shell = crate::pty::login_shell();
         std::process::Command::new(&shell)
             .args(["-i", "-l", "-c", &cmd])
             .env_remove("npm_config_prefix")
@@ -3157,9 +3157,9 @@ fn install_agent(agent: crate::agent::AgentId) -> Result<String, String> {
     }
 }
 
-/// Open a directory in VS Code. Tries the `code` CLI first (cross-platform), then
-/// falls back to launching by macOS bundle id / app name so it still works when the
-/// `code` shell command isn't installed.
+/// Open a directory in VS Code. Tries the `code` CLI first (cross-platform), then each
+/// platform's own fallback: cmd.exe's PATHEXT on Windows, the bundle id / app name on macOS,
+/// the snap and Flatpak installs on Linux.
 #[tauri::command(async)]
 fn open_in_vscode(dir: String) -> Result<(), String> {
     use std::process::Command;
@@ -3204,11 +3204,33 @@ fn open_in_vscode(dir: String) -> Result<(), String> {
         }
     }
 
-    Err(
-        "Couldn't launch VS Code. Install the `code` command (VS Code → Cmd+Shift+P → \
-         \"Shell Command: Install 'code' command in PATH\") or make sure VS Code is installed."
-            .into(),
-    )
+    // Linux: the .deb/.rpm put `code` in /usr/bin, which the PATH check above finds. A snap
+    // lives in /snap/bin, absent from PATH in some GUI sessions, and a Flatpak has no `code`
+    // on PATH at all -- it is launched through `flatpak run`.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if ran({
+            let mut c = Command::new("/snap/bin/code");
+            c.arg(&dir).no_window();
+            c
+        }) {
+            return Ok(());
+        }
+        if ran({
+            let mut c = Command::new("flatpak");
+            c.args(["run", "com.visualstudio.code", &dir]).no_window();
+            c
+        }) {
+            return Ok(());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    let hint = "Install the `code` command (VS Code → Cmd+Shift+P → \"Shell Command: Install \
+                'code' command in PATH\") or make sure VS Code is installed.";
+    #[cfg(not(target_os = "macos"))]
+    let hint = "Make sure VS Code is installed and its `code` command is on your PATH.";
+    Err(format!("Couldn't launch VS Code. {hint}"))
 }
 
 /// Open an http(s) URL in the user's default browser. Mirrors `open_in_vscode`'s
@@ -3291,11 +3313,11 @@ fn reveal_path(path: String) -> Result<(), String> {
             .parent()
             .unwrap_or_else(|| Path::new("/"))
             .to_path_buf();
-        return match Command::new("xdg-open").arg(parent).no_window().status() {
+        match Command::new("xdg-open").arg(parent).no_window().status() {
             Ok(s) if s.success() => Ok(()),
             Ok(s) => Err(format!("opener exited with {s}")),
             Err(e) => Err(format!("failed to launch opener: {e}")),
-        };
+        }
     }
 }
 

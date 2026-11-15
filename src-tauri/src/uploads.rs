@@ -262,9 +262,6 @@ pub fn message_path(file: &str) -> String {
 /// True when `p` is a symlink, or on Windows any reparse point (a junction is not a
 /// symlink to `is_symlink`, but it redirects all the same).
 pub(crate) fn is_link(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -273,7 +270,7 @@ pub(crate) fn is_link(meta: &std::fs::Metadata) -> bool {
             return true;
         }
     }
-    false
+    meta.file_type().is_symlink()
 }
 
 /// The upload folder, created if absent, refused unless it is a real directory directly

@@ -36,6 +36,7 @@ import { useOrchestrationDisplay } from "../hooks/useOrchestrationDisplay";
 import { FOOTER_H, HEADER_H, LIVE_ZOOM_MIN, nodeH, nodeW } from "../canvas";
 import { useCanvas } from "../hooks/useCanvas";
 import { TerminalIcon, FileIcon, CodeIcon, CloseIcon } from "./Icons";
+import { desktopOs, revealLabel } from "../platform";
 
 /** Payload carried by a native tab drag (shared between WorkspaceCenter and GroupTabStrip). */
 type TabDrag = { fromGroupId: string; tab: WsTab };
@@ -1088,7 +1089,7 @@ function TabContextMenu({
               });
             }}
           >
-            Reveal in Finder
+            {revealLabel(desktopOs(navigator.userAgent))}
           </button>
         </>
       )}
