@@ -130,16 +130,29 @@ jobs:
     # macOS-only gate, because an inner `#![cfg(not(windows))]` contradicted the
     # `allow(dead_code)` at the mod site and nothing ever compiled it.
     #
-    # Linux is deliberately absent: nothing ships there, so it would be a third
-    # program to keep green for no user.
+    # Linux is the third leg now that Conduit ships a .deb, and it is a third program in
+    # the same sense: `target_os = "linux"` arms (memory budget, `ss`, hostname, the
+    # Tailscale CLI paths) compile nowhere else, and its `/bin/sh` is dash rather than
+    # bash -- which is how a hook command that blocked every prompt on Ubuntu sat green on
+    # macOS. The hook tests run the generated commands under dash on this leg.
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
+
+      # Tauri's Linux backend links WebKitGTK 4.1 and GTK 3; without the -dev packages
+      # the build script's pkg-config probe fails before a line of Conduit compiles.
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
