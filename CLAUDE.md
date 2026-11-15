@@ -38,6 +38,7 @@ CONDUIT_DATA_DIR_NAME=ConduitTauri-dev pnpm tauri dev
 ```
 
 This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app coexist.
+(On Linux the base is `~/.local/share/` — `$XDG_DATA_HOME` — and the same rule applies.)
 
 ## Testing reality
 
@@ -50,12 +51,14 @@ This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app c
   typecheck + `pnpm test` + `pnpm build` on one job, `cargo fmt --check` + `cargo clippy
   -D warnings` + `cargo test` on another. Clippy is strict; fix the lint rather than
   weakening the gate.
-- **The Rust job is a matrix: macOS AND Windows.** The two compile different programs
-  (`tmux`/`session_budget` are cfg-gated; spawn, PTY, path and process-kill each have a
-  Windows arm), so a green macOS leg proves nothing about Windows. It was macOS-only for
-  76 commits and the Windows build was broken that whole time. If you add a
-  `#[cfg(windows)]` block, the Windows leg is the only thing that will ever compile or
-  lint it.
+- **The Rust job is a matrix: macOS, Windows AND Linux.** The three compile different
+  programs (`tmux`/`session_budget` are cfg-gated; spawn, PTY, path and process-kill each
+  have a Windows arm; memory, `ss`, hostname and the Tailscale paths each have a Linux arm),
+  so a green macOS leg proves nothing about the other two. It was macOS-only for 76
+  commits and the Windows build was broken that whole time. If you add a `#[cfg(windows)]`
+  or `target_os = "linux"` block, that leg is the only thing that will ever compile or lint
+  it. Note `not(windows)` means macOS AND Linux: a macOS-only assumption there (a path under
+  `/Applications`, `open`, zsh) is a Linux bug. See "Where Linux lives".
 - **Component tests are deliberately absent.** Testing `Terminal.tsx` needs a mounted
   xterm, a PTY, and the Tauri bridge, and a shallow render would assert nothing worth
   maintaining. Verify UI changes with `pnpm exec tsc --noEmit` / `pnpm build` **and by
@@ -408,6 +411,40 @@ place that decides how.
   dozen live sessions cost nothing), runs at 2.4s/1.6s -- far under WCAG 2.3.1's 3Hz -- and
   is dropped under `prefers-reduced-motion`. The ring still distinguishes the states without
   it, and the meaning is in the tooltip so it never rests on hue alone.
+
+## Where Linux lives
+
+Linux (x86_64, `.deb`) shares macOS's POSIX code almost everywhere — the same PTY spawn
+through a login shell, the same tmux keep-alive, the same hook commands. What is its own:
+
+- **`/bin/sh` is dash, not bash.** Claude Code runs hooks through `sh`, and dash is stricter:
+  a syntax error in a `.`-sourced file kills the whole shell (exit 2), and exit 2 from a
+  `UserPromptSubmit` hook BLOCKS the prompt. `hooks::ENDPOINT_PRELUDE` sources the endpoint
+  file in a subshell first for that reason; `..._under_every_posix_shell` runs the generated
+  commands under dash and bash. Any new POSIX hook text must stay POSIX — test it on dash.
+- **Never fall back to zsh.** Every `<shell> -i -l -c` spawn takes `pty::login_shell()`:
+  `$SHELL`, else the account's `/etc/passwd` shell (by the uid in `/proc/self/status`), else
+  bash. A stock Ubuntu has no zsh, and a GUI launch may have no `$SHELL`.
+- **A GUI-launched app has no `$HOSTNAME`** (bash never exports it), so `bridge::system_name`
+  reads `/proc/sys/kernel/hostname`.
+- **Tailscale is a daemon plus CLI, with no app.** `find_cli` looks in `/usr/bin`,
+  `/usr/local/bin`, `/snap/bin`; `status --json`/`whois` need no root. `tailscale_open_app`
+  returns an explicit error naming `sudo tailscale up` — Conduit still never runs `up`.
+- **Packaging is `tauri.linux.conf.json`**, merged over `tauri.conf.json` only on a Linux
+  build: `.deb` target, `Depends: curl` (every hook posts through it; a stock Ubuntu desktop
+  lacks it), `Recommends: tmux, git`. `createUpdaterArtifacts` is off there so a local build
+  needs no signing key. The updater plugin CAN install a `.deb` (`pkexec dpkg -i`) once a
+  release's `latest.json` has a `linux-x86_64` entry; `release.yml` does not build Linux yet,
+  so `updateMessages.ts` turns the plugin's "fallback platforms" error into plain words.
+- **Build on the oldest target.** A `.deb` built on Ubuntu 24.04 needs glibc 2.39 and will not
+  start on 22.04.
+- **Not supported on Linux, on purpose:** the Tailscale app button (above), file selection in
+  the file manager (`xdg-open` opens the containing folder; the label says so via
+  `platform.ts revealLabel`), and macOS's overlay title bar (native decorations instead).
+- **Unverified on hardware until noted otherwise:** WebKitGTK under Wayland can open a blank
+  window on some GPU drivers (`WEBKIT_DISABLE_DMABUF_RENDERER=1` is the known workaround; it
+  is documented in the README, deliberately NOT set by Conduit until a machine needs it), and
+  the WebGL terminal renderer and image paste under Wayland.
 
 ## Where the Windows spawn command lives
 

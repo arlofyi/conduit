@@ -260,7 +260,8 @@ pnpm tauri dev
 detects which are installed) — plus `git` and
 `curl`. On macOS you'll also need the Xcode Command Line Tools; on Windows, the MSVC
 toolchain (`rustup` `stable-x86_64-pc-windows-msvc` plus the Visual Studio C++ Build
-Tools with the Windows SDK; WebView2 ships with Windows 11). Agent binaries are resolved
+Tools with the Windows SDK; WebView2 ships with Windows 11); on Linux, the WebKitGTK
+development packages (see [Linux](#linux) below). Agent binaries are resolved
 through your shell: a login+interactive shell on macOS/Linux (so nvm / Homebrew shims
 load), or `cmd.exe` on Windows (so the `.cmd` shims resolve via `PATHEXT`).
 
@@ -324,6 +325,54 @@ This is an **unsigned** local build, so SmartScreen may warn on first run ("More
 then "Run anyway"). Sessions spawn through `cmd.exe`, so the agent CLIs (`claude.cmd`
 and friends) just need to be on your `PATH`.
 
+### Linux
+
+Conduit runs on x86_64 Linux as a `.deb` (Debian, Ubuntu and derivatives). The target is
+Ubuntu LTS under GNOME on Wayland (22.04 or newer: Tauri needs WebKitGTK 4.1); other
+desktops and distributions should work but are not tested. Build on the oldest release you
+will install on — a `.deb` built on 24.04 links glibc 2.39 and will not start on 22.04.
+
+One-time setup on Ubuntu/Debian:
+
+```bash
+sudo apt install build-essential curl wget file git pkg-config tmux \
+  libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Build and install:
+
+```bash
+pnpm tauri build --bundles deb    # → src-tauri/target/release/bundle/deb/Conduit_<ver>_amd64.deb
+sudo apt install ./src-tauri/target/release/bundle/deb/Conduit_*_amd64.deb
+```
+
+Install with `apt`, not `dpkg -i`: the package depends on `curl` (every agent hook posts
+through it, so without it sessions never show a status) and recommends `tmux` and `git`,
+and only `apt` pulls those in. Conduit then appears in the app grid; the binary is
+`conduit-tauri` on your `PATH`.
+
+**What works on Linux** — the same as macOS, through the same code paths:
+
+- **Sessions** run in a real PTY through your login shell (`$SHELL`, else your account's
+  shell from `/etc/passwd`, else `bash`), so nvm and `~/.local/bin` are on `PATH` and agent
+  detection finds the same binaries your terminal does.
+- **Sessions survive a restart** under `tmux` (Settings → General), exactly as on macOS, and
+  resume their conversation. Without `tmux` installed, Conduit offers the `apt` command.
+- **Phone access** over Tailscale: install Tailscale's Linux package, run `sudo tailscale up`
+  once, then pair from Settings → Mobile. Conduit reads `tailscale status` without root and
+  listens on your Tailscale address only. There is no Tailscale app to open on Linux, so the
+  Mobile panel tells you the command instead.
+- **Plan usage** reads Claude Code's `~/.claude/.credentials.json` — no keychain prompt.
+- **Memory budget** reads `/proc/meminfo`; **port mirroring** reads `ss`.
+
+**Differences from macOS:** "Reveal in Finder" becomes **Open containing folder**
+(`xdg-open` cannot select a file); the window uses your desktop's own title bar; there is
+no Tailscale app button. If the window opens **blank** under Wayland (a known WebKitGTK
+issue on some Intel and NVIDIA drivers), start it once with
+`WEBKIT_DISABLE_DMABUF_RENDERER=1 conduit-tauri` — and please open an issue saying which
+GPU.
+
 **Choosing accounts.** Register accounts (work / personal / …) in
 _Settings → Agent accounts_ and assign them per session, per project, or globally —
 no environment variables needed. For a headless default you can still set
@@ -338,6 +387,11 @@ when a newer release exists, a notice offers **Install & Relaunch**. Every updat
 minisign-verified before install, and the macOS build is also Developer ID–signed and
 notarized. The Windows `.msi` is not yet code-signed, so SmartScreen may warn the first time
 you install it by hand; an update stops running sessions cleanly before it installs.
+
+On **Linux** the updater can install a `.deb` in place (it asks for your password through
+the system's polkit dialog), but no release ships a Linux build yet — until one does,
+update by installing the newer `.deb` with `apt` as above, and **Check for updates** says
+so.
 
 > Because auto-update only exists from 0.5.0, macOS users on an older build must download
 > a release once by hand from the [Releases page](https://github.com/uziiuzair/conduit/releases).

@@ -5,6 +5,21 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — Conduit for Linux.** Conduit now builds and installs on x86_64 Linux as a `.deb`
+  (Ubuntu LTS and other Debian-family systems). Sessions run in a real terminal through your
+  own login shell, survive a restart under tmux, and your phone pairs over Tailscale as it
+  does on a Mac. See "Linux" in the README for setup.
+- **Fixed — A broken port file could block every prompt on Linux.** On systems where `sh`
+  is dash, a corrupt Conduit port file made the agent's hook fail in a way Claude Code reads
+  as "block this prompt". The hook now ignores a broken file and uses the session's own port.
+- **Fixed — Sessions failed to start when `$SHELL` was not set.** Conduit fell back to zsh,
+  which a stock Linux does not have. It now uses your account's own shell, then bash.
+- **Fixed — File and theme labels said "Finder" and "macOS" everywhere.** Windows now says
+  "Reveal in File Explorer", Linux "Open containing folder", and the theme option
+  "Auto · match system".
+- **Fixed — Help → homepage did nothing on Windows.** It opens your browser now, as on macOS
+  and Linux.
+
 ## 0.51.2 — 2026-11-12
 
 - **Fixed — The wheel walked your command history in the side terminal.** Scrolling there now
