@@ -300,6 +300,13 @@ pub fn status() -> TailscaleState {
     }
 }
 
+/// The raw `status --json`, for a reader with its own fields (`machines::parse_tailnet`).
+/// `None` when Tailscale is not installed.
+pub fn status_json() -> Option<Result<String, String>> {
+    let cli = cli_path()?;
+    Some(run_cli_at(&cli, &["status", "--json"]))
+}
+
 pub fn peers() -> Vec<Peer> {
     run_cli(&["status", "--json"])
         .map(|j| parse_peers(&j))

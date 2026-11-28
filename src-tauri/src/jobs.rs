@@ -499,7 +499,7 @@ fn shell_command(command: &str) -> Command {
 /// Short-lived children have always had this race and nobody noticed, because the stray
 /// descriptor closed again in milliseconds.
 #[cfg(unix)]
-fn close_inherited_fds() {
+pub(crate) fn close_inherited_fds() {
     // SAFETY: getrlimit writes one struct we own; close on a number that is not an open
     // descriptor fails with EBADF and changes nothing.
     unsafe {

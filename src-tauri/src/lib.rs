@@ -55,6 +55,8 @@ mod input_gate;
 pub mod jobs;
 mod local_llm;
 mod local_ports;
+mod machines;
+mod machines_mcp;
 mod menu;
 mod mobile_devices;
 mod notify;
@@ -435,6 +437,59 @@ fn pty_spawn(
         None => (fleet_only_config().flatten(), false),
     };
 
+    // Machines: a real, non-private session whose project was given a machine gets the
+    // machines MCP server. Decided here only for DELIVERY -- every call is checked again
+    // when it is made (`machines_mcp`), so a project taken off a machine loses it at once.
+    // Claude takes it merged into its `--mcp-config` file (never strict because of this:
+    // `strict_mcp` is untouched); Command Code takes it in its worktree `.mcp.json` below.
+    let machines_block = (!shell_only)
+        .then(|| {
+            let ms = app.try_state::<Arc<machines::Machines>>()?;
+            let caller = machines::caller_for(&store.list(), &session_id)?;
+            ms.any_for(&caller.project_id)
+                .then(|| machines_mcp::mcp_config_json(&ms, &session_id))
+                .flatten()
+        })
+        .flatten();
+    let mcp_config_path = match (&machines_block, is_claude_session) {
+        (Some(block), true) => {
+            let existing = mcp_config_path
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            let path = crate::store::data_dir().join(format!("session-mcp-{session_id}.json"));
+            match write_owner_only(
+                &path,
+                &crate::agent::add_mcp_block(existing.as_deref(), block),
+            ) {
+                Ok(()) => Some(path.to_string_lossy().to_string()),
+                Err(e) => {
+                    crate::diag::warn(
+                        "spawn",
+                        format!(
+                            "machines mcp-config write failed ({e}); starting without machines"
+                        ),
+                    );
+                    mcp_config_path
+                }
+            }
+        }
+        _ => mcp_config_path,
+    };
+    // Conduit's own skills, as bundled plugins: `conduit` for every real Claude session,
+    // `machines` only beside the machines server.
+    let mut extra_plugin_dirs: Vec<String> = Vec::new();
+    if !shell_only && is_claude_session {
+        let mut add = |name: &str| {
+            if let Some(dir) = continuity::bundled_plugin_dir(&app, name) {
+                extra_plugin_dirs.push(dir.to_string_lossy().into_owned());
+            }
+        };
+        add("conduit-plugin");
+        if machines_block.is_some() {
+            add("conduit-machines-plugin");
+        }
+    }
+
     // Feature 4 silo: a siloed session (under private mode) must not stream its output to any
     // remote (mobile-bridge) viewer. Resolved here so the PTY reader can gate its fan-out.
     let suppress_remote =
@@ -592,6 +647,16 @@ fn pty_spawn(
             if let Some(rel) = adapter.project_mcp_config_rel_path() {
                 let mcp_port = fleet.mcp_port.load(Ordering::SeqCst);
                 crate::fleet::write_project_mcp_config(&wt_path, rel, mcp_port, &session_id);
+                // The machines server rides the same file, and only here: this worktree
+                // is one session's own directory.
+                if let Some(block) = &machines_block {
+                    let file = std::path::Path::new(&wt_path).join(rel);
+                    let existing = std::fs::read_to_string(&file).ok();
+                    let _ = write_owner_only(
+                        &file,
+                        &crate::agent::add_mcp_block(existing.as_deref(), block),
+                    );
+                }
                 // The tools are useless if the worker does not know it has them, and
                 // this adapter has no system-prompt flag to be told through.
                 hooks::write_worker_brief_context(&wt_path);
@@ -696,6 +761,7 @@ fn pty_spawn(
         settings_path,
         mcp_config_path,
         continuity_plugin_dir,
+        extra_plugin_dirs,
         system_prompt_file,
         initial_prompt,
         account_config_dir,
@@ -3104,6 +3170,18 @@ fn prepare_for_update(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     pty.kill_all();
     app.state::<Arc<jobs::Jobs>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
+    app.state::<Arc<machines::Machines>>().shut_down();
+}
+
+/// A file that carries a per-session key: readable by the owner only where the OS allows.
+fn write_owner_only(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    std::fs::write(path, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 // ---- Notifications -----------------------------------------------------------
@@ -3423,6 +3501,9 @@ pub fn run() {
         .manage(Arc::new(HookState::default()))
         .manage(Arc::new(crate::fleet::FleetState::default()))
         .manage(Arc::new(crate::jobs::Jobs::default()))
+        .manage(Arc::new(
+            machines::Machines::load(&crate::store::data_dir()),
+        ))
         .manage(Arc::new(crate::board::BoardState::default()))
         .manage(Arc::new(TaskBoard::default()))
         .manage(Arc::new(claude_usage::ClaudeAuth::default()))
@@ -3734,6 +3815,15 @@ pub fn run() {
                 });
             }
 
+            {
+                let machines = app.state::<Arc<machines::Machines>>().inner().clone();
+                let app_for_machines = app.handle().clone();
+                machines.set_on_change(Box::new(move || {
+                    let _ = app_for_machines.emit("machines-changed", ());
+                }));
+                machines_mcp::start(store.clone(), machines);
+            }
+
             let proposals = app.state::<Arc<proposals::Proposals>>().inner().clone();
             root_mcp::start(
                 app.handle().clone(),
@@ -3914,6 +4004,17 @@ pub fn run() {
             reveal_path,
             claude_status::fetch_claude_status,
             tailscale::tailscale_status,
+            machines::machines_list,
+            machines::machines_waiting,
+            machines::machines_tailnet,
+            machines::machine_create,
+            machines::machine_update,
+            machines::machine_remove,
+            machines::machine_set_password,
+            machines::machine_forget_password,
+            machines::machine_check,
+            machines::machine_runs,
+            machines::machine_answer,
             mobile_devices::mobile_settings,
             mobile_devices::mobile_set_enabled,
             mobile_devices::mobile_set_mirroring,
@@ -3965,6 +4066,7 @@ pub fn run() {
             tauri::RunEvent::ExitRequested { .. } => {
                 app_handle.state::<Arc<PtyManager>>().kill_all();
                 app_handle.state::<Arc<jobs::Jobs>>().kill_all();
+                app_handle.state::<Arc<machines::Machines>>().shut_down();
                 app_handle
                     .state::<Arc<root_chat::RootChatState>>()
                     .kill_all();

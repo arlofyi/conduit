@@ -99,6 +99,22 @@ pub fn session_mcp_config_json(servers: &[McpServer], fleet_block: Option<&str>)
     serde_json::json!({ "mcpServers": serde_json::Value::Object(map) }).to_string()
 }
 
+/// Add one more `{"mcpServers": {...}}` block (the machines server) to a config document
+/// that may already exist. With no document, or one that will not parse, the result is the
+/// block alone. A server already in the document under the same name keeps its entry
+/// replaced by the block's: both are Conduit's own, and the block is the newer.
+pub fn add_mcp_block(existing: Option<&str>, block: &str) -> String {
+    let servers_of = |raw: &str| {
+        serde_json::from_str::<serde_json::Value>(raw)
+            .ok()
+            .and_then(|v| v.get("mcpServers").and_then(|m| m.as_object()).cloned())
+            .unwrap_or_default()
+    };
+    let mut map = existing.map(servers_of).unwrap_or_default();
+    map.extend(servers_of(block));
+    serde_json::json!({ "mcpServers": serde_json::Value::Object(map) }).to_string()
+}
+
 /// The MCP servers a plugin declares in its own `.mcp.json`, resolved so they can be
 /// launched from a plain `--mcp-config` file instead of by the plugin loader.
 ///
@@ -3277,6 +3293,24 @@ mod tests {
         }
       }
     }"#;
+
+    #[test]
+    fn add_mcp_block_keeps_what_was_there() {
+        let block = r#"{"mcpServers":{"conduit-machines":{"type":"http","url":"http://x/mcp"}}}"#;
+        let alone: serde_json::Value = serde_json::from_str(&add_mcp_block(None, block)).unwrap();
+        assert_eq!(alone["mcpServers"].as_object().unwrap().len(), 1);
+        let fleet = crate::fleet::mcp_config_json(8475, "s1");
+        let both: serde_json::Value =
+            serde_json::from_str(&add_mcp_block(Some(&fleet), block)).unwrap();
+        assert!(both["mcpServers"]["conduit-fleet"]["url"].is_string());
+        assert_eq!(
+            both["mcpServers"]["conduit-machines"]["url"],
+            "http://x/mcp"
+        );
+        let broken: serde_json::Value =
+            serde_json::from_str(&add_mcp_block(Some("{nope"), block)).unwrap();
+        assert_eq!(broken["mcpServers"].as_object().unwrap().len(), 1);
+    }
 
     #[test]
     fn plugin_mcp_servers_resolves_the_plugin_root() {
