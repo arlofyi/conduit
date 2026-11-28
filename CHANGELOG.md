@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — Start a session from a project search.** Type a project's name in the command
+  palette (⌘K) and it now also offers "<project> >> New Session", which opens that project
+  and starts a new session in it.
+
 ## 0.55.0 — 2026-11-28
 
 - **Added — Machines.** Give your agents other computers to work on without giving them a
