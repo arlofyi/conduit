@@ -19,6 +19,7 @@ import { RoutingPanel } from "./RoutingPanel";
 import { OrchestrationPanel } from "./OrchestrationPanel";
 import { PluginsPanel } from "./PluginsPanel";
 import { MobilePanel } from "./MobilePanel";
+import { MachinesPanel } from "./MachinesPanel";
 
 // Exported for the native menu integration (menu → open Settings at a specific tab).
 export type SettingsTab =
@@ -39,6 +40,7 @@ export type SettingsTab =
   | "privacy"
   | "plugins"
   | "mobile"
+  | "machines"
   | "about";
 
 /** Grouped sidebar navigation — scales past the point where flat tabs got unwieldy. */
@@ -79,7 +81,13 @@ const NAV: Array<{ group: string; items: Array<{ id: SettingsTab; label: string 
     ],
   },
   { group: "Extensions", items: [{ id: "plugins", label: "Plugins" }] },
-  { group: "Devices", items: [{ id: "mobile", label: "Mobile" }] },
+  {
+    group: "Devices",
+    items: [
+      { id: "mobile", label: "Mobile" },
+      { id: "machines", label: "Machines" },
+    ],
+  },
   { group: "", items: [{ id: "about", label: "About" }] },
 ];
 
@@ -233,6 +241,14 @@ export function Settings({
                     Read and drive your sessions from your phone over your private Tailscale network.
                   </p>
                   <MobilePanel />
+                </>
+              )}
+              {tab === "machines" && (
+                <>
+                  <p className="settings-intro">
+                    Computers your agents may run commands on. Conduit signs in; agents never see a key or password.
+                  </p>
+                  <MachinesPanel />
                 </>
               )}
               {tab === "about" && <AboutPanel />}

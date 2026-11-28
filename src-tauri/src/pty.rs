@@ -388,6 +388,9 @@ impl PtyManager {
         // Continuity (Node-gated): the bundled continuity plugin dir, passed to
         // `claude --plugin-dir <dir>` when Some. Additive only -- None changes nothing.
         plugin_dir: Option<String>,
+        // Conduit's own bundled skill plugins (`conduit`, `conduit-machines`): one more
+        // `--plugin-dir` each. Empty changes nothing.
+        extra_plugin_dirs: Vec<String>,
         system_prompt_file: Option<String>,
         initial_prompt: Option<String>,
         account_config_dir: Option<String>,
@@ -480,6 +483,7 @@ impl PtyManager {
                     settings_path.as_deref(),
                     mcp_config_path.as_deref(),
                     plugin_dir.as_deref(),
+                    &extra_plugin_dirs,
                     system_prompt_file.as_deref(),
                     initial_prompt.as_deref(),
                     prompt_file.as_deref(),
@@ -542,6 +546,7 @@ impl PtyManager {
                     settings_path.as_deref(),
                     mcp_config_path.as_deref(),
                     plugin_dir.as_deref(),
+                    &extra_plugin_dirs,
                     system_prompt_file.as_deref(),
                     initial_prompt.as_deref(),
                     prompt_file.as_deref(),
@@ -1672,6 +1677,7 @@ fn build_script(
     settings: Option<&str>,
     mcp_config: Option<&str>,
     plugin_dir: Option<&str>,
+    extra_plugin_dirs: &[String],
     system_prompt_file: Option<&str>,
     initial_prompt: Option<&str>,
     // The file `write_prompt_file_in` put `initial_prompt` in; see `posix_prompt`.
@@ -1715,6 +1721,10 @@ fn build_script(
     // dir, resolved by `continuity::continuity_asset_dir`. None (continuity off) leaves
     // this flag out entirely -- same additive shape as `--mcp-config` above.
     if let Some(dir) = plugin_dir {
+        flags.push_str(&format!(" --plugin-dir {}", shell_quote(dir)));
+    }
+    // Conduit's own skill plugins. `--plugin-dir` is repeatable (`claude --help`).
+    for dir in extra_plugin_dirs {
         flags.push_str(&format!(" --plugin-dir {}", shell_quote(dir)));
     }
     // File, not inline text: see `fleet::write_persona_file` for the Windows
@@ -1845,6 +1855,7 @@ fn build_script_win(
     settings: Option<&str>,
     mcp_config: Option<&str>,
     plugin_dir: Option<&str>,
+    extra_plugin_dirs: &[String],
     system_prompt_file: Option<&str>,
     initial_prompt: Option<&str>,
     // The file `write_prompt_file_in` put `initial_prompt` in; see `windows_prompt_arg`.
@@ -1879,6 +1890,9 @@ fn build_script_win(
     }
     // Continuity: same additive shape as the POSIX `build_script` above, cmd-quoted.
     if let Some(dir) = plugin_dir {
+        flags.push_str(&format!(" --plugin-dir {}", quote_arg(dir)));
+    }
+    for dir in extra_plugin_dirs {
         flags.push_str(&format!(" --plugin-dir {}", quote_arg(dir)));
     }
     // File, not inline text -- this is the actual fix for the Windows "command line is too
@@ -2114,6 +2128,7 @@ mod tests {
             None,
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2209,6 +2224,7 @@ mod tests {
             None,
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2239,6 +2255,7 @@ mod tests {
             None,
             Some("/cfg/mcp.json"),
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2268,6 +2285,7 @@ mod tests {
             None,
             Some("/cfg/mcp.json"),
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2296,6 +2314,7 @@ mod tests {
             Some("/cfg/hooks.json"),  // settings
             Some("/cfg/mcp.json"),    // mcp_config
             None,                     // plugin_dir
+            &[],                      // extra_plugin_dirs
             Some("/cfg/persona.txt"), // system_prompt_file
             None,                     // initial_prompt
             None,                     // prompt_file
@@ -2336,6 +2355,7 @@ mod tests {
             None,
             None,
             None,
+            &[], // extra_plugin_dirs
             None,
             Some("Refactor the parser and add sixteen distinct words here right now ok"),
             None, // prompt_file
@@ -2399,6 +2419,7 @@ mod tests {
                 None,
                 None,
                 None, // plugin_dir
+                &[],  // extra_plugin_dirs
                 None,
                 Some("implement the parser"),
                 file, // prompt_file
@@ -2482,6 +2503,7 @@ mod tests {
             None,
             None,
             None,
+            &[], // extra_plugin_dirs
             None,
             Some(&prompt),
             Some(&file),
@@ -2534,6 +2556,7 @@ mod tests {
             None,
             None,
             None,
+            &[], // extra_plugin_dirs
             None,
             Some(&prompt),
             Some(&file),
@@ -2790,6 +2813,7 @@ mod tests {
             None,
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2814,6 +2838,7 @@ mod tests {
             Some(r"C:\cfg dir\hooks.json"),
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             Some(r"C:\cfg dir\persona.txt"),
             None,
             None, // prompt_file
@@ -2849,6 +2874,7 @@ mod tests {
             None,
             Some(r"C:\cfg\mcp.json"),
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2875,6 +2901,7 @@ mod tests {
             None,
             Some(r"C:\Users\u\AppData\Roaming\ConduitTauri\conductor-mcp-x.json"),
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             Some(persona_path),
             None,
             None, // prompt_file
@@ -2904,6 +2931,7 @@ mod tests {
             None,
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2931,6 +2959,7 @@ mod tests {
             None,
             None,
             None,
+            &[], // extra_plugin_dirs
             None,
             None,
             None,
@@ -2963,6 +2992,7 @@ mod tests {
             None,
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2986,6 +3016,7 @@ mod tests {
             None,
             None,
             None,
+            &[], // extra_plugin_dirs
             None,
             None,
             None,
@@ -3021,6 +3052,7 @@ mod tests {
             None,
             None,
             Some("/opt/continuity-plugin"), // plugin_dir
+            &[],                            // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -3038,8 +3070,25 @@ mod tests {
 
         // None (continuity off) must add nothing -- purely additive.
         let without_plugin = build_script(
-            &*adapter, "sid-1", 8423, "/repo", "/bin/zsh", None, None, None, None, None, None,
-            None, None, None, None, None, false, None,
+            &*adapter,
+            "sid-1",
+            8423,
+            "/repo",
+            "/bin/zsh",
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
         );
         assert!(!without_plugin.contains("--plugin-dir"), "{without_plugin}");
     }
@@ -3055,6 +3104,7 @@ mod tests {
             None,
             None,
             Some(r"C:\continuity-plugin"), // plugin_dir
+            &[],                           // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -3071,7 +3121,20 @@ mod tests {
 
         // None (continuity off) must add nothing -- purely additive.
         let without_plugin = build_script_win(
-            &*adapter, "sid-1", None, None, None, None, None, None, None, None, None, None, None,
+            &*adapter,
+            "sid-1",
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
             false,
         );
         assert!(!without_plugin.contains("--plugin-dir"), "{without_plugin}");

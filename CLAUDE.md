@@ -1181,7 +1181,8 @@ protocol is UNDOCUMENTED and was pinned empirically against claude 2.1.267 — t
 
 Root chat (HQ) reaches Conduit through a SECOND in-app MCP server, `root_mcp.rs`, on
 `/mcp?rootchat=<chat-id>` (`start` binds the first free port in 8496..=8516, clear of the
-hook server's 8423..=8443, the mobile bridge's 8455..=8474, and fleet's own 8475..=8495).
+hook server's 8423..=8443, the mobile bridge's 8455..=8474, and fleet's own 8475..=8495;
+the machines server takes 8517..=8537).
 It is deliberately not part of `fleet_mcp.rs`: every fleet tool is project-scoped by
 construction, root chat is global, and teaching one authorizer both shapes is what
 produced the earlier cross-project leak. The two surfaces share no `authorize()` — only
@@ -2012,6 +2013,74 @@ worktree is deleted the server holds a dead inode and every pane it later forks 
 *in preference to `-c`* (tmux 3.7b), which is why new terminals greeted users with
 `shell-init: error retrieving current directory: getcwd`. An already-poisoned server keeps
 the bad cwd until it is killed — the fix only prevents new ones.
+
+## Where Machines lives
+
+`machines.rs` (registry, ssh runner, Keychain, ask-first, run log), `machines_mcp.rs` (the
+tools server), `src/machines.ts` + `MachinesPanel.tsx` + `MachineAskDock.tsx` +
+`hooks/useMachines.ts`, and two bundled skill plugins under `src-tauri/resources/`. An
+agent names a machine and a command; Conduit signs in over SSH and hands back the output.
+The agent never holds a key or a password.
+
+- **This is not session hosting.** One command at a time, from this computer. Hosting a
+  session on another machine was declined on 2026-11-17 and is still not built.
+- **It is not containment either, and the page says so.** Every agent has a shell here and
+  can type `ssh` itself. Machines adds the machines it could not reach, a record, and
+  ask-first.
+- **`machines.json`, never `state.json`** (the orphan-sweep rule), with the
+  `mobile-devices.json` rules: an unparseable file is set aside as `.bak.<secs>-<8 hex>`,
+  one that cannot be read refuses every write. `SignIn` reads an unknown value as `own`
+  (`#[serde(from = "String")]`), so a downgrade cannot break the file. The run log is
+  `machine-runs.json`; one that will not parse is simply started again.
+- **The system `ssh`, no library.** Tailnet names, Tailscale SSH, jump hosts, the agent and
+  `known_hosts` then behave as in the user's terminal. The command is ONE argument after
+  `--` and the host, so no local shell reads it; `is_machine_host`/`is_machine_user` keep a
+  host or user from ever being an option. `StrictHostKeyChecking=accept-new`: a changed host
+  key is refused and never worked around.
+- **The control socket is `~/.ssh/conduit-%C`**, not the data dir: a socket path may not
+  pass 104 characters. Windows OpenSSH has no ControlMaster, so those options are left out
+  there (`control_path` returns `None`).
+- **A password is written and never read by Conduit.** `security -i` takes it on stdin as
+  hex; only the generated `machine-askpass.sh` reads it back, and that script answers only
+  a prompt containing `assword`, so it cannot answer "continue connecting?". macOS only:
+  a `password` machine is refused elsewhere. The frontend gets `hasPassword`, nothing more.
+  No command text, output, password or key goes to `diag`.
+- **Access is by project, checked at CALL time** (`caller_for` + `usable_by`). A private
+  session (`silo || local_only`) is no caller. A machine the project was not given answers
+  exactly as one that does not exist; a test compares the two messages. `allProjects`
+  (the default for a new machine) admits every project, including ones added later, and
+  leaves `projectIds` stored but unread; a file written before the field reads it as false.
+- **Delivery is decided at spawn, and only for Claude and Command Code.** `pty_spawn`
+  merges the machines block into the session's `--mcp-config` (`agent::add_mcp_block`)
+  without making it strict; Command Code gets it in its worktree `.mcp.json`, never the
+  shared project root. Other agents have no measured per-session MCP path and get nothing.
+  A project added to a machine reaches a session at its next start.
+- **The server is a THIRD one** (`8517..=8537`, inside `local_ports::CONDUIT_RESERVED`),
+  sharing no `authorize()` with fleet or root chat. Its address carries
+  `HMAC-SHA256(<dataDir>/machines-secret, session id)`: derived, so a still-running agent
+  keeps a valid address across a Conduit restart. `Origin` is refused FIRST (`admit`), so
+  the route is not a key oracle. HMAC is hand-written over `sha2` and pinned by RFC 4231
+  vectors.
+- **Never add this server to `--allowedTools`.** The agent's own permission prompt for an
+  MCP tool is one of the guards, and the user's allow and deny rules apply to it. (This is
+  why an MCP tool was acceptable here when `conduit run` had to be a CLI.)
+- **Ask-first has its own card, not a permission card.** The broker's cards need the ask
+  gate (Continuity view on) and are hidden for the terminal in front of the user, because
+  Claude's dialog asks there. Nothing else asks about a machine command, so either rule
+  would leave a command nobody can approve. After the wait the machine is read AGAIN:
+  removed, or taken from the project, means nothing is sent. Desktop only; a phone card
+  needs a new frame in the frozen bridge protocol.
+- **The numbers in the tool text come from the constants** (`run_description`), and a test
+  pins them. An agent follows a tool description literally.
+- **Skills are two plugins so the machines one costs nothing where there are no machines**:
+  `conduit-plugin` on every real Claude session, `conduit-machines-plugin` only beside the
+  server. The `conduit` skill points at `conduit --skill` and copies none of it, so
+  `cli_shim::SKILL` stays the one tested manual. `--plugin-dir` is repeatable; `pty.rs`
+  takes the extra dirs as a list beside continuity's own `plugin_dir`, whose `is_some()`
+  still means "continuity is on".
+- The ssh tests fork a stand-in script and run one at a time (the `tests/cli_jobs.rs`
+  race). The e2e spec uses the stand-in `ssh` that `wdio.conf.ts` puts first on PATH.
+- Design: `docs/superpowers/specs/2026-11-28-machines-design.md`.
 
 ## Where machine-typed input lives
 

@@ -34,7 +34,9 @@
       "dmg"
     ],
     "resources": [
-      "resources/continuity-plugin/**/*"
+      "resources/continuity-plugin/**/*",
+      "resources/conduit-plugin/**/*",
+      "resources/conduit-machines-plugin/**/*"
     ],
     "publisher": "Ooozzy",
     "homepage": "https://ooozzy.com",
