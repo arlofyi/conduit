@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, open } from "@tauri-apps/plugin-dialog";
+import { confirmDialog } from "./confirmDialog";
 import {
   useStore,
   findSession,
@@ -31,9 +32,10 @@ import {
 
 import { type ChatItem } from "./rootChat";
 import { type PendingDecision } from "./rootProposals";
-import { awaitsUser, holdsOffWorking, notificationStatus } from "./statusRules";
+import { awaitsUser, holdsOffWorking, needsKind, notificationStatus } from "./statusRules";
 import { type ThemePref } from "./themes";
 import { useClaudeAmbient } from "./hooks/useClaudeAmbient";
+import { useDoneSeen } from "./hooks/useDoneSeen";
 import { useAutoStopIdle } from "./hooks/useAutoStopIdle";
 import { useSessionDirs } from "./hooks/useSessionDirs";
 import { useSessionContext } from "./hooks/useSessionContext";
@@ -122,6 +124,7 @@ export default function App() {
   // sidebar-hosted poller).
   useClaudeAmbient();
   useAutoStopIdle();
+  useDoneSeen();
   useSessionDirs();
   useSessionContext();
   const projects = useStore((s) => s.projects);
@@ -430,6 +433,7 @@ export default function App() {
             globalSelectedSessionId(st) === session && document.hasFocus();
           if (!active) {
             st.setStatus(session, next);
+            st.setNeedsKind(session, needsKind(body?.notification_type));
             doNotify(session, body?.message ?? "needs your input");
           }
           break;
@@ -963,11 +967,12 @@ export default function App() {
       const msg = payload.dirty
         ? `The Conductor wants to stop "${payload.name}"${where}.\n\nIt has uncommitted changes — those stay on disk, but its running process will be terminated. Allow?`
         : `The Conductor wants to stop "${payload.name}"${where}. Its running process will be terminated. Allow?`;
-      const approved = window.confirm(msg);
-      void invoke("conductor_confirm_response", {
-        requestId: payload.requestId,
-        approved,
-      }).catch(() => {});
+      void confirmDialog(msg).then((approved) =>
+        invoke("conductor_confirm_response", {
+          requestId: payload.requestId,
+          approved,
+        }).catch(() => {}),
+      );
     });
     return () => {
       void unSpawn.then((f) => f());

@@ -20,6 +20,93 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — Help → homepage did nothing on Windows.** It opens your browser now, as on macOS
   and Linux.
 
+## 0.54.0 — 2026-11-21
+
+- **Added — Conduit Code as an agent.** Start Conduit Code (`npm install -g @conduitcode/cli`)
+  sessions from the new-session dialog, with a model and a reasoning effort. A session picks its own conversation back up after a restart,
+  and shows whether it is working or waiting for you, once the installed `conduit-code` is
+  a version that reports its session to Conduit; an older one simply starts fresh each time.
+- **Changed — `conduit` shares its name with Conduit Code.** If you also have Conduit Code
+  (`npm install -g @conduitcode/cli`), `conduit` now does the same thing whichever of the
+  two your terminal finds first: `conduit .`, `conduit <folder>`, `conduit run` and the
+  other job commands go to this app, and everything else — `conduit` by itself,
+  `conduit login`, `conduit --model …` — opens Conduit Code. Without Conduit Code
+  installed nothing changes. Reinstall the command from Settings to get this.
+- **Fixed — installing the `conduit` command where another one already sits in
+  `/usr/local/bin`.** Conduit now installs its command in `~/.local/bin` instead of
+  refusing.
+
+## 0.53.0 — 2026-11-17
+
+- **Added — Agent Teams for Claude sessions.** The new-session dialog has an "Agent Teams
+  (Claude only)" box next to Conductor. A session created with it starts Claude with its
+  experimental agent teams on: ask it for teammates and it leads them, with a shared task
+  list and direct messages between them. Teammates run inside that session's terminal and
+  share its folder. A team lead is never stopped automatically, because its teammates
+  cannot be brought back.
+- **Fixed — confirmations are waited for.** Deleting a session, deleting a chat, removing a
+  project, stopping a working session and turning on auto-approve all asked "are you sure?"
+  and then went ahead without waiting for the answer, so Cancel did nothing. Each now waits.
+- **Fixed — the Conductor's request to stop a worker can be approved.** The prompt appeared,
+  but the answer never reached the Conductor and the stop was refused after a minute.
+
+## 0.52.0 — 2026-11-17
+
+- **Changed — Settings → About is tidier.** Version, updates, source and the diagnostics
+  figures share one aligned layout, labels no longer wrap, the log folder shows your home
+  folder as `~`, and the buttons have room.
+
+- **Added — About names the third-party screen rules.** Settings → About credits Herdr
+  for the rule files used to read agent dialogs, with their license.
+
+- **Added — Antigravity, Gemini and OpenCode sessions show when they are waiting on you.**
+  Conduit reads the agent's own screen for a permission, question or folder-trust prompt
+  and marks the session "needs you", for dialogs those agents' hooks never report. macOS
+  and Linux, sessions running under tmux. The screen patterns are Herdr's (Apache-2.0).
+
+- **Fixed — A Conductor's message to a worker could land inside what you were typing.**
+  Text an agent sends into a session now waits until you have sent or cleared your own
+  half-written message there, and tells the agent it was held if you never stop.
+- **Fixed — Worker news could answer a Conductor's permission prompt.** The note that tells
+  a Conductor a worker finished is no longer typed while the Conductor is on a question or
+  a permission prompt.
+- **Fixed — A busy Conductor never heard that a worker finished.** News that arrives while
+  the Conductor is mid-turn is now kept and delivered when its turn ends, as one note
+  covering every worker that reported.
+- **Added — Conductors can wait for workers instead of polling.** A new `fleet_wait` tool
+  returns when the workers stop running, or when the first one stops or reports a result.
+- **Changed — A Conductor can no longer type into a worker that is asking a question.**
+  `fleet_send` refuses a worker waiting on a question or permission prompt unless the
+  Conductor says it means to answer it.
+- **Changed — The "finished" dot clears once you have looked.** A session that finished while
+  you were elsewhere keeps its dot until you open it; a few seconds after it is in front of
+  you it reads as idle, so the dots that remain are the ones you have not seen.
+- **Added — "Needs you" says what for.** A session waiting on a tool permission shows
+  "approve?", one waiting on a question shows "question", with the full reason on hover.
+- **Added — `conduit --skill` prints a manual for agents.** It teaches an agent to hand off
+  slow commands, report its status and start sessions, and Conductors and workers are
+  told it exists.
+
+- **Added — Any program can report its own status.** `conduit report --state
+  working|idle|blocked|error` (with an optional `--kind`, `--message` and `--seq`) moves a
+  session's dot the same way a hooked agent does, for wrapper scripts, custom agents and
+  agents whose own hooks are thin. Outside a Conduit session it does nothing.
+
+- **Added — Agents can hand slow commands to Conduit.** `conduit run --bg -- <command>`
+  starts a build, test run or install inside Conduit and returns at once; `conduit wait`,
+  `conduit read`, `conduit jobs` and `conduit kill` follow it. The agent stays free to work
+  and to be reached, and its own command rules still apply because it calls `conduit`
+  through its normal shell. macOS and Linux; reinstall the command from Settings to get it.
+- **Added — A Jobs tab shows those commands.** It appears in the right column while a
+  project has jobs: what is running, for how long, live output, and a Stop button.
+- **Changed — A session with a job still running is not stopped as idle.**
+- **Added — See exactly what usage statistics are sent.** Settings → Privacy now shows
+  whether this build is sending anything and why not, where it goes, how often, and the
+  whole request as it is built.
+- **Changed — Turning statistics off deletes the anonymous id.** A later opt-in starts
+  with a new random id instead of resuming the old one.
+- **Changed — `DO_NOT_TRACK` is honoured.** Setting it turns statistics off for that run.
+
 ## 0.51.2 — 2026-11-12
 
 - **Fixed — The wheel walked your command history in the side terminal.** Scrolling there now

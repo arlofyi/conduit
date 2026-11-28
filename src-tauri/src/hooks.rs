@@ -98,6 +98,8 @@ pub fn start(
         // read one and not the other is a dead `conduit` until the next boot.
         let cli_token = Arc::new(crate::cli_open::write_token_file());
 
+        let report_seq = crate::report::SeqGate::default();
+
         for mut request in server.incoming_requests() {
             if request.method() != &Method::Post {
                 let _ = request.respond(Response::from_string("ok"));
@@ -110,6 +112,14 @@ pub fn start(
             // so it is authenticated (see cli_open::parse_open) rather than trusted.
             // Note that the non-POST early return above answers OPTIONS with a bare 200
             // and no CORS headers — which IS the preflight refusal the design relies on.
+            // `conduit run` and friends (`jobs.rs`). Also acts, so it passes the same two
+            // checks as `/open`. On its own thread: `wait` blocks for as long as asked.
+            if url.starts_with("/job") {
+                let token = cli_token.clone();
+                let jobs = app.state::<Arc<crate::jobs::Jobs>>().inner().clone();
+                std::thread::spawn(move || crate::jobs::handle_job(request, &token, &jobs));
+                continue;
+            }
             if url.starts_with("/open") {
                 let app = app.clone();
                 let token = cli_token.clone();
@@ -370,6 +380,26 @@ pub fn start(
 
             let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
 
+            // `conduit report`: a program saying what it is doing, for sessions whose
+            // agent has no hooks (or thin ones). Rewritten HERE, before anything reads the
+            // event, into the lifecycle event it stands for -- so every consumer below and
+            // in the frontend sees an ordinary `prompt` / `stop` / `notification`.
+            let (event, parsed, body) = if event == "report" {
+                if !report_seq.accepts(
+                    &crate::report::seq_key(&session, &parsed),
+                    crate::report::seq_of(&parsed),
+                ) {
+                    continue;
+                }
+                let Some((as_event, as_body)) = crate::report::translate(&parsed) else {
+                    continue;
+                };
+                let text = as_body.to_string();
+                (as_event.to_string(), as_body, text)
+            } else {
+                (event, parsed, body)
+            };
+
             // Mirror status into the fleet map so the Conductor can read it (fleet_list).
             fleet.record(&session, &event, &parsed);
             // Persist the resulting status so the next launch knows whether this agent
@@ -399,8 +429,12 @@ pub fn start(
             // baseline, no filesystem scan, no ambiguity when two sessions share a home.
             // Resist the pull to reuse the agy path just because the constraint looks the
             // same -- that path exists only because agy fires no lifecycle hooks at all.
+            //
+            // Conduit Code is the same case by a different transport: it has no hook
+            // config at all and POSTs its own `sessionstart` here when it finds
+            // `CONDUIT_SESSION_ID` in its environment, with the same two fields.
             if event == "sessionstart"
-                && store.session_agent(&session) == crate::agent::AgentId::CommandCode
+                && captures_conversation_from_sessionstart(store.session_agent(&session))
             {
                 if let Some(cid) = parsed
                     .get("session_id")
@@ -471,29 +505,9 @@ pub fn start(
                 }
             }
 
-            // SPEC-D: reactively wake the project's Conductor instead of making it poll
-            // fleet_list on a timer. Only for a wake-eligible event (worker stop /
-            // needsInput), only when the Conductor is not mid-turn, and debounced so a
-            // burst of near-simultaneous worker events collapses into one nudge.
-            if crate::fleet::is_wake_event(&event, &parsed) {
-                if let Some(snap) = store.fleet_snapshot(&session) {
-                    if let Some(conductor) = crate::fleet::resolve_wake_target(&snap, &session) {
-                        let status = fleet
-                            .snapshot()
-                            .get(&conductor.id)
-                            .map(|s| s.status.clone())
-                            .unwrap_or_default();
-                        if crate::fleet::conductor_wakeable(&status)
-                            && fleet.should_wake_now(&conductor.id)
-                        {
-                            let nudge = format!(
-                                "[Conduit] worker {session} reported \"{event}\" -- check fleet_list / fleet_results.\r"
-                            );
-                            let _ = pty.write(&conductor.id, &nudge);
-                        }
-                    }
-                }
-            }
+            // Worker news: tell the project's Conductor what happened instead of making it
+            // poll fleet_list. See `fleet_news`.
+            crate::fleet_news::on_hook_event(&store, &pty, &fleet, &session, &event, &parsed);
 
             // SPEC-A Tier 2 / SPEC-F (shared hook-channel infra): `result`/`note` are
             // HIGH-STAKES verbs -- data another session or the Conductor may act on --
@@ -1501,6 +1515,22 @@ pub fn claude_profile() -> HooksProfile {
     }
 }
 
+/// Agents that choose their own conversation id and announce it in a `sessionstart` body,
+/// so the next spawn can resume it. Claude is not here: its id is followed by
+/// `claude_conversation_update`, which also has a pinned first id to reason about.
+pub fn captures_conversation_from_sessionstart(agent: crate::agent::AgentId) -> bool {
+    use crate::agent::AgentId;
+    match agent {
+        AgentId::CommandCode | AgentId::ConduitCode => true,
+        AgentId::Claude
+        | AgentId::Codex
+        | AgentId::Gemini
+        | AgentId::OpenCode
+        | AgentId::Antigravity
+        | AgentId::Hermes => false,
+    }
+}
+
 /// Command Code's lifecycle profile.
 ///
 /// Command Code implements Claude Code's hook SCHEMA -- same `hooks` object, same
@@ -1713,6 +1743,46 @@ pub fn write_settings_file(port: u16) -> Option<String> {
 const ENDPOINT_PRELUDE: &str =
     "[ -n \"$CONDUIT_HOOK_ENDPOINT\" ] && [ -r \"$CONDUIT_HOOK_ENDPOINT\" ] \
      && ( . \"$CONDUIT_HOOK_ENDPOINT\" ) >/dev/null 2>&1 && . \"$CONDUIT_HOOK_ENDPOINT\";";
+
+/// The settings that make a Claude session an Agent Teams lead.
+///
+/// Both keys travel in a `--settings` file rather than the spawn environment or a flag:
+/// a settings file crosses the tmux server boundary (which `cmd.env` does not) and needs
+/// no Windows arm, and `--settings` outranks the user's own settings.json.
+///
+/// `teammateMode` is pinned to `in-process` on purpose. Conduit runs every session inside
+/// tmux, and Claude's `auto` mode answers "am I in tmux?" by splitting teammates into
+/// panes of THAT tmux session -- inside one Conduit terminal, under Conduit's own mouse
+/// bindings, sized for one program. A user whose settings.json says `auto` would get
+/// exactly that without this key.
+fn agent_teams_settings() -> Value {
+    json!({
+        "env": { "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1" },
+        "teammateMode": "in-process",
+    })
+}
+
+/// Write the `--settings` file for an Agent Teams session and return its path.
+/// `with_hooks` = the session would otherwise have been handed `write_settings_file`'s
+/// hooks file (a worktree session): `--settings` takes ONE file, so this one must carry
+/// those hooks too or the session goes silent. The two variants have fixed contents, so
+/// they are two fixed files, not one per session.
+pub fn write_agent_teams_settings_file(port: u16, with_hooks: bool) -> Option<String> {
+    let (name, mut value) = if with_hooks {
+        #[cfg(windows)]
+        write_hook_relays();
+        ("conduit-hooks-teams.json", settings_value(port))
+    } else {
+        ("conduit-teams.json", json!({}))
+    };
+    if let (Some(dst), Value::Object(src)) = (value.as_object_mut(), agent_teams_settings()) {
+        dst.extend(src);
+    }
+    let path = crate::store::data_dir().join(name);
+    let data = serde_json::to_vec_pretty(&value).ok()?;
+    fs::write(&path, data).ok()?;
+    Some(path.to_string_lossy().into_owned())
+}
 
 /// A command hook that pipes the event JSON (stdin) to Conduit's server, tagged
 /// with this session via env vars resolved at run time.
@@ -3078,6 +3148,17 @@ mod tests {
     }
 
     #[test]
+    fn agent_teams_settings_enable_teams_and_keep_teammates_out_of_tmux_panes() {
+        let v = agent_teams_settings();
+        assert_eq!(v["env"]["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"], "1");
+        // Anything but in-process lets Claude split panes inside Conduit's own tmux session.
+        assert_eq!(v["teammateMode"], "in-process");
+        // It is merged over the hooks file for worktree sessions: it must never carry a
+        // `hooks` key of its own, or the merge would replace Conduit's hooks.
+        assert!(v.get("hooks").is_none());
+    }
+
+    #[test]
     fn settings_value_carries_all_events() {
         let v = settings_value(8423);
         let hooks = v
@@ -3381,6 +3462,17 @@ mod tests {
             1,
             "re-install must overwrite, not duplicate the plugin body"
         );
+    }
+
+    #[test]
+    fn only_agents_that_choose_their_own_id_have_it_captured_from_sessionstart() {
+        use crate::agent::AgentId::*;
+        for a in [CommandCode, ConduitCode] {
+            assert!(captures_conversation_from_sessionstart(a), "{a:?}");
+        }
+        for a in [Claude, Codex, Gemini, OpenCode, Antigravity, Hermes] {
+            assert!(!captures_conversation_from_sessionstart(a), "{a:?}");
+        }
     }
 
     #[test]

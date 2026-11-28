@@ -627,6 +627,152 @@ plus install/remove/status), and one listener in `App.tsx`.
   `cli_shim.rs` pin all of it, including that `release.yml` passes no `--features`.
 - Design: `docs/superpowers/specs/2026-09-04-conduit-cli-launcher-design.md`.
 
+## Where jobs (`conduit run`) live
+
+`jobs.rs` (engine + the `/job` route), the job subcommands in `cli_shim.rs`'s POSIX shim,
+`src/jobs.ts` + `JobsPanel.tsx` + `hooks/useJobs.ts`. An agent hands a slow command to
+Conduit instead of holding its own shell tool: `conduit run --bg -- cargo build`, then
+`conduit wait <job>` / `read` / `jobs` / `kill`.
+
+- **A CLI, not an MCP tool, on purpose.** The agent calls `conduit` through its own shell
+  tool, so the user's allow and deny rules for commands still apply. One MCP tool that runs
+  commands would be a single switch that skips all of them. Do not add `fleet_run`.
+- **`/job` passes the same two checks as `/open`** (`cli_open::authenticate`: Origin
+  refused first, then the per-boot token). It is handled on its own thread because `wait`
+  blocks, and it answers PLAIN TEXT so a POSIX shell needs no JSON parser.
+- **The shim sends its own `PATH` and directory.** Conduit is a GUI app; its PATH has none
+  of the user's tools. The job runs `/bin/sh -c` with the caller's PATH in the caller's
+  directory. One argument is a shell command as written; several are quoted word by word
+  (`sh_quote`, which keeps an argument's trailing newline -- a printf format ends in one).
+- **A job never cold-starts Conduit**, unlike `conduit <path>`: with nothing running there
+  is nowhere for it to run.
+- **`close_inherited_fds` runs in every job before exec, and is not optional.** On macOS a
+  pipe or accepted socket is created first and marked close-on-exec second, so a fork in
+  between hands the child someone else's descriptor. A job lives for minutes, and whoever
+  reads that pipe waits for EOF until the job exits -- in the app that reader is a `git`
+  call. A test pins it with a pipe deliberately left inheritable.
+- **`tests/cli_jobs.rs` runs one test at a time** (`ONE_AT_A_TIME`). Its tests spawn
+  long-lived shim processes from the same process that forks jobs, which is that same race
+  in the harness: 1 failure in 12 runs, then 7 in 15, before it was serialized.
+- **A job is its own process group** (`process_group(0)`); `kill_tree` signals the group, so
+  a pipeline dies with its shell. Jobs are killed with their owning session
+  (`remove_session`), on quit, and before an update.
+- **`busy_sessions` counts `Jobs::busy_owners`.** A job is a child of Conduit, not of the
+  agent, so the process-tree check cannot see it; without this, idle auto-stop would stop
+  an agent that is waiting on its own build.
+- **Limits:** 16 running, 64 kept (oldest finished dropped first, a running job never),
+  256 KB of output per job (the tail), ids `j1, j2, …` never reused in a run.
+- **The Jobs tab exists only while the project has jobs** (`jobsForProject`): owner's
+  project first, then the directory, and a job that belongs to no project shows in every
+  project so it is never running unseen. The list is event-driven (`jobs-changed`); only a
+  RUNNING job's output is polled.
+- **Windows:** the engine compiles and is tested there, but `conduit.cmd` refuses the job
+  subcommands by name (falling through would try to open a folder called `run`).
+- The shim marker went to `conduit-cli-shim-v4`; an installed v3 reads as outdated.
+
+## Where the shared `conduit` name lives
+
+Conduit Code (npm `@conduitcode/cli`) installs a command called `conduit` too. Both keep
+the name, so both follow ONE rule and the answer cannot depend on `PATH` order: the FIRST
+argument decides who answers. The contract text is in the conduit-code repo
+(`docs/conduit-bin-contract.md`, version 1); this side pins it in `cli_shim.rs`
+(`BIN_CONTRACT_VERSION`, `APP_FIRST_FLAGS`, `CODE_BIN`, `HANDOFF_ENV`).
+
+- **Ours:** the six verbs, `--skill`, the open form's own leading flags (`-a`, `--agent`,
+  `--worktree`, `--name`, `--prompt-file`, `--provider`), and a path (`.`, `..`, `~`,
+  anything starting `/`, `./`, `../`, `~/`, or the name of an existing directory). A verb
+  wins over a folder of the same name. **Everything else is Conduit Code's**, including
+  no argument at all, `-h`/`--help`, and `--model`/`--effort` when they LEAD a call (both
+  products have those two, so the open form must start with the path or `--agent`).
+- **The hand-off is `exec conduit-code "$@"`**, never `conduit`: that is the name being
+  shared, and `conduit-code` never hands anything back. `CONDUIT_BIN_HANDOFF=1` marks a
+  call that was already handed over; a shim that sees it answers the call itself, so two
+  `conduit`s cannot pass one call back and forth.
+- **Without Conduit Code installed the old behaviour stands:** no argument opens the
+  current folder and `-h` prints the app's usage. Any other Conduit Code command exits
+  127 with one line naming the npm package. A user with only the app sees no change.
+- **`install_dir` skips `/usr/local/bin` when the `conduit` there is not ours**
+  (`use_shared_dir`). npm's global bin directory is `/usr/local/bin` on some machines,
+  and `install` rightly refuses to replace a file Conduit did not write -- which used to
+  leave no way to install the command at all. `~/.local/bin` is where Conduit Code looks.
+- The verbs in the rule are read from the shim's own dispatch by a test, so a new
+  subcommand cannot ship without being claimed from Conduit Code; adding one (or a
+  leading flag) bumps the contract version in BOTH repos.
+- `tests/cli_open.rs`'s `shared_name` module runs the real shim against a stand-in
+  `conduit-code`. Tests that need "not installed" set `PATH` to the system's own
+  directories, because a developer machine may really have `conduit-code`.
+- The Windows half (`conduit.cmd`) follows the same rule but has only been compiled and
+  text-checked, never run. The marker went to `conduit-cli-shim-v5`.
+
+## Where the agent manual lives
+
+`cli_shim::SKILL`, printed by `conduit --skill`. It is the one place an agent learns the
+`conduit` command; both fleet briefs point at it.
+
+- **Three tests tie it to the shim**: every subcommand the shim dispatches on is taught,
+  every `conduit <word>` and flag the manual shows is one the shim parses, and every number
+  in it (16 jobs, 256 KB, 180 s, 64 KB) is compared with the constant that enforces it. An
+  agent follows a manual literally, so a manual that drifts is worse than none.
+- It is embedded in a QUOTED here-document; the shim test compares the printed text with
+  the constant byte for byte, because the manual contains `$CONDUIT_SESSION_ID`.
+- This is the small half of Herdr's "shape the app by asking your agent". The large half
+  (agents editing layouts and panels as plain files) needs the plugin system and belongs to
+  that spec, not here.
+
+## Where screen rules live
+
+`screen_rules/` (engine + vendored rule files) and `screen_watch.rs` (the poller). An
+agent sitting on a dialog its hooks cannot report -- Antigravity fires none, and a
+folder-trust prompt runs before any exist -- is read off its own screen.
+
+- **The rule files are Herdr's, copied UNMODIFIED** (`manifests/antigravity.toml`,
+  `gemini.toml`, `opencode.toml`; Apache-2.0; `NOTICE.md` + `LICENSE-APACHE-2.0` beside
+  them; commit `ee5bfb5`). Their authors measured the patterns against live agents, which
+  is the reason to adopt rather than write our own. A test pins each file's bytes and
+  `.gitattributes` marks them `-text`, so "unmodified" stays true on a Windows checkout.
+  Editing one means recording the change in `NOTICE.md` (the license requires it).
+- **The engine is ours and implements only what those files use**: regions `whole_recent`
+  and `bottom_non_empty_lines(N)`. A file naming any other region (Herdr has `osc_title`,
+  prompt-marker regions...) fails to load WHOLE. To adopt another agent's file, add its
+  regions first; never map an unknown region onto the whole screen.
+- **Only Antigravity, Gemini and OpenCode get rules.** Claude, Codex, Command Code and
+  Hermes report through hooks Conduit installs and measured itself; a second opinion from
+  the screen would only be a way for the two to disagree.
+- **No match means no opinion, never idle.** Herdr falls back to idle for an unknown
+  screen, and its own docs list that as the hole that lets automation type into a dialog.
+- **The watcher fills ONE gap**: it reports `blocked` once when a dialog appears and the
+  hooks have not said so, then hands the session back (`working` if the screen shows work,
+  `idle` after two empty looks in a row). It never raises over a status hooks set and lets
+  go as soon as hooks move the session on (`Tracker`).
+- **It reports through `report.rs`'s door** (a `report` event POSTed to our own hook
+  server, `source: "screen"`), so no consumer has a "screen" case. `seq_key` gives each
+  reporter its own counter per session: the watcher uses the clock, a script counts 1, 2, 3.
+- **The screen is `tmux capture-pane`, never the PTY ring.** The ring is a history of
+  repaints; an "esc to cancel" from a turn that ended a minute ago is still in it. So no
+  tmux means no screen status, and both modules are `#[cfg(not(windows))]`.
+
+## Where `conduit report` lives
+
+`report.rs` + the `report` subcommand in the POSIX shim. A program in a session says what
+it is doing, with no hook installer: wrappers, custom agents, agents with thin hooks.
+
+- **`translate` rewrites a report into the lifecycle event it stands for, in `hooks.rs`,
+  before anything reads the event.** `working` → `prompt`, `idle`/`done` → `stop`,
+  `blocked` → `notification` (with `--kind permission|question` mapped onto Claude's own
+  `notification_type` words), `error` → `stopfailure`. Nothing downstream, Rust or
+  frontend, has a "report" case, so a reported status and a hooked one cannot mean
+  different things. An unknown state moves nothing.
+- **It posts to `/hook`, not a token-gated route.** A report is display data like every
+  other hook event, and the provenance gate (`store.has_session`) applies to it unchanged.
+- **`SeqGate` drops late reports.** A reporter fires and forgets, so `working` can land
+  after the `idle` that followed it. With `--seq`, a report is taken only if its number is
+  higher than the last accepted for that session; without one it is always taken. This is
+  the principled version of the 3 s done-holdoff, which stays for agents that send no seq.
+- **The shim prefers the session's own `CONDUIT_HOOK_PORT`** over the published endpoint
+  file (the dev-build-inside-installed-app case, same as the hook relays), does nothing
+  without `CONDUIT_SESSION_ID`, and exits 0 whatever happens after argument checking: a
+  status report must never break the work it reports.
+
 ## Where the mobile bridge lives
 
 `bridge.rs` (WebSocket server + `BridgeController`), `tailscale.rs`, `mobile_devices.rs`,
@@ -815,6 +961,24 @@ plus install/remove/status), and one listener in `App.tsx`.
   sidebar click end in the same state, and a broadcast never runs a delete twice. A phone
   delete keeps the worktree -- the desktop asks before removing one; a remote tap cannot.
 
+### The bridge protocol is frozen against installed phones
+
+`bridge_protocol.rs` (tests only) + `bridge_protocol_released.json`. A phone updates on its
+own schedule, so the desktop must keep parsing every frame a released phone sends and keep
+sending every frame type it reads.
+
+- **ADD, never edit.** `clientFrames` records example frames with the value each must
+  still parse to (`Debug` text, secrets redacted). A new message or field gets NEW entries
+  with `"parsed": ""`, filled by `CONDUIT_BLESS_BRIDGE_PROTOCOL=1 cargo test
+  bridge_protocol`, which never rewrites an entry that already has a value.
+- **It records values, not just "it parsed"**, because the silent break is a renamed
+  OPTIONAL field: serde reads it as the default and the phone's setting is ignored.
+- **`wire_type` has no wildcard arm.** A new `ClientMsg` variant fails to compile there,
+  and `the_type_list_matches_the_enum` then demands a frozen frame for it.
+- `serverFrameTypes` is checked by scanning `src/*.rs` for `"type": "<word>"` literals,
+  since server frames are built with `json!` where they are sent. A frame type built any
+  other way would not be seen; keep building them as literals.
+
 ## Where the phone's files, Antigravity chats and general chat live
 
 Design: `docs/superpowers/specs/2026-10-31-phone-sessions-files-general-chat-design.md`.
@@ -965,6 +1129,23 @@ rule all keep working, which browsing to the computer's tailnet name breaks.
 - The tunnel's read wait adapts (10 ms for 1 s after traffic, then 50, then 200 ms): a fixed
   10 ms poll woke every idle browser keep-alive tunnel 100 times a second.
 - Design: `docs/superpowers/specs/2026-10-31-port-mirroring-design.md`.
+
+## Where the telemetry preview lives
+
+`telemetry.rs` (`telemetry_preview`, `telemetry_forget`) + `TelemetryPreview.tsx` under
+Settings → Privacy. The page shows the request itself, not a description of it.
+
+- **The preview is built by `build_payload`**, the function that builds the real request,
+  so the page cannot list fewer fields than are sent. A test pins the key counts.
+- **`not_sending_reason` takes the same four inputs as `should_send_policy`** and a test
+  walks all sixteen combinations: the page saying "sending" while the gate is shut (or the
+  reverse) is worse than no page. The user's own choice is named first.
+- **Looking never creates the id.** The preview reads `telemetry_client_id` if it exists
+  and shows a placeholder otherwise; only a real send creates it.
+- **Opting out deletes the id** (`store.setTelemetryOptOut` → `telemetry_forget`).
+- `DO_NOT_TRACK` (anything but empty, `0`, `false`) joins `CONDUIT_DISABLE_TELEMETRY`.
+- The opt-out itself still lives in the frontend (`useTelemetry` stops pinging); Rust's
+  `is_opted_out()` is the old belt-and-braces stub and the preview is told the choice.
 
 ## Where diagnostics live
 
@@ -1351,6 +1532,38 @@ installed CLI (`hermes --help`, `hermes chat --help`) and its own source, not fr
   `structuredResult`/`mailbox` stay false rather than lying to the router.
 - Design: `docs/superpowers/specs/2026-09-19-hermes-agent-and-provider-routing-design.md`.
 
+## Where Conduit Code lives
+
+An eighth adapter (`npm install -g @conduitcode/cli`, binary `conduit-code`), and the first
+agent that reports to Conduit by itself instead of through a hook file Conduit installs.
+Flags were read from `conduit-code --help` and its argument parser (0.1.1), which is
+STRICT: an unknown flag or a stray positional makes it exit.
+
+- **Conduit writes no file for it.** No `hooks_profile`, no `plugin_profile`, nothing under
+  `~/.conduit` (machine-wide, and the CLI never reads `~/.claude`). The CLI finds the hook
+  server from the env every session already gets (`CONDUIT_SESSION_ID`, `CONDUIT_HOOK_PORT`,
+  `CONDUIT_HOOK_ENDPOINT`) and POSTs the lifecycle verbs to `/hook` itself.
+- **Resume is CAPTURED, like Command Code.** There is no `--session-id`; the id arrives in
+  the CLI's own `sessionstart` body and lands in `Session.agent_conversation_id`.
+  `hooks::captures_conversation_from_sessionstart` is the one predicate for both agents.
+  The id is the PROVIDER's session id, announced only once the first turn is under way,
+  so a session quit before its first prompt has nothing to resume; and `--resume` continues
+  Claude-backed sessions only (another target warns and starts fresh).
+  There is deliberately NO scan of `~/.conduit/sessions`: a CLI too old to report starts
+  fresh every launch and shows no status ring, and nothing errors.
+- **`supports_worktree` is false and must stay false.** That flag means "takes Claude's
+  `--worktree`", which `pty.rs` then appends; the strict parser rejects it. A fleet worker
+  still gets a Conduit-made worktree as its cwd.
+- **No prompt reaches it at spawn.** The CLI takes no prompt argument, so `build_invocation`
+  drops `prompt_arg`. A dispatched brief has to be sent afterwards; the capability card
+  says so, and that is one reason it is Tier 2.
+- **`--trust` is never passed.** Trusting a repository is the user's call. Until they do,
+  the CLI ignores the repo's `.mcp.json`, which is the other reason for Tier 2.
+- **The npm package also installs a bin named `conduit`**, the name of Conduit's own CLI
+  shim. Both keep it and route by first argument; see "Where the shared `conduit` name
+  lives". The adapter only ever names `conduit-code`, which never hands a call on.
+- Design: `docs/superpowers/specs/2026-11-20-conduit-code-agent-design.md`.
+
 ## Where per-agent model endpoints live
 
 One agent, one endpoint: `ProviderSettings` (`store.rs`), stored as
@@ -1709,6 +1922,21 @@ agrees), the 3-second done-holdoff against out-of-order tool hooks, and the clas
 types are a no-op). Design:
 `docs/superpowers/specs/2026-08-10-nodeterm-lessons-round-2-design.md`.
 
+### `done` is "finished unseen", and only in the frontend
+
+`statusRules.doneSeenIn` + `hooks/useDoneSeen.ts` + `store.markSeen`. A `done` session that
+has been in front of the user (the same test `askShouldHandOff` uses, so a card and a dot
+cannot disagree about what is being watched) becomes `idle`.
+
+- **Never sooner than `DONE_HOLDOFF_MS`.** `holdsOffWorking` needs the status to still read
+  `done` while a late tool hook from the finished turn can arrive.
+- **`markSeen` keeps `updatedAt`**, unlike `setStatus`. Idle auto-stop counts from it, and
+  looking at a session must not restart that clock.
+- **Rust keeps `done`.** `fleet_list` answers "did the worker finish", not "did a person
+  glance at it". This is the one status rule that deliberately has no Rust twin.
+- `LiveState.needsKind` (`statusRules.needsKind`, from `notification_type`) says what a
+  `needsInput` session waits for; `setStatus` clears it, so it never outlives its block.
+
 ## Where the transcript readers live
 
 Four separate consumers read Claude's transcript store, and all of them resolve it per
@@ -1821,6 +2049,40 @@ worktree is deleted the server holds a dead inode and every pane it later forks 
 *in preference to `-c`* (tmux 3.7b), which is why new terminals greeted users with
 `shell-init: error retrieving current directory: getcwd`. An already-poisoned server keeps
 the bad cwd until it is killed — the fix only prevents new ones.
+
+## Where machine-typed input lives
+
+A session's PTY has one input stream and several writers. `input_gate.rs` (pure) decides
+when a MACHINE may type; design in
+`docs/superpowers/specs/2026-11-16-herdr-lessons-roadmap-design.md`.
+
+- **Three write paths on `PtyManager`, and picking the wrong one is the bug.**
+  `write_human` is a person (the desktop's `pty_write`, a phone's `input`): written at
+  once, and shown to the session's `Gate`. `write_machine` pastes and submits for an agent
+  (`fleet_send`): it waits until the person has sent or cleared their draft (60 s from
+  their last key), or 3 s of no keys, and answers `Held` without writing if they never
+  stop. Plain `write` is for keys that answer a menu already on screen (agy auto-approve,
+  the bridge's interrupt Esc) and must NOT wait. A new caller that pastes text must use
+  `write_machine`; `write_machine` blocks, so never call it from a sync Tauri command.
+- **`pty_write` also carries the terminal's own replies** (cursor reports, focus in/out,
+  mouse reports, OSC/DCS answers): xterm sends them through the same `onData`. The gate
+  parses and ignores them. Without that a pane merely gaining focus read as typing and
+  held every machine write for 3 s.
+- **Worker news is queued, never written on arrival** (`fleet_news.rs`). The old nudge was
+  dropped when the Conductor was mid-turn, and was typed into a Conductor on a permission
+  prompt (text plus Enter answers a menu). `decide` holds for `needsInput` and `running`;
+  the Conductor's own `stop`/`notification`/`sessionstart` and the stale sweep `kick` a
+  new pass. One pass per Conductor at a time (`begin`/`end`), and a pass re-reads the
+  status every loop because a dialog can open while it waits on typing.
+- **The note is `<conduit-fleet>…</conduit-fleet>`**, bracketed-pasted, and the persona
+  tells the Conductor it is data from Conduit, never its user. Session names are the
+  user's text: `clean` strips control bytes and `<`/`>` so a name cannot close the tag.
+- **`fleet_send` refuses a target at `needsInput`** unless `force: true` (`send_guard`).
+- **`fleet_wait` sleeps on `FleetState`'s change counter** (`fleet_wait.rs`). Read
+  `change_count` BEFORE the state you wait on. Anything a waiter could be waiting for must
+  call `notify_changed`: `record`, `set_running`, the stale sweep, and the `fleet_result`
+  arm do. A worker with a terminal that has never reported counts as `starting` for 30 s,
+  or a wait right after `fleet_spawn` would return at once.
 
 ## Where the fleet/Conductor orchestration lives
 
