@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.55.0 — 2026-11-28
+
 - **Added — Machines.** Give your agents other computers to work on without giving them a
   key or a password. In Settings → Machines, add a server, a build box or a computer from
   your tailnet, choose how Conduit signs in (as `ssh` on this computer already does, with one
