@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.56.0 — 2026-11-29
+
 - **Added — Start a session from a project search.** Type a project's name in the command
   palette (⌘K) and it now also offers "<project> >> New Session", which opens that project
   and starts a new session in it.
