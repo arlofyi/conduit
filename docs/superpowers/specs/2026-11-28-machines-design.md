@@ -108,7 +108,10 @@ Rules, ported from Rooms:
   `^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`, so neither can be taken for an ssh option.
 - `port` is absent or 1..=65535.
 - `key` needs a `keyPath` that exists (a leading `~/` is expanded).
-- `projectIds` starts empty: nobody may use a new machine.
+- `allProjects` (added 2026-11-28 at the user's request, after trying the build) is true
+  for a new machine: every project may use it, including ones added later. With it off,
+  `projectIds` decides, and an empty list means nobody. The original design started every
+  machine at nobody.
 
 The run log is separate from the machines file (builder's choice of file layout), keeps
 the latest 200 runs per machine, and stores at most 16 KB of output per run (the end of
@@ -169,7 +172,7 @@ at CALL time, not at spawn:
 1. the session exists in the store,
 2. it is not private (`silo || local_only`, the same predicate as
    `bridge_view::session_is_private`),
-3. its own project's id is in the machine's `projectIds`.
+3. the machine has `allProjects`, or its own project's id is in the machine's `projectIds`.
 
 A machine the caller may not use answers exactly as one that does not exist.
 

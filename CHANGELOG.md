@@ -8,10 +8,10 @@ All notable changes to Conduit are documented here. This project uses
 - **Added — Machines.** Give your agents other computers to work on without giving them a
   key or a password. In Settings → Machines, add a server, a build box or a computer from
   your tailnet, choose how Conduit signs in (as `ssh` on this computer already does, with one
-  key file, or with a password kept in the macOS Keychain), and pick the projects that may
-  use it. An agent in one of those projects names the machine and a command; Conduit signs
-  in, runs it, and hands back what it printed. Nobody may use a new machine until you add a
-  project, and private sessions never get one.
+  key file, or with a password kept in the macOS Keychain), and choose whether every
+  project may use it or only the ones you search for and add. An agent in one of those
+  projects names the machine and a command; Conduit signs in, runs it, and hands back what
+  it printed. Private sessions never get a machine.
 - **Added — Ask before each command.** A machine can be set to ask first: every command an
   agent sends there waits for your yes on a card, for five minutes, and is not run without it.
 - **Added — A record of what ran.** Each machine keeps its latest 200 commands, who sent

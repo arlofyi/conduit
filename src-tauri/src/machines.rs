@@ -102,7 +102,10 @@ pub struct Machine {
     pub key_path: Option<String>,
     /// Every command an agent sends here waits for the user's yes.
     pub ask_first: bool,
-    /// The projects whose sessions may use it. Nobody, until one is added.
+    /// Every project's sessions may use it, including projects added later. When set,
+    /// `project_ids` is kept but not consulted. Absent in a file reads as false.
+    pub all_projects: bool,
+    /// The projects whose sessions may use it when `all_projects` is off.
     pub project_ids: Vec<String>,
     pub created_at: u64,
 }
@@ -118,6 +121,7 @@ pub struct MachineDraft {
     pub sign_in: SignIn,
     pub key_path: Option<String>,
     pub ask_first: bool,
+    pub all_projects: bool,
     pub project_ids: Vec<String>,
 }
 
@@ -970,7 +974,7 @@ impl Machines {
     pub fn usable_by(&self, project_id: &str) -> Vec<Machine> {
         self.all()
             .into_iter()
-            .filter(|m| m.project_ids.iter().any(|p| p == project_id))
+            .filter(|m| m.all_projects || m.project_ids.iter().any(|p| p == project_id))
             .collect()
     }
 
@@ -1042,6 +1046,7 @@ impl Machines {
         m.sign_in = d.sign_in;
         m.key_path = d.key_path;
         m.ask_first = d.ask_first;
+        m.all_projects = d.all_projects;
         m.project_ids = d.project_ids;
     }
 
@@ -1574,6 +1579,39 @@ mod tests {
             project_ids: projects.iter().map(|p| p.to_string()).collect(),
             ..MachineDraft::default()
         }
+    }
+
+    #[test]
+    fn a_machine_for_every_project_reaches_one_it_never_named() {
+        let dir =
+            std::env::temp_dir().join(format!("conduit-machines-all-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let machines = Machines::load_with(&dir, "ssh".into(), Duration::from_secs(1));
+        machines.create(draft("picked", &["p1"]), None).unwrap();
+        let mut open = draft("open", &[]);
+        open.all_projects = true;
+        machines.create(open, None).unwrap();
+
+        let names = |project: &str| -> Vec<String> {
+            machines
+                .usable_by(project)
+                .into_iter()
+                .map(|m| m.name)
+                .collect()
+        };
+        let mut for_p1 = names("p1");
+        for_p1.sort();
+        assert_eq!(for_p1, ["open", "picked"]);
+        assert_eq!(names("made-later"), ["open"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_written_before_all_projects_keeps_its_list() {
+        let old = r#"{"id":"m1","name":"box","host":"h","projectIds":["p1"]}"#;
+        let m: Machine = serde_json::from_str(old).unwrap();
+        assert!(!m.all_projects);
+        assert_eq!(m.project_ids, ["p1"]);
     }
 
     #[test]

@@ -11,6 +11,7 @@ import {
   draftProblem,
   emptyDraft,
   machineNameFrom,
+  projectMatches,
   runOutcome,
   runSender,
   signInLabel,
@@ -142,6 +143,71 @@ const SIGN_INS: { value: MachineSignIn; label: string; title: string }[] = [
   { value: "key", label: "Key file", title: "One private key file, and nothing else." },
   { value: "password", label: "Password", title: "Kept in the macOS Keychain. Agents never see it." },
 ];
+
+const ACCESS: { value: "all" | "some"; label: string; title: string }[] = [
+  { value: "all", label: "All projects", title: "Every project, including ones you add later. Private sessions still never." },
+  { value: "some", label: "Only some", title: "Only the projects you pick." },
+];
+
+/** Search and add: a row of chips does not hold twenty projects. */
+function ProjectPicker({ projects, picked, onChange }: { projects: { id: string; name: string }[]; picked: string[]; onChange: (ids: string[]) => void }) {
+  const [typed, setTyped] = useState("");
+  const [focused, setFocused] = useState(false);
+  const matches = projectMatches(projects, picked, typed);
+  const chosen = projects.filter((p) => picked.includes(p.id));
+  const add = (id: string) => {
+    onChange([...picked, id]);
+    setTyped("");
+  };
+
+  return (
+    <div className="mach-pick">
+      {chosen.length > 0 && (
+        <div className="mach-projects">
+          {chosen.map((p) => (
+            <span key={p.id} className="mach-project on">
+              {p.name}
+              <button type="button" className="mach-project-x" aria-label={`Remove ${p.name}`} onClick={() => onChange(picked.filter((id) => id !== p.id))}>
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <input
+        className="mp-input"
+        value={typed}
+        placeholder={projects.length === 0 ? "Open a project first" : "Search projects to add"}
+        disabled={projects.length === 0}
+        spellCheck={false}
+        onChange={(e) => setTyped(e.target.value)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && matches[0]) {
+            e.preventDefault();
+            add(matches[0].id);
+          }
+        }}
+      />
+      {focused && projects.length > 0 && (
+        <div className="mach-pick-list" role="listbox">
+          {matches.length === 0 ? (
+            <span className="mach-pick-none">{typed.trim() ? "No match" : "All added"}</span>
+          ) : (
+            matches.map((p) => (
+              // Mouse down, not click: the input's blur would close the list first.
+              <button key={p.id} type="button" role="option" aria-selected={false} className="mach-pick-item" onMouseDown={(e) => { e.preventDefault(); add(p.id); }}>
+                {p.name}
+              </button>
+            ))
+          )}
+        </div>
+      )}
+      {chosen.length === 0 && <span className="mp-note">None picked: no agent can use it.</span>}
+    </div>
+  );
+}
 
 function MachineEditor({
   machine,
@@ -277,28 +343,13 @@ function MachineEditor({
 
         <div className="mach-field">
           <span className="mach-label">Projects</span>
-          {projects.length === 0 ? (
-            <span className="mp-note">Open a project first.</span>
-          ) : (
-            <div className="mach-projects">
-              {projects.map((p) => {
-                const on = draft.projectIds.includes(p.id);
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    role="checkbox"
-                    aria-checked={on}
-                    className={`mach-project${on ? " on" : ""}`}
-                    onClick={() => set({ projectIds: on ? draft.projectIds.filter((id) => id !== p.id) : [...draft.projectIds, p.id] })}
-                  >
-                    {p.name}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {draft.projectIds.length === 0 && <span className="mp-note">No project picked: no agent can use it.</span>}
+          <Segmented
+            value={draft.allProjects ? "all" : "some"}
+            options={ACCESS}
+            onChange={(v) => set({ allProjects: v === "all" })}
+            label="Which projects may use it"
+          />
+          {!draft.allProjects && <ProjectPicker projects={projects} picked={draft.projectIds} onChange={(projectIds) => set({ projectIds })} />}
         </div>
 
         {error && <Notice tone="error">{error}</Notice>}

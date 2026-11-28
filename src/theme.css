@@ -7151,6 +7151,14 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
   color: var(--text-mid); font: 12px var(--ui-font); cursor: pointer;
 }
 .mach-project:hover { color: var(--text-bright); }
+span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor: default; }
+.mach-project-x { border: none; background: none; padding: 0 0 0 2px; color: var(--text-mid); font-size: 13px; line-height: 1; cursor: pointer; }
+.mach-project-x:hover { color: var(--text-bright); }
+.mach-pick { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.mach-pick-list { display: flex; flex-direction: column; max-height: 168px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; }
+.mach-pick-item { text-align: left; padding: 6px 10px; border: none; background: none; color: var(--text-bright); font: 12px var(--ui-font); cursor: pointer; }
+.mach-pick-item:hover { background: var(--selection-bg); }
+.mach-pick-none { padding: 6px 10px; font-size: 11px; color: var(--text-mid); }
 .mach-project.on { color: var(--text-bright); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .mach-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mach-grow { flex: 1; }

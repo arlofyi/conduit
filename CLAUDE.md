@@ -2047,7 +2047,9 @@ The agent never holds a key or a password.
   No command text, output, password or key goes to `diag`.
 - **Access is by project, checked at CALL time** (`caller_for` + `usable_by`). A private
   session (`silo || local_only`) is no caller. A machine the project was not given answers
-  exactly as one that does not exist; a test compares the two messages.
+  exactly as one that does not exist; a test compares the two messages. `allProjects`
+  (the default for a new machine) admits every project, including ones added later, and
+  leaves `projectIds` stored but unread; a file written before the field reads it as false.
 - **Delivery is decided at spawn, and only for Claude and Command Code.** `pty_spawn`
   merges the machines block into the session's `--mcp-config` (`agent::add_mcp_block`)
   without making it strict; Command Code gets it in its worktree `.mcp.json`, never the

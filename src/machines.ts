@@ -18,7 +18,9 @@ export interface Machine {
   signIn: MachineSignIn;
   keyPath: string | null;
   askFirst: boolean;
-  /** The projects whose sessions may use it. Nobody, until one is added. */
+  /** Every project's sessions may use it, including projects added later. */
+  allProjects: boolean;
+  /** The projects whose sessions may use it when `allProjects` is off. */
   projectIds: string[];
   createdAt: number;
   /** For `password`: whether one is in the Keychain. The password itself never reaches the app. */
@@ -27,7 +29,7 @@ export interface Machine {
 
 export type MachineDraft = Pick<
   Machine,
-  "name" | "host" | "user" | "port" | "signIn" | "keyPath" | "askFirst" | "projectIds"
+  "name" | "host" | "user" | "port" | "signIn" | "keyPath" | "askFirst" | "allProjects" | "projectIds"
 >;
 
 export type MachineRunState = "waiting" | "running" | "done" | "failed" | "refused";
@@ -89,6 +91,7 @@ export const emptyDraft = (): MachineDraft => ({
   signIn: "own",
   keyPath: null,
   askFirst: true,
+  allProjects: true,
   projectIds: [],
 });
 
@@ -100,6 +103,7 @@ export const draftOf = (m: Machine): MachineDraft => ({
   signIn: m.signIn,
   keyPath: m.keyPath,
   askFirst: m.askFirst,
+  allProjects: m.allProjects,
   projectIds: [...m.projectIds],
 });
 
@@ -144,9 +148,10 @@ export function signInLabel(m: Pick<Machine, "signIn" | "hasPassword">): string 
 }
 
 /** Who may use a machine, in a few words. */
-export function accessLabel(m: Pick<Machine, "projectIds">, projectNames: Record<string, string>): string {
+export function accessLabel(m: Pick<Machine, "allProjects" | "projectIds">, projectNames: Record<string, string>): string {
+  if (m.allProjects) return "All projects";
   const known = m.projectIds.filter((id) => projectNames[id]);
-  if (known.length === 0) return "No project may use it";
+  if (known.length === 0) return "No projects";
   if (known.length === 1) return projectNames[known[0]];
   return `${known.length} projects`;
 }
@@ -186,3 +191,16 @@ export function askSecondsLeft(run: Pick<MachineRun, "startedAt">, now: number):
 
 /** "4:07" */
 export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
+/**
+ * The projects a search offers: not yet picked, name containing what was typed (any case),
+ * names that start with it first. Capped, because the list sits inside a dialog.
+ */
+export function projectMatches<P extends { id: string; name: string }>(projects: P[], picked: string[], typed: string, limit = 8): P[] {
+  const want = typed.trim().toLowerCase();
+  const rank = (p: P) => (p.name.toLowerCase().startsWith(want) ? 0 : 1);
+  return projects
+    .filter((p) => !picked.includes(p.id) && p.name.toLowerCase().includes(want))
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+    .slice(0, limit);
+}

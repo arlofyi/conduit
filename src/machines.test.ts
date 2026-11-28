@@ -10,6 +10,7 @@ import {
   isMachineHost,
   isMachineUser,
   machineNameFrom,
+  projectMatches,
   runOutcome,
   runSender,
   signInLabel,
@@ -26,6 +27,7 @@ const machine = (over: Partial<Machine> = {}): Machine => ({
   signIn: "own",
   keyPath: null,
   askFirst: false,
+  allProjects: false,
   projectIds: [],
   createdAt: 0,
   hasPassword: false,
@@ -87,8 +89,9 @@ describe("draftProblem", () => {
 });
 
 describe("drafts", () => {
-  it("a new machine asks first and nobody may use it", () => {
+  it("a new machine asks first and is for every project", () => {
     expect(emptyDraft().askFirst).toBe(true);
+    expect(emptyDraft().allProjects).toBe(true);
     expect(emptyDraft().projectIds).toEqual([]);
   });
 
@@ -128,7 +131,8 @@ describe("labels", () => {
 
   it("says who may use it, ignoring projects that are gone", () => {
     const names = { p1: "conduit", p2: "arlo" };
-    expect(accessLabel(machine(), names)).toBe("No project may use it");
+    expect(accessLabel(machine(), names)).toBe("No projects");
+    expect(accessLabel(machine({ allProjects: true, projectIds: ["p1"] }), names)).toBe("All projects");
     expect(accessLabel(machine({ projectIds: ["p1", "gone"] }), names)).toBe("conduit");
     expect(accessLabel(machine({ projectIds: ["p1", "p2"] }), names)).toBe("2 projects");
   });
@@ -157,5 +161,23 @@ describe("the ask clock", () => {
     expect(askSecondsLeft({ startedAt: 1_000 }, 999_000)).toBe(0);
     expect(clock(247)).toBe("4:07");
     expect(clock(0)).toBe("0:00");
+  });
+});
+
+describe("projectMatches", () => {
+  const projects = [
+    { id: "a", name: "conduit" },
+    { id: "b", name: "baby-arlo" },
+    { id: "c", name: "Arlo" },
+    { id: "d", name: "arlo-spark" },
+  ];
+
+  it("offers what is not picked yet, names that start with the text first", () => {
+    expect(projectMatches(projects, ["d"], "ARL").map((p) => p.id)).toEqual(["c", "b"]);
+  });
+
+  it("offers everything unpicked for an empty search, and no more than the limit", () => {
+    expect(projectMatches(projects, [], "").length).toBe(4);
+    expect(projectMatches(projects, [], "", 2).length).toBe(2);
   });
 });

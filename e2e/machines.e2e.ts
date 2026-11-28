@@ -82,7 +82,7 @@ describe("Settings -> Machines", () => {
     await browser.keys("Escape");
   });
 
-  it("adds a machine that asks first and that nobody may use yet", async () => {
+  it("adds a machine that asks first, for every project", async () => {
     expect(await click(".ui-section-actions .ui-btn", "Add machine")).toBe(true);
     await browser.waitUntil(async () => (await text(".mach-form")).length === 1, { timeoutMsg: "the new machine form never opened" });
     await setReactInput('.mach-form input[placeholder="workshop"]', "E2E Box");
@@ -95,7 +95,7 @@ describe("Settings -> Machines", () => {
     });
     const tags = (await text(".mach-row-tags")).join(" ");
     expect(tags).toContain("Asks first");
-    expect(tags).toContain("No project may use it");
+    expect(tags).toContain("All projects");
   });
 
   it("tries the connection through ssh and writes it down", async () => {
