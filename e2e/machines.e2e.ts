@@ -10,7 +10,7 @@ import { e2eDataDir } from "../wdio.conf";
  * Settings -> Machines, and the tools server behind it.
  *
  * `machines.rs` tests the rules against a stand-in ssh. Only this checks that the page
- * reaches them: a machine added in the form is listed, "Try the connection" really goes
+ * reaches them: a machine added in the form is listed, "Test" really goes
  * through `ssh` (the stand-in `wdio.conf.ts` puts first on PATH) and is written down, and
  * the MCP server is up and turns away a web page, a wrong key and a session that was
  * given no machine.
@@ -99,7 +99,10 @@ describe("Settings -> Machines", () => {
   });
 
   it("tries the connection through ssh and writes it down", async () => {
-    expect(await click(".mach-actions .ui-btn", "Try the connection")).toBe(true);
+    // The form is a dialog that closes on save; the machine's row opens it again.
+    expect(await click(".mach-row")).toBe(true);
+    await browser.waitUntil(async () => (await text(".mach-dialog .mach-form")).length === 1, { timeoutMsg: "the machine's dialog never opened" });
+    expect(await click(".mach-actions .ui-btn", "Test")).toBe(true);
     await browser.waitUntil(async () => (await text(".mach-check")).some((t) => t.startsWith("Signed in as")), {
       timeout: 20_000,
       timeoutMsg: "the connection check never came back signed in",

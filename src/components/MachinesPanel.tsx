@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useStore } from "../store";
@@ -22,13 +23,42 @@ import {
 } from "../machines";
 import { Badge, Button, ButtonRow, Notice, Segmented, SettingsSection, Switch } from "./ui";
 
-/** What is open below the list: nothing, a new machine, or one being edited. */
+/** The dialog on top: nothing, a new machine, or one being edited. */
 type Open = { kind: "none" } | { kind: "new"; draft: MachineDraft } | { kind: "edit"; id: string };
+
+/**
+ * A dialog over Settings. Rendered into the body so no ancestor can clip it, and it takes
+ * Escape before Settings does: Escape closes the top dialog, not the whole window under it.
+ */
+function MachineDialog({ title, wide, onClose, children }: { title: string; wide?: boolean; onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+
+  return createPortal(
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal mach-dialog${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
+        <h2>{title}</h2>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}
 
 /**
  * Settings -> Machines: the other computers an agent may run a command on, who may use
  * each one, and what was run there. The rules live in Rust (`machines.rs`); this page only
  * shows them and says what a draft is missing before it is sent.
+ *
+ * The page is the list and nothing else. The tailnet list and the form are dialogs: a
+ * tailnet computer listed on the page read as a machine agents could already use.
  */
 export function MachinesPanel() {
   const { machines } = useMachines();
@@ -44,15 +74,15 @@ export function MachinesPanel() {
   }, [projects]);
 
   const editing = open.kind === "edit" ? machines.find((m) => m.id === open.id) : undefined;
+  const close = () => setOpen({ kind: "none" });
 
   return (
     <div className="mach-panel">
       <SettingsSection
         title="Your machines"
-        description="An agent names a machine and a command. Conduit signs in and hands back what the command printed."
         actions={
           <ButtonRow>
-            <Button onClick={() => setPicking((on) => !on)}>{picking ? "Hide tailnet" : "From your tailnet"}</Button>
+            <Button onClick={() => setPicking(true)}>Add from tailnet</Button>
             <Button variant="primary" onClick={() => setOpen({ kind: "new", draft: emptyDraft() })}>
               Add machine
             </Button>
@@ -60,27 +90,12 @@ export function MachinesPanel() {
         }
         flush
       >
-        {picking && (
-          <TailnetPicks
-            taken={machines.map((m) => m.host)}
-            onPick={(draft) => {
-              setOpen({ kind: "new", draft });
-              setPicking(false);
-            }}
-          />
-        )}
         {machines.length === 0 ? (
-          <p className="mach-empty">No machines yet. Add a server, a build box, or a computer on your tailnet.</p>
+          <p className="mach-empty">No machines yet.</p>
         ) : (
           <div className="mach-list" role="list">
             {machines.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                role="listitem"
-                className={`mach-row${editing?.id === m.id ? " selected" : ""}`}
-                onClick={() => setOpen(editing?.id === m.id ? { kind: "none" } : { kind: "edit", id: m.id })}
-              >
+              <button key={m.id} type="button" role="listitem" className="mach-row" onClick={() => setOpen({ kind: "edit", id: m.id })}>
                 <span className="mach-row-name">{m.name}</span>
                 <span className="mach-row-where">{whereLabel(m)}</span>
                 <span className="mach-row-tags">
@@ -94,34 +109,38 @@ export function MachinesPanel() {
         )}
       </SettingsSection>
 
+      <p className="mach-foot">Works in Claude and Command Code sessions, from their next start. Never in private sessions.</p>
+
+      {/* The tailnet list stays open under the form, so Cancel returns to it. */}
+      {picking && (
+        <MachineDialog title="Add from your tailnet" onClose={() => setPicking(false)}>
+          <p className="settings-intro">Pick a computer to set it up. Nothing is added until you save it.</p>
+          <TailnetPicks taken={machines.map((m) => m.host)} onPick={(draft) => setOpen({ kind: "new", draft })} />
+          <div className="mach-actions">
+            <span className="mach-grow" />
+            <Button onClick={() => setPicking(false)}>Done</Button>
+          </div>
+        </MachineDialog>
+      )}
       {open.kind === "new" && (
-        <MachineEditor
-          key="new"
-          machine={null}
-          initial={open.draft}
-          machines={machines}
-          onDone={(saved) => setOpen(saved ? { kind: "edit", id: saved.id } : { kind: "none" })}
-        />
+        <MachineDialog title="New machine" onClose={close}>
+          <MachineEditor key="new" machine={null} initial={open.draft} machines={machines} onDone={close} />
+        </MachineDialog>
       )}
       {editing && (
-        <>
-          <MachineEditor key={editing.id} machine={editing} initial={draftOf(editing)} machines={machines} onDone={() => setOpen({ kind: "none" })} />
+        <MachineDialog title={editing.name} wide onClose={close}>
+          <MachineEditor key={editing.id} machine={editing} initial={draftOf(editing)} machines={machines} onDone={close} />
           <MachineRuns machine={editing} projectNames={projectNames} sessionNames={sessionNames} />
-        </>
+        </MachineDialog>
       )}
-
-      <p className="mach-foot">
-        Tools reach Claude sessions, and Command Code sessions in a worktree Conduit made. A project you add to a machine gets it when its
-        next session starts. Private sessions never get a machine.
-      </p>
     </div>
   );
 }
 
 const SIGN_INS: { value: MachineSignIn; label: string; title: string }[] = [
-  { value: "own", label: "As ssh does", title: "Whatever ssh on this computer already does: Tailscale SSH, your ssh-agent, your ssh config." },
-  { value: "key", label: "A key file", title: "One private key file, and nothing else." },
-  { value: "password", label: "A password", title: "Kept in the macOS Keychain. Agents never see it." },
+  { value: "own", label: "ssh default", title: "Whatever ssh on this computer already does: Tailscale SSH, your ssh-agent, your ssh config." },
+  { value: "key", label: "Key file", title: "One private key file, and nothing else." },
+  { value: "password", label: "Password", title: "Kept in the macOS Keychain. Agents never see it." },
 ];
 
 function MachineEditor({
@@ -185,7 +204,6 @@ function MachineEditor({
   };
 
   return (
-    <SettingsSection title={machine ? machine.name : "New machine"} flush>
       <div className="mach-form">
         <label className="mach-field">
           <span className="mach-label">Name</span>
@@ -193,7 +211,7 @@ function MachineEditor({
           {typedName && typedName !== draft.name && <span className="mp-note">Agents will call it {typedName}.</span>}
         </label>
         <label className="mach-field">
-          <span className="mach-label">Where it is</span>
+          <span className="mach-label">Address</span>
           <input
             className="mp-input"
             value={draft.host}
@@ -201,12 +219,11 @@ function MachineEditor({
             spellCheck={false}
             onChange={(e) => set({ host: e.target.value })}
           />
-          <span className="mp-note">A tailnet name, a hostname, an address, or a Host from your ssh config.</span>
         </label>
         <div className="mach-pair">
           <label className="mach-field">
-            <span className="mach-label">Sign in as</span>
-            <input className="mp-input" value={draft.user} placeholder="left to ssh" spellCheck={false} onChange={(e) => set({ user: e.target.value })} />
+            <span className="mach-label">User</span>
+            <input className="mp-input" value={draft.user} placeholder="default" spellCheck={false} onChange={(e) => set({ user: e.target.value })} />
           </label>
           <label className="mach-field mach-field-port">
             <span className="mach-label">Port</span>
@@ -224,7 +241,7 @@ function MachineEditor({
         </div>
 
         <div className="mach-field">
-          <span className="mach-label">How to sign in</span>
+          <span className="mach-label">Sign in</span>
           <Segmented value={draft.signIn} options={SIGN_INS} onChange={(signIn) => set({ signIn })} label="How to sign in" />
         </div>
         {draft.signIn === "key" && (
@@ -250,17 +267,16 @@ function MachineEditor({
               placeholder={machine?.hasPassword ? "saved, type to replace" : "kept in the Keychain"}
               onChange={(e) => setPassword(e.target.value)}
             />
-            <span className="mp-note">Goes to the macOS Keychain and is read only when ssh asks for it. It is never shown again, here or to an agent.</span>
           </label>
         )}
 
         <label className="ui-switch-label">
           <Switch checked={draft.askFirst} onChange={(askFirst) => set({ askFirst })} />
-          <span>Ask me before each command</span>
+          <span>Ask before each command</span>
         </label>
 
         <div className="mach-field">
-          <span className="mach-label">Projects that may use it</span>
+          <span className="mach-label">Projects</span>
           {projects.length === 0 ? (
             <span className="mp-note">Open a project first.</span>
           ) : (
@@ -282,11 +298,11 @@ function MachineEditor({
               })}
             </div>
           )}
-          {draft.projectIds.length === 0 && <span className="mp-note">Until you pick one, no agent can use this machine.</span>}
+          {draft.projectIds.length === 0 && <span className="mp-note">No project picked: no agent can use it.</span>}
         </div>
 
         {error && <Notice tone="error">{error}</Notice>}
-        {needsPassword && !password && !problem && <Notice tone="warn">No password is saved yet, so commands sent here are turned away.</Notice>}
+        {needsPassword && !password && !problem && <Notice tone="warn">No password saved yet.</Notice>}
 
         <div className="mach-actions">
           {machine &&
@@ -316,7 +332,7 @@ function MachineEditor({
           {problem && <span className="mp-note">{problem}</span>}
           {machine && (
             <Button disabled={checking || busy} onClick={check}>
-              {checking ? "Signing in" : "Try the connection"}
+              {checking ? "Signing in" : "Test"}
             </Button>
           )}
           <Button onClick={() => onDone(null)}>Cancel</Button>
@@ -330,7 +346,6 @@ function MachineEditor({
           </pre>
         )}
       </div>
-    </SettingsSection>
   );
 }
 
@@ -359,9 +374,9 @@ function MachineRuns({
   }, [machine.id]);
 
   return (
-    <SettingsSection title="Recent commands" description="Every command sent to this machine, by an agent or by you." flush>
+    <SettingsSection title="Recent commands" flush>
       {runs.length === 0 ? (
-        <p className="mach-empty">Nothing has been run here yet.</p>
+        <p className="mach-empty">None yet.</p>
       ) : (
         <div className="mach-runs">
           {runs.map((run) => {
@@ -401,7 +416,7 @@ function TailnetPicks({ taken, onPick }: { taken: string[]; onPick: (draft: Mach
 
   if (!tailnet) return <p className="mach-empty">Reading your tailnet.</p>;
   if (tailnet.state === "missing") return <p className="mach-empty">Tailscale is not installed on this computer.</p>;
-  if (tailnet.state === "stopped") return <p className="mach-empty">Tailscale is not connected. Connect it, then open this again.</p>;
+  if (tailnet.state === "stopped") return <p className="mach-empty">Tailscale is not connected.</p>;
 
   // Phones and tablets take no SSH; what is left is listed with the ones already added dimmed.
   const nodes = tailnet.nodes.filter((n) => !/^(ios|android|tvos)$/i.test(n.os));

@@ -70,18 +70,18 @@ describe("draftProblem", () => {
   });
 
   it("names the first thing wrong", () => {
-    expect(draftProblem({ ...ok, name: "!!" }, [], null)).toMatch(/name/);
-    expect(draftProblem({ ...ok, host: " " }, [], null)).toMatch(/where it is/);
-    expect(draftProblem({ ...ok, host: "-oX" }, [], null)).toMatch(/Where it is/);
-    expect(draftProblem({ ...ok, user: "a b" }, [], null)).toMatch(/sign in as/);
-    expect(draftProblem({ ...ok, port: 0 }, [], null)).toMatch(/port/);
-    expect(draftProblem({ ...ok, port: 70_000 }, [], null)).toMatch(/port/);
-    expect(draftProblem({ ...ok, signIn: "key", keyPath: " " }, [], null)).toMatch(/key file/);
+    expect(draftProblem({ ...ok, name: "!!" }, [], null)).toMatch(/Name/);
+    expect(draftProblem({ ...ok, host: " " }, [], null)).toMatch(/Address needed/);
+    expect(draftProblem({ ...ok, host: "-oX" }, [], null)).toMatch(/Address has/);
+    expect(draftProblem({ ...ok, user: "a b" }, [], null)).toMatch(/User/);
+    expect(draftProblem({ ...ok, port: 0 }, [], null)).toMatch(/Port/);
+    expect(draftProblem({ ...ok, port: 70_000 }, [], null)).toMatch(/Port/);
+    expect(draftProblem({ ...ok, signIn: "key", keyPath: " " }, [], null)).toMatch(/Key file/);
   });
 
   it("refuses a name another machine has, and allows a machine its own", () => {
     const others = [{ id: "m1", name: "box" }];
-    expect(draftProblem(ok, others, null)).toMatch(/already/);
+    expect(draftProblem(ok, others, null)).toMatch(/already exists/);
     expect(draftProblem(ok, others, "m1")).toBeNull();
   });
 });
@@ -120,7 +120,7 @@ describe("labels", () => {
   });
 
   it("says how it signs in, and when a password is missing", () => {
-    expect(signInLabel(machine())).toBe("As ssh does");
+    expect(signInLabel(machine())).toBe("ssh default");
     expect(signInLabel(machine({ signIn: "key" }))).toBe("Key file");
     expect(signInLabel(machine({ signIn: "password", hasPassword: true }))).toBe("Password");
     expect(signInLabel(machine({ signIn: "password" }))).toBe("No password saved");

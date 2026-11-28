@@ -118,15 +118,15 @@ export function draftFromNode(node: TailnetNode): MachineDraft {
 /** Why a draft cannot be saved yet, or null when it can. The first thing wrong, in the form's order. */
 export function draftProblem(draft: MachineDraft, others: Pick<Machine, "id" | "name">[], ownId: string | null): string | null {
   const name = machineNameFrom(draft.name);
-  if (!name) return "Give it a name with at least one letter or number.";
-  if (others.some((m) => m.name === name && m.id !== ownId)) return `There is already a machine called ${name}.`;
-  if (!draft.host.trim()) return "Say where it is: a hostname, an address, or a Host from your ssh config.";
-  if (!isMachineHost(draft.host.trim())) return "Where it is can hold letters, numbers, dots, dashes, colons and underscores.";
-  if (!isMachineUser(draft.user.trim())) return "The name to sign in as can hold letters, numbers, dots, dashes and underscores.";
+  if (!name) return "Name needs a letter or number.";
+  if (others.some((m) => m.name === name && m.id !== ownId)) return `${name} already exists.`;
+  if (!draft.host.trim()) return "Address needed.";
+  if (!isMachineHost(draft.host.trim())) return "Address has a character ssh cannot take.";
+  if (!isMachineUser(draft.user.trim())) return "User has a character ssh cannot take.";
   if (draft.port !== null && (!Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65_535)) {
-    return "A port is a number from 1 to 65535.";
+    return "Port must be 1 to 65535.";
   }
-  if (draft.signIn === "key" && !draft.keyPath?.trim()) return "Give the key file's path on this computer.";
+  if (draft.signIn === "key" && !draft.keyPath?.trim()) return "Key file path needed.";
   return null;
 }
 
@@ -140,7 +140,7 @@ export function whereLabel(m: Pick<Machine, "host" | "user" | "port">): string {
 export function signInLabel(m: Pick<Machine, "signIn" | "hasPassword">): string {
   if (m.signIn === "key") return "Key file";
   if (m.signIn === "password") return m.hasPassword ? "Password" : "No password saved";
-  return "As ssh does";
+  return "ssh default";
 }
 
 /** Who may use a machine, in a few words. */

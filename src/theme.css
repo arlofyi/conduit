@@ -7118,7 +7118,11 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
 .mach-empty { margin: 0; padding: 10px 0; font-size: 12px; color: var(--text-mid); }
 .mach-foot { margin: 0; font-size: 11px; line-height: 1.5; color: var(--text-mid); }
 .mach-list, .mach-tailnet, .mach-runs { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.mach-tailnet { margin-bottom: 10px; max-height: 220px; overflow-y: auto; }
+.mach-tailnet { margin-bottom: 14px; max-height: 50vh; overflow-y: auto; }
+.mach-dialog { width: min(480px, 92vw); max-height: 86vh; }
+.mach-dialog.wide { width: min(620px, 92vw); }
+.mach-dialog > h2 { margin-bottom: 14px; }
+.mach-dialog > .mach-form + * { margin-top: 20px; }
 .mach-row, .mach-node, .mach-run-head {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: none; border-bottom: 1px solid var(--border);
   background: transparent; color: var(--text-bright); font: 12px var(--ui-font); text-align: left; cursor: pointer;

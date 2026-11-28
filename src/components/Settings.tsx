@@ -246,9 +246,7 @@ export function Settings({
               {tab === "machines" && (
                 <>
                   <p className="settings-intro">
-                    Other computers your agents may run commands on, through Conduit. An agent never holds the key or the password. It can
-                    already use ssh from its own shell, so this adds the machines it could not reach, a record of what was run, and your yes
-                    where you want one.
+                    Computers your agents may run commands on. Conduit signs in; agents never see a key or password.
                   </p>
                   <MachinesPanel />
                 </>
