@@ -81,8 +81,9 @@ Two ways to reach a computer:
   phone holds a device token in the iOS Keychain or Android Keystore; revoking it on the
   computer makes the phone forget that computer.
 - **Loopback (the Simulator, dev builds only).** "Find Conduit on this Mac" probes
-  `127.0.0.1:8455–8474` and LISTS every Conduit that answers with its port. It never picks
-  one for you, because the installed Conduit answers there too. Loopback needs no pairing.
+  `127.0.0.1:8455–8474` and LISTS every Conduit that will take the app without a token: a
+  debug desktop build started with `CONDUIT_BRIDGE_TRUST_LOOPBACK=1`. The installed Conduit
+  wants a token the Simulator cannot read, and is left out of the list.
 
 Verified end to end in the iOS Simulator against an isolated dev build (2026-10-30): connect,
 chat list, history, send, reply, Stop; and over the tailnet address with a device token:
@@ -119,9 +120,11 @@ npx expo run:ios --device "iPhone 17 Pro"
 To try it against a desktop without touching your real sessions, run the desktop as an
 isolated dev build (see the repo's CLAUDE.md) and pick **its** port in the scan list:
 ```bash
-CONDUIT_DATA_DIR_NAME=ConduitTauri-dev pnpm tauri dev   # from the repo root
+CONDUIT_DATA_DIR_NAME=ConduitTauri-dev CONDUIT_BRIDGE_TRUST_LOOPBACK=1 pnpm tauri dev   # from the repo root
 ```
-The dev build prints `conduit: mobile bridge on ws://127.0.0.1:<port>`; the same port is in
+`CONDUIT_BRIDGE_TRUST_LOOPBACK=1` lets the Simulator connect over loopback with no token. It
+works in debug builds only. The dev build prints `conduit: mobile bridge on
+ws://127.0.0.1:<port>`; the same port is in
 `~/Library/Application Support/ConduitTauri-dev/mobile-devices.json`. The installed Conduit
 usually holds 8455, so the dev build usually lands on 8456.
 

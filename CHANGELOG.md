@@ -8,6 +8,32 @@ All notable changes to Conduit are documented here. This project uses
 - **Added — Start a session from a project search.** Type a project's name in the command
   palette (⌘K) and it now also offers "<project> >> New Session", which opens that project
   and starts a new session in it.
+- **Fixed — Other accounts and apps on this computer can no longer drive your sessions.**
+  The connection the phone app and the Matrix adapter use was open to anything running on
+  the same computer: it could type into a session's terminal, read and write files in a
+  session's folder, and approve a permission request. A local connection now has to show a
+  token that only your account can read. Phones over Tailscale were already checked and are
+  unchanged.
+- **Fixed — An orchestrator's tools can no longer be used by knowing a session's id.** The
+  addresses that give a Conductor and a root chat their tools now carry a key made for that
+  one session or chat. A Conductor that was already running when you update loses its fleet
+  tools until you restart that session.
+- **Fixed — Opening a folder can no longer run a program its git settings name.** Conduit
+  checks a folder's status and changes by itself; a folder that arrived with prepared git
+  settings (not a clone) could have a program run by those checks. They are now run with
+  those settings switched off.
+- **Changed — The app window only runs Conduit's own code.** A content security policy
+  blocks inline and remote scripts in the window, as a second guard behind the sanitizing
+  that conversations, previews and messages already go through. Anything it blocks is
+  written to the local log.
+- **Changed — Web pages cannot post session status.** The local address agents report
+  their status to now refuses requests from a browser, like the app's other local addresses.
+- **Changed — Task cards say who wrote them.** When an agent reads a card, the reply now
+  states that card text comes from you or from other sessions and grants no permission.
+- **Changed — Matrix adapter.** It must run as the same user as Conduit; update it together
+  with the app.
+- **Changed — Phone app in the iOS Simulator.** It connects only to a debug desktop build
+  started with `CONDUIT_BRIDGE_TRUST_LOOPBACK=1`.
 
 ## 0.55.0 — 2026-11-28
 

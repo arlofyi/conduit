@@ -750,7 +750,7 @@ pub fn same_key(a: &str, b: &str) -> bool {
 
 /// The install secret: 64 hex characters in `<data_dir>/machines-secret` (0600), made on
 /// first use. Never logged.
-fn load_secret(path: &Path) -> String {
+pub(crate) fn load_secret(path: &Path) -> String {
     if let Ok(s) = fs::read_to_string(path) {
         let s = s.trim().to_string();
         if s.len() >= 32 {
@@ -762,7 +762,9 @@ fn load_secret(path: &Path) -> String {
     secret
 }
 
-fn write_private(path: &Path, bytes: &[u8], _mode: u32) -> io::Result<()> {
+/// Write a file that holds a secret: created with `_mode` (unix), so it is never readable
+/// by anyone else even for a moment, then renamed into place.
+pub(crate) fn write_private(path: &Path, bytes: &[u8], _mode: u32) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);

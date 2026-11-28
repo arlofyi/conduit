@@ -1327,7 +1327,7 @@ pub fn inject_fleet_mcp(
     root["mcp"] = serde_json::json!({
         "fleet": {
             "type": "remote",
-            "url": format!("http://127.0.0.1:{mcp_port}/mcp?conductor={conductor_id}"),
+            "url": crate::fleet::mcp_url(mcp_port, conductor_id),
             "enabled": true,
         }
     });
@@ -3383,7 +3383,7 @@ mod tests {
         assert_eq!(v["provider"]["conduit"]["npm"], "@ai-sdk/openai-compatible");
         assert_eq!(
             v["mcp"]["fleet"]["url"],
-            "http://127.0.0.1:8480/mcp?conductor=cond-1"
+            crate::fleet::mcp_url(8480, "cond-1")
         );
         assert_eq!(v["mcp"]["fleet"]["type"], "remote");
         assert_eq!(v["mcp"]["fleet"]["enabled"], true);
@@ -3398,7 +3398,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&merged.config_json).unwrap();
         assert_eq!(
             v["mcp"]["fleet"]["url"],
-            "http://127.0.0.1:8480/mcp?conductor=cond-2"
+            crate::fleet::mcp_url(8480, "cond-2")
         );
         assert!(
             v.get("provider").is_none(),

@@ -1,0 +1,95 @@
+//! Keys for the in-app tool servers' addresses.
+//!
+//! The fleet server (`fleet_mcp.rs`) and the root-chat server (`root_mcp.rs`) used to take
+//! the caller's word for who it was: the address carried a session or chat id and nothing
+//! else. An id is not a secret -- the phone bridge lists every session id, and `state.json`
+//! holds them all -- so anything that could reach loopback could act as any Conductor.
+//!
+//! Each address now also carries `&key=HMAC-SHA256(install secret, "<scope>:<id>")`, the
+//! scheme `machines_mcp.rs` already uses. Derived, not stored: a still-running agent keeps
+//! a valid address across a Conduit restart. The scope is part of the message, so a key
+//! made for a Conductor is not a key for a root chat of the same id.
+//!
+//! What this does and does not stop. It stops another user of this computer, a sandboxed
+//! app, and any client that only has the port. It does not stop a process running as this
+//! user that goes and reads the secret file: nothing short of an OS sandbox does, and such
+//! a process can already drive tmux directly.
+
+use std::sync::OnceLock;
+
+use crate::machines::{hmac_sha256, same_key};
+
+/// The install secret's file name inside the data directory.
+const SECRET_FILE: &str = "mcp-secret";
+
+/// Scope of a fleet address (`?conductor=<session id>`).
+pub const FLEET: &str = "fleet";
+/// Scope of a root-chat address (`?rootchat=<chat id>`).
+pub const ROOT_CHAT: &str = "rootchat";
+
+fn secret() -> &'static str {
+    static SECRET: OnceLock<String> = OnceLock::new();
+    SECRET.get_or_init(|| {
+        // Unit tests must not write the real data directory.
+        if cfg!(test) {
+            return "conduit-test-secret-conduit-test-secret".to_string();
+        }
+        crate::machines::load_secret(&crate::store::data_dir().join(SECRET_FILE))
+    })
+}
+
+fn key_with(secret: &str, scope: &str, id: &str) -> String {
+    let mac = hmac_sha256(secret.as_bytes(), format!("{scope}:{id}").as_bytes());
+    mac.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The key that goes in the address of `id`'s server of kind `scope`.
+pub fn key(scope: &str, id: &str) -> String {
+    key_with(secret(), scope, id)
+}
+
+/// Every reason a request is turned away before its body is read. `Origin` FIRST, so a
+/// web page cannot use the route to test keys; then the id and its key. The status code
+/// to answer with on refusal.
+pub fn admit(has_origin: bool, scope: &str, id: &str, supplied: Option<&str>) -> Result<(), u16> {
+    if has_origin {
+        return Err(403);
+    }
+    let Some(supplied) = supplied else {
+        return Err(401);
+    };
+    if id.is_empty() || !same_key(supplied, &key(scope, id)) {
+        return Err(401);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_bound_to_its_id_and_its_scope() {
+        let k = key(FLEET, "s1");
+        assert_eq!(k.len(), 64);
+        assert_eq!(k, key(FLEET, "s1"), "derived, so stable");
+        assert_ne!(k, key(FLEET, "s2"));
+        assert_ne!(k, key(ROOT_CHAT, "s1"), "a Conductor's key is not a chat's");
+        assert_ne!(k, key_with("another install", FLEET, "s1"));
+    }
+
+    #[test]
+    fn a_request_is_admitted_only_with_the_right_key_and_no_origin() {
+        let k = key(FLEET, "s1");
+        assert_eq!(admit(false, FLEET, "s1", Some(&k)), Ok(()));
+        // A browser page is refused before the key is looked at, right key or not.
+        assert_eq!(admit(true, FLEET, "s1", Some(&k)), Err(403));
+        assert_eq!(admit(true, FLEET, "s1", None), Err(403));
+        assert_eq!(admit(false, FLEET, "s1", None), Err(401));
+        assert_eq!(admit(false, FLEET, "s1", Some("")), Err(401));
+        assert_eq!(admit(false, FLEET, "s2", Some(&k)), Err(401));
+        assert_eq!(admit(false, ROOT_CHAT, "s1", Some(&k)), Err(401));
+        // No id is nobody, even with the key an empty id would get.
+        assert_eq!(admit(false, FLEET, "", Some(&key(FLEET, ""))), Err(401));
+    }
+}

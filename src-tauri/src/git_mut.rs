@@ -2,14 +2,9 @@
 //! "never mutates". Everything here changes the working tree and must stay behind
 //! an explicit, confirm-guarded user action in the UI.
 
-use std::process::Command;
-
 fn run_checked(args: &[&str], dir: &str) -> Result<String, String> {
-    use crate::NoWindow;
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .no_window()
+    let out = crate::git::command(dir)
+        .args(crate::git::hardened_args(args))
         .output()
         .map_err(|e| format!("failed to run git: {e}"))?;
     if out.status.success() {
