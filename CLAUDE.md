@@ -433,11 +433,18 @@ through a login shell, the same tmux keep-alive, the same hook commands. What is
 - **Packaging is `tauri.linux.conf.json`**, merged over `tauri.conf.json` only on a Linux
   build: `.deb` target, `Depends: curl` (every hook posts through it; a stock Ubuntu desktop
   lacks it), `Recommends: tmux, git`. `createUpdaterArtifacts` is off there so a local build
-  needs no signing key. The updater plugin CAN install a `.deb` (`pkexec dpkg -i`) once a
-  release's `latest.json` has a `linux-x86_64` entry; `release.yml` does not build Linux yet,
-  so `updateMessages.ts` turns the plugin's "fallback platforms" error into plain words.
-- **Build on the oldest target.** A `.deb` built on Ubuntu 24.04 needs glibc 2.39 and will not
-  start on 22.04.
+  needs no signing key; `release.yml` passes `tauri.release-linux.conf.json` to turn them back
+  on. The installed app's bundle type is baked in at bundling time, so a `.deb` install asks
+  `latest.json` for `linux-x86_64-deb` (installed with `pkexec dpkg -i`) and an AppImage for
+  `linux-x86_64`. A release with neither gives the plugin's "fallback platforms" error, which
+  `updateMessages.ts` turns into plain words.
+- **Release builds run on `ubuntu-22.04`, the oldest Ubuntu with WebKitGTK 4.1.** The binary
+  links the build host's glibc: built on 24.04 (glibc 2.39) it will not start on 22.04. Do not
+  move that leg to `ubuntu-latest`. After publishing, the leg installs its own `.deb` through
+  apt and requires the app to still be running 20 s after start under xvfb.
+- **The GUI e2e runs on Linux too** (`e2e.yml`, under `xvfb-run`). The embedded WebDriver
+  provider lives inside the app, so no WebKitWebDriver is needed; the `WebKitWebDriver not
+  found` warning the service prints is harmless.
 - **Not supported on Linux, on purpose:** the Tailscale app button (above), file selection in
   the file manager (`xdg-open` opens the containing folder; the label says so via
   `platform.ts revealLabel`), and macOS's overlay title bar (native decorations instead).

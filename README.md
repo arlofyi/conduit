@@ -327,12 +327,21 @@ and friends) just need to be on your `PATH`.
 
 ### Linux
 
-Conduit runs on x86_64 Linux as a `.deb` (Debian, Ubuntu and derivatives). The target is
-Ubuntu LTS under GNOME on Wayland (22.04 or newer: Tauri needs WebKitGTK 4.1); other
-desktops and distributions should work but are not tested. Build on the oldest release you
-will install on — a `.deb` built on 24.04 links glibc 2.39 and will not start on 22.04.
+Conduit runs on x86_64 Linux. Each release carries a `.deb` for Debian, Ubuntu and their
+derivatives, and an `.AppImage` for other distributions. Both need WebKitGTK 4.1, which means
+Ubuntu 22.04, Debian 12 or newer. Install the `.deb` with:
 
-One-time setup on Ubuntu/Debian:
+```bash
+sudo apt install ./Conduit_<version>_amd64.deb
+```
+
+The release `.deb` is built on Ubuntu 22.04, so it runs there and on everything newer. Before
+release it was installed through apt and started on Ubuntu 22.04, 24.04 and 25.10, Debian 12
+and 13, and Linux Mint 22, under X11 and natively under Wayland. The GUI end-to-end suite
+passes on Ubuntu 22.04. The main target is Ubuntu LTS under GNOME on Wayland.
+
+To build it yourself, build on the oldest release you will install on: a `.deb` built on
+24.04 links glibc 2.39 and will not start on 22.04. One-time setup on Ubuntu/Debian:
 
 ```bash
 sudo apt install build-essential curl wget file git pkg-config tmux \
@@ -388,10 +397,10 @@ minisign-verified before install, and the macOS build is also Developer ID–sig
 notarized. The Windows `.msi` is not yet code-signed, so SmartScreen may warn the first time
 you install it by hand; an update stops running sessions cleanly before it installs.
 
-On **Linux** the updater can install a `.deb` in place (it asks for your password through
-the system's polkit dialog), but no release ships a Linux build yet — until one does,
-update by installing the newer `.deb` with `apt` as above, and **Check for updates** says
-so.
+On **Linux** a release `.deb` updates in place: **Install & Relaunch** asks for your
+password through the system's polkit dialog and installs the new package with `dpkg`. The
+AppImage replaces itself. A `.deb` you built yourself updates the same way once a release
+newer than it exists.
 
 > Because auto-update only exists from 0.5.0, macOS users on an older build must download
 > a release once by hand from the [Releases page](https://github.com/uziiuzair/conduit/releases).

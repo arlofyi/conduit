@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { updateErrorText } from "./updateMessages";
-import { autoThemeLabel, desktopOs, revealLabel } from "./platform";
+import { autoThemeLabel, desktopOs, revealLabel, shiftShortcut } from "./platform";
 
 const LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)";
 const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
@@ -39,5 +39,13 @@ describe("updateErrorText", () => {
 
   it("passes any other Linux error through", () => {
     expect(updateErrorText("network unreachable", LINUX)).toBe("network unreachable");
+  });
+});
+
+describe("shiftShortcut", () => {
+  it("writes the Mac glyphs only on a Mac", () => {
+    expect(shiftShortcut(desktopOs(MAC), "K")).toBe("⇧⌘K");
+    expect(shiftShortcut(desktopOs(LINUX), "K")).toBe("Ctrl+Shift+K");
+    expect(shiftShortcut(desktopOs(WIN), "B")).toBe("Ctrl+Shift+B");
   });
 });

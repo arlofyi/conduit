@@ -38,7 +38,7 @@ describe("confirm seam", () => {
     for (const file of sourceFiles("src")) {
       if (file.endsWith(".test.ts")) continue;
       readFileSync(file, "utf8")
-        .split("\n")
+        .split(/\r?\n/)
         .forEach((line: string, i: number) => {
           const code = line.replace(/\/\/.*$/, "").replace(/^\s*\*.*$/, "");
           if (SYNC_DIALOG.test(code)) offenders.push(`${file}:${i + 1}`);

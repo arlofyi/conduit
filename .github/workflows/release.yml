@@ -1,8 +1,9 @@
 name: Release
 
 # One Conduit release carries everything, all built from the same tag:
-#   desktop  Conduit_<v>_universal.dmg (macOS), Conduit_<v>_x64_en-US.msi (Windows), and the
-#            updater payloads + latest.json the installed desktop app updates from
+#   desktop  Conduit_<v>_universal.dmg (macOS), Conduit_<v>_x64_en-US.msi (Windows),
+#            Conduit_<v>_amd64.deb + Conduit_<v>_amd64.AppImage (Linux), and the updater
+#            payloads + latest.json the installed desktop app updates from
 #   android  conduit-mobile-<v>-b<build>.apk, signed with Conduit's release key; the phone app
 #            offers it as an update (Settings -> App) by reading these releases
 #   ios      conduit-mobile-<v>-unsigned.ipa: an unsigned build of the same app, for sideloading
@@ -85,6 +86,18 @@ jobs:
             # macOS output stays byte-for-byte what it was.
             args: --bundles msi
             rust-targets: ""
+          # Built on the OLDEST Ubuntu with WebKitGTK 4.1, on purpose: the binary links the
+          # build host's glibc, and a .deb built on 24.04 (glibc 2.39) refuses to start on
+          # 22.04. Built here it runs on Ubuntu 22.04+, Debian 12+, Mint 21+, Pop!_OS 22.04+
+          # and anything newer. The AppImage carries its libraries for non-Debian distros.
+          #
+          # tauri.linux.conf.json turns updater artifacts OFF so a local `pnpm tauri build`
+          # needs no signing key; the release config turns them back on. With them the
+          # manifest gains `linux-x86_64-deb` (what an installed .deb updates from, through
+          # `pkexec dpkg -i`) and `linux-x86_64` (the AppImage).
+          - platform: ubuntu-22.04
+            args: --bundles deb,appimage --config src-tauri/tauri.release-linux.conf.json
+            rust-targets: ""
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -97,6 +110,13 @@ jobs:
         with:
           node-version: 20
           cache: pnpm
+
+      # WebKitGTK 4.1 + GTK 3 to link against, and `file` for the AppImage bundler.
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev             libayatana-appindicator3-dev librsvg2-dev file
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -153,6 +173,7 @@ jobs:
 
             - **macOS:** the `.dmg` (one app for Apple silicon and Intel)
             - **Windows:** the `.msi`
+            - **Linux (x86_64):** the `.deb` for Ubuntu 22.04+, Debian 12+ and their derivatives (`sudo apt install ./Conduit_*_amd64.deb`), or the `.AppImage` for other distros
             - **Android:** `conduit-mobile-<version>-b<build>.apk`. The phone app also offers it itself (Settings -> App -> Update).
             - **iOS:** `conduit-mobile-<version>-unsigned.ipa`, unsigned: install it with AltStore or Sideloadly, which sign it with your own Apple ID.
 
@@ -163,6 +184,29 @@ jobs:
           # a clean vX.Y.Z is a full release.
           prerelease: ${{ contains(github.ref_name, '-') }}
           includeUpdaterJson: true
+
+      # The release is published by now, but a .deb that cannot install or start must
+      # still turn this job red (and `attach` with it) rather than ship quietly. Installs
+      # through apt, so a Depends line naming a package Ubuntu does not have fails here,
+      # then starts the app under a virtual display and requires it to still be running
+      # after 20 s -- a missing library or a startup panic exits long before that.
+      - name: Install and start the .deb
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          deb=$(ls src-tauri/target/release/bundle/deb/*.deb)
+          sudo apt-get install -y --no-install-recommends "./$deb" xvfb xauth
+          dpkg -s conduit | grep -E '^(Version|Depends|Recommends):'
+          ldd /usr/bin/conduit-tauri | { ! grep 'not found'; }
+          set +e
+          CONDUIT_DATA_DIR_NAME=ConduitTauri-smoke timeout 20 xvfb-run -a /usr/bin/conduit-tauri
+          rc=$?
+          set -e
+          if [ "$rc" != 124 ]; then
+            echo "::error::Conduit exited with $rc within 20 s of starting (124 = still running)."
+            exit 1
+          fi
+          echo "Conduit was still running after 20 s."
 
   android:
     name: Android APK

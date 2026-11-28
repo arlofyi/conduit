@@ -33,3 +33,12 @@ export function revealLabel(os: DesktopOs): string {
 export function autoThemeLabel(os: DesktopOs): string {
   return os === "mac" ? "Auto · match macOS" : "Auto · match system";
 }
+
+/**
+ * A Cmd/Ctrl+Shift shortcut as this desktop writes it: `⇧⌘K` on a Mac, `Ctrl+Shift+K`
+ * elsewhere. The app binds the primary modifier per platform; the labels must follow, or
+ * Windows and Linux users are told to press a key they do not have.
+ */
+export function shiftShortcut(os: DesktopOs, key: string): string {
+  return os === "mac" ? `⇧⌘${key}` : `Ctrl+Shift+${key}`;
+}

@@ -20,11 +20,13 @@ concurrency:
 
 jobs:
   gui:
-    # Same two shipping platforms as ci.yml's rust job, for the same reason.
+    # Same three shipping platforms as ci.yml's rust job, for the same reason. The
+    # embedded WebDriver provider runs inside the app, so Linux needs no WebKitWebDriver --
+    # only a display, which xvfb supplies.
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +38,12 @@ jobs:
         with:
           node-version: 20
           cache: pnpm
+
+      - name: Install Linux system libraries and a virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev             libayatana-appindicator3-dev librsvg2-dev file xvfb xauth sqlite3 tmux
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -53,4 +61,9 @@ jobs:
         run: pnpm build:e2e
 
       - name: Run the GUI end-to-end specs
+        if: runner.os != 'Linux'
         run: pnpm test:e2e
+
+      - name: Run the GUI end-to-end specs (virtual display)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a pnpm test:e2e
