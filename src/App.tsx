@@ -51,6 +51,7 @@ import { ConversationRepairNotice } from "./components/ConversationRepairNotice"
 import { Toasts } from "./components/Toasts";
 import { AskDock } from "./components/AskDock";
 import { PermissionDock } from "./components/PermissionCard";
+import { MachineAskDock } from "./components/MachineAskDock";
 import { PairPrompt } from "./components/PairPrompt";
 import type { PairRequest } from "./mobilePairing";
 import { NewProjectDialog } from "./components/NewProjectDialog";
@@ -1267,6 +1268,7 @@ export default function App() {
       {/* One bottom-right column: permissions above the docked question. A sibling overlay,
           never inside the terminal tree. */}
       <div className="hold-dock">
+        <MachineAskDock />
         <PermissionDock />
         <AskDock />
       </div>

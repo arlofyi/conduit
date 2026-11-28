@@ -243,16 +243,13 @@ fn control_path() -> Option<String> {
         return None;
     }
     let dir = dirs::home_dir()?.join(".ssh");
-    let _ = fs::create_dir_all(&dir);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(&dir) {
-            if meta.permissions().mode() & 0o077 != 0
-                && dir.read_dir().is_ok_and(|mut d| d.next().is_none())
-            {
-                let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-            }
+    if !dir.exists() {
+        // Made as ssh itself would make it. One that is already there is left as it is.
+        let _ = fs::create_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
         }
     }
     Some(dir.join("conduit-%C").to_string_lossy().into_owned())

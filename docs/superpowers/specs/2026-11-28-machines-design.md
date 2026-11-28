@@ -1,6 +1,6 @@
 # Machines: agents run commands on other computers, through Conduit
 
-Date: 2026-11-28. Branch: `feat/machines`. Status: design, awaiting approval.
+Date: 2026-11-28. Branch: `feat/machines`. Status: approved 2026-11-28, built on this branch.
 
 ## Intent
 
@@ -222,16 +222,25 @@ A run on an ask-first machine is recorded `waiting` and held until the user answ
 to 300 s. No answer or "no" ends it `refused`. A machine removed while a run waits ends
 that run and nothing is sent.
 
-The card reuses the existing permission registry (`broker.rs`) the way `agy_prompts.rs`
-does: registered under the calling session with the machine name and the command as its
-text. That gives the desktop `.hold-dock` card, the terminal-in-front filter, and the
-phone card with no new surface and no new bridge frame type. Anything other than an
-explicit allow, including the broker cancelling the entry because the turn moved on, is
-a refusal: this fails closed, where a hooked permission fails open.
+**As built (2026-11-28): its own card, on the desktop only.** The plan was to reuse the
+permission registry (`broker.rs`) as `agy_prompts.rs` does. Reading it ruled that out:
 
-If the broker cannot take a waiter that is not a hook or cannot show arbitrary text, the
-fallback is a dedicated `machine-ask` event and card on the desktop only. The builder
-decides after reading `broker.rs` and records which in the plan.
+- A broker card is raised only while the ask gate is open (`hooks::card_holder`), and
+  the gate needs the Continuity view enabled. With it off, the default, nobody could be
+  asked and every command on an ask-first machine would be refused.
+- `permissionsToShow` hides a permission for the terminal in front of the user, because
+  Claude's own dialog is asking there. Nothing else asks about a machine command, so a
+  hidden card would be a command nobody can approve.
+
+So `machines.rs` keeps its own waiters (run id -> a channel), `machines_waiting` and
+`machine_answer` are the commands, and `MachineAskDock` draws the card in `.hold-dock`
+whenever a run is waiting, whatever is in front. The phone does not get the card: a new
+card there means a new bridge frame type, which is its own change to the frozen
+protocol.
+
+Anything other than an explicit yes is a refusal. After the wait the machine is read
+again, so one removed, or taken from the caller's project, while the command waited
+sends nothing.
 
 ### Delivery per agent
 
@@ -356,8 +365,10 @@ the broker or the fallback card.
 
 - Access is by project, not by agent kind or by session.
 - Private sessions get no machines.
-- Ask-first cards reach the phone too, if the broker reuse works (earlier said desktop
-  only; reuse makes the phone free and needs no protocol change).
+- Ask-first cards are on the desktop only (see "Ask-first": the broker reuse did not
+  hold up).
+- A new machine asks first by default in the form. Rust's default stays off, so a file
+  written by hand without the field does not start asking.
 - The server URL carries a derived key and refuses `Origin`; fleet's does neither.
 - Two plugin directories, so the machines skill costs nothing in a session with no
   machines.
