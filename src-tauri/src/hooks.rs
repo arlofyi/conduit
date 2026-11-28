@@ -235,6 +235,16 @@ pub fn start(
                 continue;
             }
 
+            // Every other route got this already; `/hook` did not. A hook is sent by curl
+            // or an agent's own HTTP client, and neither sends `Origin` -- only a browser
+            // does. A web page that learned a session id could otherwise post lifecycle
+            // events for it (a `stop` cancels that session's pending question) with a
+            // no-preflight form POST. Refused before the body is read.
+            if is_browser_request(request.headers().iter().map(|h| h.field.as_str().as_str())) {
+                let _ = request.respond(Response::from_string("").with_status_code(403u16));
+                continue;
+            }
+
             // Parse query string: /hook?session=<id>&event=<name>
             let (session, event) = parse_query(&url);
 
@@ -648,6 +658,12 @@ pub(crate) fn card_holder(app: &AppHandle, session: &str) -> Option<bool> {
 struct Holders {
     desktop: bool,
     phone: bool,
+}
+
+/// Did a browser send this? Only a browser attaches `Origin`, and it attaches it to every
+/// cross-origin POST. Takes the header NAMES so it is testable without a request.
+fn is_browser_request<'a>(mut header_names: impl Iterator<Item = &'a str>) -> bool {
+    header_names.any(|name| name.eq_ignore_ascii_case("origin"))
 }
 
 /// Every reason `/ask` declines to hold a question, in one pure place. `has_origin` is
@@ -1943,6 +1959,18 @@ mod tests {
         {
             cmd.contains(&format!("event={event}")) && cmd.contains("CONDUIT_SESSION_ID")
         }
+    }
+
+    #[test]
+    fn a_request_with_an_origin_header_is_a_browser_whatever_its_case() {
+        assert!(is_browser_request(["Host", "Origin"].into_iter()));
+        assert!(is_browser_request(["origin"].into_iter()));
+        assert!(is_browser_request(["ORIGIN"].into_iter()));
+        // curl, and an agent's own client: no Origin.
+        assert!(!is_browser_request(
+            ["Host", "User-Agent", "Content-Type"].into_iter()
+        ));
+        assert!(!is_browser_request(std::iter::empty()));
     }
 
     /// The bug the relay exists for: claude runs hooks through Git Bash, where `%VAR%` is

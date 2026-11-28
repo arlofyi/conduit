@@ -741,8 +741,9 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
 `bridge.rs` (WebSocket server + `BridgeController`), `tailscale.rs`, `mobile_devices.rs`,
 `pairing.rs`; UI in `MobilePanel.tsx` (Settings -> Mobile) and the `pair-request` prompt.
 
-- **Where it listens is the whole security story.** Loopback always (unauthenticated: the
-  matrix sidecar and simulator rely on it) plus the Tailscale IPv4 ONLY while mobile access
+- **Where it listens is the whole security story.** Loopback always (a loopback peer must
+  prove the local token; see "Where the local trust boundary lives") plus the Tailscale IPv4
+  ONLY while mobile access
   is on and Tailscale is `Running`. Never `0.0.0.0`/`::`. `plan_listeners` (pure) decides it
   and is re-run every 30 s and on the toggle, so a restart or new address re-binds within a
   tick. Only an address inside the tailnet range (`tailscale::is_tailnet_addr`) is ever
@@ -758,8 +759,8 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
   http://<dialled host>:<port>` and JS cannot remove it -- a blanket "no Origin" rule
   refused every phone. `localhost` is NOT admitted: any local web page has that origin, and
   the Simulator dials the literal IP. Never compare it to `Host` (DNS rebinding).
-  Every peer gets `hello`; a non-loopback peer must `auth` with its device token (or
-  `pair`/`discover`) within 5 s; the WebSocket upgrade itself has ONE 5 s overall deadline
+  Every peer gets `hello`; a peer must `auth` within 5 s -- a phone with its device token
+  (or `pair`/`discover`), a loopback peer with the local token; the WebSocket upgrade itself has ONE 5 s overall deadline
   (a watchdog shuts the socket down, so a byte-dribbling peer cannot hold the thread).
   Pre-auth frames are capped at 4 KiB and the cap is
   lifted on auth. Success is acked with an `authOk` frame; a pair request waiting on the Mac
@@ -902,8 +903,11 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
   `LiveProvider` owns the one socket. Chat messages go into the PTY as a bracketed paste +
   `\r` (`promptInput`, the twin of `pty::paste_and_submit`) -- a bare `text + "\r"` leaves a
   long message unsent in Claude's composer. To drive it end to end, run the desktop as
-  `CONDUIT_DATA_DIR_NAME=ConduitTauri-dev pnpm tauri dev` and pick ITS port in the
-  Simulator's loopback scan (the installed Conduit answers on loopback too, usually 8455).
+  `CONDUIT_DATA_DIR_NAME=ConduitTauri-dev CONDUIT_BRIDGE_TRUST_LOOPBACK=1 pnpm tauri dev`
+  and pick ITS port in the Simulator's loopback scan. Without that variable (and in every
+  release build, whatever the environment) loopback wants the local token, which the
+  Simulator cannot read; such a Conduit says `loopbackAuth` in its `hello` and the scan
+  leaves it out -- so the installed Conduit no longer shows up there.
   A dev build launched from a terminal inside the installed Conduit inherits that app's
   `CONDUIT_HOOK_*` env; `build_script` now exports `CONDUIT_HOOK_ENDPOINT` so its sessions'
   hooks still reach the dev build, not the installed one.
@@ -2081,6 +2085,60 @@ The agent never holds a key or a password.
 - The ssh tests fork a stand-in script and run one at a time (the `tests/cli_jobs.rs`
   race). The e2e spec uses the stand-in `ssh` that `wdio.conf.ts` puts first on PATH.
 - Design: `docs/superpowers/specs/2026-11-28-machines-design.md`.
+
+## Where the local trust boundary lives
+
+Being on this computer is not a credential. Every user account and every sandboxed app can
+dial `127.0.0.1`, and a session id is not a secret (the bridge lists them, `state.json`
+holds them). A 2026-11-29 review found three listeners that trusted one or the other; each
+now wants proof that the caller can read this user's data directory.
+
+- **The phone bridge on loopback wants `<dataDir>/bridge-token`** (0600, minted per boot by
+  `BridgeController::publish_local_token`, sent as the ordinary `auth` frame, acked with
+  `authOk` and `deviceId: "local"`). It is checked BEFORE the device path, so a stranger
+  filling the per-IP failure limit on 127.0.0.1 cannot lock the sidecar out. It used to be
+  `authed = loopback`: any local process could type into any session's terminal and send
+  `approve` for any `perm-N`. The matrix sidecar reads the file on every connect
+  (`readLocalToken`), never caching it.
+- **`CONDUIT_BRIDGE_TRUST_LOOPBACK=1` restores the old trust, in a DEBUG build only**
+  (`loopback_trust(debug, env)`; a test pins that a release build ignores it). It exists for
+  the phone app in the Simulator. Do not widen it to release builds or add a setting for it.
+- **Fleet and root-chat addresses carry a key** (`url_key.rs`):
+  `&key=HMAC-SHA256(<dataDir>/mcp-secret, "<scope>:<id>")`, the machines server's scheme.
+  `fleet::mcp_url` and `root_mcp::mcp_url` are the ONLY builders -- the OpenCode config and
+  Command Code's worktree `.mcp.json` call them too -- and both servers run
+  `url_key::admit` (Origin first, then the key) before reading a byte of the body. The
+  scope is in the message, so a Conductor's key is not a chat's. Derived, so a running
+  agent's address survives a Conduit restart; the config files that hold one are written
+  0600. An agent started by a build from before this has an address with no key and loses
+  its fleet tools until its session is restarted.
+- **`/hook` refuses any request with `Origin`** like every other route on that server. It
+  stays otherwise unauthenticated on purpose (display data, provenance-gated by session id).
+- **A secret file is CREATED 0600, never written and then narrowed**: `machines::write_private`
+  (temp file opened with the mode, then renamed). `cli-token` used to be `fs::write` then
+  `set_permissions`.
+- **What none of this stops: a process running as this user that reads the token files.**
+  It can also run `tmux send-keys` against any session. Agents share the user's account;
+  only an OS sandbox separates them, and Conduit does not provide one. These checks are for
+  other users, sandboxed apps, and anything that only has a port number.
+- **The webview has a content security policy** (`tauri.conf.json`). No inline or remote
+  script; `blob:` is allowed for scripts and workers because the plugin sandbox builds its
+  worker that way. `dangerousDisableAssetCspModification: ["style-src"]` is required: Tauri
+  otherwise adds a nonce to `style-src`, which makes browsers ignore `'unsafe-inline'`, and
+  React, Monaco and xterm all set inline styles. A blocked load is logged locally
+  (`securitypolicyviolation` -> `cspViolationMessage`, directive and origin only). `tauri dev`
+  loads Vite's own server and does NOT apply the policy: test a change to it with
+  `pnpm tauri build --debug --no-bundle` and read `logs/conduit.log`.
+- **Git reads cannot run a program the repository's config names** (`git::command`,
+  `git::hardened_args`). Conduit runs `status`/`diff` on a timer in whatever folder was
+  opened; `core.fsmonitor`, `diff.external` and textconv would run there. A boolean
+  `core.fsmonitor` (git's built-in daemon) is left on -- it is what keeps `status` fast in a
+  large repository -- so the value is probed (`git config --get`, cached 60 s per folder)
+  and overridden only when it names a program. Every `Command::new("git")` in a user's
+  folder goes through `git::command`. Not closed: clean/smudge filters.
+- **Task-board replies carry `notice`** (`fleet_mcp::CARD_TEXT_NOTICE`): card text is written
+  by the user and by other sessions, and is read by agents as work. Same idea as the
+  `<conduit-fleet>` wrapper on a fleet note.
 
 ## Where machine-typed input lives
 

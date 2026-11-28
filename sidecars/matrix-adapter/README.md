@@ -50,6 +50,11 @@ session needs your input.
 
 - **Conduit must be running** — sessions live inside the desktop app (no headless
   mode). The adapter itself is outbound-only (loopback + HTTPS): no open ports.
+- **The adapter must run as the same user as Conduit.** Conduit's bridge asks every
+  loopback connection for a token it writes to `bridge-token` in its data directory
+  (readable by that user only, new each time Conduit starts). The adapter reads it on
+  every connect. Set `CONDUIT_BRIDGE_TOKEN` to pass one another way, and
+  `CONDUIT_DATA_DIR_NAME` if Conduit runs with it.
 - Only allowlisted `--owner` mxids can command the bot or reach the terminal.
   Room membership alone grants nothing.
 - Never delete `~/.conduit/matrix-adapter/crypto/` — phones pin the bot's E2EE

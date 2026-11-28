@@ -101,6 +101,7 @@ mod transcript_index;
 mod transcript_user;
 mod updates;
 mod uploads;
+mod url_key;
 mod usage_tally;
 mod window_registry;
 mod worktree;
@@ -3489,13 +3490,15 @@ pub fn run() {
         store::data_dir().join("mobile-devices.json"),
     ));
 
+    let bridge_controller = Arc::new(bridge::BridgeController::new(mobile_devices.clone()));
+    // Before the listener is up, so a helper never finds the port without the token.
+    bridge_controller.publish_local_token(&store::data_dir());
+
     builder
         .manage(Arc::new(PtyManager::new()))
         .manage(crate::ide_host::IdeHost::new())
         .manage(Arc::new(Store::new()))
-        .manage(Arc::new(bridge::BridgeController::new(
-            mobile_devices.clone(),
-        )))
+        .manage(bridge_controller)
         .manage(mobile_devices)
         .manage(Arc::new(pairing::Pairing::default()))
         .manage(Arc::new(HookState::default()))

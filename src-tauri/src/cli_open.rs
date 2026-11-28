@@ -239,13 +239,10 @@ pub fn write_token_file_in(dir: &Path) -> String {
         uuid::Uuid::new_v4().simple()
     );
     let path = token_file_path_in(dir);
-    if let Err(e) = fs::write(&path, format!("{token}\n")) {
+    // Created 0600, not written and then narrowed: on a first run there was a moment when
+    // the file existed with the umask's mode.
+    if let Err(e) = crate::machines::write_private(&path, format!("{token}\n").as_bytes(), 0o600) {
         crate::diag::error("cli", format!("could not write cli token: {e}"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
     }
     token
 }

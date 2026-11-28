@@ -218,7 +218,15 @@ export type PairFailReason = "declined" | "expired" | "replaced" | "off" | "erro
 export const PROTOCOL_VERSION = 1;
 
 export type ServerMsg =
-  | { type: "hello"; macName: string; conduitVersion: string; protocolVersion: number }
+  | {
+      type: "hello";
+      macName: string;
+      conduitVersion: string;
+      protocolVersion: number;
+      /** Set by a Conduit that wants its local token from a loopback peer. The phone app
+       *  cannot read that file, so the Simulator scan leaves such a Conduit out. */
+      loopbackAuth?: boolean;
+    }
   | { type: "authOk"; deviceId: string }
   | { type: "error"; message: string; sessionId?: string }
   | { type: "pairPending"; requestId: string }

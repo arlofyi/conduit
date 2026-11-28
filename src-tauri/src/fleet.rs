@@ -315,17 +315,31 @@ pub fn mcp_config_json(mcp_port: u16, conductor_id: &str) -> String {
         "mcpServers": {
             "conduit-fleet": {
                 "type": "http",
-                "url": format!("http://127.0.0.1:{mcp_port}/mcp?conductor={conductor_id}")
+                "url": mcp_url(mcp_port, conductor_id)
             }
         }
     })
     .to_string()
 }
 
+/// The fleet server's address for one session: its id, and the key that proves the
+/// address was made by this install for that id (`url_key.rs`). The ONE builder -- the
+/// OpenCode config and the worktree `.mcp.json` use it too, so none can ship without a key.
+pub fn mcp_url(mcp_port: u16, conductor_id: &str) -> String {
+    let key = crate::url_key::key(crate::url_key::FLEET, conductor_id);
+    format!("http://127.0.0.1:{mcp_port}/mcp?conductor={conductor_id}&key={key}")
+}
+
 /// Write the per-Conductor mcp-config into Conduit's data dir; return its path.
 pub fn write_mcp_config(mcp_port: u16, conductor_id: &str) -> Option<String> {
     let path = crate::store::data_dir().join(format!("conductor-mcp-{conductor_id}.json"));
-    std::fs::write(&path, mcp_config_json(mcp_port, conductor_id)).ok()?;
+    // 0600: the address in it carries the session's key.
+    crate::machines::write_private(
+        &path,
+        mcp_config_json(mcp_port, conductor_id).as_bytes(),
+        0o600,
+    )
+    .ok()?;
     Some(path.to_string_lossy().to_string())
 }
 
@@ -343,7 +357,12 @@ pub fn write_project_mcp_config(dir: &str, rel_path: &str, mcp_port: u16, sessio
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Err(e) = std::fs::write(&path, mcp_config_json(mcp_port, session_id)) {
+    // 0600: the address in it carries the session's key.
+    if let Err(e) = crate::machines::write_private(
+        &path,
+        mcp_config_json(mcp_port, session_id).as_bytes(),
+        0o600,
+    ) {
         // Never fatal: the worker still runs, it just reports through the terminal
         // instead of `fleet_result`. Degrading is the documented Tier-2 behaviour.
         crate::diag::warn(
@@ -973,7 +992,11 @@ mod tests {
         let json = mcp_config_json(8475, "cond-123");
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         let url = v["mcpServers"]["conduit-fleet"]["url"].as_str().unwrap();
-        assert_eq!(url, "http://127.0.0.1:8475/mcp?conductor=cond-123");
+        let key = crate::url_key::key(crate::url_key::FLEET, "cond-123");
+        assert_eq!(
+            url,
+            format!("http://127.0.0.1:8475/mcp?conductor=cond-123&key={key}")
+        );
         assert_eq!(v["mcpServers"]["conduit-fleet"]["type"], "http");
     }
 

@@ -3,9 +3,6 @@
 //! uses and owns the one mutation Conduit performs: removing a worktree on delete.
 
 use std::path::Path;
-use std::process::Command;
-
-use crate::NoWindow;
 
 /// A filesystem/branch-safe slug: lowercase ASCII alnum with single hyphens, plus a
 /// short uid suffix so two sessions with the same name don't collide. Matches the
@@ -83,10 +80,8 @@ pub fn spawn_target(
 /// run or errors, we assume DIRTY — this gates a destructive force-remove, so the
 /// safe default for an unknown state is to keep the data and warn.
 pub fn is_dirty(worktree_path: &str) -> bool {
-    match Command::new("git")
+    match crate::git::command(worktree_path)
         .args(["status", "--porcelain"])
-        .current_dir(worktree_path)
-        .no_window()
         .output()
     {
         Ok(o) if o.status.success() => !o.stdout.is_empty(),
@@ -115,10 +110,8 @@ pub fn add(
     if Path::new(worktree_path).exists() {
         return Err("worktree-path-exists".into());
     }
-    let out = Command::new("git")
+    let out = crate::git::command(repo_path)
         .args(["worktree", "add", "-b", branch, worktree_path, base_ref])
-        .current_dir(repo_path)
-        .no_window()
         .output()
         .map_err(|e| format!("git worktree add: {e}"))?;
     if out.status.success() {
@@ -137,10 +130,8 @@ pub fn remove(repo_path: &str, worktree_path: &str, force: bool) -> Result<(), S
         args.push("--force");
     }
     args.push(worktree_path);
-    let out = Command::new("git")
+    let out = crate::git::command(repo_path)
         .args(&args)
-        .current_dir(repo_path)
-        .no_window()
         .output()
         .map_err(|e| format!("git worktree remove: {e}"))?;
     if out.status.success() {

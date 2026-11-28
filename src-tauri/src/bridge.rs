@@ -2,8 +2,13 @@
 //! forwards its keystrokes back.
 //!
 //! Where it listens is the whole security story, so it is narrow on purpose:
-//! - `127.0.0.1:<port>` always. Loopback peers stay unauthenticated (the matrix-adapter
-//!   sidecar and the simulator rely on it).
+//! - `127.0.0.1:<port>` always. A loopback peer is NOT trusted for being local: every user
+//!   and every sandboxed app on this computer can dial loopback. It proves it can read this
+//!   user's data directory by sending `auth` with the per-boot token in
+//!   `<dataDir>/bridge-token` (0600; see [`BridgeController::publish_local_token`]). The
+//!   matrix-adapter sidecar does that. The one exception is a DEBUG build started with
+//!   `CONDUIT_BRIDGE_TRUST_LOOPBACK=1`, for the phone app in the Simulator, which cannot
+//!   read that file ([`loopback_trusted`]).
 //! - `<Tailscale IPv4>:<port>` only while mobile access is on AND Tailscale is `Running`.
 //!   [`plan_listeners`] decides it every 30 s (and on the switch), so a restart or a new
 //!   address re-binds within one tick and a stale address is never left bound.
@@ -12,8 +17,9 @@
 //!   refused with 403 (a web page on your computer must never reach the bridge; the iOS app's
 //!   socket always sends its own dialled origin, see [`origin_allowed`]).
 //!
-//! Every peer is greeted with `hello`. A non-loopback peer must then `auth` with its
-//! device token within 5 s (or `pair`/`discover`); pre-auth frames are capped at 4 KiB,
+//! Every peer is greeted with `hello`. A peer must then `auth` within 5 s -- a phone with
+//! its device token (or `pair`/`discover`), a loopback peer with the local token; pre-auth
+//! frames are capped at 4 KiB,
 //! failures are rate-limited per IP and answered with one generic `unauthorized`.
 //! Revoking a device closes its open sockets on the next 20 ms tick.
 //!
@@ -1347,6 +1353,39 @@ fn auth_outcome(rate_ok: bool, enabled: bool, verified: bool) -> AuthOutcome {
 }
 
 /// First frame to every peer, before auth.
+/// The `deviceId` in the `authOk` a local-token peer gets. Not a device: nothing is
+/// registered under it.
+const LOCAL_DEVICE_ID: &str = "local";
+
+/// The local token's file name inside the data directory.
+pub const LOCAL_TOKEN_FILE: &str = "bridge-token";
+
+/// The `hello` field that tells a loopback peer this Conduit wants the local token first.
+/// The phone app's Simulator scan leaves such a Conduit out of its list: it could only
+/// fail to connect to it.
+const HELLO_LOOPBACK_AUTH: &str = "loopbackAuth";
+
+/// The environment variable that lets a DEBUG build trust loopback peers without a token.
+pub const TRUST_LOOPBACK_ENV: &str = "CONDUIT_BRIDGE_TRUST_LOOPBACK";
+
+/// Is a loopback peer trusted with no token? Only in a debug build AND only when asked
+/// for by name. `debug` is a parameter so the rule is testable; a release build passes
+/// `false` and no environment can open it.
+fn loopback_trust(debug: bool, env: Option<&str>) -> bool {
+    debug && env == Some("1")
+}
+
+/// [`loopback_trust`] for this process, read once.
+fn loopback_trusted() -> bool {
+    static TRUSTED: OnceLock<bool> = OnceLock::new();
+    *TRUSTED.get_or_init(|| {
+        loopback_trust(
+            cfg!(debug_assertions),
+            std::env::var(TRUST_LOOPBACK_ENV).ok().as_deref(),
+        )
+    })
+}
+
 fn hello_payload(mac_name: &str, version: &str) -> serde_json::Value {
     json!({
         "type": "hello",
@@ -1771,6 +1810,9 @@ pub struct BridgeController {
     /// Open tunnels' stop flags, by device id ("" for loopback). NOT `live`: a tunnel is
     /// not a phone a question can be held for. Revoke, access-off and mirroring-off set them.
     tunnels: Mutex<HashMap<String, Vec<Arc<AtomicBool>>>>,
+    /// What a loopback peer must send as its `auth` token. Minted per boot, held here and
+    /// published to `<dataDir>/bridge-token` for local helpers. Never logged.
+    local_token: String,
 }
 
 impl BridgeController {
@@ -1794,7 +1836,24 @@ impl BridgeController {
             permissions: OnceLock::new(),
             web_ports: Default::default(),
             tunnels: Mutex::new(HashMap::new()),
+            local_token: crate::mobile_devices::mint_secret(),
         }
+    }
+
+    /// Write the local token where a helper running as this user can read it:
+    /// `<dir>/bridge-token`, created 0600. Called once at startup with the data dir.
+    /// A new token every boot, so one copied out of a backup or a log is already dead.
+    pub fn publish_local_token(&self, dir: &std::path::Path) {
+        let path = dir.join(LOCAL_TOKEN_FILE);
+        let body = format!("{}\n", self.local_token);
+        if let Err(e) = crate::machines::write_private(&path, body.as_bytes(), 0o600) {
+            crate::diag::error("bridge", format!("could not write the bridge token: {e}"));
+        }
+    }
+
+    /// Is `token` this boot's local token? Constant-time, and an empty token never is.
+    fn local_token_ok(&self, token: &str) -> bool {
+        !token.is_empty() && crate::cli_open::secret_eq(token, &self.local_token)
     }
 
     /// Claim a tunnel slot for `device` ("" = loopback). None when it already has
@@ -2190,13 +2249,18 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
         return;
     }
     // `hello` goes to every peer first, before anything else and before auth.
-    let hello = hello_payload(&ctrl.mac_name(), env!("CARGO_PKG_VERSION"));
+    let trusted_loopback = loopback && loopback_trusted();
+    let mut hello = hello_payload(&ctrl.mac_name(), env!("CARGO_PKG_VERSION"));
+    if loopback && !trusted_loopback {
+        hello[HELLO_LOOPBACK_AUTH] = json!(true);
+    }
     if ws.send(Message::Text(hello.to_string())).is_err() {
         return;
     }
 
-    // Loopback is trusted (sidecar, simulator); everyone else proves a device token.
-    let mut authed = loopback;
+    // Nobody is trusted for where they connect from. A phone proves a device token, a
+    // loopback peer the local token; only a debug build asked to by name skips that.
+    let mut authed = trusted_loopback;
     // Set once a remote peer has authenticated; deregisters itself on every exit path.
     let mut device: Option<LiveConn> = None;
     let deadline = Instant::now() + AUTH_DEADLINE;
@@ -2288,8 +2352,37 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                 if text.len() > PREAUTH_MAX_BYTES {
                     break;
                 }
+                let parsed = parse_client_msg(&text);
+                // A loopback peer holding the local token: trusted like the app itself,
+                // with no device behind it. Checked before the device path so a local
+                // helper is never caught by the per-IP failure limit a stranger on
+                // loopback can fill.
+                let local = loopback
+                    && match &parsed {
+                        Some(
+                            ClientMsg::Auth { token }
+                            | ClientMsg::Tunnel {
+                                token: Some(token), ..
+                            },
+                        ) => ctrl.local_token_ok(token),
+                        _ => false,
+                    };
+                if local {
+                    if let Some(ClientMsg::Tunnel { port, .. }) = parsed {
+                        serve_tunnel(&ctrl, ws, "", port);
+                        return;
+                    }
+                    let ok = auth_ok_payload(LOCAL_DEVICE_ID);
+                    if ws.send(Message::Text(ok.to_string())).is_err() {
+                        break;
+                    }
+                    authed = true;
+                    lift_preauth_cap(&mut ws);
+                    bus_sub = Some(bus.subscribe());
+                    continue 'conn;
+                }
                 // (device id, came from `auth` -- which is acked with `authOk`).
-                let newly_authed = match parse_client_msg(&text) {
+                let newly_authed = match parsed {
                     Some(ClientMsg::Auth { token }) => match ctrl.authenticate(peer, &token) {
                         Ok(id) => Some((id, true)),
                         Err(outcome) => {
@@ -3144,7 +3237,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                             });
                         }
                     }
-                    // Loopback (trusted, no token) may open a tunnel too. A remote phone's
+                    // An admitted loopback peer may open a tunnel too. A remote phone's
                     // CONTROL socket may not turn into one: it is registered in `live`.
                     Some(ClientMsg::Tunnel { port, .. }) if device.is_none() => {
                         unsubscribe_bus(&bus, &mut bus_sub);
@@ -3530,7 +3623,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
 }
 
 /// May this peer mirror ports now? A remote phone needs mobile access on as well as the
-/// mirroring switch; loopback (the Simulator, the sidecar) only the switch.
+/// mirroring switch; an admitted loopback peer only the switch.
 fn mirroring_allowed(ctrl: &BridgeController, remote: bool) -> bool {
     if remote {
         ctrl.devices.mirroring()
@@ -4918,6 +5011,57 @@ b"
         let path =
             std::env::temp_dir().join(format!("conduit-bridge-{}.json", uuid::Uuid::new_v4()));
         BridgeController::new(Arc::new(MobileDevices::load(path)))
+    }
+
+    #[test]
+    fn loopback_is_trusted_only_by_a_debug_build_asked_by_name() {
+        assert!(loopback_trust(true, Some("1")));
+        // A release build: no environment opens it.
+        assert!(!loopback_trust(false, Some("1")));
+        // A debug build that was not asked, or asked in some other spelling.
+        assert!(!loopback_trust(true, None));
+        assert!(!loopback_trust(true, Some("")));
+        assert!(!loopback_trust(true, Some("true")));
+        assert!(!loopback_trust(true, Some("0")));
+    }
+
+    #[test]
+    fn the_local_token_is_per_controller_and_an_empty_one_never_matches() {
+        let (a, b) = (controller(), controller());
+        assert_eq!(a.local_token.len(), 64);
+        assert_ne!(a.local_token, b.local_token, "minted per boot");
+        assert!(a.local_token_ok(&a.local_token.clone()));
+        assert!(!a.local_token_ok(&b.local_token));
+        assert!(!a.local_token_ok(""));
+        assert!(!a.local_token_ok(&a.local_token[..63]));
+    }
+
+    #[test]
+    fn the_local_token_is_published_owner_only() {
+        let dir =
+            std::env::temp_dir().join(format!("conduit-bridge-token-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = controller();
+        c.publish_local_token(&dir);
+        let path = dir.join(LOCAL_TOKEN_FILE);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().trim(),
+            c.local_token
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // A later boot replaces it; the old token is dead.
+        let next = controller();
+        next.publish_local_token(&dir);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().trim(),
+            next.local_token
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
