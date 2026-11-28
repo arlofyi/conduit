@@ -32,6 +32,18 @@ describe("rankCommands", () => {
     expect(ids(rankCommands("   ", list, 10))).toEqual(["new", "board", "canvas", "settings"]);
   });
 
+  it("keeps a search-only row out of the resting menu and finds it once something is typed", () => {
+    const projects = [
+      cmd("open", "conduit", { hint: "/code/conduit" }),
+      cmd("start", "conduit >> New Session", { hint: "/code/conduit", searchOnly: true }),
+      cmd("new", "New Session"),
+    ];
+    expect(ids(rankCommands("", projects, 10))).toEqual(["open", "new"]);
+    expect(ids(rankCommands("  ", projects, 10))).toEqual(["open", "new"]);
+    // The project's own row first, then the session row beside it.
+    expect(ids(rankCommands("conduit", projects, 10))).toEqual(["open", "start"]);
+  });
+
   it("matches a subsequence, not just a prefix", () => {
     // "tgcv" → To(g)gle (C)an(v)as
     expect(ids(rankCommands("tgcv", list, 10))).toEqual(["canvas"]);
