@@ -10,6 +10,11 @@ All notable changes to Conduit are documented here. This project uses
   updates itself like the other desktops. Sessions run in a real terminal through your own
   login shell, survive a restart under tmux, and your phone pairs over Tailscale as it does
   on a Mac. See "Linux" in the README.
+- **Fixed — Installed agents read as "not found" on Linux.** Conduit only looked where your
+  login shell's PATH pointed, so Claude Code installed in `~/.local/bin` could be missed. It
+  now also checks the usual install folders, and sessions start from them too. Installing
+  Claude Code from Conduit on macOS and Linux now uses Anthropic's own installer, which does
+  not need Node.js.
 - **Fixed — Shortcut hints showed Mac keys on Windows and Linux.** The Continuity view, task
   board, canvas and Markdown preview hints now read `Ctrl+Shift+…` there.
 - **Fixed — A broken port file could block every prompt on Linux.** On systems where `sh`

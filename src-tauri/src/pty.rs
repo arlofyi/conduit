@@ -552,7 +552,14 @@ impl PtyManager {
                     strict_mcp,
                     ide_port,
                 );
-                format!("{}{script}", env_export_prefix(&session_env))
+                // The fallback PATH rides the same line, so an agent that detection found in
+                // `~/.local/bin` (or nvm, bun...) also starts when the login shell's own
+                // PATH lacks that folder.
+                format!(
+                    "{}{}{script}",
+                    crate::agent::posix_path_fallback(),
+                    env_export_prefix(&session_env)
+                )
             };
             // Persistence: run `inner` inside a tmux session named after this session id,
             // so the agent survives the app quitting. `new-session -A` is attach-or-create,

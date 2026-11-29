@@ -425,6 +425,13 @@ through a login shell, the same tmux keep-alive, the same hook commands. What is
 - **Never fall back to zsh.** Every `<shell> -i -l -c` spawn takes `pty::login_shell()`:
   `$SHELL`, else the account's `/etc/passwd` shell (by the uid in `/proc/self/status`), else
   bash. A stock Ubuntu has no zsh, and a GUI launch may have no `$SHELL`.
+- **The login shell's PATH is not trusted to find agents.** Claude's installer writes
+  `~/.local/bin/claude`, and Ubuntu adds that folder in `~/.profile`, which bash skips when
+  a `~/.bash_profile` exists. `agent::posix_path_fallback()` APPENDS the usual install
+  folders that exist (`~/.local/bin`, `~/.claude/local`, nvm, bun, volta, ...) and is
+  prefixed to detection, install, `mcp_apply` AND the session spawn. All four, or detection
+  finds an agent that a session then cannot start. Claude's one-click install on macOS and
+  Linux is Anthropic's `install.sh` (no Node.js needed; a stock Ubuntu has no `npm`).
 - **A GUI-launched app has no `$HOSTNAME`** (bash never exports it), so `bridge::system_name`
   reads `/proc/sys/kernel/hostname`.
 - **Tailscale is a daemon plus CLI, with no app.** `find_cli` looks in `/usr/bin`,

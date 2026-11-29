@@ -3160,6 +3160,7 @@ fn mcp_apply(
     #[cfg(not(windows))]
     let out = {
         let shell = crate::pty::login_shell();
+        let cmd = format!("{}{cmd}", crate::agent::posix_path_fallback());
         std::process::Command::new(shell)
             .args(["-i", "-l", "-c", &cmd])
             .env_remove("npm_config_prefix")
@@ -3200,6 +3201,7 @@ fn install_agent(agent: crate::agent::AgentId) -> Result<String, String> {
     #[cfg(not(windows))]
     let out = {
         let shell = crate::pty::login_shell();
+        let cmd = format!("{}{cmd}", crate::agent::posix_path_fallback());
         std::process::Command::new(&shell)
             .args(["-i", "-l", "-c", &cmd])
             .env_remove("npm_config_prefix")
@@ -3208,11 +3210,11 @@ fn install_agent(agent: crate::agent::AgentId) -> Result<String, String> {
             .output()
             .map_err(|e| format!("spawn installer: {e}"))?
     };
-    let combined = format!(
+    let combined = crate::agent::strip_job_control_noise(&format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
-    );
+    ));
     if out.status.success() {
         Ok(combined.trim().to_string())
     } else if combined.trim().is_empty() {
