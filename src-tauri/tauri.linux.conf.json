@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb"],
+    "createUpdaterArtifacts": false,
+    "homepage": "https://conduit.arlo.fyi",
+    "longDescription": "Conduit is a desktop app for running multiple real Claude Code sessions (and other coding agents) side by side across your projects. Each runs in a live terminal, with a file tree, git graph and per-session to-dos driven by the agent's hooks.",
+    "linux": {
+      "deb": {
+        "depends": ["curl"],
+        "recommends": ["tmux", "git"],
+        "section": "devel",
+        "files": {
+          "/usr/share/metainfo/com.conduit.tauri.metainfo.xml": "linux/com.conduit.tauri.metainfo.xml"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/metainfo/com.conduit.tauri.metainfo.xml": "linux/com.conduit.tauri.metainfo.xml"
+        }
+      }
+    }
+  }
+}

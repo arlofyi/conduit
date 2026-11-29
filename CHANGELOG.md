@@ -5,6 +5,29 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — Conduit for Linux.** Each release now includes a `.deb` for Ubuntu 22.04+,
+  Debian 12+ and their derivatives, and an `.AppImage` for other x86_64 distributions. It
+  updates itself like the other desktops. Sessions run in a real terminal through your own
+  login shell, survive a restart under tmux, and your phone pairs over Tailscale as it does
+  on a Mac. See "Linux" in the README.
+- **Fixed — Installed agents read as "not found" on Linux.** Conduit only looked where your
+  login shell's PATH pointed, so Claude Code installed in `~/.local/bin` could be missed. It
+  now also checks the usual install folders, and sessions start from them too. Installing
+  Claude Code from Conduit on macOS and Linux now uses Anthropic's own installer, which does
+  not need Node.js.
+- **Fixed — Shortcut hints showed Mac keys on Windows and Linux.** The Continuity view, task
+  board, canvas and Markdown preview hints now read `Ctrl+Shift+…` there.
+- **Fixed — A broken port file could block every prompt on Linux.** On systems where `sh`
+  is dash, a corrupt Conduit port file made the agent's hook fail in a way Claude Code reads
+  as "block this prompt". The hook now ignores a broken file and uses the session's own port.
+- **Fixed — Sessions failed to start when `$SHELL` was not set.** Conduit fell back to zsh,
+  which a stock Linux does not have. It now uses your account's own shell, then bash.
+- **Fixed — File and theme labels said "Finder" and "macOS" everywhere.** Windows now says
+  "Reveal in File Explorer", Linux "Open containing folder", and the theme option
+  "Auto · match system".
+- **Fixed — Help → homepage did nothing on Windows.** It opens your browser now, as on macOS
+  and Linux.
+
 ## 0.56.0 — 2026-11-29
 
 - **Added — Start a session from a project search.** Type a project's name in the command

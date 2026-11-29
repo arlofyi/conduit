@@ -82,7 +82,14 @@ export function MobilePanel() {
                 Install Tailscale
               </Button>
             ) : (
-              <Button variant="secondary" onClick={() => void invoke("tailscale_open_app")}>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setError(null);
+                  // Linux has no Tailscale app; Rust answers with the command to run instead.
+                  invoke("tailscale_open_app").catch((e) => setError(String(e)));
+                }}
+              >
                 Open Tailscale
               </Button>
             )

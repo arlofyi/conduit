@@ -204,12 +204,21 @@ pub fn is_allowed_peer(ip: IpAddr) -> bool {
 
 #[cfg(windows)]
 const FIXED_CANDIDATES: &[&str] = &[r"C:\Program Files\Tailscale\tailscale.exe"];
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 const FIXED_CANDIDATES: &[&str] = &[
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     "/opt/homebrew/bin/tailscale",
     "/usr/local/bin/tailscale",
     "/usr/bin/tailscale",
+];
+/// Linux: Tailscale's own apt/dnf packages install `/usr/bin/tailscale`; a manual static
+/// install lands in `/usr/local/bin`; the snap exposes `/snap/bin`. All three talk to the
+/// same `tailscaled` socket, and `status --json` / `whois` need no root.
+#[cfg(not(any(windows, target_os = "macos")))]
+const FIXED_CANDIDATES: &[&str] = &[
+    "/usr/bin/tailscale",
+    "/usr/local/bin/tailscale",
+    "/snap/bin/tailscale",
 ];
 
 const PATH_BIN: &str = if cfg!(windows) {
@@ -323,21 +332,37 @@ pub fn tailscale_status() -> TailscaleState {
     status()
 }
 
-/// Bring the Tailscale app forward so the user can sign in or connect. Best-effort.
+/// Bring the Tailscale app forward so the user can sign in or connect. Best-effort on macOS
+/// and Windows.
+///
+/// NOT SUPPORTED on Linux, explicitly: Tailscale ships there as a daemon plus a CLI, with no
+/// GUI to open, and connecting is `tailscale up` -- which changes Tailscale's state, and this
+/// module only ever READS it. So Linux answers an error naming the command for the user to
+/// run, rather than a button that silently does nothing.
 #[tauri::command(async)]
-pub fn tailscale_open_app() {
+pub fn tailscale_open_app() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let _ = Command::new("open")
             .args(["-a", "Tailscale"])
             .no_window()
             .status();
+        Ok(())
     }
     #[cfg(windows)]
     {
         let _ = Command::new(r"C:\Program Files\Tailscale\tailscale-ipn.exe")
             .no_window()
             .spawn();
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        Err(
+            "Tailscale on Linux has no app window to open. To sign in or connect, run \
+             `sudo tailscale up` in a terminal; Conduit picks the change up within 30 seconds."
+                .to_string(),
+        )
     }
 }
 
@@ -479,7 +504,24 @@ mod tests {
         assert!(!is_allowed_peer(ip("192.168.1.5")));
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn find_cli_prefers_app_bundle() {
+        // Linux has no app bundle: the distro package's path wins, then a manual install,
+        // then the snap; PATH only after all three.
+        let all = |_: &Path| true;
+        assert_eq!(
+            find_cli(all, Some("/x/bin")),
+            Some(PathBuf::from("/usr/bin/tailscale"))
+        );
+        let snap_only = |p: &Path| p == Path::new("/snap/bin/tailscale");
+        assert_eq!(
+            find_cli(snap_only, None),
+            Some(PathBuf::from("/snap/bin/tailscale"))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn find_cli_prefers_app_bundle() {
         let all = |_: &Path| true;

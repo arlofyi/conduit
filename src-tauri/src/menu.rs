@@ -240,16 +240,19 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
 /// Handle a menu selection by its item id.
 ///
-/// `github` opens the homepage natively (shelling out to macOS `open`, matching the
-/// app's existing no-HTTP-client ethos). `quit` kills all PTYs then exits. Every other
+/// `github` opens the homepage natively (through `open_external`'s per-platform opener,
+/// matching the app's existing no-HTTP-client ethos). `quit` kills all PTYs then exits. Every other
 /// custom id is forwarded to the frontend as the `"menu"` event payload. Predefined
 /// items (clipboard, hide, window ops) never reach here — the OS handles them.
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     match id {
         "github" => {
-            let _ = std::process::Command::new("open")
-                .arg("https://ooozzy.com")
-                .spawn();
+            // `open_external` holds the per-platform opener (open / rundll32 / xdg-open);
+            // this used to call macOS `open` everywhere and did nothing on Windows or Linux.
+            // Off the menu thread, since the opener is waited on.
+            std::thread::spawn(|| {
+                let _ = crate::open_external("https://ooozzy.com".to_string());
+            });
         }
         "quit" => {
             // With unsaved buffers (count pushed from the frontend via `set_dirty_count`) OR an

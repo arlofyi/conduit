@@ -36,6 +36,7 @@ import { useOrchestrationDisplay } from "../hooks/useOrchestrationDisplay";
 import { FOOTER_H, HEADER_H, LIVE_ZOOM_MIN, nodeH, nodeW } from "../canvas";
 import { useCanvas } from "../hooks/useCanvas";
 import { TerminalIcon, FileIcon, CodeIcon, CloseIcon } from "./Icons";
+import { desktopOs, revealLabel, shiftShortcut } from "../platform";
 
 /** Payload carried by a native tab drag (shared between WorkspaceCenter and GroupTabStrip). */
 type TabDrag = { fromGroupId: string; tab: WsTab };
@@ -906,7 +907,7 @@ function GroupTabStrip({
         <button
           type="button"
           className={`header-btn board-tab ${centerMode === "continuity" ? "active" : ""}`}
-          title="Continuity view (⇧⌘K)"
+          title={`Continuity view (${shiftShortcut(desktopOs(navigator.userAgent), "K")})`}
           onClick={() => toggleCenterMode(projectId, "continuity")}
         >
           <span className="board-tab-dot" />
@@ -918,7 +919,7 @@ function GroupTabStrip({
         <button
           type="button"
           className={`header-btn board-tab ${centerMode === "board" ? "active" : ""}`}
-          title="Task board (⇧⌘B)"
+          title={`Task board (${shiftShortcut(desktopOs(navigator.userAgent), "B")})`}
           onClick={() => {
             // setCenterMode also closes the global canvas (three-way exclusion).
             setCenterMode(projectId, centerMode === "board" ? "terminals" : "board");
@@ -1088,7 +1089,7 @@ function TabContextMenu({
               });
             }}
           >
-            Reveal in Finder
+            {revealLabel(desktopOs(navigator.userAgent))}
           </button>
         </>
       )}

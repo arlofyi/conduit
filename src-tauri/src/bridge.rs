@@ -1535,7 +1535,20 @@ fn system_name() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+/// Linux: the kernel's hostname. `$HOSTNAME` is a bash variable that is never exported, so a
+/// Conduit launched from the GNOME/KDE app grid does not have it, and every Linux computer
+/// was announced to the phone as plain "Conduit".
+#[cfg(target_os = "linux")]
+fn system_name() -> Option<String> {
+    ["/proc/sys/kernel/hostname", "/etc/hostname"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+}
+
+/// Any other unix (the BSDs): no supported way to ask without a subprocess or libc, and
+/// Conduit is not built or tested there; the caller falls back to "Conduit".
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn system_name() -> Option<String> {
     std::env::var("HOSTNAME").ok()
 }

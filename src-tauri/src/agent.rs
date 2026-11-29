@@ -489,7 +489,13 @@ impl ProviderAdapter for ClaudeAdapter {
         "claude"
     }
     fn install_command(&self) -> Option<String> {
-        Some("npm install -g @anthropic-ai/claude-code".into())
+        // Anthropic's own installer on macOS and Linux: it needs no Node.js, which a stock
+        // Ubuntu does not have, and it puts `claude` in `~/.local/bin`. Windows keeps npm.
+        if cfg!(windows) {
+            Some("npm install -g @anthropic-ai/claude-code".into())
+        } else {
+            Some("curl -fsSL https://claude.ai/install.sh | bash".into())
+        }
     }
     fn supports_worktree(&self) -> bool {
         true
@@ -2061,18 +2067,92 @@ pub fn detect_agents() -> Vec<AgentInfo> {
         .collect()
 }
 
+/// Folders agent installers put binaries in, which the user's login shell may not have on
+/// PATH. Claude's own installer writes `~/.local/bin/claude`, and Ubuntu adds that folder in
+/// `~/.profile` -- which bash skips when a `~/.bash_profile` exists, and which a shell set up
+/// by hand may not do at all. Appended, never prepended: whatever the user's PATH resolves
+/// first still wins. Pure: `nvm_bins` are the `~/.nvm/versions/node/*/bin` dirs, oldest first.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn fallback_bin_dirs(
+    home: &Path,
+    nvm_bins: &[PathBuf],
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = [
+        ".local/bin",
+        ".claude/local",
+        "bin",
+        ".npm-global/bin",
+        ".bun/bin",
+        ".volta/bin",
+        ".cargo/bin",
+        ".local/share/pnpm",
+        ".opencode/bin",
+        ".deno/bin",
+    ]
+    .iter()
+    .map(|r| home.join(r))
+    .collect();
+    // Newest Node first: an agent is likelier installed under the current nvm default.
+    dirs.extend(nvm_bins.iter().rev().cloned());
+    dirs.extend(["/usr/local/bin", "/snap/bin"].iter().map(PathBuf::from));
+    dirs.into_iter().filter(|d| exists(d)).collect()
+}
+
+/// `export PATH="$PATH":'<dir>':...; ` for the fallback folders that exist on this machine,
+/// or "" when there are none. Prefixed to every POSIX shell command that has to find an
+/// agent -- detection, install, MCP and the session spawn itself -- so a binary detection
+/// finds is also one a session can start.
+#[cfg(not(windows))]
+pub fn posix_path_fallback() -> String {
+    let Some(home) = dirs::home_dir() else {
+        return String::new();
+    };
+    let mut nvm: Vec<PathBuf> = std::fs::read_dir(home.join(".nvm/versions/node"))
+        .map(|rd| rd.flatten().map(|e| e.path().join("bin")).collect())
+        .unwrap_or_default();
+    nvm.sort();
+    path_export(&fallback_bin_dirs(&home, &nvm, |p| p.is_dir()))
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn path_export(dirs: &[PathBuf]) -> String {
+    if dirs.is_empty() {
+        return String::new();
+    }
+    let quoted: Vec<String> = dirs
+        .iter()
+        .map(|d| crate::pty::shell_quote(&d.to_string_lossy()))
+        .collect();
+    format!("export PATH=\"$PATH\":{}; ", quoted.join(":"))
+}
+
+/// Drop the two lines bash prints when `-i` runs without a terminal. They are harmless, and
+/// they buried the real error in the install dialog.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn strip_job_control_noise(out: &str) -> String {
+    out.lines()
+        .filter(|l| {
+            !l.contains("cannot set terminal process group")
+                && !l.contains("no job control in this shell")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Scan the user's LOGIN-shell PATH for every agent binary in a SINGLE shell
 /// invocation. Shell init (`zsh -i -l` sourcing rc/nvm) dominates the cost — ~0.5s —
 /// so one shell for all binaries is far cheaper than one shell per binary. Scrubs
 /// npm_config_prefix so detection sees the same PATH the spawned sessions will.
 #[cfg(not(windows))]
 pub fn detect_agents() -> Vec<AgentInfo> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    let shell = crate::pty::login_shell();
     let adapters = all_adapters();
     let bins: Vec<&str> = adapters.iter().map(|a| a.binary()).collect();
     // One shell prints "<binary>\t<resolved-path-or-empty>" for each binary.
     let script = format!(
-        "for b in {}; do printf '%s\\t%s\\n' \"$b\" \"$(command -v \"$b\" 2>/dev/null)\"; done",
+        "{}for b in {}; do printf '%s\\t%s\\n' \"$b\" \"$(command -v \"$b\" 2>/dev/null)\"; done",
+        posix_path_fallback(),
         bins.join(" ")
     );
     let stdout = std::process::Command::new(&shell)
@@ -2954,7 +3034,11 @@ mod tests {
     fn adapters_report_install_commands() {
         assert_eq!(
             ClaudeAdapter.install_command().as_deref(),
-            Some("npm install -g @anthropic-ai/claude-code")
+            Some(if cfg!(windows) {
+                "npm install -g @anthropic-ai/claude-code"
+            } else {
+                "curl -fsSL https://claude.ai/install.sh | bash"
+            })
         );
         assert_eq!(
             CodexAdapter.install_command().as_deref(),
@@ -3689,5 +3773,56 @@ mod tests {
             .mcp_add_command(&s)
             .unwrap()
             .starts_with("gemini mcp add -s user"));
+    }
+}
+
+#[cfg(test)]
+mod fallback_path_tests {
+    use super::*;
+
+    #[test]
+    fn fallback_dirs_keep_only_existing_folders_in_a_fixed_order() {
+        let home = Path::new("/home/u");
+        let nvm = vec![
+            PathBuf::from("/home/u/.nvm/versions/node/v18.0.0/bin"),
+            PathBuf::from("/home/u/.nvm/versions/node/v22.1.0/bin"),
+        ];
+        let present = [
+            "/home/u/.local/bin",
+            "/home/u/.bun/bin",
+            "/home/u/.nvm/versions/node/v18.0.0/bin",
+            "/home/u/.nvm/versions/node/v22.1.0/bin",
+            "/snap/bin",
+        ];
+        let got = fallback_bin_dirs(home, &nvm, |p| present.iter().any(|x| Path::new(x) == p));
+        let want: Vec<PathBuf> = [
+            "/home/u/.local/bin",
+            "/home/u/.bun/bin",
+            "/home/u/.nvm/versions/node/v22.1.0/bin",
+            "/home/u/.nvm/versions/node/v18.0.0/bin",
+            "/snap/bin",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn path_export_appends_quoted_dirs_and_is_empty_without_any() {
+        assert_eq!(path_export(&[]), "");
+        assert_eq!(
+            path_export(&[
+                PathBuf::from("/home/a b/.local/bin"),
+                PathBuf::from("/snap/bin")
+            ]),
+            "export PATH=\"$PATH\":'/home/a b/.local/bin':'/snap/bin'; "
+        );
+    }
+
+    #[test]
+    fn job_control_noise_is_dropped_and_real_errors_kept() {
+        let out = "bash: cannot set terminal process group (4613): Inappropriate ioctl for device\nbash: no job control in this shell\nCommand 'npm' not found";
+        assert_eq!(strip_job_control_noise(out), "Command 'npm' not found");
     }
 }

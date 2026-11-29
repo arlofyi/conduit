@@ -343,7 +343,7 @@ fn run_agy_models(config_dir: Option<&str>) -> Option<Vec<(String, String)>> {
     };
     #[cfg(not(windows))]
     let mut c = {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let shell = crate::pty::login_shell();
         let mut c = Command::new(shell);
         c.args(["-i", "-l", "-c", "agy models"]);
         c

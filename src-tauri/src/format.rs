@@ -134,7 +134,7 @@ fn resolve_on_path(tool: &str) -> Option<PathBuf> {
         return Some(PathBuf::from(tool));
     }
     use crate::NoWindow;
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let shell = crate::pty::login_shell();
     let out = Command::new(shell)
         .args(["-lc", &format!("command -v {tool}")])
         .no_window()

@@ -342,7 +342,7 @@ pub fn send_turn(
     };
     #[cfg(not(windows))]
     let mut builder = {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let shell = crate::pty::login_shell();
         let mut c = Command::new(shell);
         c.args(["-i", "-l", "-c", &cmd]);
         c
