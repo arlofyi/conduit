@@ -11,6 +11,9 @@ use std::time::Duration;
 
 use conduit_tauri_lib::cli_shim;
 
+mod common;
+use common::RunShim;
+
 struct Fixture {
     home: PathBuf,
     bin: PathBuf,
@@ -68,7 +71,7 @@ impl Fixture {
         if let Some(s) = session {
             c.env("CONDUIT_SESSION_ID", s);
         }
-        c.arg("report").args(args).output().unwrap()
+        c.arg("report").args(args).run().unwrap()
     }
 
     fn arrived(&self) -> (String, serde_json::Value) {
@@ -152,7 +155,7 @@ fn the_sessions_own_port_wins_over_the_published_one() {
         .env("CONDUIT_SESSION_ID", "sess-1")
         .env("CONDUIT_HOOK_PORT", other_port.to_string())
         .args(["report", "--state", "idle"])
-        .output()
+        .run()
         .unwrap();
     assert_eq!(o.status.code(), Some(0));
     let req = other
@@ -195,7 +198,7 @@ fn a_report_never_fails_the_caller_when_conduit_is_gone() {
         .env("CONDUIT_SESSION_ID", "sess-1")
         .env("CONDUIT_HOOK_PORT", dead.to_string())
         .args(["report", "--state", "working"])
-        .output()
+        .run()
         .unwrap();
     assert_eq!(o.status.code(), Some(0));
 }
@@ -211,7 +214,7 @@ fn skill_prints_the_manual_verbatim_and_needs_no_running_conduit() {
     // Nothing is published and nothing is listening: the manual must still print.
     std::fs::remove_dir_all(f.home.join("Library")).ok();
     std::fs::remove_dir_all(f.home.join(".local")).ok();
-    let o = f.command().arg("--skill").output().unwrap();
+    let o = f.command().arg("--skill").run().unwrap();
     assert_eq!(o.status.code(), Some(0));
     // Byte for byte: a `$VAR` or a backtick in the manual must not be expanded by the
     // shell that prints it.

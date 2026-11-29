@@ -14,6 +14,9 @@ use std::time::Duration;
 use conduit_tauri_lib::cli_open::{self, OpenPayload};
 use conduit_tauri_lib::cli_shim;
 
+mod common;
+use common::RunShim;
+
 struct Fixture {
     home: PathBuf,
     data_dir: PathBuf,
@@ -68,7 +71,7 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.command().args(args).output().unwrap()
+        self.command().args(args).run().unwrap()
     }
 }
 
@@ -118,7 +121,7 @@ fn opens_the_current_directory() {
 
     let project = f.home.join("myproject");
     std::fs::create_dir_all(&project).unwrap();
-    let out = f.command().current_dir(&project).arg(".").output().unwrap();
+    let out = f.command().current_dir(&project).arg(".").run().unwrap();
     assert!(out.status.success(), "stderr: {}", stderr(&out));
 
     let got = recv(&rx);
@@ -148,7 +151,7 @@ fn a_bare_invocation_defaults_to_the_current_directory() {
     let out = cmd
         .env_remove("CONDUIT_BIN_HANDOFF")
         .current_dir(&project)
-        .output()
+        .run()
         .unwrap();
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     assert!(Path::new(&recv(&rx).path).ends_with("bare"));
@@ -223,7 +226,7 @@ fn a_browser_style_request_is_refused_even_with_the_right_token() {
             r#"{"path":"/tmp/p"}"#,
             &format!("http://127.0.0.1:{port}/open"),
         ])
-        .output()
+        .run()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "403");
     silent(&rx);
@@ -283,7 +286,7 @@ fn git_init(dir: &Path) {
     let out = Command::new("git")
         .args(["init", "-q"])
         .arg(dir)
-        .output()
+        .run()
         .unwrap();
     assert!(out.status.success(), "git init: {}", stderr(&out));
 }
@@ -347,7 +350,7 @@ fn shim_resolves_a_relative_prompt_file_and_escapes_control_characters() {
             "--prompt-file",
             "brief.md",
         ])
-        .output()
+        .run()
         .unwrap();
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let got = recv(&rx);
@@ -577,7 +580,7 @@ fn a_non_ascii_name_and_path_survive_an_oem_console_codepage() {
         shim.to_string_lossy(),
         project.display()
     ));
-    let out = cmd.output().unwrap();
+    let out = cmd.run().unwrap();
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let got = recv(&rx);
     assert!(got.path.ends_with("Café projekt"), "got {}", got.path);
@@ -623,7 +626,7 @@ mod shared_name {
             .env_remove("CONDUIT_BIN_HANDOFF")
             .current_dir(cwd)
             .args(args)
-            .output()
+            .run()
             .unwrap()
     }
 
@@ -727,7 +730,7 @@ mod shared_name {
             .env("CONDUIT_BIN_HANDOFF", "1")
             .current_dir(&f.home)
             .args(["login"])
-            .output()
+            .run()
             .unwrap();
         assert!(!out.status.success());
         assert!(stderr(&out).contains("not a directory"), "{}", stderr(&out));
