@@ -25,6 +25,12 @@ export interface Command {
   note?: string;
   /** Shown but unrunnable; `note` should say why. */
   disabled?: boolean;
+  /**
+   * Left out of the resting menu and offered only once something is typed. For rows that
+   * exist once per project or per session: listed at rest they would bury the curated menu,
+   * but they are exactly what a search for that project's name should turn up.
+   */
+  searchOnly?: boolean;
   run: () => void;
 }
 
@@ -36,16 +42,16 @@ export function corpus(c: Command): string {
 /**
  * Rank commands against a query.
  *
- * An empty query returns the list unchanged (and unlimited), because the palette's resting
+ * An empty query returns the list in its own order (and unlimited), because the palette's resting
  * state is a menu: its order is a curated one, and re-sorting it by a score everything ties
- * on would only scramble the sections.
+ * on would only scramble the sections. Only `searchOnly` rows are dropped from it.
  *
  * A disabled command still matches — it is more useful to see the thing you looked for
  * greyed out with a reason than to be told nothing exists by that name.
  */
 export function rankCommands(query: string, commands: Command[], limit: number): Command[] {
   const q = query.trim();
-  if (!q) return commands;
+  if (!q) return commands.some((c) => c.searchOnly) ? commands.filter((c) => !c.searchOnly) : commands;
   const scored: Array<{ c: Command; score: number; i: number }> = [];
   commands.forEach((c, i) => {
     const m = fuzzyMatch(q, corpus(c));

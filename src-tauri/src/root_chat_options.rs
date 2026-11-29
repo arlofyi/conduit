@@ -494,7 +494,7 @@ mod tests {
         assert_eq!(servers.len(), 2);
         assert_eq!(
             servers["conduit-root"]["url"],
-            "http://127.0.0.1:1/mcp?rootchat=c"
+            crate::root_mcp::mcp_url(1, "c")
         );
         assert!(
             servers.get("github").is_none(),

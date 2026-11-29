@@ -13,6 +13,24 @@ export interface FrontendErrorReport {
   source: string;
 }
 
+/** What a blocked load is logged as. Pure, so the wording is testable. */
+export function cspViolationMessage(v: {
+  effectiveDirective?: string;
+  violatedDirective?: string;
+  blockedURI?: string;
+}): string {
+  const directive = v.effectiveDirective || v.violatedDirective || "unknown directive";
+  // `blockedURI` is "inline", "eval", "blob", "data" or a URL. A URL is cut to its origin:
+  // the path and query of a blocked request can carry whatever the page was sending.
+  let blocked = v.blockedURI || "unknown";
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(blocked)) blocked = new URL(blocked).origin;
+  } catch {
+    blocked = "unparseable url";
+  }
+  return `Content security policy blocked ${directive}: ${blocked}`;
+}
+
 const MESSAGE_CAP = 2000;
 const STACK_CAP = 6000;
 

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { createDedupe, detailsText, displayPath, formatUptime, toReport } from "./diagnostics";
+import {
+  createDedupe,
+  cspViolationMessage,
+  detailsText,
+  displayPath,
+  formatUptime,
+  toReport,
+} from "./diagnostics";
 
 describe("toReport", () => {
   it("normalizes an Error with its stack and the component stack", () => {
@@ -79,5 +86,26 @@ describe("displayPath", () => {
     expect(displayPath("/Usersx/sam/logs")).toBe("/Usersx/sam/logs");
     expect(displayPath("D:\\data\\logs")).toBe("D:\\data\\logs");
     expect(displayPath("")).toBe("");
+  });
+});
+
+describe("cspViolationMessage", () => {
+  it("names the directive and what was blocked", () => {
+    expect(cspViolationMessage({ effectiveDirective: "script-src-elem", blockedURI: "inline" })).toBe(
+      "Content security policy blocked script-src-elem: inline",
+    );
+  });
+
+  it("cuts a blocked url to its origin, so a path or query is never logged", () => {
+    expect(
+      cspViolationMessage({
+        violatedDirective: "connect-src",
+        blockedURI: "https://evil.example/collect?token=abc123",
+      }),
+    ).toBe("Content security policy blocked connect-src: https://evil.example");
+  });
+
+  it("still says something when the event is empty", () => {
+    expect(cspViolationMessage({})).toBe("Content security policy blocked unknown directive: unknown");
   });
 });

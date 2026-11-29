@@ -1,0 +1,6 @@
+{
+  "name": "conduit",
+  "version": "1.0.0",
+  "description": "Tells a session it is running inside Conduit and where the conduit command's manual is.",
+  "author": { "name": "Conduit" }
+}

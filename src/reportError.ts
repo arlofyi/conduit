@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { createDedupe, toReport, type ErrorKind } from "./diagnostics";
+import { createDedupe, cspViolationMessage, toReport, type ErrorKind } from "./diagnostics";
 
 // Forwards UI errors to the local log (`log_frontend_error` in diag.rs). Fire-and-forget:
 // reporting must never throw, and a failed report must never itself be reported (that is
@@ -35,5 +35,12 @@ export function installGlobalErrorHandlers(): void {
   });
   window.addEventListener("unhandledrejection", (e) => {
     reportError("rejection", e.reason, "window");
+  });
+  // The content security policy (tauri.conf.json) blocked something. Either a page we
+  // render tried to run or load what it must not, or the policy is too tight for a real
+  // feature; both are worth a line in the local log. Only the directive and where the
+  // blocked thing came from: never page content.
+  window.addEventListener("securitypolicyviolation", (e) => {
+    reportError("error", cspViolationMessage(e), "csp");
   });
 }

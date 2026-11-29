@@ -119,12 +119,19 @@ pub fn port() -> u16 {
     PORT.load(Ordering::SeqCst)
 }
 
+/// The root server's address for one chat: its id plus the key that proves this install
+/// made the address for that chat (`url_key.rs`).
+pub fn mcp_url(port: u16, chat_id: &str) -> String {
+    let key = crate::url_key::key(crate::url_key::ROOT_CHAT, chat_id);
+    format!("http://127.0.0.1:{port}/mcp?rootchat={chat_id}&key={key}")
+}
+
 pub fn mcp_config_json(port: u16, chat_id: &str) -> String {
     json!({
         "mcpServers": {
             SERVER_NAME: {
                 "type": "http",
-                "url": format!("http://127.0.0.1:{port}/mcp?rootchat={chat_id}")
+                "url": mcp_url(port, chat_id)
             }
         }
     })
@@ -293,12 +300,9 @@ fn query_param(url: &str, key: &str) -> Option<String> {
     })
 }
 
-/// The identity gate: the caller must name a root chat this app actually has. Same shape
-/// and same strength as `fleet_mcp`'s `?conductor=<id>` -- a soft scoping check, not a
-/// hard security boundary: the id lives in `state.json`, readable by any agent session
-/// running as the user, same as a conductor id. What it actually stops is an accidental
-/// or wrong-shaped caller (a browser, a stray client, a copy-pasted URL) from reaching
-/// the tool surface at all, not a co-resident process deliberately impersonating a chat.
+/// The identity gate: the caller must name a root chat this app actually has. It runs
+/// AFTER `url_key::admit`, which is what proves the address was made for that chat; this
+/// only answers "does the chat still exist" (a deleted chat's address keeps a valid key).
 fn known_chat(store: &Store, chat_id: &str) -> Result<(), String> {
     if chat_id.is_empty() {
         return Err("missing rootchat id".into());
@@ -675,6 +679,19 @@ fn handle_request(
 
     let url = request.url().to_string();
     let chat_id = query_param(&url, "rootchat").unwrap_or_default();
+    // Who is asking, before a byte of the body is read: no browser page, and only an
+    // address this install made for this chat.
+    let has_origin = request.headers().iter().any(|h| h.field.equiv("Origin"));
+    let key = query_param(&url, "key");
+    if let Err(code) = crate::url_key::admit(
+        has_origin,
+        crate::url_key::ROOT_CHAT,
+        &chat_id,
+        key.as_deref(),
+    ) {
+        let _ = request.respond(Response::from_string("").with_status_code(code));
+        return;
+    }
 
     let mut body = String::new();
     let _ = request
@@ -785,7 +802,8 @@ mod tests {
         let cfg = mcp_config_json(8496, "chat-1");
         let v: Value = serde_json::from_str(&cfg).unwrap();
         let url = v["mcpServers"]["conduit-root"]["url"].as_str().unwrap();
-        assert_eq!(url, "http://127.0.0.1:8496/mcp?rootchat=chat-1");
+        assert_eq!(url, mcp_url(8496, "chat-1"));
+        assert!(url.contains("?rootchat=chat-1&key="), "{url}");
         assert_eq!(v["mcpServers"]["conduit-root"]["type"], "http");
     }
 
@@ -1594,6 +1612,52 @@ mod tests {
         serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
     }
 
+    fn status(port: u16, query: &str, extra: &[&str]) -> String {
+        let url = format!("http://127.0.0.1:{port}/mcp{query}");
+        let mut args = vec!["-s", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST"];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&[
+            "--data",
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#,
+            &url,
+        ]);
+        let out = std::process::Command::new("curl")
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    }
+
+    #[test]
+    fn handle_request_refuses_an_address_without_its_key_and_any_browser_page() {
+        let dir = temp_dir("handle_request_key");
+        let store = Arc::new(Store::for_test(&dir));
+        let (emit, _log) = capturing_sink();
+        let port = serve_for_test(
+            store,
+            Arc::new(PtyManager::new()),
+            Arc::new(FleetState::default()),
+            Arc::new(Proposals::default()),
+            emit,
+        );
+        let key = crate::url_key::key(crate::url_key::ROOT_CHAT, "chat-1");
+        // The id alone, a wrong key, and a Conductor's key for the same id: all strangers.
+        assert_eq!(status(port, "?rootchat=chat-1", &[]), "401");
+        assert_eq!(status(port, "?rootchat=chat-1&key=00", &[]), "401");
+        let fleet_key = crate::url_key::key(crate::url_key::FLEET, "chat-1");
+        assert_eq!(
+            status(port, &format!("?rootchat=chat-1&key={fleet_key}"), &[]),
+            "401"
+        );
+        // The right key from a web page is still refused.
+        let good = format!("?rootchat=chat-1&key={key}");
+        assert_eq!(
+            status(port, &good, &["-H", "Origin: http://evil.example"]),
+            "403"
+        );
+        assert_eq!(status(port, &good, &[]), "200");
+    }
+
     #[test]
     fn handle_request_lets_initialize_through_but_refuses_the_rest_for_an_unknown_chat() {
         let dir = temp_dir("handle_request_gate");
@@ -1607,7 +1671,12 @@ mod tests {
             Arc::new(Proposals::default()),
             emit,
         );
-        let q = "?rootchat=unknown-chat";
+        // The address is a real one (right key); only the chat is missing.
+        let q = format!(
+            "?rootchat=unknown-chat&key={}",
+            crate::url_key::key(crate::url_key::ROOT_CHAT, "unknown-chat")
+        );
+        let q = q.as_str();
 
         let init = post(
             port,

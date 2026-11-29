@@ -32,12 +32,100 @@ pub struct GraphCommit {
     pub refs: String,
 }
 
-fn run(args: &[&str], dir: &str) -> String {
+// ---- Running git in a folder Conduit did not make ----
+//
+// Conduit runs `git status` and `git diff` by itself, on a timer, in whatever folder the
+// user opened. Git lets a repository's OWN config name programs to run during exactly
+// those commands, so a folder that arrives with a prepared `.git/config` (an archive, a
+// shared drive -- a clone does not carry one) would run its program the moment it was
+// opened, before the user started anything in it. `command` and `hardened_args` close
+// the three ways that happens on a read:
+//   - `core.fsmonitor` set to a program: run on every index refresh (`status`, `diff`).
+//   - `diff.external` / `diff.<driver>.command`: run by `diff`, `show`, `log -p`.
+//   - `diff.<driver>.textconv`: the same commands.
+// NOT closed: clean/smudge filters (`filter.<name>.*`). They are named per repository and
+// cannot be switched off without knowing the names; they need the same prepared config.
+
+/// How long a folder's `core.fsmonitor` answer is reused. Polls run every few seconds;
+/// asking each time would double the processes they start.
+const FSMONITOR_PROBE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Does this `core.fsmonitor` value name a PROGRAM? Unset and git's booleans do not: a
+/// boolean selects git's built-in daemon, which runs nothing of the repository's, and is
+/// left on because it is what makes `status` fast in a large repository.
+fn fsmonitor_is_program(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0"
+    )
+}
+
+/// Whether `dir`'s effective config sets `core.fsmonitor` to a program, cached per folder.
+/// Reading config runs nothing. A probe that fails answers "no": git itself is then
+/// missing or `dir` is not a repository, and the command that follows fails the same way.
+fn fsmonitor_program_in(dir: &str) -> bool {
     use crate::NoWindow;
-    Command::new("git")
-        .args(args)
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+    static SEEN: OnceLock<Mutex<HashMap<String, (Instant, bool)>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some((at, answer)) = seen
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dir)
+        .copied()
+    {
+        if at.elapsed() < FSMONITOR_PROBE_TTL {
+            return answer;
+        }
+    }
+    let answer = Command::new("git")
+        .args(["config", "--get", "core.fsmonitor"])
         .current_dir(dir)
         .no_window()
+        .output()
+        .map(|o| fsmonitor_is_program(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or(false);
+    let mut map = seen.lock().unwrap_or_else(|e| e.into_inner());
+    // Folders come and go with worktrees; do not keep every one ever seen.
+    if map.len() > 512 {
+        map.retain(|_, (at, _)| at.elapsed() < FSMONITOR_PROBE_TTL);
+    }
+    map.insert(dir.to_string(), (Instant::now(), answer));
+    answer
+}
+
+/// `git`, in `dir`, unable to run a file-monitor program the repository's config names.
+/// Every git process Conduit starts in a user's folder goes through here.
+pub(crate) fn command(dir: &str) -> Command {
+    use crate::NoWindow;
+    let mut cmd = Command::new("git");
+    if fsmonitor_program_in(dir) {
+        cmd.args(["-c", "core.fsmonitor=false"]);
+    }
+    cmd.current_dir(dir).no_window();
+    cmd
+}
+
+/// `args` with the options that stop `diff`, `show` and `log` running a diff or textconv
+/// program from the repository's config. Other subcommands are returned as they came.
+pub(crate) fn hardened_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut out: Vec<&'a str> = Vec::with_capacity(args.len() + 2);
+    let mut rest = args.iter();
+    if let Some(first) = rest.next() {
+        out.push(first);
+        if matches!(*first, "diff" | "show" | "log") {
+            out.extend(["--no-ext-diff", "--no-textconv"]);
+        }
+    }
+    out.extend(rest);
+    out
+}
+
+fn run(args: &[&str], dir: &str) -> String {
+    command(dir)
+        .args(hardened_args(args))
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -47,11 +135,8 @@ fn run(args: &[&str], dir: &str) -> String {
 /// Like `run` but for user-invoked queries: nonzero exit / spawn failure surface as
 /// Err(stderr) instead of silently becoming "". Polling keeps `run`'s contract.
 fn run_checked(args: &[&str], dir: &str) -> Result<String, String> {
-    use crate::NoWindow;
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .no_window()
+    let out = command(dir)
+        .args(hardened_args(args))
         .output()
         .map_err(|e| format!("failed to run git: {e}"))?;
     if out.status.success() {
@@ -317,6 +402,112 @@ pub fn graph(dir: &str, limit: usize) -> Vec<GraphCommit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_program_counts_as_a_fsmonitor_program() {
+        for builtin in [
+            "", "\n", "true", "TRUE\n", "false", "yes", "no", "on", "off", "1", "0",
+        ] {
+            assert!(!fsmonitor_is_program(builtin), "{builtin:?}");
+        }
+        for program in [
+            ".git/hooks/fsmonitor-watchman",
+            "/tmp/x.sh\n",
+            "sh -c 'id'",
+            "2",
+        ] {
+            assert!(fsmonitor_is_program(program), "{program:?}");
+        }
+    }
+
+    #[test]
+    fn diff_show_and_log_lose_their_external_programs_and_nothing_else_changes() {
+        assert_eq!(
+            hardened_args(&["diff", "HEAD", "--", "a.rs"]),
+            [
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "HEAD",
+                "--",
+                "a.rs"
+            ]
+        );
+        assert_eq!(
+            hardened_args(&["show", "HEAD:a.rs"]),
+            ["show", "--no-ext-diff", "--no-textconv", "HEAD:a.rs"]
+        );
+        assert_eq!(
+            hardened_args(&["log", "-n", "5"]),
+            ["log", "--no-ext-diff", "--no-textconv", "-n", "5"]
+        );
+        assert_eq!(
+            hardened_args(&["status", "--porcelain"]),
+            ["status", "--porcelain"]
+        );
+        assert!(hardened_args(&[]).is_empty());
+    }
+
+    /// The whole point, against real git: a repository whose own config names programs
+    /// must not get them run by the reads Conduit does on a timer. The control half runs
+    /// plain `git` in the same folder and requires the program to fire, so the test fails
+    /// if git ever stops honouring the config and the first half would pass for nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_repositorys_own_config_cannot_run_a_program_on_a_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("conduit-git-hardening-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_str().unwrap();
+        let plain = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&dir)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "git {args:?}"
+            );
+        };
+        plain(&["init", "-q"]);
+        plain(&["config", "user.email", "t@example.com"]);
+        plain(&["config", "user.name", "t"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        plain(&["add", "a.txt"]);
+        plain(&["commit", "-q", "-m", "first"]);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+
+        let marker = dir.join("ran");
+        let script = dir.join("program.sh");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program = script.to_str().unwrap();
+        plain(&["config", "core.fsmonitor", program]);
+        plain(&["config", "diff.external", program]);
+
+        let _ = run(&["status", "--porcelain", "-uall"], d);
+        let _ = run(&["diff", "--numstat", "HEAD"], d);
+        let _ = run_checked(&["diff", "HEAD", "--", "a.txt"], d);
+        assert!(!marker.exists(), "a read ran the repository's program");
+
+        // Control: plain git in the same folder does run it.
+        let _ = Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&dir)
+            .output();
+        assert!(
+            marker.exists(),
+            "the control did not fire; this test proves nothing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn toplevel_of_a_non_repo_is_none() {

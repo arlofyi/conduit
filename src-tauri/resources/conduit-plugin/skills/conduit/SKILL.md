@@ -1,0 +1,29 @@
+---
+name: conduit
+description: You are running inside Conduit, a desktop app that runs several coding agents side by side. Use when a build, test suite, install or CI watch will take a while, when you want to say what you are doing or that you are blocked, or when you want to open a folder or start another agent session in the app.
+---
+
+# Working inside Conduit
+
+This session runs in a pane of Conduit, next to other agent sessions. Conduit gives you a
+command, `conduit`, that you call from your own shell tool.
+
+Read its manual before the first use. It is short, and it is the one place the command is
+described:
+
+```
+conduit --skill
+```
+
+What the manual covers:
+
+- Handing a slow command to Conduit so you are not stuck holding your shell tool, then
+  waiting for it, reading its output, listing or stopping jobs.
+- Reporting your status (working, blocked, done) so the person sees it in the app.
+- Opening a folder as a project, and starting another agent session in one.
+
+If `conduit` is not on your PATH, the person has not installed the command (Conduit's
+Settings has the switch). Carry on without it and do not look for another way in.
+
+Use the flags and numbers the manual gives. Do not guess a subcommand: a first word that
+is not one of Conduit's is handed to a different program.

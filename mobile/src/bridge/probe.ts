@@ -1,6 +1,8 @@
-/** Simulator/dev only: find every Conduit answering on loopback. The founder's installed
- * Conduit answers there too, so this LISTS what it finds and never picks one — the user (or
- * the e2e test) chooses the isolated dev build explicitly. */
+/** Simulator/dev only: find every Conduit on loopback that will take this app WITHOUT a token.
+ * That is only a debug build started with `CONDUIT_BRIDGE_TRUST_LOOPBACK=1`: any other Conduit
+ * (the installed one included) says `loopbackAuth` in its hello and is left out, because it
+ * wants a token from a file the Simulator cannot read. This LISTS what it finds and never picks
+ * one — the user (or the e2e test) chooses explicitly. */
 
 import type { ServerMsg } from "./protocol";
 
@@ -59,6 +61,7 @@ export function probePort(
       } catch {
         return finish(null);
       }
+      if (m.type === "hello" && m.loopbackAuth === true) return finish(null);
       if (m.type === "hello" && typeof m.macName === "string") {
         finish({ port, macName: m.macName, conduitVersion: String(m.conduitVersion ?? "") });
       }
