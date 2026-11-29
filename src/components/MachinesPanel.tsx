@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useStore } from "../store";
+import { desktopOs } from "../platform";
 import { useMachines } from "../hooks/useMachines";
 import {
   accessLabel,
@@ -143,6 +144,14 @@ const SIGN_INS: { value: MachineSignIn; label: string; title: string }[] = [
   { value: "key", label: "Key file", title: "One private key file, and nothing else." },
   { value: "password", label: "Password", title: "Kept in the macOS Keychain. Agents never see it." },
 ];
+
+/** Passwords live in the macOS Keychain, so Windows and Linux are not offered one: the Rust
+ *  side refuses to save it there (`machines::NO_PASSWORDS_HERE`). A machine already set to
+ *  password keeps the option, so its form still shows what it is. */
+function signInsFor(current: MachineSignIn): typeof SIGN_INS {
+  if (desktopOs(navigator.userAgent) === "mac" || current === "password") return SIGN_INS;
+  return SIGN_INS.filter((s) => s.value !== "password");
+}
 
 const ACCESS: { value: "all" | "some"; label: string; title: string }[] = [
   { value: "all", label: "All projects", title: "Every project, including ones you add later. Private sessions still never." },
@@ -308,7 +317,7 @@ function MachineEditor({
 
         <div className="mach-field">
           <span className="mach-label">Sign in</span>
-          <Segmented value={draft.signIn} options={SIGN_INS} onChange={(signIn) => set({ signIn })} label="How to sign in" />
+          <Segmented value={draft.signIn} options={signInsFor(draft.signIn)} onChange={(signIn) => set({ signIn })} label="How to sign in" />
         </div>
         {draft.signIn === "key" && (
           <label className="mach-field">
