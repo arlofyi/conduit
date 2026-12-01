@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.58.0 — 2026-12-01
+
 - **Added — sudo for sessions, unlocked from your phone (Linux).** When an agent or a
   session's shell runs `sudo`, Conduit shows a card on the computer and on your paired
   phone instead of failing with "a terminal is required". Type your password once, on
