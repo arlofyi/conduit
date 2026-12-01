@@ -111,9 +111,9 @@ terminal where sudo already has a cached credential, but limited to Conduit's pa
 
 ### The `sudo` shim (`<dataDir>/bin/sudo`, generated, first on the session PATH)
 
-It handles the common forms: `sudo [-u root] [-H] [--] cmd args...`. Anything else falls
+It handles the common forms: `sudo [-u root] [-H] [-n] [--] cmd args...` and `sudo [-n] -v` (run as `true`). `-n` and `-v` are included because agents probe with `sudo -n true` before using sudo; a hand test showed that sending the probe to the real sudo made an agent in an already unlocked project give up. `-n` never raises a card. Anything else falls
 through to the real `/usr/bin/sudo`, which then asks as usual (or fails without a TTY): `-i`, `-s`,
-`-e`/`sudoedit`, `-l`, `-v`, `-k`, `-K`, `-S`, `-A`, `-n`, `-u <other>`, `-E`, and unknown
+`-e`/`sudoedit`, `-l`, `-k`, `-K`, `-S`, `-A`, `-u <other>`, `-E`, and unknown
 flags. Exit code 1 with one line ("sudo: Conduit sudo is locked...") is never used. Instead:
 
 - **Helper not running** => the client POSTs `/sudo-unlock?session=<id>` (CLI token, Origin

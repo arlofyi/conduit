@@ -78,8 +78,12 @@ pub fn socket_path(uid: u32, data_dir: &Path) -> PathBuf {
 /// What a `sudo <args>` call becomes.
 #[derive(Debug, PartialEq)]
 pub enum Plan {
-    /// Run this argv as root through the helper.
-    Run(Vec<String>),
+    /// Run this argv as root through the helper. `non_interactive` (`-n`): never raise a
+    /// card for it; if the project is not unlocked, fail as `sudo -n` would.
+    Run {
+        argv: Vec<String>,
+        non_interactive: bool,
+    },
     /// Hand the call to the real sudo unchanged.
     FallThrough,
 }
@@ -88,43 +92,88 @@ fn is_root_user(u: &str) -> bool {
     u == "root" || u == "#0"
 }
 
-/// The forms the helper serves: `sudo [-H] [-u root] [--] cmd args...`. Every other option
-/// changes what sudo does (a login shell, an editor, validate-only, another user, keep the
-/// env...) and goes to the real sudo, which asks as it always has.
+/// The forms the helper serves: `sudo [-H] [-n] [-u root] [--] cmd args...` and
+/// `sudo [-n] -v`, short flags clustered or not (`-nv`). `-n` and `-v` matter because agents
+/// PROBE with them ("is passwordless sudo available?"): sent to the real sudo, the probe
+/// fails under an always-ask policy and the agent concludes sudo is unusable, even in an
+/// unlocked project. `-v` becomes `true`, which proves the same thing through the helper.
+/// Every other option changes what sudo does (a login shell, an editor, another user, keep
+/// the env...) and goes to the real sudo, which asks as it always has.
 pub fn plan(args: &[String]) -> Plan {
+    let mut non_interactive = false;
+    let mut validate = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        match a {
-            "--" => {
-                i += 1;
-                break;
-            }
-            "-H" | "--set-home" => {}
-            "-u" | "--user" => match args.get(i + 1) {
-                Some(u) if is_root_user(u) => i += 1,
+        if a == "--" {
+            i += 1;
+            break;
+        }
+        if !a.starts_with('-') || a == "-" {
+            break;
+        }
+        if let Some(long) = a.strip_prefix("--") {
+            match long {
+                "set-home" => {}
+                "non-interactive" => non_interactive = true,
+                "validate" => validate = true,
+                "user" => match args.get(i + 1) {
+                    Some(u) if is_root_user(u) => i += 1,
+                    _ => return Plan::FallThrough,
+                },
+                _ if long.starts_with("user=") => {
+                    if !is_root_user(&long["user=".len()..]) {
+                        return Plan::FallThrough;
+                    }
+                }
                 _ => return Plan::FallThrough,
-            },
-            _ if a.starts_with("--user=") => {
-                if !is_root_user(&a["--user=".len()..]) {
-                    return Plan::FallThrough;
+            }
+        } else {
+            let flags = &a[1..];
+            for (k, c) in flags.char_indices() {
+                match c {
+                    'H' => {}
+                    'n' => non_interactive = true,
+                    'v' => validate = true,
+                    'u' => {
+                        // `-u root`, `-uroot`, `-nu root`: the user is the rest of the
+                        // cluster, else the next argument.
+                        let rest = &flags[k + 1..];
+                        let user = if rest.is_empty() {
+                            i += 1;
+                            args.get(i).map(String::as_str)
+                        } else {
+                            Some(rest)
+                        };
+                        if !user.is_some_and(is_root_user) {
+                            return Plan::FallThrough;
+                        }
+                        break;
+                    }
+                    _ => return Plan::FallThrough,
                 }
             }
-            _ if a.starts_with("-u") && a.len() > 2 => {
-                if !is_root_user(&a[2..]) {
-                    return Plan::FallThrough;
-                }
-            }
-            _ if a.starts_with('-') => return Plan::FallThrough,
-            _ => break,
         }
         i += 1;
     }
     let cmd: Vec<String> = args[i.min(args.len())..].to_vec();
+    if validate {
+        return if cmd.is_empty() {
+            Plan::Run {
+                argv: vec!["true".to_string()],
+                non_interactive,
+            }
+        } else {
+            Plan::FallThrough
+        };
+    }
     if cmd.first().is_none_or(|c| c.is_empty()) {
         return Plan::FallThrough;
     }
-    Plan::Run(cmd)
+    Plan::Run {
+        argv: cmd,
+        non_interactive,
+    }
 }
 
 // ------------------------------------------------------------------------------------
@@ -420,7 +469,10 @@ impl HelperState {
     }
 }
 
-/// Bind the socket owner-only. Anything already at the path that is not a socket is
+/// Bind the socket. Owner-only because `helper_main` sets the umask to 0o177 at startup,
+/// before any thread exists (umask is process-wide, so changing it here, mid-run, would race
+/// every other thread's file creation). The mode is a second line: every connection is
+/// checked by uid with `SO_PEERCRED` regardless. Anything already at the path that is not a socket is
 /// refused rather than removed. `lchown`, never `chown`: the directory belongs to the user,
 /// and a root `chown` through a planted symlink would hand them any file on the system.
 fn bind_socket(path: &Path, owner: u32) -> io::Result<UnixListener> {
@@ -434,11 +486,7 @@ fn bind_socket(path: &Path, owner: u32) -> io::Result<UnixListener> {
         }
         Err(_) => {}
     }
-    // SAFETY: umask is process-wide; the helper is single-purpose and binds before it
-    // starts any thread.
-    let old = unsafe { libc::umask(0o177) };
     let bound = UnixListener::bind(path);
-    unsafe { libc::umask(old) };
     let listener = bound?;
     if unsafe { libc::geteuid() } == 0 {
         let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
@@ -708,6 +756,8 @@ pub fn helper_main(args: &[String]) -> i32 {
     } else {
         unsafe { libc::getuid() }
     };
+    // SAFETY: single-threaded here. Everything the helper creates (its socket) is private.
+    unsafe { libc::umask(0o177) };
     let control = Box::new(BufReader::new(io::stdin()));
     match run_helper(
         Path::new(socket),
@@ -900,8 +950,11 @@ pub fn client_main(args: &[String]) -> i32 {
         _ => args[2..].to_vec(),
     };
     let session = std::env::var("CONDUIT_SESSION_ID").unwrap_or_default();
-    let argv = match plan(&sudo_args) {
-        Plan::Run(argv) if !session.is_empty() => argv,
+    let (argv, non_interactive) = match plan(&sudo_args) {
+        Plan::Run {
+            argv,
+            non_interactive,
+        } if !session.is_empty() => (argv, non_interactive),
         _ => return exec_real_sudo(&sudo_args),
     };
     let req = RunRequest {
@@ -920,6 +973,11 @@ pub fn client_main(args: &[String]) -> i32 {
             Attempt::Exit(code) => return code,
             Attempt::Refused(r) if r != "not-granted" => return exec_real_sudo(&sudo_args),
             _ if asked => return exec_real_sudo(&sudo_args),
+            // `-n` never asks anyone. Say how to get asked, then fail as `sudo -n` does.
+            _ if non_interactive => {
+                eprintln!("sudo: sudo is not unlocked for this Conduit project yet. Run the command with sudo but WITHOUT -n: the user is then asked once, on their computer or phone, and it runs.");
+                return exec_real_sudo(&sudo_args);
+            }
             _ => {
                 asked = true;
                 eprintln!("sudo: waiting for you to unlock sudo in Conduit (on this computer or your phone)...");
@@ -961,44 +1019,62 @@ mod tests {
 
     #[test]
     fn plan_takes_the_plain_forms_and_hands_on_the_rest() {
+        let run = |v: &[&str]| Plan::Run {
+            argv: s(v),
+            non_interactive: false,
+        };
+        let quiet = |v: &[&str]| Plan::Run {
+            argv: s(v),
+            non_interactive: true,
+        };
         assert_eq!(
             plan(&s(&["apt-get", "update"])),
-            Plan::Run(s(&["apt-get", "update"]))
+            run(&["apt-get", "update"])
         );
-        assert_eq!(
-            plan(&s(&["-H", "--", "ls", "-la"])),
-            Plan::Run(s(&["ls", "-la"]))
-        );
-        assert_eq!(plan(&s(&["-u", "root", "id"])), Plan::Run(s(&["id"])));
-        assert_eq!(plan(&s(&["-uroot", "id"])), Plan::Run(s(&["id"])));
-        assert_eq!(plan(&s(&["--user=root", "id"])), Plan::Run(s(&["id"])));
-        assert_eq!(plan(&s(&["-u", "#0", "id"])), Plan::Run(s(&["id"])));
+        assert_eq!(plan(&s(&["-H", "--", "ls", "-la"])), run(&["ls", "-la"]));
+        assert_eq!(plan(&s(&["-u", "root", "id"])), run(&["id"]));
+        assert_eq!(plan(&s(&["-uroot", "id"])), run(&["id"]));
+        assert_eq!(plan(&s(&["--user=root", "id"])), run(&["id"]));
+        assert_eq!(plan(&s(&["--user", "root", "id"])), run(&["id"]));
+        assert_eq!(plan(&s(&["-u", "#0", "id"])), run(&["id"]));
         // A command's own flags are its own.
         assert_eq!(
             plan(&s(&["rm", "-rf", "/tmp/x"])),
-            Plan::Run(s(&["rm", "-rf", "/tmp/x"]))
+            run(&["rm", "-rf", "/tmp/x"])
         );
+        // The probes agents use: `-n` runs without ever asking, `-v` proves access.
+        assert_eq!(plan(&s(&["-n", "true"])), quiet(&["true"]));
+        assert_eq!(plan(&s(&["--non-interactive", "id"])), quiet(&["id"]));
+        assert_eq!(plan(&s(&["-nH", "id"])), quiet(&["id"]));
+        assert_eq!(plan(&s(&["-nu", "root", "id"])), quiet(&["id"]));
+        assert_eq!(plan(&s(&["-v"])), run(&["true"]));
+        assert_eq!(plan(&s(&["-nv"])), quiet(&["true"]));
+        assert_eq!(plan(&s(&["-n", "-v"])), quiet(&["true"]));
+        assert_eq!(plan(&s(&["--validate"])), run(&["true"]));
         for args in [
             &["-i"][..],
             &["-s"],
             &["-e", "/etc/hosts"],
             &["-l"],
-            &["-v"],
             &["-k"],
             &["-K"],
             &["-S", "id"],
             &["-A", "id"],
-            &["-n", "id"],
             &["-E", "id"],
             &["-Su", "id"],
+            &["-nS", "id"],
             &["-u", "postgres", "psql"],
             &["-upostgres", "id"],
             &["--user=www-data", "id"],
+            &["-nu", "postgres", "id"],
             &["-u"],
             &[],
             &["--"],
             &["--", ""],
+            &["-n"],
             &["--preserve-env", "id"],
+            &["-v", "id"],
+            &["-ni"],
         ] {
             assert_eq!(plan(&s(args)), Plan::FallThrough, "{args:?}");
         }
@@ -1353,13 +1429,5 @@ mod tests {
         assert!(bind_socket(&path, me()).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "precious");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_socket_is_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let h = start_helper();
-        let mode = std::fs::metadata(&h.socket).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
     }
 }

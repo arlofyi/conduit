@@ -490,9 +490,13 @@ the phone's `SudoPrompt.tsx` + `logic/sudo.ts`. Design:
   umask and `lchown`ed (never `chown`: the directory is the user's, and a root `chown`
   through a planted symlink would hand them any file). Per data dir, so a dev build and the
   installed app never share a helper.
-- **The shim (`<dataDir>/bin/sudo`) serves only `sudo [-H] [-u root] [--] cmd`**; every
-  other form (`-i`, `-s`, `-e`, `-l`, `-v`, `-k`, `-S`, `-A`, `-n`, `-E`, another user) goes
-  to the real `/usr/bin/sudo` unchanged. It rides `build_script`'s export line AND the
+- **The shim (`<dataDir>/bin/sudo`) serves `sudo [-H] [-n] [-u root] [--] cmd` and
+  `sudo [-n] -v`** (clusters like `-nv` too); every other form (`-i`, `-s`, `-e`, `-l`,
+  `-k`, `-S`, `-A`, `-E`, another user) goes to the real `/usr/bin/sudo` unchanged. `-n`
+  and `-v` MUST stay served: agents probe with `sudo -n true` first, and under the user's
+  always-ask policy the real sudo fails that probe, so the agent decides sudo is unusable
+  even in an unlocked project (measured, 2026-12-01). `-n` never raises a card; locked, it
+  prints how to get asked and fails as `sudo -n` does. It rides `build_script`'s export line AND the
   companion shell's, which also gets `CONDUIT_SESSION_ID` there for that reason.
 - **sudo travels in its OWN bridge frames** (`sudoPending`/`sudoAdded`/`sudoResolved`/
   `sudoResult`, client `sudounlock`), never as a new `kind` in `pending`: a released phone
