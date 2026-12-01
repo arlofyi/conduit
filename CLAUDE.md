@@ -502,6 +502,10 @@ the phone's `SudoPrompt.tsx` + `logic/sudo.ts`. Design:
   `sudoResult`, client `sudounlock`), never as a new `kind` in `pending`: a released phone
   maps an unknown kind to a question card but ignores an unknown frame type. A private
   session's request is never pushed, and `sudounlock` for one is refused.
+- **Android's background watcher notifies sudo requests too** (kind `"sudo"` in
+  `WatchRules.kt` / `watch.ts`, under the permission switch). `sudoPending` is a snapshot of
+  the sudo FAMILY only: `onSnapshot(list, sudo = true)` must never drop asks/permissions, and
+  a `pending` snapshot must never drop sudo items -- the two arrive in separate frames.
 - Tests run the real helper unprivileged (fd passing, refusal, caller death, both shutdown
   paths); nothing in the suite runs sudo. The uid switch itself is only exercised by hand.
 

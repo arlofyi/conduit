@@ -53,7 +53,8 @@ export interface WatchSession {
 export interface WatchItem {
   id: string;
   sessionId: string;
-  kind: "ask" | "permission";
+  /** "sudo": a Linux computer's "sudo for sessions" request; `summary` is the command's name */
+  kind: "ask" | "permission" | "sudo";
   private: boolean;
   /** the first question (asks) */
   question: string;
@@ -97,7 +98,10 @@ export interface WatchState {
 
 export type WatchEvent =
   | { t: "projects"; sessions: WatchSession[]; now: number }
-  | { t: "snapshot"; items: WatchItem[] }
+  /** the whole list of one family: asks + permissions (`pending`), or sudo requests
+   *  (`sudoPending`, `sudo: true`). Each replaces only its own family: they arrive in
+   *  separate frames, so one must never drop the other's items. */
+  | { t: "snapshot"; items: WatchItem[]; sudo?: boolean }
   | { t: "added"; item: WatchItem }
   | { t: "resolved"; id: string }
   | { t: "chats"; chats: { id: string; title: string }[] }
@@ -213,8 +217,9 @@ export function watchStep(s: WatchState, ev: WatchEvent): WatchState {
     }
     case "snapshot": {
       const ids = new Set(ev.items.map((i) => i.id));
+      const family = (it: WatchItem) => (it.kind === "sudo") === !!ev.sudo;
       let next: WatchState = { ...s, items: {} };
-      for (const [id, it] of Object.entries(s.items)) if (ids.has(id)) next.items[id] = it;
+      for (const [id, it] of Object.entries(s.items)) if (ids.has(id) || !family(it)) next.items[id] = it;
       for (const it of ev.items) next = addItem(next, it);
       return next;
     }
@@ -306,6 +311,21 @@ export function permissionBody(toolName: string, summary: string): string {
   return `Wants to use ${tool}: ${what}`;
 }
 
+/** A sudo request (counted as a permission for the reader's switches). */
+export function sudoBody(command: string): string {
+  const what = command.trim();
+  return what ? `Wants to run ${what} with sudo` : "Needs sudo";
+}
+
+/** One wire item of `sudoPending` / `sudoAdded`, or null. A private one is never pushed. */
+export function watchSudoItemOf(raw: unknown): WatchItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.id !== "string" || !o.id || typeof o.sessionId !== "string" || !o.sessionId) return null;
+  const command = typeof o.command === "string" ? o.command : "";
+  return { id: o.id, sessionId: o.sessionId, kind: "sudo", private: o.private === true, question: "", toolName: "sudo", summary: command };
+}
+
 function made(
   key: string,
   channel: WatchChannel,
@@ -341,7 +361,11 @@ export function desiredNotifications(s: WatchState, prefs: WatchPrefs): WatchNot
     if (isAsk ? !prefs.notifyQuestion : !prefs.notifyPermission) continue;
     const session = sessions[it.sessionId];
     const priv = it.private || !!session?.silo;
-    const body = isAsk ? it.question.trim() || "Asks you a question" : permissionBody(it.toolName, it.summary);
+    const body = isAsk
+      ? it.question.trim() || "Asks you a question"
+      : it.kind === "sudo"
+        ? sudoBody(it.summary)
+        : permissionBody(it.toolName, it.summary);
     out.push(made(`item:${it.id}`, "needs", session, priv, body, PRIVATE_NEEDS));
   }
   for (const [sid, kind] of Object.entries(s.alerts)) {

@@ -17,6 +17,7 @@ import {
   PRIVATE_STOPPED,
   shouldStopWatching,
   shouldWatch,
+  sudoBody,
   UNREACHABLE_BODY,
   UNREACHABLE_MS,
   watchAddresses,
@@ -25,6 +26,7 @@ import {
   watchItemOf,
   watchSessionsOf,
   watchStep,
+  watchSudoItemOf,
   type WatchEvent,
   type WatchItem,
   type WatchPrefs,
@@ -528,5 +530,38 @@ describe("failed, stopped and unreachable", () => {
     const s = run(initialWatch([], {}), projects(), { t: "chatEvent", event: "error", chatId: "c" });
     expect(desiredNotifications(s, { ...ALL, notifyFinished: false })[0]).toMatchObject({ key: "chat:c", body: CHAT_FAILED });
     expect(keys(s, { ...ALL, notifyFailed: false })).toEqual([]);
+  });
+});
+
+describe("sudo requests (a Linux computer's sudo for sessions)", () => {
+  const sudo = (id: string, sessionId: string, command = "apt-get"): WatchItem =>
+    watchSudoItemOf({ id, sessionId, projectName: "P", command, needsPassword: true, private: false, createdMs: 1 })!;
+
+  it("a_sudo_request_is_announced_under_the_permission_switch", () => {
+    const s = run(initialWatch([], {}), projects(sess({ id: "a" })), { t: "added", item: sudo("sudo-1", "a") });
+    expect(desiredNotifications(s, ALL)[0]).toMatchObject({ key: "item:sudo-1", channel: "needs", body: "Wants to run apt-get with sudo" });
+    expect(keys(s, { ...ALL, notifyPermission: false })).toEqual([]);
+    expect(keys(s, { ...NONE, notifyPermission: true })).toEqual(["item:sudo-1"]);
+  });
+
+  it("each_snapshot_replaces_only_its_own_family", () => {
+    let s = run(initialWatch([], {}), projects(sess({ id: "a" })), { t: "added", item: perm("perm-1", "a") }, { t: "added", item: sudo("sudo-1", "a") });
+    // a `pending` snapshot without the sudo request must not drop it
+    s = run(s, { t: "snapshot", items: [perm("perm-1", "a")] });
+    expect(keys(s)).toEqual(["item:perm-1", "item:sudo-1"]);
+    // and a `sudoPending` snapshot must not drop the permission
+    s = run(s, { t: "snapshot", items: [], sudo: true });
+    expect(keys(s)).toEqual(["item:perm-1"]);
+    s = run(s, { t: "resolved", id: "perm-1" });
+    expect(keys(s)).toEqual([]);
+  });
+
+  it("wire_items_are_read_defensively", () => {
+    expect(watchSudoItemOf(null)).toBeNull();
+    expect(watchSudoItemOf({ id: "x" })).toBeNull();
+    expect(watchSudoItemOf({ id: "", sessionId: "a" })).toBeNull();
+    expect(watchSudoItemOf({ id: "x", sessionId: "a" })).toMatchObject({ kind: "sudo", summary: "", private: false });
+    expect(sudoBody("")).toBe("Needs sudo");
+    expect(sudoBody(" systemctl ")).toBe("Wants to run systemctl with sudo");
   });
 });
