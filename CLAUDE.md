@@ -1237,7 +1237,7 @@ protocol is UNDOCUMENTED and was pinned empirically against claude 2.1.267 — t
 Root chat (HQ) reaches Conduit through a SECOND in-app MCP server, `root_mcp.rs`, on
 `/mcp?rootchat=<chat-id>` (`start` binds the first free port in 8496..=8516, clear of the
 hook server's 8423..=8443, the mobile bridge's 8455..=8474, and fleet's own 8475..=8495;
-the machines server takes 8517..=8537).
+the machines server takes 8517..=8537, app control 8538..=8558).
 It is deliberately not part of `fleet_mcp.rs`: every fleet tool is project-scoped by
 construction, root chat is global, and teaching one authorizer both shapes is what
 produced the earlier cross-project leak. The two surfaces share no `authorize()` — only
@@ -2136,6 +2136,54 @@ The agent never holds a key or a password.
 - The ssh tests fork a stand-in script and run one at a time (the `tests/cli_jobs.rs`
   race). The e2e spec uses the stand-in `ssh` that `wdio.conf.ts` puts first on PATH.
 - Design: `docs/superpowers/specs/2026-11-28-machines-design.md`.
+
+## Where app control lives
+
+`app_mcp.rs` (the `conduit-app` MCP server) + `app_control.rs` (its rules, pure) +
+`src/appControl.ts` and three listeners in `App.tsx` + the `conduit-app` skill in
+`conduit-plugin`. Any real Claude or Command Code session can operate Conduit itself:
+list, stop, start, move and reorder sessions, create, update and reorder projects, type
+into and read a session's companion shell.
+
+- **A FOURTH server (`8538..=8558`), sharing no `authorize()` with the other three.** Its
+  scope is the whole app. Fleet's is one project; putting both in one authorizer is what
+  produced the earlier cross-project leak. Key scope `app` (`url_key`), Origin refused first.
+- **Never add it to `--allowedTools`.** `shell_type` runs a command in another session's
+  folder; the agent's permission prompt and the person's allow and deny rules are the only
+  review. `conduit run` stays a CLI for the same reason it always was -- a person who
+  allow-lists `mcp__conduit-app__shell_type` has made the single switch that note warns of.
+- **Private sessions answer as sessions that do not exist** (`NO_SUCH_SESSION`, one
+  constant, and a test compares the two answers). They are no caller either, decided at
+  call time.
+- **There is no delete tool, and a test says so.** Not reversible, and not asked for.
+- **Stop is done in Rust, then the window is told.** `retire_session` (lib.rs) is the one
+  body behind the sidebar's `stop_session` and the tool; the `mobile-session-action` event
+  that follows makes the window run its own `stopSession`, which is idempotent and is what
+  clears its `live` map.
+- **Start is the window's.** Rust cannot mint a terminal channel. `requestSessionStart`
+  sets `launchResume[id]`, the one flag both the lazy mount (`WorkspaceCenter`) and the
+  eager spawn (`Terminal.tsx`) read for a session in ANY project, so it starts without the
+  selection or focus moving. The tool waits 10 s for a live PTY and says what it saw.
+- **A move carries the record, then the conversation.** Only a stopped session with no
+  worktree that is not a Conductor. Claude keeps transcripts under a folder named for the
+  working directory (`claude_slug`: every non-alphanumeric becomes `-`), so
+  `carry_conversation` copies the transcript to the DESTINATION folder's slug, never over
+  a file; if the copy fails the record is moved back. The projects dir is resolved before
+  and after, because the destination project may put the session on another account.
+  `session-moved` then has the window repair every layout and rewrite the session's board
+  card (`CanvasNode.projectId` is required, so it would otherwise point at the old project).
+- **`project_create` dedupes by folder itself** (`project_at`, canonicalized):
+  `Store::add_project` does not.
+- **A colour is a palette NAME, never a CSS string.** `project_palette.json` is embedded by
+  Rust and compared with `PROJECT_PALETTE` by a vitest test.
+- **Shell text goes through `write_machine`** on `<session>::term`, so it waits for the
+  person; control bytes other than newline and tab are refused. `shell_read` is
+  `tmux capture-pane` with history, so it does not exist on Windows.
+- **Names are flattened (`one_line`) wherever they are shown**: they are the person's text
+  and other sessions' text, and they appear in tool output and in toasts.
+- The skill is tied to `tool_specs()` by two tests; tool text takes its numbers from the
+  constants and a test pins each.
+- Design: `docs/superpowers/specs/2026-12-01-app-control-mcp-design.md`.
 
 ## Where the local trust boundary lives
 

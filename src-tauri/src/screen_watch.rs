@@ -122,6 +122,25 @@ pub fn capture(tmux: &Path, socket: &str, session_name: &str) -> Option<String> 
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The screen plus up to `lines` lines of what scrolled off it. For a shell, where what a
+/// command printed has usually left the visible screen by the time anyone reads it.
+pub fn capture_history(
+    tmux: &Path,
+    socket: &str,
+    session_name: &str,
+    lines: usize,
+) -> Option<String> {
+    let out = Command::new(tmux)
+        .args(["-L", socket, "capture-pane", "-p", "-J", "-S"])
+        .arg(format!("-{lines}"))
+        .args(["-t", session_name])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

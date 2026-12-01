@@ -145,8 +145,14 @@ impl RingBuffer {
 /// early and turn the remainder into keystrokes. A mission brief has no business carrying
 /// escape sequences, and the alternative is an injection surface.
 pub fn paste_and_submit(text: &str) -> String {
+    format!("{}\r", paste_only(text))
+}
+
+/// The same bracketed paste with no Enter after it: the text is left on the line. ESC is
+/// dropped for the reason `paste_and_submit` gives.
+pub fn paste_only(text: &str) -> String {
     let body: String = text.chars().filter(|c| *c != '\u{1b}').collect();
-    format!("\u{1b}[200~{body}\u{1b}[201~\r")
+    format!("\u{1b}[200~{body}\u{1b}[201~")
 }
 
 /// Remove ANSI CSI/OSC escape sequences so peeked output is human/agent-readable.

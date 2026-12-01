@@ -27,6 +27,14 @@ All notable changes to Conduit are documented here. This project uses
   "Auto · match system".
 - **Fixed — Help → homepage did nothing on Windows.** It opens your browser now, as on macOS
   and Linux.
+- **Added — Agents can operate Conduit.** Ask any Claude or Command Code session to list
+  sessions and projects, check what a session is doing, stop or start a session, move a
+  stopped session to another project, open a folder as a project, rename, recolour or
+  reorder projects, and run something in the shell beside a session. Each change shows a
+  short notice saying which session did it. The agent asks permission for each tool
+  unless you have allowed it, private sessions are never shown to it, and there is no
+  tool that deletes anything. Sessions started before this update get the tools the next
+  time they start.
 
 ## 0.56.0 — 2026-11-29
 

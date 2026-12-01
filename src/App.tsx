@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { SessionMoved } from "./appControl";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
@@ -906,7 +907,7 @@ export default function App() {
     // as the sidebar's (stop_session RETIRES, so the scrollback and conversation survive);
     // `rename` is the desktop's own rename, so both views agree.
     const un = listen<{
-      action: "stop" | "delete" | "restart" | "rename";
+      action: "stop" | "start" | "delete" | "restart" | "rename";
       projectId: string;
       sessionId: string;
       name?: string;
@@ -915,6 +916,8 @@ export default function App() {
       if (!st.windowProfile.isMain) return;
       const { projectId, sessionId } = payload;
       if (payload.action === "stop") void st.stopSession(projectId, sessionId);
+      // `start` comes from an agent's `session_start` (app_mcp.rs), never from a phone.
+      else if (payload.action === "start") void st.requestSessionStart(projectId, sessionId);
       else if (payload.action === "delete") void st.removeSession(projectId, sessionId);
       else if (payload.action === "restart") {
         void (async () => {
@@ -927,6 +930,24 @@ export default function App() {
     });
     return () => {
       void un.then((f) => f());
+    };
+  }, []);
+
+  // App control: an agent operating Conduit through the `conduit-app` MCP server. Rust
+  // made the change; the main window brings what it owns into line and tells the person.
+  useEffect(() => {
+    const unMoved = listen<SessionMoved>("session-moved", ({ payload }) => {
+      const st = useStore.getState();
+      if (!st.windowProfile.isMain) return;
+      void st.sessionMoved(payload.sessionId, payload.toProjectId);
+    });
+    const unNotice = listen<{ text: string }>("app-control", ({ payload }) => {
+      const st = useStore.getState();
+      if (st.windowProfile.isMain && payload.text) st.pushToast(payload.text);
+    });
+    return () => {
+      void unMoved.then((f) => f());
+      void unNotice.then((f) => f());
     };
   }, []);
 
