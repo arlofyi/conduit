@@ -120,6 +120,15 @@ pub fn start(
                 std::thread::spawn(move || crate::jobs::handle_job(request, &token, &jobs));
                 continue;
             }
+            // sudo for sessions (Linux): the `sudo` client asking for an unlock. Acts, so it
+            // passes the `/open` checks; blocks while a card is up, so it has its own thread.
+            #[cfg(target_os = "linux")]
+            if url.starts_with("/sudo") {
+                let token = cli_token.clone();
+                let app = app.clone();
+                std::thread::spawn(move || crate::sudo_relay::handle_sudo(request, &token, &app));
+                continue;
+            }
             if url.starts_with("/open") {
                 let app = app.clone();
                 let token = cli_token.clone();

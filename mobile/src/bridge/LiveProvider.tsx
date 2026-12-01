@@ -45,7 +45,8 @@ import { mayCacheSession, rootKey, sessionKey } from "../logic/offlineCache";
 import { awaySummary, type AwaySummary } from "../logic/catchUp";
 import { appendWire, mapHistory, mapProjectsView, sameView, statusPatch, type LivePatch } from "./live";
 import { probeLoopback as probeLoopbackWith, type LoopbackFound, type ProbeSocket } from "./probe";
-import { answerMsg, approveMsg, discoverMsg, pairMsg, portsMsg, sessionActionMsg, spawnMsg, uploadMsg, type ClientMsg, type WireMac } from "./protocol";
+import { emptySudo, sudoReduce, type SudoEvent, type SudoState } from "../logic/sudo";
+import { answerMsg, approveMsg, sudoUnlockMsg, discoverMsg, pairMsg, portsMsg, sessionActionMsg, spawnMsg, uploadMsg, type ClientMsg, type WireMac } from "./protocol";
 import { parsePortsFrame, type WebPortsView } from "../logic/ports";
 import type { ActionResult, SessionAction } from "../logic/selection";
 import { chunkBase64, decodedBytes } from "../logic/attachments";
@@ -302,6 +303,10 @@ export interface LiveValue {
   answer: (askId: string, answers: Record<string, string>, summary: string) => void;
   /** allow or deny a held permission */
   approve: (id: string, allow: boolean) => void;
+  /** sudo requests a Linux computer is holding for a human */
+  sudo: SudoState;
+  /** answer one; `password` only for a request that asks for it */
+  sudoAnswer: (id: string, allow: boolean, password?: string) => void;
   /** send one file into a session's `.conduit-uploads/`; resolves with its path or why not */
   upload: (sessionId: string, name: string, data: string) => Promise<UploadOutcome>;
   /** stop or delete sessions on the computer (the Chats list's selection) */
@@ -428,6 +433,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [banner, setBanner] = useState<Banner | null>(null);
   const [spawnState, setSpawnState] = useState<SpawnState>({ phase: "idle" });
   const [pending, setPending] = useState<PendingState>(emptyPending);
+  const [sudo, setSudo] = useState<SudoState>(emptySudo);
+  const dispatchSudo = useCallback((ev: SudoEvent) => setSudo((s) => sudoReduce(s, ev)), []);
   /** the reducer's latest value, read synchronously by answer/approve (a double tap must not send twice) */
   const pendingRef = useRef<PendingState>(emptyPending);
   const dispatchPending = useCallback((ev: PendingEvent) => {
@@ -895,6 +902,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     rootOpenRef.current = null;
     pendingRef.current = emptyPending;
     setPending(emptyPending);
+    setSudo(emptySudo);
     macIdRef.current = mac.deviceId;
     setViewSavedAt(null);
     setCatchUp(null);
@@ -1096,6 +1104,18 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
             }
             case "approveResult":
               dispatchPending({ t: "result", id: m.id, ok: m.ok, now: Date.now() });
+              break;
+            case "sudoPending":
+              dispatchSudo({ t: "snapshot", items: m.items });
+              break;
+            case "sudoAdded":
+              dispatchSudo({ t: "added", item: m.item });
+              break;
+            case "sudoResolved":
+              dispatchSudo({ t: "resolved", id: m.id });
+              break;
+            case "sudoResult":
+              dispatchSudo({ t: "result", id: m.id, ok: m.ok, error: m.error });
               break;
             case "projects": {
               const prev = viewRef.current;
@@ -1555,6 +1575,13 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     [sendFor],
   );
 
+  const sudoAnswer = useCallback(
+    (id: string, allow: boolean, password?: string) => {
+      if (clientRef.current?.send(sudoUnlockMsg(id, allow, password))) dispatchSudo({ t: "sent", id });
+      else dispatchSudo({ t: "result", id, ok: false, error: "Not connected to your computer." });
+    },
+    [dispatchSudo],
+  );
   const approve = useCallback(
     (id: string, allow: boolean) => sendFor(id, { kind: "approve", allow }, approveMsg(id, allow)),
     [sendFor],
@@ -1749,6 +1776,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       pending,
       answer,
       approve,
+      sudo,
+      sudoAnswer,
       upload,
       sessionAction,
       fsList,
@@ -1794,6 +1823,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       pending,
       answer,
       approve,
+      sudo,
+      sudoAnswer,
       upload,
       sessionAction,
       fsList,

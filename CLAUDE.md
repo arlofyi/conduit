@@ -460,6 +460,47 @@ through a login shell, the same tmux keep-alive, the same hook commands. What is
   is documented in the README, deliberately NOT set by Conduit until a machine needs it), and
   the WebGL terminal renderer and image paste under Wayland.
 
+## Where sudo for sessions lives
+
+Linux only. `sudo_helper.rs` (the root helper + the `sudo` client; both are THIS binary run
+with `--sudo-helper` / `--sudo-client`, dispatched in `main.rs` before any GUI),
+`sudo_relay.rs` (cards, unlock, grants, the `/sudo` route), `SudoDock.tsx` + `src/sudo.ts`,
+the phone's `SudoPrompt.tsx` + `logic/sudo.ts`. Design:
+`docs/superpowers/specs/2026-12-01-linux-sudo-relay-design.md`.
+
+- **The password is never kept.** It goes once into the stdin of
+  `sudo -k -S -p '' -- <exe> --sudo-helper <socket> <app pid> <app start>` and the buffer is
+  zeroed. What persists is the helper PROCESS. Never cache the password to "skip a card",
+  never log it, and keep `ClientMsg::SudoUnlock`'s hand-written `Debug`.
+- **The helper decides who may run, from the kernel, not the request.** `SO_PEERCRED` gives
+  the caller's pid; it must descend (`/proc/<pid>/status` PPid) from a pane the app GRANTed,
+  and the pane's start time must still match (pid reuse). The session id in a request is
+  for the log only. Grants are made per request (`handle_sudo` -> `session_root_pid`), so a
+  session started after the unlock needs no wiring. The client in turn refuses a helper
+  whose peer uid is not 0: a same-user process that bound the path first would otherwise
+  receive the caller's terminal fds.
+- **The helper must never outlive the app, by two independent paths**: the control pipe
+  (EOF or a `quit` line) AND polling the app's pid + start time. The pipe alone is not
+  enough: Ubuntu sets `use_pty`, and if sudo ever has a terminal it relays stdin through a
+  pty where EOF may never arrive. That is also why sudo is spawned under `setsid`.
+- **Running jobs finish when the helper closes; a job whose CALLER dies is killed** (SIGTERM,
+  then SIGKILL after `KILL_GRACE`). An agent's shell tool timing out must not leave a root
+  process behind.
+- **The socket is `/run/user/<uid>/conduit-sudo-<data dir name>.sock`**, created 0600 via
+  umask and `lchown`ed (never `chown`: the directory is the user's, and a root `chown`
+  through a planted symlink would hand them any file). Per data dir, so a dev build and the
+  installed app never share a helper.
+- **The shim (`<dataDir>/bin/sudo`) serves only `sudo [-H] [-u root] [--] cmd`**; every
+  other form (`-i`, `-s`, `-e`, `-l`, `-v`, `-k`, `-S`, `-A`, `-n`, `-E`, another user) goes
+  to the real `/usr/bin/sudo` unchanged. It rides `build_script`'s export line AND the
+  companion shell's, which also gets `CONDUIT_SESSION_ID` there for that reason.
+- **sudo travels in its OWN bridge frames** (`sudoPending`/`sudoAdded`/`sudoResolved`/
+  `sudoResult`, client `sudounlock`), never as a new `kind` in `pending`: a released phone
+  maps an unknown kind to a question card but ignores an unknown frame type. A private
+  session's request is never pushed, and `sudounlock` for one is refused.
+- Tests run the real helper unprivileged (fd passing, refusal, caller death, both shutdown
+  paths); nothing in the suite runs sudo. The uid switch itself is only exercised by hand.
+
 ## Where the Windows spawn command lives
 
 `pty.rs` spawns Windows sessions as `cmd.exe /K <one argument>`, and that argument **must
