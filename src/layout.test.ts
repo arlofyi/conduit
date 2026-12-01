@@ -324,3 +324,14 @@ describe("insertTabAt", () => {
     expect(r.groups[0].tabs[0].ref).toBe("s9");
   });
 });
+
+describe("the shared palette file", () => {
+  it("the palette file Rust reads is the palette the UI draws", async () => {
+    const { readFileSync } = await import("node:fs");
+    const text = readFileSync(
+      new URL("../src-tauri/src/project_palette.json", import.meta.url),
+      "utf8",
+    );
+    expect(JSON.parse(text)).toEqual(PROJECT_PALETTE);
+  });
+});

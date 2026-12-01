@@ -57,6 +57,7 @@ mod local_llm;
 mod local_ports;
 mod machines;
 mod machines_mcp;
+mod app_control;
 mod menu;
 mod mobile_devices;
 mod notify;
