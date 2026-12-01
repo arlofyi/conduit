@@ -3211,7 +3211,11 @@ mod tests {
         let raw = fs::read(dir.join("state.json")).unwrap();
         let state: PersistState = serde_json::from_slice(&raw).unwrap();
         let ids = |i: usize| -> Vec<String> {
-            state.projects[i].sessions.iter().map(|s| s.id.clone()).collect()
+            state.projects[i]
+                .sessions
+                .iter()
+                .map(|s| s.id.clone())
+                .collect()
         };
         assert_eq!(ids(0), vec![stays.id.clone()]);
         assert_eq!(ids(1), vec![already.id.clone(), moved.id.clone()]);

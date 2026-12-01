@@ -20,8 +20,7 @@ pub const SHELL_READ_LINES: usize = 200;
 pub const SHELL_READ_CHARS: usize = 12_000;
 /// The longest name a project may be given.
 pub const NAME_MAX_CHARS: usize = 80;
-/// How long a stop / start waits to see the window carry it out.
-pub const STOP_WAIT_SECS: u64 = 5;
+/// How long a start waits to see the session's agent come up.
 pub const START_WAIT_SECS: u64 = 10;
 /// How long `shell_type` waits for the person to stop typing in that shell.
 pub const SHELL_WAIT_SECS: u64 = 15;
@@ -195,7 +194,10 @@ pub fn shell_text(text: &str) -> Result<(), String> {
             "That is too long to type: at most {SHELL_TEXT_MAX_BYTES} bytes in one call."
         ));
     }
-    if text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+    if text
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
         return Err(
             "The text has control characters in it. Only plain text, newlines and tabs can be typed."
                 .into(),
@@ -205,11 +207,14 @@ pub fn shell_text(text: &str) -> Result<(), String> {
 }
 
 /// Why this stop is refused, or `None` to go ahead.
-pub fn stop_refusal(caller: &Caller, target: &Session, status: &str, force: bool) -> Option<String> {
+pub fn stop_refusal(
+    caller: &Caller,
+    target: &Session,
+    status: &str,
+    force: bool,
+) -> Option<String> {
     if target.id == caller.session_id {
-        return Some(
-            "That is your own session. Stopping it would end the turn you are in.".into(),
-        );
+        return Some("That is your own session. Stopping it would end the turn you are in.".into());
     }
     if !force && !target.stopped && matches!(status, "running" | "needsInput") {
         return Some(format!(
@@ -396,10 +401,8 @@ mod tests {
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "conduit_app_control_{tag}_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("conduit_app_control_{tag}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -640,8 +643,15 @@ mod tests {
 
         assert!(carry_conversation(&from, &to, "/new/folder", "conv1").unwrap());
         let dest = to.join("-new-folder");
-        assert_eq!(fs::read_to_string(dest.join("conv1.jsonl")).unwrap(), "line");
-        assert!(dest.join("conv1").join("subagents").join("a.json").is_file());
+        assert_eq!(
+            fs::read_to_string(dest.join("conv1.jsonl")).unwrap(),
+            "line"
+        );
+        assert!(dest
+            .join("conv1")
+            .join("subagents")
+            .join("a.json")
+            .is_file());
         // The original stays: a copy, so a failed start can still go back.
         assert!(old.join("conv1.jsonl").is_file());
     }

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { moveCanvasNodes } from "./appControl";
 import type { PendingAsk } from "./asks";
 import type { PairRequest } from "./mobilePairing";
 import type { PendingPermission, ResolvedBy } from "./permissionView";
@@ -1736,6 +1737,12 @@ interface AppState {
   startSession: (projectId: string, sessionId: string) => Promise<void>;
   /** Stop every idle session in a project; resolves with how many were stopped. */
   stopIdleSessions: (projectId: string) => Promise<number>;
+  /** An agent asked for this session to start (`session_start`, app_mcp.rs). Starts it
+   *  wherever it lives, without moving the selection or focus. */
+  requestSessionStart: (projectId: string, sessionId: string) => Promise<void>;
+  /** An agent moved a session to another project (`session_move`). Rust already moved the
+   *  record; this brings layouts and the board into line. */
+  sessionMoved: (sessionId: string, toProjectId: string) => Promise<void>;
 
   /** A session created by the backend (Conductor fleet_spawn): merge it in + open it. */
   mergeSpawnedSession: (projectId: string, session: Session, task?: string) => void;
@@ -3061,6 +3068,38 @@ export const useStore = create<AppState>((set, get) => {
             : p,
         ),
       }));
+    },
+
+    requestSessionStart: async (projectId, sessionId) => {
+      // `launchResume` is the one flag both the lazy mount (WorkspaceCenter) and the eager
+      // spawn (Terminal.tsx) read for a session in ANY project, selected or not. Setting
+      // it mounts the terminal and lets it spawn where it sits; nothing is selected.
+      set((s) => ({ launchResume: { ...s.launchResume, [sessionId]: true } }));
+      get().unparkSession(sessionId);
+      await get().startSession(projectId, sessionId);
+    },
+
+    sessionMoved: async (sessionId, toProjectId) => {
+      // The record moved in Rust; take that first, so layouts are checked against the
+      // projects as they now are.
+      await get().mergeSyncedSlices();
+      set((st) => {
+        const knownProfileIds = new Set(st.profiles.map((p) => p.id));
+        // The old project's tab for this session now names a session it no longer has:
+        // repair prunes it, rather than leaving a pane with nothing in it.
+        const { layouts, maximized } = revalidateAllLayouts(
+          st.layouts,
+          st.maximized,
+          st.projects,
+          st.windowProfile.profileId,
+          knownProfileIds,
+        );
+        const nodes = moveCanvasNodes(st.canvas.nodes, sessionId, toProjectId);
+        if (nodes === st.canvas.nodes) return { layouts, maximized };
+        const canvas = { ...st.canvas, nodes };
+        writeCanvas(canvas);
+        return { layouts, maximized, canvas };
+      });
     },
 
     stopIdleSessions: async (projectId) => {

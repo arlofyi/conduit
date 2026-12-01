@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import sharedPalette from "../src-tauri/src/project_palette.json";
 import {
   cycleTabRef,
   isMixedLayout,
@@ -326,12 +327,7 @@ describe("insertTabAt", () => {
 });
 
 describe("the shared palette file", () => {
-  it("the palette file Rust reads is the palette the UI draws", async () => {
-    const { readFileSync } = await import("node:fs");
-    const text = readFileSync(
-      new URL("../src-tauri/src/project_palette.json", import.meta.url),
-      "utf8",
-    );
-    expect(JSON.parse(text)).toEqual(PROJECT_PALETTE);
+  it("the palette file Rust reads is the palette the UI draws", () => {
+    expect(sharedPalette).toEqual(PROJECT_PALETTE);
   });
 });
