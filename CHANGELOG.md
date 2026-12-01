@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.57.0 — 2026-12-01
+
 - **Added — Conduit for Linux.** Each release now includes a `.deb` for Ubuntu 22.04+,
   Debian 12+ and their derivatives, and an `.AppImage` for other x86_64 distributions. It
   updates itself like the other desktops. Sessions run in a real terminal through your own
