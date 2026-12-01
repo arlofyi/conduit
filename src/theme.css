@@ -7177,3 +7177,7 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
 .mach-run-end { flex: none; font-size: 11px; color: var(--text-mid); }
 .mach-run-end.ok { color: var(--green); }
 .mach-run-end.bad { color: var(--red); }
+
+/* "sudo for sessions" card (SudoDock.tsx): the password field and a refusal under it. */
+.sudo-card-pw { display: block; width: 100%; box-sizing: border-box; margin: 8px 0 0; }
+.sudo-card-error { color: var(--red); }

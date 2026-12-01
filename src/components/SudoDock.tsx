@@ -102,7 +102,7 @@ function SudoCard({ req, sessionName }: { req: SudoRequest; sessionName: string 
       {req.needsPassword && (
         <input
           type="password"
-          className="ui-input"
+          className="ui-input sudo-card-pw"
           autoComplete="off"
           autoFocus
           spellCheck={false}
@@ -116,9 +116,16 @@ function SudoCard({ req, sessionName }: { req: SudoRequest; sessionName: string 
           }}
         />
       )}
-      {error && <p className="setting-note" role="alert">{error}</p>}
+      {error && (
+        <p className="ask-card-note sudo-card-error" role="alert">
+          {error}
+        </p>
+      )}
+      {/* The explanation wraps here: `.ask-card-hint` in the footer is a one-line, nowrap
+          label, and two sentences there pushed the buttons out of the card. */}
+      <p className="ask-card-note">{cardHint(req)}</p>
       <div className="ask-card-ft">
-        <span className="ask-card-hint">{cardHint(req)}</span>
+        <span className="ask-card-hint">Until Conduit quits</span>
         <span className="ask-card-grow" />
         <button type="button" className="perm-card-deny" disabled={sending} onClick={() => void answer(false)}>
           Deny
