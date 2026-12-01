@@ -20,6 +20,8 @@ mod broker;
 mod claude_status;
 mod claude_usage;
 // `pub` so `tests/cli_open.rs` can drive the real handler with a real shim process.
+mod app_control;
+mod app_mcp;
 pub mod cli_open;
 pub mod cli_shim;
 mod clipboard;
@@ -480,6 +482,37 @@ fn pty_spawn(
         }
         _ => mcp_config_path,
     };
+    // App control: every real, non-private session can operate Conduit itself
+    // (`app_mcp`). Like machines, this only decides DELIVERY -- each call is checked again
+    // when it is made -- and it never makes the config strict.
+    let app_block = (!shell_only)
+        .then(|| {
+            app_control::caller_for(&store.list(), &session_id)?;
+            app_mcp::mcp_config_json(&session_id)
+        })
+        .flatten();
+    let mcp_config_path = match (&app_block, is_claude_session) {
+        (Some(block), true) => {
+            let existing = mcp_config_path
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            let path = crate::store::data_dir().join(format!("session-mcp-{session_id}.json"));
+            match write_owner_only(
+                &path,
+                &crate::agent::add_mcp_block(existing.as_deref(), block),
+            ) {
+                Ok(()) => Some(path.to_string_lossy().to_string()),
+                Err(e) => {
+                    crate::diag::warn(
+                        "spawn",
+                        format!("app mcp-config write failed ({e}); starting without app control"),
+                    );
+                    mcp_config_path
+                }
+            }
+        }
+        _ => mcp_config_path,
+    };
     // Conduit's own skills, as bundled plugins: `conduit` for every real Claude session,
     // `machines` only beside the machines server.
     let mut extra_plugin_dirs: Vec<String> = Vec::new();
@@ -654,7 +687,7 @@ fn pty_spawn(
                 crate::fleet::write_project_mcp_config(&wt_path, rel, mcp_port, &session_id);
                 // The machines server rides the same file, and only here: this worktree
                 // is one session's own directory.
-                if let Some(block) = &machines_block {
+                for block in machines_block.iter().chain(app_block.iter()) {
                     let file = std::path::Path::new(&wt_path).join(rel);
                     let existing = std::fs::read_to_string(&file).ok();
                     let _ = write_owner_only(
@@ -2695,15 +2728,26 @@ fn stop_session(
     pty: State<Arc<PtyManager>>,
     fleet: State<Arc<crate::fleet::FleetState>>,
 ) {
+    retire_session(&store, &pty, &fleet, &session_id);
+}
+
+/// What "stop" means, for the sidebar's command above and for an agent's `session_stop`
+/// (`app_mcp.rs`), so the two end in the same state.
+pub(crate) fn retire_session(
+    store: &Store,
+    pty: &PtyManager,
+    fleet: &crate::fleet::FleetState,
+    session_id: &str,
+) {
     // `retire`, never `kill`: the session is coming back, so its scrollback snapshot has to
     // outlive the teardown. `kill` means destroy and deletes it.
-    pty.retire(&session_id);
+    pty.retire(session_id);
     pty.retire(&format!("{session_id}::term"));
     // The status mirror is hook-driven; with the agent gone no hook will ever clear a
     // stale "running", which would keep the quit guard warning about a dead process.
-    fleet.set_running(&session_id, false);
-    store.set_session_agent_state(&session_id, Some("idle"));
-    store.set_session_stopped(&session_id, true);
+    fleet.set_running(session_id, false);
+    store.set_session_agent_state(session_id, Some("idle"));
+    store.set_session_stopped(session_id, true);
 }
 
 /// Clear the stopped flag. Spawning stays with the frontend -- `TerminalView` owns the
@@ -3934,6 +3978,19 @@ pub fn run() {
                     let _ = app_for_machines.emit("machines-changed", ());
                 }));
                 machines_mcp::start(store.clone(), machines);
+            }
+
+            {
+                // App control: every real session can operate Conduit itself.
+                let app_for_control = app.handle().clone();
+                app_mcp::start(app_mcp::Ctx::new(
+                    store.clone(),
+                    app.state::<Arc<PtyManager>>().inner().clone(),
+                    app.state::<Arc<crate::fleet::FleetState>>().inner().clone(),
+                    Arc::new(move |name, payload| {
+                        let _ = app_for_control.emit(name, payload);
+                    }),
+                ));
             }
 
             let proposals = app.state::<Arc<proposals::Proposals>>().inner().clone();

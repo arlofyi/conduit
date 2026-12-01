@@ -13,6 +13,9 @@ All notable changes to Conduit are documented here. This project uses
   now (Settings → Sessions), quit Conduit, or restart the computer. Another project asks
   for a one-tap Allow. Only processes running inside an unlocked project's sessions can
   use it; your own terminals outside Conduit still ask as they always did.
+
+## 0.57.0 — 2026-12-01
+
 - **Added — Conduit for Linux.** Each release now includes a `.deb` for Ubuntu 22.04+,
   Debian 12+ and their derivatives, and an `.AppImage` for other x86_64 distributions. It
   updates itself like the other desktops. Sessions run in a real terminal through your own
@@ -35,6 +38,14 @@ All notable changes to Conduit are documented here. This project uses
   "Auto · match system".
 - **Fixed — Help → homepage did nothing on Windows.** It opens your browser now, as on macOS
   and Linux.
+- **Added — Agents can operate Conduit.** Ask any Claude or Command Code session to list
+  sessions and projects, check what a session is doing, stop or start a session, move a
+  stopped session to another project, open a folder as a project, rename, recolour or
+  reorder projects, and run something in the shell beside a session. Each change shows a
+  short notice saying which session did it. The agent asks permission for each tool
+  unless you have allowed it, private sessions are never shown to it, and there is no
+  tool that deletes anything. Sessions started before this update get the tools the next
+  time they start.
 
 ## 0.56.0 — 2026-11-29
 
