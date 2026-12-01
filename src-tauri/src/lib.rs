@@ -93,6 +93,10 @@ mod session_options;
 mod status_rules;
 mod store;
 mod subagents;
+#[cfg(target_os = "linux")]
+pub mod sudo_helper;
+#[cfg(target_os = "linux")]
+mod sudo_relay;
 mod tailscale;
 mod tasks;
 mod telemetry;
@@ -3512,6 +3516,75 @@ fn reveal_path(path: String) -> Result<(), String> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// The helper and client modes of this binary (`sudo_helper.rs`). Checked by `main` before
+/// any GUI starts: `Some(exit code)` when this process is one of them.
+pub fn sudo_entry() -> Option<i32> {
+    #[cfg(target_os = "linux")]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match args.first().map(String::as_str) {
+            Some(sudo_helper::HELPER_FLAG) => return Some(sudo_helper::helper_main(&args[1..])),
+            Some(sudo_helper::CLIENT_FLAG) => return Some(sudo_helper::client_main(&args[1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// "sudo for sessions" for the Settings row and the cards. `supported` is false off Linux.
+#[tauri::command]
+fn sudo_status(app: tauri::AppHandle) -> serde_json::Value {
+    #[cfg(target_os = "linux")]
+    if let Some(relay) = app.try_state::<Arc<sudo_relay::SudoRelay>>() {
+        let s = relay.status();
+        return serde_json::json!({ "supported": true, "unlocked": s.unlocked, "projectIds": s.project_ids });
+    }
+    let _ = app;
+    serde_json::json!({ "supported": false, "unlocked": false, "projectIds": [] })
+}
+
+/// Requests waiting for a card, for a window that opens after they were raised.
+#[tauri::command]
+fn sudo_pending(app: tauri::AppHandle) -> Vec<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    if let Some(relay) = app.try_state::<Arc<sudo_relay::SudoRelay>>() {
+        return relay
+            .pending()
+            .into_iter()
+            .filter_map(|v| serde_json::to_value(v).ok())
+            .collect();
+    }
+    let _ = app;
+    Vec::new()
+}
+
+/// A desktop card's answer. Async: an unlock waits for sudo to check the password.
+#[tauri::command(async)]
+fn sudo_answer(
+    app: tauri::AppHandle,
+    id: String,
+    allow: bool,
+    password: Option<String>,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if let Some(relay) = app.try_state::<Arc<sudo_relay::SudoRelay>>() {
+        return relay.answer(&id, allow, password, asks::By::Desktop);
+    }
+    let _ = (app, id, allow, password);
+    Err("sudo for sessions is not available here.".into())
+}
+
+/// Lock now: the helper stops taking commands and exits once running ones end.
+#[tauri::command]
+fn sudo_lock(app: tauri::AppHandle) {
+    #[cfg(target_os = "linux")]
+    if let Some(relay) = app.try_state::<Arc<sudo_relay::SudoRelay>>() {
+        relay.lock();
+        let _ = tauri::Emitter::emit(&app, "sudo-changed", ());
+    }
+    let _ = app;
+}
+
 pub fn run() {
     // Local log file + panic hook first, so a failure anywhere below is on disk.
     diag::init();
@@ -3561,6 +3634,18 @@ pub fn run() {
     let bridge_controller = Arc::new(bridge::BridgeController::new(mobile_devices.clone()));
     // Before the listener is up, so a helper never finds the port without the token.
     bridge_controller.publish_local_token(&store::data_dir());
+
+    // sudo for sessions (Linux): the shim goes first on every session's PATH.
+    #[cfg(target_os = "linux")]
+    let sudo_relay = {
+        let relay = Arc::new(sudo_relay::SudoRelay::new(&store::data_dir()));
+        if let Some(bin) = relay.install_shim(&store::data_dir()) {
+            sudo_relay::set_shim_dir(bin);
+        }
+        relay
+    };
+    #[cfg(target_os = "linux")]
+    let builder = builder.manage(sudo_relay);
 
     builder
         .manage(Arc::new(PtyManager::new()))
@@ -4099,6 +4184,10 @@ pub fn run() {
             machines::machine_check,
             machines::machine_runs,
             machines::machine_answer,
+            sudo_status,
+            sudo_pending,
+            sudo_answer,
+            sudo_lock,
             mobile_devices::mobile_settings,
             mobile_devices::mobile_set_enabled,
             mobile_devices::mobile_set_mirroring,

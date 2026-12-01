@@ -519,7 +519,8 @@ impl PtyManager {
             let shell = login_shell();
             let inner = if shell_only {
                 format!(
-                    "cd {dir} 2>/dev/null; exec {shell} -i -l",
+                    "{sudo}cd {dir} 2>/dev/null; exec {shell} -i -l",
+                    sudo = companion_sudo_env(&session_id),
                     dir = shell_quote(&working_directory),
                     shell = shell,
                 )
@@ -567,8 +568,9 @@ impl PtyManager {
                 // `~/.local/bin` (or nvm, bun...) also starts when the login shell's own
                 // PATH lacks that folder.
                 format!(
-                    "{}{}{script}",
+                    "{}{}{}{script}",
                     crate::agent::posix_path_fallback(),
+                    sudo_path_export(),
                     env_export_prefix(&session_env)
                 )
             };
@@ -1893,6 +1895,29 @@ fn build_script(
         dir = shell_quote(working_directory),
         invocation = invocation,
         shell = shell,
+    )
+}
+
+/// The sudo shim's PATH entry (`sudo_relay::path_export`), or "" off Linux.
+#[cfg_attr(windows, allow(dead_code))]
+fn sudo_path_export() -> String {
+    #[cfg(target_os = "linux")]
+    return crate::sudo_relay::path_export();
+    #[cfg(not(target_os = "linux"))]
+    String::new()
+}
+
+/// A companion shell gets the sudo shim too, and the session id the shim's client needs to
+/// say which project is asking. Nothing at all when there is no shim.
+#[cfg_attr(windows, allow(dead_code))]
+fn companion_sudo_env(session_id: &str) -> String {
+    let path = sudo_path_export();
+    if path.is_empty() {
+        return path;
+    }
+    format!(
+        "export CONDUIT_SESSION_ID={}; {path}",
+        shell_quote(session_id)
     )
 }
 

@@ -410,6 +410,23 @@
         "type": "rootchatscope"
       },
       "parsed": "RootChatScope { chat_id: \"c-1\", scope: Some(ChatScope { all_profiles: true, profiles: [], projects: [] }) }"
+    },
+    {
+      "frame": {
+        "allow": true,
+        "id": "sudo-1",
+        "password": "pw",
+        "type": "sudounlock"
+      },
+      "parsed": "SudoUnlock { id: \"sudo-1\", allow: true, password: Some(\"<redacted>\") }"
+    },
+    {
+      "frame": {
+        "allow": false,
+        "id": "sudo-2",
+        "type": "sudounlock"
+      },
+      "parsed": "SudoUnlock { id: \"sudo-2\", allow: false, password: None }"
     }
   ],
   "serverFrameTypes": [

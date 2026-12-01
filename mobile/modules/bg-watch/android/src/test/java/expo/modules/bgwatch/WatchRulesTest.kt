@@ -523,4 +523,52 @@ class WatchRulesTest {
     )
     assertNull(signals["a"]?.finishAt)
   }
+
+  // --- sudo requests (watch.test.ts "sudo requests (a Linux computer's sudo for sessions)")
+
+  private fun sudo(id: String, sessionId: String, command: String = "apt-get"): WatchItem =
+    WatchRules.sudoItemOf(
+      JSONObject().put("id", id).put("sessionId", sessionId).put("projectName", "P").put("command", command)
+        .put("needsPassword", true).put("private", false).put("createdMs", 1),
+    )!!
+
+  @Test
+  fun a_sudo_request_is_announced_under_the_permission_switch() {
+    val r = rules()
+    r.onProjects(projects(sess("a")))
+    r.onAdded(sudo("sudo-1", "a"))
+    val n = r.desired(all).first()
+    assertEquals("item:sudo-1", n.key)
+    assertEquals("needs", n.channel)
+    assertEquals("Wants to run apt-get with sudo", n.body)
+    assertEquals(emptyList<String>(), r.keys(all.copy(permission = false)))
+    val none = WatchPrefs(question = false, permission = true, finished = false, failed = false, stopped = false, unreachable = false)
+    assertEquals(listOf("item:sudo-1"), r.keys(none))
+  }
+
+  @Test
+  fun each_snapshot_replaces_only_its_own_family() {
+    val r = rules()
+    r.onProjects(projects(sess("a")))
+    r.onAdded(perm("perm-1", "a"))
+    r.onAdded(sudo("sudo-1", "a"))
+    r.onSnapshot(listOf(perm("perm-1", "a")))
+    assertEquals(listOf("item:perm-1", "item:sudo-1"), r.keys())
+    r.onSnapshot(emptyList(), sudo = true)
+    assertEquals(listOf("item:perm-1"), r.keys())
+    r.onResolved("perm-1")
+    assertEquals(emptyList<String>(), r.keys())
+  }
+
+  @Test
+  fun wire_items_are_read_defensively() {
+    assertNull(WatchRules.sudoItemOf(JSONObject().put("id", "x")))
+    assertNull(WatchRules.sudoItemOf(JSONObject().put("id", "").put("sessionId", "a")))
+    val i = WatchRules.sudoItemOf(JSONObject().put("id", "x").put("sessionId", "a"))!!
+    assertEquals("sudo", i.kind)
+    assertEquals("", i.summary)
+    assertEquals(false, i.isPrivate)
+    assertEquals("Needs sudo", WatchRules.sudoBody(""))
+    assertEquals("Wants to run systemctl with sudo", WatchRules.sudoBody(" systemctl "))
+  }
 }

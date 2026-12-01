@@ -51,6 +51,7 @@ fn wire_type(msg: &ClientMsg) -> &'static str {
         ClientMsg::Interrupt { .. } => "interrupt",
         ClientMsg::Answer { .. } => "answer",
         ClientMsg::Approve { .. } => "approve",
+        ClientMsg::SudoUnlock { .. } => "sudounlock",
         ClientMsg::Upload { .. } => "upload",
         ClientMsg::SessionAction { .. } => "sessionaction",
         ClientMsg::SessionOptions { .. } => "sessionoptions",
@@ -110,6 +111,7 @@ const WIRE_TYPES: &[&str] = &[
     "rootchatsend",
     "rootchatstop",
     "rootchatscope",
+    "sudounlock",
 ];
 
 fn released() -> Value {

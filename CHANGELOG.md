@@ -5,6 +5,17 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — sudo for sessions, unlocked from your phone (Linux).** When an agent or a
+  session's shell runs `sudo`, Conduit shows a card on the computer and on your paired
+  phone instead of failing with "a terminal is required". Type your password once, on
+  either: sudo checks it and starts a small root helper, and the password is not kept
+  anywhere. Sessions of that project then run `sudo` without asking until you press Lock
+  now (Settings → Sessions), quit Conduit, or restart the computer. Another project asks
+  for a one-tap Allow. Only processes running inside an unlocked project's sessions can
+  use it; your own terminals outside Conduit still ask as they always did. On Android the
+  request also arrives as a notification while the app is in the background (under the
+  "permission" switch).
+
 ## 0.57.0 — 2026-12-01
 
 - **Added — Conduit for Linux.** Each release now includes a `.deb` for Ubuntu 22.04+,

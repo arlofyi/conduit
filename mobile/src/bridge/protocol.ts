@@ -251,6 +251,11 @@ export type ServerMsg =
   | { type: "pending"; asks: WirePendingItem[]; permissions: WirePendingItem[] }
   | { type: "pendingAdded"; item: WirePendingItem }
   | { type: "resolved"; id: string; by: WireBy }
+  /** a Linux computer's "sudo for sessions": its own frames, see logic/sudo.ts */
+  | { type: "sudoPending"; items: unknown[] }
+  | { type: "sudoAdded"; item: unknown }
+  | { type: "sudoResolved"; id: string; by: WireBy }
+  | { type: "sudoResult"; id: string; ok: boolean; error?: string }
   // ok:false = already resolved elsewhere, a private session, or answers the Mac would not accept
   | { type: "answerResult"; askId: string; ok: boolean }
   | { type: "approveResult"; id: string; ok: boolean }
@@ -393,6 +398,7 @@ export type WireFsReply = WireFsListResult | WireFsReadResult | WireFsWriteResul
 
 export type ClientMsg =
   | { type: "auth"; token: string }
+  | { type: "sudounlock"; id: string; allow: boolean; password?: string }
   | { type: "pair"; secret?: string; request?: true; deviceName: string; nonce: string }
   | { type: "discover" }
   | { type: "list" }
@@ -447,6 +453,9 @@ export const interruptMsg = (id: string): ClientMsg => ({ type: "interrupt", ses
 /** Answer a held question: exact question text -> answer (multi-select already joined ", "). */
 export const answerMsg = (askId: string, answers: Record<string, string>): ClientMsg => ({ type: "answer", askId, answers });
 /** Allow or deny a held permission. */
+/** Answer a sudo request. The password, when there is one, is sent once and not kept. */
+export const sudoUnlockMsg = (id: string, allow: boolean, password?: string): ClientMsg =>
+  password !== undefined && allow ? { type: "sudounlock", id, allow, password } : { type: "sudounlock", id, allow };
 export const approveMsg = (id: string, allow: boolean): ClientMsg => ({ type: "approve", id, allow });
 /** One chunk of a file for a session's `.conduit-uploads/`: answered by `uploadProgress`, or
  * `uploadResult` for the last chunk (or a refusal at any chunk). */

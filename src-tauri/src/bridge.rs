@@ -144,6 +144,16 @@ pub enum ClientMsg {
         id: String,
         allow: bool,
     },
+    /// Answer a `sudoPending` item (Linux: "sudo for sessions"). `password` only when the
+    /// item says `needsPassword`; it goes once to sudo's stdin and is never kept. Acked with
+    /// `sudoResult`.
+    #[serde(rename = "sudounlock")]
+    SudoUnlock {
+        id: String,
+        allow: bool,
+        #[serde(default)]
+        password: Option<String>,
+    },
     /// A file for a session (photo, camera shot, document), as numbered base64 chunks:
     /// each non-final chunk is acked with `uploadProgress`, the last with `uploadResult`
     /// (see `uploads.rs`). No `seq` = the whole file in one frame.
@@ -519,6 +529,16 @@ impl std::fmt::Debug for ClientMsg {
                 .debug_struct("Answer")
                 .field("ask_id", ask_id)
                 .field("answers", &answers.len())
+                .finish(),
+            Self::SudoUnlock {
+                id,
+                allow,
+                password,
+            } => f
+                .debug_struct("SudoUnlock")
+                .field("id", id)
+                .field("allow", allow)
+                .field("password", &password.as_ref().map(|_| R))
                 .finish(),
             Self::Approve { id, allow } => f
                 .debug_struct("Approve")
@@ -2332,6 +2352,8 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
     // Ids of the pending questions this socket has pushed (None = `pending` not sent yet),
     // and when the next diff is due.
     let mut pushed: Option<HashSet<String>> = None;
+    // The same for sudo requests, which travel in their own frames (`push_sudo`).
+    let mut pushed_sudo: Option<HashSet<String>> = None;
     let mut next_push = Instant::now();
     let mut next_private_check = Instant::now() + PRIVATE_RECHECK_EVERY;
     // When this (remote, authenticated) socket last sent a keepalive ping.
@@ -2764,6 +2786,16 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                     // Same rule for a permission: `resolve` is the check-and-set. A private
                     // session's is refused like every private request, tagged with its
                     // session, and the button still gets its `approveResult`.
+                    Some(ClientMsg::SudoUnlock {
+                        id,
+                        allow,
+                        password,
+                    }) => {
+                        let frame = sudo_unlock(&app, &id, allow, password);
+                        if !send_text(&mut ws, frame.to_string()) {
+                            break 'conn;
+                        }
+                    }
                     Some(ClientMsg::Approve { id, allow }) => {
                         let broker = app.state::<Arc<Broker>>();
                         let view = broker.get(&id);
@@ -3318,6 +3350,9 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
             if !push_pending(&app, &mut ws, &mut pushed) {
                 break;
             }
+            if !push_sudo(&app, &mut ws, &mut pushed_sudo) {
+                break;
+            }
         }
 
         // 2. Flush any buffered PTY output for the attached session -- to loopback only; a
@@ -3754,6 +3789,100 @@ fn push_pending(
         }
     }
     *pushed = Some(ids);
+    true
+}
+
+/// A phone's answer to a sudo request: `{type: "sudoResult", id, ok, error?}`. A private
+/// session's request is never pushed, and is refused here too. Blocks while sudo checks a
+/// password (a second or two).
+fn sudo_unlock(
+    app: &AppHandle,
+    id: &str,
+    allow: bool,
+    password: Option<String>,
+) -> serde_json::Value {
+    #[cfg(target_os = "linux")]
+    if let Some(relay) = app.try_state::<Arc<crate::sudo_relay::SudoRelay>>() {
+        use tauri::Emitter;
+        let result = match relay.get(id) {
+            Some(v) if v.private => {
+                drop(password);
+                Err("Private session -- answer it on your computer.".to_string())
+            }
+            _ => relay.answer(id, allow, password, crate::asks::By::Phone),
+        };
+        let _ = app.emit("sudo-changed", ());
+        return match result {
+            Ok(()) => json!({ "type": "sudoResult", "id": id, "ok": true }),
+            Err(e) => json!({ "type": "sudoResult", "id": id, "ok": false, "error": e }),
+        };
+    }
+    let _ = (app, allow, password);
+    json!({ "type": "sudoResult", "id": id, "ok": false, "error": "Not available on this computer." })
+}
+
+/// sudo requests for this socket: `sudoPending {items}` once, then `sudoAdded {item}` /
+/// `sudoResolved {id, by}`. Separate from `pending` on purpose: a released phone maps any
+/// unknown `kind` there to a question card, while it ignores a frame type it does not know.
+fn push_sudo(
+    app: &AppHandle,
+    ws: &mut WebSocket<TcpStream>,
+    pushed: &mut Option<HashSet<String>>,
+) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(relay) = app.try_state::<Arc<crate::sudo_relay::SudoRelay>>() else {
+            return true;
+        };
+        let items: Vec<crate::bridge_view::PushItem> = relay
+            .pending()
+            .into_iter()
+            .filter(|v| !v.private)
+            .filter_map(|v| {
+                Some(crate::bridge_view::PushItem {
+                    id: v.id.clone(),
+                    item: serde_json::to_value(&v).ok()?,
+                })
+            })
+            .collect();
+        let unchanged = pushed
+            .as_ref()
+            .is_some_and(|p| p.len() == items.len() && items.iter().all(|i| p.contains(&i.id)));
+        if unchanged {
+            return true;
+        }
+        let ids: HashSet<String> = items.iter().map(|i| i.id.clone()).collect();
+        let frames: Vec<serde_json::Value> = match pushed.as_ref() {
+            None => vec![json!({
+                "type": "sudoPending",
+                "items": items.iter().map(|i| i.item.clone()).collect::<Vec<_>>(),
+            })],
+            Some(prev) => {
+                let (added, gone) = crate::bridge_view::diff_pending(prev, &items);
+                let recent = relay.recent_resolutions();
+                let mut f: Vec<serde_json::Value> = added
+                    .iter()
+                    .map(|i| json!({ "type": "sudoAdded", "item": i.item }))
+                    .collect();
+                for id in gone {
+                    let by = recent
+                        .iter()
+                        .rev()
+                        .find(|(i, _)| *i == id)
+                        .map_or(crate::asks::By::Cancelled, |(_, b)| *b);
+                    f.push(json!({ "type": "sudoResolved", "id": id, "by": by.as_str() }));
+                }
+                f
+            }
+        };
+        for frame in frames {
+            if ws.send(Message::Text(frame.to_string())).is_err() {
+                return false;
+            }
+        }
+        *pushed = Some(ids);
+    }
+    let _ = (app, ws, pushed);
     true
 }
 
@@ -5392,6 +5521,35 @@ b"
                 serde_json::json!({ "type": "approveResult", "id": "perm-1", "ok": false }),
             ]
         );
+    }
+
+    #[test]
+    fn sudo_unlock_parses_and_never_prints_the_password() {
+        let m = parse_client_msg(
+            r#"{"type":"sudounlock","id":"sudo-1","allow":true,"password":"hunter2"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            m,
+            ClientMsg::SudoUnlock {
+                id: "sudo-1".into(),
+                allow: true,
+                password: Some("hunter2".into())
+            }
+        );
+        let shown = format!("{m:?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+        // Allow/Deny without a password (an already unlocked computer) is valid.
+        assert_eq!(
+            parse_client_msg(r#"{"type":"sudounlock","id":"sudo-2","allow":false}"#),
+            Some(ClientMsg::SudoUnlock {
+                id: "sudo-2".into(),
+                allow: false,
+                password: None
+            })
+        );
+        assert_eq!(session_scope(&m), None);
     }
 
     #[test]
