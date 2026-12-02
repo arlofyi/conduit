@@ -942,12 +942,27 @@ export default function App() {
       if (!st.windowProfile.isMain) return;
       void st.sessionMoved(payload.sessionId, payload.toProjectId);
     });
+    // `file_open`: an agent showing the person a file instead of naming its path.
+    const unFile = listen<{ projectId: string; path: string; line?: number | null }>(
+      "app-open-file",
+      ({ payload }) => {
+        const st = useStore.getState();
+        if (!st.windowProfile.isMain) return;
+        if (!st.projects.some((p) => p.id === payload.projectId)) return;
+        st.openFile(
+          payload.projectId,
+          payload.path,
+          payload.line ? { reveal: { line: payload.line } } : undefined,
+        );
+      },
+    );
     const unNotice = listen<{ text: string }>("app-control", ({ payload }) => {
       const st = useStore.getState();
       if (st.windowProfile.isMain && payload.text) st.pushToast(payload.text);
     });
     return () => {
       void unMoved.then((f) => f());
+      void unFile.then((f) => f());
       void unNotice.then((f) => f());
     };
   }, []);

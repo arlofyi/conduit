@@ -1,6 +1,6 @@
 ---
 name: conduit-app
-description: Operate the Conduit app itself for the person. Use when they ask you to list sessions or projects, check what a session is doing, stop or start a session, move a session to another project, open, rename, recolour or reorder projects, or run something in the shell beside a session.
+description: Operate the Conduit app itself for the person. Use when they ask you to list sessions or projects, check what a session is doing, stop or start a session, move a session to another project, open, rename, recolour or reorder projects, or run something in the shell beside a session. Also use to show the person a file in Conduit's editor instead of only naming its path.
 ---
 
 # Operating Conduit
@@ -26,6 +26,14 @@ rather than picking.
 
 Private sessions are never listed, and naming one answers the same as a session that does
 not exist.
+
+## Showing a file
+
+When the person should look at a file, show it: `file_open` opens it as a tab in
+Conduit's editor, in the project it belongs to. Do this instead of only giving a path,
+when you want them to read a file, or when they ask to see one. Pass `line` to land on the
+part that matters. It only shows the file; it does not edit it. Only files inside a
+project's folder can be opened.
 
 ## Sessions
 

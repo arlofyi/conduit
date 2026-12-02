@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — Agents can show you a file.** A Claude or Command Code session can now open a
+  file in Conduit's editor, at a line if it helps, instead of only telling you its path.
+  Ask "show me that file". Only files inside a project's folder can be opened.
+
 ## 0.58.0 — 2026-12-01
 
 - **Added — sudo for sessions, unlocked from your phone (Linux).** When an agent or a
