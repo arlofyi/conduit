@@ -2205,6 +2205,13 @@ into and read a session's companion shell.
   constant, and a test compares the two answers). They are no caller either, decided at
   call time.
 - **There is no delete tool, and a test says so.** Not reversible, and not asked for.
+- **`file_open` shows a file; it is not the IDE protocol's `openFile`.** That one
+  (`ide_host.rs`) is called by Claude's own editor integration, not chosen by the agent.
+  This one is a tool the agent picks when the person should look at a file. The path must
+  be a regular file inside the project's folder after links are followed
+  (`file_to_open`), and it is handed to the editor as project folder + relative path, the
+  Files panel's spelling, so one file never gets two tabs. `app-open-file` has the main
+  window call the store's own `openFile`. Not a change: no toast, no rate limit.
 - **Stop is done in Rust, then the window is told.** `retire_session` (lib.rs) is the one
   body behind the sidebar's `stop_session` and the tool; the `mobile-session-action` event
   that follows makes the window run its own `stopSession`, which is idempotent and is what
