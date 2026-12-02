@@ -658,7 +658,9 @@ mod tests {
 
     #[test]
     fn a_file_to_open_must_be_a_file_inside_the_project() {
-        let dir = fs::canonicalize(temp_dir("file_open")).unwrap();
+        // NOT canonicalized: on Windows that gives a `\\?\` path, in which `/` and `..`
+        // are literal, and no project folder is ever stored that way.
+        let dir = temp_dir("file_open");
         let root = dir.join("proj");
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(root.join("src").join("a.rs"), "x").unwrap();
