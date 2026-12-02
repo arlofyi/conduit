@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.59.0 — 2026-12-02
+
 - **Added — Agents can show you a file.** A Claude or Command Code session can now open a
   file in Conduit's editor, at a line if it helps, instead of only telling you its path.
   Ask "show me that file". Only files inside a project's folder can be opened.
