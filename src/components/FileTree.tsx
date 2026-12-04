@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useStore, activeGroup, baseName, parentDir } from "../store";
 import { FolderIcon, FileIcon, ChevronRightIcon } from "./Icons";
+import { desktopOs, revealLabel } from "../platform";
 
 export interface DirEntry {
   name: string;
@@ -515,7 +516,7 @@ function FileTreeMenu({
     >
       <button onClick={() => onNewFile(parent)}>New File</button>
       <button onClick={() => onNewFolder(parent)}>New Folder</button>
-      <button onClick={() => onRevealFinder(entry?.path ?? rootDir)}>Reveal in Finder</button>
+      <button onClick={() => onRevealFinder(entry?.path ?? rootDir)}>{revealLabel(desktopOs(navigator.userAgent))}</button>
       {entry && <button onClick={() => onRename(entry)}>Rename</button>}
       {entry && (
         <button className="danger" onClick={() => onDelete(entry)}>

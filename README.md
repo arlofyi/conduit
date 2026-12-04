@@ -1,12 +1,12 @@
 # Conduit
 
-**Run multiple _real_ coding-agent terminals across your projects — Claude Code, Codex, Gemini, Antigravity, OpenCode, Command Code, and Hermes Agent, each a live CLI session — side by side in one window.**
+**Run multiple _real_ coding-agent terminals across your projects — Claude Code, Codex, Gemini, Antigravity, OpenCode, Command Code, Hermes Agent, and Conduit Code, each a live CLI session — side by side in one window.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB.svg)](https://tauri.app)
 
 Not a chat UI. Not a TUI. Conduit embeds genuine agent CLIs — Claude Code, Codex,
-Gemini, Antigravity, OpenCode, Command Code, and Hermes Agent — in a real PTY per session, and
+Gemini, Antigravity, OpenCode, Command Code, Hermes Agent, and Conduit Code — in a real PTY per session, and
 lets you arrange those sessions (and real editor tabs) into side-by-side editor groups — with a
 file tree, a Monaco editor, a branch-lane git graph, per-session to-dos driven by agent hooks,
 a Conductor that can orchestrate the whole fleet, and a phone app to keep an eye on all of it.
@@ -256,11 +256,12 @@ pnpm tauri dev
 **Requirements:** [Rust](https://rustup.rs) + [Node](https://nodejs.org) (with
 [pnpm](https://pnpm.io)) + at least one supported agent CLI on your `PATH` —
 [`claude`](https://docs.claude.com/en/docs/claude-code), `codex`, `gemini`, `agy`,
-`opencode`, Command Code (`cmd`, or `cmdc` on Windows) or `hermes` (the onboarding wizard
+`opencode`, Command Code (`cmd`, or `cmdc` on Windows), `hermes` or `conduit-code` (the onboarding wizard
 detects which are installed) — plus `git` and
 `curl`. On macOS you'll also need the Xcode Command Line Tools; on Windows, the MSVC
 toolchain (`rustup` `stable-x86_64-pc-windows-msvc` plus the Visual Studio C++ Build
-Tools with the Windows SDK; WebView2 ships with Windows 11). Agent binaries are resolved
+Tools with the Windows SDK; WebView2 ships with Windows 11); on Linux, the WebKitGTK
+development packages (see [Linux](#linux) below). Agent binaries are resolved
 through your shell: a login+interactive shell on macOS/Linux (so nvm / Homebrew shims
 load), or `cmd.exe` on Windows (so the `.cmd` shims resolve via `PATHEXT`).
 
@@ -324,6 +325,63 @@ This is an **unsigned** local build, so SmartScreen may warn on first run ("More
 then "Run anyway"). Sessions spawn through `cmd.exe`, so the agent CLIs (`claude.cmd`
 and friends) just need to be on your `PATH`.
 
+### Linux
+
+Conduit runs on x86_64 Linux. Each release carries a `.deb` for Debian, Ubuntu and their
+derivatives, and an `.AppImage` for other distributions. Both need WebKitGTK 4.1, which means
+Ubuntu 22.04, Debian 12 or newer. Install the `.deb` with:
+
+```bash
+sudo apt install ./Conduit_<version>_amd64.deb
+```
+
+The release `.deb` is built on Ubuntu 22.04, so it runs there and on everything newer. Before
+release it was installed through apt and started on Ubuntu 22.04, 24.04 and 25.10, Debian 12
+and 13, and Linux Mint 22, under X11 and natively under Wayland. The GUI end-to-end suite
+passes on Ubuntu 22.04. The main target is Ubuntu LTS under GNOME on Wayland.
+
+To build it yourself, build on the oldest release you will install on: a `.deb` built on
+24.04 links glibc 2.39 and will not start on 22.04. One-time setup on Ubuntu/Debian:
+
+```bash
+sudo apt install build-essential curl wget file git pkg-config tmux \
+  libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Build and install:
+
+```bash
+pnpm tauri build --bundles deb    # → src-tauri/target/release/bundle/deb/Conduit_<ver>_amd64.deb
+sudo apt install ./src-tauri/target/release/bundle/deb/Conduit_*_amd64.deb
+```
+
+Install with `apt`, not `dpkg -i`: the package depends on `curl` (every agent hook posts
+through it, so without it sessions never show a status) and recommends `tmux` and `git`,
+and only `apt` pulls those in. Conduit then appears in the app grid; the binary is
+`conduit-tauri` on your `PATH`.
+
+**What works on Linux** — the same as macOS, through the same code paths:
+
+- **Sessions** run in a real PTY through your login shell (`$SHELL`, else your account's
+  shell from `/etc/passwd`, else `bash`), so nvm and `~/.local/bin` are on `PATH` and agent
+  detection finds the same binaries your terminal does.
+- **Sessions survive a restart** under `tmux` (Settings → General), exactly as on macOS, and
+  resume their conversation. Without `tmux` installed, Conduit offers the `apt` command.
+- **Phone access** over Tailscale: install Tailscale's Linux package, run `sudo tailscale up`
+  once, then pair from Settings → Mobile. Conduit reads `tailscale status` without root and
+  listens on your Tailscale address only. There is no Tailscale app to open on Linux, so the
+  Mobile panel tells you the command instead.
+- **Plan usage** reads Claude Code's `~/.claude/.credentials.json` — no keychain prompt.
+- **Memory budget** reads `/proc/meminfo`; **port mirroring** reads `ss`.
+
+**Differences from macOS:** "Reveal in Finder" becomes **Open containing folder**
+(`xdg-open` cannot select a file); the window uses your desktop's own title bar; there is
+no Tailscale app button. If the window opens **blank** under Wayland (a known WebKitGTK
+issue on some Intel and NVIDIA drivers), start it once with
+`WEBKIT_DISABLE_DMABUF_RENDERER=1 conduit-tauri` — and please open an issue saying which
+GPU.
+
 **Choosing accounts.** Register accounts (work / personal / …) in
 _Settings → Agent accounts_ and assign them per session, per project, or globally —
 no environment variables needed. For a headless default you can still set
@@ -338,6 +396,11 @@ when a newer release exists, a notice offers **Install & Relaunch**. Every updat
 minisign-verified before install, and the macOS build is also Developer ID–signed and
 notarized. The Windows `.msi` is not yet code-signed, so SmartScreen may warn the first time
 you install it by hand; an update stops running sessions cleanly before it installs.
+
+On **Linux** a release `.deb` updates in place: **Install & Relaunch** asks for your
+password through the system's polkit dialog and installs the new package with `dpkg`. The
+AppImage replaces itself. A `.deb` you built yourself updates the same way once a release
+newer than it exists.
 
 > Because auto-update only exists from 0.5.0, macOS users on an older build must download
 > a release once by hand from the [Releases page](https://github.com/uziiuzair/conduit/releases).

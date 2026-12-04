@@ -30,6 +30,255 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — A restarted Claude session no longer leaves a dead diff review behind.** A review
   that was open when its session's connection dropped is cleared instead of waiting forever.
 
+## 0.59.0 — 2026-12-02
+
+- **Added — Agents can show you a file.** A Claude or Command Code session can now open a
+  file in Conduit's editor, at a line if it helps, instead of only telling you its path.
+  Ask "show me that file". Only files inside a project's folder can be opened.
+
+## 0.58.0 — 2026-12-01
+
+- **Added — sudo for sessions, unlocked from your phone (Linux).** When an agent or a
+  session's shell runs `sudo`, Conduit shows a card on the computer and on your paired
+  phone instead of failing with "a terminal is required". Type your password once, on
+  either: sudo checks it and starts a small root helper, and the password is not kept
+  anywhere. Sessions of that project then run `sudo` without asking until you press Lock
+  now (Settings → Sessions), quit Conduit, or restart the computer. Another project asks
+  for a one-tap Allow. Only processes running inside an unlocked project's sessions can
+  use it; your own terminals outside Conduit still ask as they always did. On Android the
+  request also arrives as a notification while the app is in the background (under the
+  "permission" switch).
+
+## 0.57.0 — 2026-12-01
+
+- **Added — Conduit for Linux.** Each release now includes a `.deb` for Ubuntu 22.04+,
+  Debian 12+ and their derivatives, and an `.AppImage` for other x86_64 distributions. It
+  updates itself like the other desktops. Sessions run in a real terminal through your own
+  login shell, survive a restart under tmux, and your phone pairs over Tailscale as it does
+  on a Mac. See "Linux" in the README.
+- **Fixed — Installed agents read as "not found" on Linux.** Conduit only looked where your
+  login shell's PATH pointed, so Claude Code installed in `~/.local/bin` could be missed. It
+  now also checks the usual install folders, and sessions start from them too. Installing
+  Claude Code from Conduit on macOS and Linux now uses Anthropic's own installer, which does
+  not need Node.js.
+- **Fixed — Shortcut hints showed Mac keys on Windows and Linux.** The Continuity view, task
+  board, canvas and Markdown preview hints now read `Ctrl+Shift+…` there.
+- **Fixed — A broken port file could block every prompt on Linux.** On systems where `sh`
+  is dash, a corrupt Conduit port file made the agent's hook fail in a way Claude Code reads
+  as "block this prompt". The hook now ignores a broken file and uses the session's own port.
+- **Fixed — Sessions failed to start when `$SHELL` was not set.** Conduit fell back to zsh,
+  which a stock Linux does not have. It now uses your account's own shell, then bash.
+- **Fixed — File and theme labels said "Finder" and "macOS" everywhere.** Windows now says
+  "Reveal in File Explorer", Linux "Open containing folder", and the theme option
+  "Auto · match system".
+- **Fixed — Help → homepage did nothing on Windows.** It opens your browser now, as on macOS
+  and Linux.
+- **Added — Agents can operate Conduit.** Ask any Claude or Command Code session to list
+  sessions and projects, check what a session is doing, stop or start a session, move a
+  stopped session to another project, open a folder as a project, rename, recolour or
+  reorder projects, and run something in the shell beside a session. Each change shows a
+  short notice saying which session did it. The agent asks permission for each tool
+  unless you have allowed it, private sessions are never shown to it, and there is no
+  tool that deletes anything. Sessions started before this update get the tools the next
+  time they start.
+
+## 0.56.0 — 2026-11-29
+
+- **Added — Start a session from a project search.** Type a project's name in the command
+  palette (⌘K) and it now also offers "<project> >> New Session", which opens that project
+  and starts a new session in it.
+- **Fixed — Other accounts and apps on this computer can no longer drive your sessions.**
+  The connection the phone app and the Matrix adapter use was open to anything running on
+  the same computer: it could type into a session's terminal, read and write files in a
+  session's folder, and approve a permission request. A local connection now has to show a
+  token that only your account can read. Phones over Tailscale were already checked and are
+  unchanged.
+- **Fixed — An orchestrator's tools can no longer be used by knowing a session's id.** The
+  addresses that give a Conductor and a root chat their tools now carry a key made for that
+  one session or chat. A Conductor that was already running when you update loses its fleet
+  tools until you restart that session.
+- **Fixed — Opening a folder can no longer run a program its git settings name.** Conduit
+  checks a folder's status and changes by itself; a folder that arrived with prepared git
+  settings (not a clone) could have a program run by those checks. They are now run with
+  those settings switched off.
+- **Changed — The app window only runs Conduit's own code.** A content security policy
+  blocks inline and remote scripts in the window, as a second guard behind the sanitizing
+  that conversations, previews and messages already go through. Anything it blocks is
+  written to the local log.
+- **Changed — Web pages cannot post session status.** The local address agents report
+  their status to now refuses requests from a browser, like the app's other local addresses.
+- **Changed — Task cards say who wrote them.** When an agent reads a card, the reply now
+  states that card text comes from you or from other sessions and grants no permission.
+- **Changed — Matrix adapter.** It must run as the same user as Conduit; update it together
+  with the app.
+- **Changed — Phone app in the iOS Simulator.** It connects only to a debug desktop build
+  started with `CONDUIT_BRIDGE_TRUST_LOOPBACK=1`.
+
+## 0.55.0 — 2026-11-28
+
+- **Added — Machines.** Give your agents other computers to work on without giving them a
+  key or a password. In Settings → Machines, add a server, a build box or a computer from
+  your tailnet, choose how Conduit signs in (as `ssh` on this computer already does, with one
+  key file, or with a password kept in the macOS Keychain), and choose whether every
+  project may use it or only the ones you search for and add. An agent in one of those
+  projects names the machine and a command; Conduit signs in, runs it, and hands back what
+  it printed. Private sessions never get a machine.
+- **Added — Ask before each command.** A machine can be set to ask first: every command an
+  agent sends there waits for your yes on a card, for five minutes, and is not run without it.
+- **Added — A record of what ran.** Each machine keeps its latest 200 commands, who sent
+  them, how they ended and what they printed. "Try the connection" signs in and tells you
+  who you are there.
+- **Added — Agents know they are in Conduit.** Claude sessions now carry a short skill that
+  says they run inside Conduit and where the `conduit` command's manual is, and, in a project
+  that was given a machine, a second one on how to use machines. Machine tools reach Claude
+  sessions, and Command Code sessions in a worktree Conduit made.
+
+## 0.54.0 — 2026-11-21
+
+- **Added — Conduit Code as an agent.** Start Conduit Code (`npm install -g @conduitcode/cli`)
+  sessions from the new-session dialog, with a model and a reasoning effort. A session picks its own conversation back up after a restart,
+  and shows whether it is working or waiting for you, once the installed `conduit-code` is
+  a version that reports its session to Conduit; an older one simply starts fresh each time.
+- **Changed — `conduit` shares its name with Conduit Code.** If you also have Conduit Code
+  (`npm install -g @conduitcode/cli`), `conduit` now does the same thing whichever of the
+  two your terminal finds first: `conduit .`, `conduit <folder>`, `conduit run` and the
+  other job commands go to this app, and everything else — `conduit` by itself,
+  `conduit login`, `conduit --model …` — opens Conduit Code. Without Conduit Code
+  installed nothing changes. Reinstall the command from Settings to get this.
+- **Fixed — installing the `conduit` command where another one already sits in
+  `/usr/local/bin`.** Conduit now installs its command in `~/.local/bin` instead of
+  refusing.
+
+## 0.53.0 — 2026-11-17
+
+- **Added — Agent Teams for Claude sessions.** The new-session dialog has an "Agent Teams
+  (Claude only)" box next to Conductor. A session created with it starts Claude with its
+  experimental agent teams on: ask it for teammates and it leads them, with a shared task
+  list and direct messages between them. Teammates run inside that session's terminal and
+  share its folder. A team lead is never stopped automatically, because its teammates
+  cannot be brought back.
+- **Fixed — confirmations are waited for.** Deleting a session, deleting a chat, removing a
+  project, stopping a working session and turning on auto-approve all asked "are you sure?"
+  and then went ahead without waiting for the answer, so Cancel did nothing. Each now waits.
+- **Fixed — the Conductor's request to stop a worker can be approved.** The prompt appeared,
+  but the answer never reached the Conductor and the stop was refused after a minute.
+
+## 0.52.0 — 2026-11-17
+
+- **Changed — Settings → About is tidier.** Version, updates, source and the diagnostics
+  figures share one aligned layout, labels no longer wrap, the log folder shows your home
+  folder as `~`, and the buttons have room.
+
+- **Added — About names the third-party screen rules.** Settings → About credits Herdr
+  for the rule files used to read agent dialogs, with their license.
+
+- **Added — Antigravity, Gemini and OpenCode sessions show when they are waiting on you.**
+  Conduit reads the agent's own screen for a permission, question or folder-trust prompt
+  and marks the session "needs you", for dialogs those agents' hooks never report. macOS
+  and Linux, sessions running under tmux. The screen patterns are Herdr's (Apache-2.0).
+
+- **Fixed — A Conductor's message to a worker could land inside what you were typing.**
+  Text an agent sends into a session now waits until you have sent or cleared your own
+  half-written message there, and tells the agent it was held if you never stop.
+- **Fixed — Worker news could answer a Conductor's permission prompt.** The note that tells
+  a Conductor a worker finished is no longer typed while the Conductor is on a question or
+  a permission prompt.
+- **Fixed — A busy Conductor never heard that a worker finished.** News that arrives while
+  the Conductor is mid-turn is now kept and delivered when its turn ends, as one note
+  covering every worker that reported.
+- **Added — Conductors can wait for workers instead of polling.** A new `fleet_wait` tool
+  returns when the workers stop running, or when the first one stops or reports a result.
+- **Changed — A Conductor can no longer type into a worker that is asking a question.**
+  `fleet_send` refuses a worker waiting on a question or permission prompt unless the
+  Conductor says it means to answer it.
+- **Changed — The "finished" dot clears once you have looked.** A session that finished while
+  you were elsewhere keeps its dot until you open it; a few seconds after it is in front of
+  you it reads as idle, so the dots that remain are the ones you have not seen.
+- **Added — "Needs you" says what for.** A session waiting on a tool permission shows
+  "approve?", one waiting on a question shows "question", with the full reason on hover.
+- **Added — `conduit --skill` prints a manual for agents.** It teaches an agent to hand off
+  slow commands, report its status and start sessions, and Conductors and workers are
+  told it exists.
+
+- **Added — Any program can report its own status.** `conduit report --state
+  working|idle|blocked|error` (with an optional `--kind`, `--message` and `--seq`) moves a
+  session's dot the same way a hooked agent does, for wrapper scripts, custom agents and
+  agents whose own hooks are thin. Outside a Conduit session it does nothing.
+
+- **Added — Agents can hand slow commands to Conduit.** `conduit run --bg -- <command>`
+  starts a build, test run or install inside Conduit and returns at once; `conduit wait`,
+  `conduit read`, `conduit jobs` and `conduit kill` follow it. The agent stays free to work
+  and to be reached, and its own command rules still apply because it calls `conduit`
+  through its normal shell. macOS and Linux; reinstall the command from Settings to get it.
+- **Added — A Jobs tab shows those commands.** It appears in the right column while a
+  project has jobs: what is running, for how long, live output, and a Stop button.
+- **Changed — A session with a job still running is not stopped as idle.**
+- **Added — See exactly what usage statistics are sent.** Settings → Privacy now shows
+  whether this build is sending anything and why not, where it goes, how often, and the
+  whole request as it is built.
+- **Changed — Turning statistics off deletes the anonymous id.** A later opt-in starts
+  with a new random id instead of resuming the old one.
+- **Changed — `DO_NOT_TRACK` is honoured.** Setting it turns statistics off for that run.
+
+## 0.51.2 — 2026-11-12
+
+- **Fixed — The wheel walked your command history in the side terminal.** Scrolling there now
+  scrolls the terminal's history, and scrolls `less`, `man` and other full-screen programs.
+- **Fixed — Copying from a terminal after its agent exited did nothing.** Dragging to select
+  in that shell now puts the selection on the clipboard when you let go. Copies made by an
+  agent's own selection reach the clipboard too.
+- **Fixed — A scrolled-back shell ignored typing, paste and right-click.** Scrolling up used
+  to leave the terminal in a mode with a yellow position badge where keys did nothing.
+  Typing or pasting now jumps back to the prompt and lands there, and the badge is gone.
+- **Fixed — Right-click in a plain shell opened a Split / Kill menu.** It now only does what
+  right-click does everywhere else in Conduit: copy the selection, or paste.
+
+## 0.51.1 — 2026-11-08
+
+- **Fixed — The tab bar disappeared in the tablet's side-by-side view.** Opening a session, a
+  general chat or a session's files beside the list hid Sessions, Chats and Settings at the
+  bottom. The bar now stays under the open pane, with the same badges, and the chat's composer
+  still sits right above the keyboard.
+- **Fixed — The phone's Update gave no sign of progress.** Downloading an update now shows a
+  percentage, says when Android's installer has opened, and offers "Open the installer again"
+  (no second download) if it was closed or hidden. Release notes show as plain text.
+
+## 0.51.0 — 2026-11-08
+
+- **Fixed — A model name could carry a command on Windows.** A model or effort with a line break
+  in it, sent by an orchestrating chat or a Conductor when it starts a worker, could end the
+  Windows launch line and run what followed as a separate command. Those values are now checked
+  before a session is created, and line breaks never reach the launch line.
+- **Fixed — Security updates across the app's dependencies.** The desktop moves to Tauri 2.12 and
+  its updater plugin 2.14 (which replaces a vulnerable zip reader), with patched TLS, and the
+  build and test tooling, the phone app's toolchain and the Matrix sidecar pick up patched
+  versions of their libraries. A debug log line no longer prints an Antigravity account id.
+- **Added — Pick the agent account from the phone.** Starting a session on the phone now has an
+  Account choice (shown when the agent has accounts registered on the computer), each marked
+  with whether it can work right now. When the default account is out of usage, a usable one is
+  picked instead and the sheet says why.
+- **Added — Move a session to another account, from the phone or the computer.** The session
+  sheet's Account row moves it; an idle session restarts on the new account at once, a busy one
+  at its next start. A Claude conversation comes with it: its transcript is copied to the new
+  account, so the session resumes where it was instead of starting over.
+- **Added — Tablets, landscape and split screen on the phone app.** The app rotates and follows
+  its window (tablet, landscape, Android split-screen). On a wide window the session list stays
+  beside the open chat, files or general chat, with the open row marked; drag the divider to
+  resize it. Long chats keep a readable column on wide screens. Settings -> Appearance turns the
+  side-by-side view off.
+- **Added — Phone app updates without USB.** The app checks for a newer build when it opens and
+  offers Update in Settings -> App, which downloads the APK and opens Android's installer.
+- **Changed — One release for everything.** Each Conduit release now carries the macOS `.dmg`,
+  the Windows `.msi`, the Android `.apk` and an unsigned iOS `.ipa` (install it with AltStore or
+  Sideloadly), all built from the same version. The phone app takes its updates from these
+  releases; a phone on build 100 or 101 needs this release's APK installed by hand once.
+- **Fixed — The phone's usage meter could read "0%" on an account that could not work.** The
+  chat header now shows whichever window is most spent, not always the 5-hour one, so an account
+  at 0% of its 5 hours and 100% of its week reads 100%. Settings names the state in words
+  ("Weekly limit reached · back Fri 3 PM"), the session list marks sessions whose account is out
+  of usage, and a chat on a spent account says so above the composer with a Switch account
+  button.
+
 ## 0.50.0 — 2026-11-01
 
 - **Added — Session controls on the phone.** One sheet (the tune button in a chat's header)

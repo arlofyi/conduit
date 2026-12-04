@@ -343,7 +343,7 @@ fn run_agy_models(config_dir: Option<&str>) -> Option<Vec<(String, String)>> {
     };
     #[cfg(not(windows))]
     let mut c = {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let shell = crate::pty::login_shell();
         let mut c = Command::new(shell);
         c.args(["-i", "-l", "-c", "agy models"]);
         c
@@ -494,7 +494,7 @@ mod tests {
         assert_eq!(servers.len(), 2);
         assert_eq!(
             servers["conduit-root"]["url"],
-            "http://127.0.0.1:1/mcp?rootchat=c"
+            crate::root_mcp::mcp_url(1, "c")
         );
         assert!(
             servers.get("github").is_none(),

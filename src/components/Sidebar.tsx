@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { open } from "@tauri-apps/plugin-dialog";
+import { confirmDialog } from "../confirmDialog";
 import { invoke } from "@tauri-apps/api/core";
 import {
   useStore,
@@ -35,6 +36,7 @@ import { ThemeSwitcher } from "./ThemeSwitcher";
 import { ClaudeStatusPill } from "./ClaudeStatusPill";
 import { UsagePanel } from "./UsagePanel";
 import { ClaudeStatusWarning } from "./ClaudeStatusWarning";
+import { needsLabel, type NeedsKind } from "../statusRules";
 
 // Collapsed projects persist as a list of project ids in localStorage — a pure
 // sidebar UI preference, mirroring conduit.sidebarWidth / conduit.topH (no backend
@@ -104,7 +106,7 @@ export async function deleteSession(
   const prompt = running
     ? `Session "${session.name}" is still working. Delete and stop it?\n\nIts conversation history is kept.`
     : `Delete session "${session.name}"?`;
-  if (!confirm(prompt)) return;
+  if (!(await confirmDialog(prompt))) return;
 
   if (session.useWorktree && session.worktreePath) {
     // Kill the live processes BEFORE asking anything about the worktree. The agent writes
@@ -119,7 +121,7 @@ export async function deleteSession(
     const msg = dirty
       ? `Also remove its git worktree (${session.branch})?\n\nIt has uncommitted changes that will be permanently lost.`
       : `Also remove its git worktree (${session.branch})?\n\nThe branch is kept; only the working copy is removed.`;
-    if (confirm(msg)) {
+    if (await confirmDialog(msg)) {
       try {
         await worktreeRemove(found.project.path, session.worktreePath, dirty);
       } catch (e) {
@@ -451,6 +453,7 @@ function SessionRow({
   const status = useStore((s) => liveState(s.live, session.id).status);
   const activity = useStore((s) => liveState(s.live, session.id).activity);
   const compacting = useStore((s) => liveState(s.live, session.id).compacting);
+  const needsKind = useStore((s) => liveState(s.live, session.id).needsKind);
   // A `live` entry exists only once the session has emitted a hook, so its presence IS
   // "this session has started this run" — see glyphStateFor.
   const loaded = useStore((s) => s.live[session.id] !== undefined);
@@ -617,7 +620,12 @@ function SessionRow({
               diff
             </span>
           )}
-          <StatusAccessory status={status} activity={activity} compacting={compacting} />
+          <StatusAccessory
+            status={status}
+            activity={activity}
+            compacting={compacting}
+            needsKind={needsKind}
+          />
         </>
       )}
     </div>
@@ -825,12 +833,21 @@ function StatusAccessory({
   status,
   activity,
   compacting,
+  needsKind,
 }: {
   status: string;
   activity?: string;
   compacting?: boolean;
+  needsKind?: NeedsKind;
 }) {
-  if (status === "needsInput") return <span className="pill-needs">needs you</span>;
+  if (status === "needsInput") {
+    const label = needsLabel(needsKind);
+    return (
+      <span className="pill-needs" title={label.title}>
+        {label.text}
+      </span>
+    );
+  }
   if (compacting) return <span className="pill-compacting">compacting</span>;
   if (status === "running")
     return activity ? (
@@ -917,14 +934,16 @@ function SessionContextMenu() {
         <button onClick={() => startRootChatRename(chatId)}>Rename</button>
         <button
           className="danger"
-          onClick={() => {
+          onClick={async () => {
+            // Close first: the menu must not sit open behind the dialog, and everything
+            // the answer needs is already captured.
+            closeMenu();
             if (
-              confirm(
+              await confirmDialog(
                 `Delete chat "${chat.title}"?\n\nIts conversation transcript stays on disk and remains searchable.`,
               )
             )
               void removeRootChat(chatId);
-            closeMenu();
           }}
         >
           Delete Chat
@@ -1006,15 +1025,16 @@ function SessionContextMenu() {
         </button>
         <button
           className="danger"
-          onClick={() => {
+          onClick={async () => {
+            const projectId = menu.projectId;
+            closeMenu();
             if (
               project &&
-              confirm(
+              (await confirmDialog(
                 `Remove project "${project.name}" from Conduit?\n\nThis closes its sessions. Your files are not deleted.`,
-              )
+              ))
             )
-              void removeProject(menu.projectId);
-            closeMenu();
+              void removeProject(projectId);
           }}
         >
           Remove Project
@@ -1127,23 +1147,23 @@ function SessionContextMenu() {
         </button>
       )}
       <button
-        onClick={() => {
+        onClick={async () => {
           if (!menuSession) return;
+          const projectId = menu.projectId;
+          closeMenu();
           if (menuSession.stopped) {
-            void startSession(menu.projectId, sid);
+            void startSession(projectId, sid);
           } else {
             if (
               live[sid]?.status === "running" &&
-              !confirm(
+              !(await confirmDialog(
                 `"${menuSession.name}" is still working. Stop it?\n\nIts conversation is kept — starting it again resumes where it left off.`,
-              )
+              ))
             ) {
-              closeMenu();
               return;
             }
-            void stopSession(menu.projectId, sid);
+            void stopSession(projectId, sid);
           }
-          closeMenu();
         }}
         title={
           menuSession?.stopped
@@ -1180,20 +1200,19 @@ function SessionContextMenu() {
       )}
       {menuSession?.agent === "antigravity" && (
         <button
-          onClick={() => {
+          onClick={async () => {
             // Turning it ON hands every command and file edit a blanket yes, so it asks first;
             // turning it off only restores the prompts and needs no confirmation.
+            closeMenu();
             if (
               !menuSession.autoApprove &&
-              !confirm(
+              !(await confirmDialog(
                 `Auto-approve every request from "${menuSession.name}"?\n\nConduit will answer Allow to each command and file edit this Antigravity session asks for, without showing you the request.`,
-              )
+              ))
             ) {
-              closeMenu();
               return;
             }
             toggleAutoApprove(menuSession.id);
-            closeMenu();
           }}
           title="Conduit answers every permission request from this Antigravity session with Allow, commands and file edits included. Antigravity's own auto mode still asks, so Conduit answers for it."
         >

@@ -98,6 +98,8 @@ pub fn start(
         // read one and not the other is a dead `conduit` until the next boot.
         let cli_token = Arc::new(crate::cli_open::write_token_file());
 
+        let report_seq = crate::report::SeqGate::default();
+
         for mut request in server.incoming_requests() {
             if request.method() != &Method::Post {
                 let _ = request.respond(Response::from_string("ok"));
@@ -110,6 +112,23 @@ pub fn start(
             // so it is authenticated (see cli_open::parse_open) rather than trusted.
             // Note that the non-POST early return above answers OPTIONS with a bare 200
             // and no CORS headers — which IS the preflight refusal the design relies on.
+            // `conduit run` and friends (`jobs.rs`). Also acts, so it passes the same two
+            // checks as `/open`. On its own thread: `wait` blocks for as long as asked.
+            if url.starts_with("/job") {
+                let token = cli_token.clone();
+                let jobs = app.state::<Arc<crate::jobs::Jobs>>().inner().clone();
+                std::thread::spawn(move || crate::jobs::handle_job(request, &token, &jobs));
+                continue;
+            }
+            // sudo for sessions (Linux): the `sudo` client asking for an unlock. Acts, so it
+            // passes the `/open` checks; blocks while a card is up, so it has its own thread.
+            #[cfg(target_os = "linux")]
+            if url.starts_with("/sudo") {
+                let token = cli_token.clone();
+                let app = app.clone();
+                std::thread::spawn(move || crate::sudo_relay::handle_sudo(request, &token, &app));
+                continue;
+            }
             if url.starts_with("/open") {
                 let app = app.clone();
                 let token = cli_token.clone();
@@ -225,6 +244,16 @@ pub fn start(
                 continue;
             }
 
+            // Every other route got this already; `/hook` did not. A hook is sent by curl
+            // or an agent's own HTTP client, and neither sends `Origin` -- only a browser
+            // does. A web page that learned a session id could otherwise post lifecycle
+            // events for it (a `stop` cancels that session's pending question) with a
+            // no-preflight form POST. Refused before the body is read.
+            if is_browser_request(request.headers().iter().map(|h| h.field.as_str().as_str())) {
+                let _ = request.respond(Response::from_string("").with_status_code(403u16));
+                continue;
+            }
+
             // Parse query string: /hook?session=<id>&event=<name>
             let (session, event) = parse_query(&url);
 
@@ -278,10 +307,15 @@ pub fn start(
                 // quota-less tick would otherwise clobber a good snapshot (see has_data).
                 if usage.has_data() {
                     if std::env::var("CONDUIT_HOOK_LOG").as_deref() == Ok("1") {
-                        // Summary only -- never log the raw body (it carries the account email).
+                        // Summary only -- never log the raw body or the account id (it can be
+                        // the account email); say only whether one was reported.
                         eprintln!(
-                            "[hook] agyusage account={:?} groups={} tier={:?}",
-                            usage.account_id,
+                            "[hook] agyusage account={} groups={} tier={:?}",
+                            if usage.account_id.is_some() {
+                                "set"
+                            } else {
+                                "none"
+                            },
                             usage.groups.len(),
                             usage.plan_tier
                         );
@@ -365,6 +399,26 @@ pub fn start(
 
             let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
 
+            // `conduit report`: a program saying what it is doing, for sessions whose
+            // agent has no hooks (or thin ones). Rewritten HERE, before anything reads the
+            // event, into the lifecycle event it stands for -- so every consumer below and
+            // in the frontend sees an ordinary `prompt` / `stop` / `notification`.
+            let (event, parsed, body) = if event == "report" {
+                if !report_seq.accepts(
+                    &crate::report::seq_key(&session, &parsed),
+                    crate::report::seq_of(&parsed),
+                ) {
+                    continue;
+                }
+                let Some((as_event, as_body)) = crate::report::translate(&parsed) else {
+                    continue;
+                };
+                let text = as_body.to_string();
+                (as_event.to_string(), as_body, text)
+            } else {
+                (event, parsed, body)
+            };
+
             // Mirror status into the fleet map so the Conductor can read it (fleet_list).
             fleet.record(&session, &event, &parsed);
             // Persist the resulting status so the next launch knows whether this agent
@@ -394,8 +448,12 @@ pub fn start(
             // baseline, no filesystem scan, no ambiguity when two sessions share a home.
             // Resist the pull to reuse the agy path just because the constraint looks the
             // same -- that path exists only because agy fires no lifecycle hooks at all.
+            //
+            // Conduit Code is the same case by a different transport: it has no hook
+            // config at all and POSTs its own `sessionstart` here when it finds
+            // `CONDUIT_SESSION_ID` in its environment, with the same two fields.
             if event == "sessionstart"
-                && store.session_agent(&session) == crate::agent::AgentId::CommandCode
+                && captures_conversation_from_sessionstart(store.session_agent(&session))
             {
                 if let Some(cid) = parsed
                     .get("session_id")
@@ -466,29 +524,9 @@ pub fn start(
                 }
             }
 
-            // SPEC-D: reactively wake the project's Conductor instead of making it poll
-            // fleet_list on a timer. Only for a wake-eligible event (worker stop /
-            // needsInput), only when the Conductor is not mid-turn, and debounced so a
-            // burst of near-simultaneous worker events collapses into one nudge.
-            if crate::fleet::is_wake_event(&event, &parsed) {
-                if let Some(snap) = store.fleet_snapshot(&session) {
-                    if let Some(conductor) = crate::fleet::resolve_wake_target(&snap, &session) {
-                        let status = fleet
-                            .snapshot()
-                            .get(&conductor.id)
-                            .map(|s| s.status.clone())
-                            .unwrap_or_default();
-                        if crate::fleet::conductor_wakeable(&status)
-                            && fleet.should_wake_now(&conductor.id)
-                        {
-                            let nudge = format!(
-                                "[Conduit] worker {session} reported \"{event}\" -- check fleet_list / fleet_results.\r"
-                            );
-                            let _ = pty.write(&conductor.id, &nudge);
-                        }
-                    }
-                }
-            }
+            // Worker news: tell the project's Conductor what happened instead of making it
+            // poll fleet_list. See `fleet_news`.
+            crate::fleet_news::on_hook_event(&store, &pty, &fleet, &session, &event, &parsed);
 
             // SPEC-A Tier 2 / SPEC-F (shared hook-channel infra): `result`/`note` are
             // HIGH-STAKES verbs -- data another session or the Conductor may act on --
@@ -629,6 +667,12 @@ pub(crate) fn card_holder(app: &AppHandle, session: &str) -> Option<bool> {
 struct Holders {
     desktop: bool,
     phone: bool,
+}
+
+/// Did a browser send this? Only a browser attaches `Origin`, and it attaches it to every
+/// cross-origin POST. Takes the header NAMES so it is testable without a request.
+fn is_browser_request<'a>(mut header_names: impl Iterator<Item = &'a str>) -> bool {
+    header_names.any(|name| name.eq_ignore_ascii_case("origin"))
 }
 
 /// Every reason `/ask` declines to hold a question, in one pure place. `has_origin` is
@@ -1496,6 +1540,22 @@ pub fn claude_profile() -> HooksProfile {
     }
 }
 
+/// Agents that choose their own conversation id and announce it in a `sessionstart` body,
+/// so the next spawn can resume it. Claude is not here: its id is followed by
+/// `claude_conversation_update`, which also has a pinned first id to reason about.
+pub fn captures_conversation_from_sessionstart(agent: crate::agent::AgentId) -> bool {
+    use crate::agent::AgentId;
+    match agent {
+        AgentId::CommandCode | AgentId::ConduitCode => true,
+        AgentId::Claude
+        | AgentId::Codex
+        | AgentId::Gemini
+        | AgentId::OpenCode
+        | AgentId::Antigravity
+        | AgentId::Hermes => false,
+    }
+}
+
 /// Command Code's lifecycle profile.
 ///
 /// Command Code implements Claude Code's hook SCHEMA -- same `hooks` object, same
@@ -1697,6 +1757,58 @@ pub fn write_settings_file(port: u16) -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
+/// Read the live port from the endpoint file, if there is one, before a POSIX hook posts.
+///
+/// The file is sourced in a SUBSHELL first and only for real if that succeeded. On a POSIX
+/// `sh` -- dash, which is `/bin/sh` on Debian and Ubuntu -- a syntax error in a `.`-sourced
+/// file is fatal to the whole non-interactive shell (exit 2), and exit 2 from a
+/// `UserPromptSubmit` hook BLOCKS the prompt. bash, macOS's `sh`, carries on, which is why
+/// this only ever showed on Linux. A corrupt file now falls through to the baked-in port.
+#[cfg(not(windows))]
+const ENDPOINT_PRELUDE: &str =
+    "[ -n \"$CONDUIT_HOOK_ENDPOINT\" ] && [ -r \"$CONDUIT_HOOK_ENDPOINT\" ] \
+     && ( . \"$CONDUIT_HOOK_ENDPOINT\" ) >/dev/null 2>&1 && . \"$CONDUIT_HOOK_ENDPOINT\";";
+
+/// The settings that make a Claude session an Agent Teams lead.
+///
+/// Both keys travel in a `--settings` file rather than the spawn environment or a flag:
+/// a settings file crosses the tmux server boundary (which `cmd.env` does not) and needs
+/// no Windows arm, and `--settings` outranks the user's own settings.json.
+///
+/// `teammateMode` is pinned to `in-process` on purpose. Conduit runs every session inside
+/// tmux, and Claude's `auto` mode answers "am I in tmux?" by splitting teammates into
+/// panes of THAT tmux session -- inside one Conduit terminal, under Conduit's own mouse
+/// bindings, sized for one program. A user whose settings.json says `auto` would get
+/// exactly that without this key.
+fn agent_teams_settings() -> Value {
+    json!({
+        "env": { "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1" },
+        "teammateMode": "in-process",
+    })
+}
+
+/// Write the `--settings` file for an Agent Teams session and return its path.
+/// `with_hooks` = the session would otherwise have been handed `write_settings_file`'s
+/// hooks file (a worktree session): `--settings` takes ONE file, so this one must carry
+/// those hooks too or the session goes silent. The two variants have fixed contents, so
+/// they are two fixed files, not one per session.
+pub fn write_agent_teams_settings_file(port: u16, with_hooks: bool) -> Option<String> {
+    let (name, mut value) = if with_hooks {
+        #[cfg(windows)]
+        write_hook_relays();
+        ("conduit-hooks-teams.json", settings_value(port))
+    } else {
+        ("conduit-teams.json", json!({}))
+    };
+    if let (Some(dst), Value::Object(src)) = (value.as_object_mut(), agent_teams_settings()) {
+        dst.extend(src);
+    }
+    let path = crate::store::data_dir().join(name);
+    let data = serde_json::to_vec_pretty(&value).ok()?;
+    fs::write(&path, data).ok()?;
+    Some(path.to_string_lossy().into_owned())
+}
+
 /// A command hook that pipes the event JSON (stdin) to Conduit's server, tagged
 /// with this session via env vars resolved at run time.
 fn command(event: &str, port: u16) -> Value {
@@ -1739,7 +1851,7 @@ fn command(event: &str, port: u16) -> Value {
             "http://127.0.0.1:${{CONDUIT_HOOK_PORT:-{port}}}/hook?session=${{CONDUIT_SESSION_ID:-unknown}}&event={event}"
         );
         format!(
-            "[ -n \"$CONDUIT_HOOK_ENDPOINT\" ] && [ -r \"$CONDUIT_HOOK_ENDPOINT\" ] && . \"$CONDUIT_HOOK_ENDPOINT\"; \
+            "{ENDPOINT_PRELUDE} \
              curl -s -m 2 -X POST -H \"Content-Type: application/json\" --data-binary @- \"{url}\" >/dev/null 2>&1 || true"
         )
     };
@@ -1763,7 +1875,7 @@ fn ask_command(port: u16) -> Value {
             "http://127.0.0.1:${{CONDUIT_HOOK_PORT:-{port}}}/ask?session=${{CONDUIT_SESSION_ID:-unknown}}"
         );
         format!(
-            "[ -n \"$CONDUIT_HOOK_ENDPOINT\" ] && [ -r \"$CONDUIT_HOOK_ENDPOINT\" ] && . \"$CONDUIT_HOOK_ENDPOINT\"; \
+            "{ENDPOINT_PRELUDE} \
              curl -s -f -m {max} -X POST -H \"Content-Type: application/json\" --data-binary @- \"{url}\" 2>/dev/null || true"
         )
     };
@@ -1783,7 +1895,7 @@ fn permission_command(port: u16) -> Value {
             "http://127.0.0.1:${{CONDUIT_HOOK_PORT:-{port}}}/permission?session=${{CONDUIT_SESSION_ID:-unknown}}"
         );
         format!(
-            "[ -n \"$CONDUIT_HOOK_ENDPOINT\" ] && [ -r \"$CONDUIT_HOOK_ENDPOINT\" ] && . \"$CONDUIT_HOOK_ENDPOINT\"; \
+            "{ENDPOINT_PRELUDE} \
              curl -s -f -m {max} -X POST -H \"Content-Type: application/json\" --data-binary @- \"{url}\" 2>/dev/null || true"
         )
     };
@@ -1868,6 +1980,18 @@ mod tests {
         {
             cmd.contains(&format!("event={event}")) && cmd.contains("CONDUIT_SESSION_ID")
         }
+    }
+
+    #[test]
+    fn a_request_with_an_origin_header_is_a_browser_whatever_its_case() {
+        assert!(is_browser_request(["Host", "Origin"].into_iter()));
+        assert!(is_browser_request(["origin"].into_iter()));
+        assert!(is_browser_request(["ORIGIN"].into_iter()));
+        // curl, and an agent's own client: no Origin.
+        assert!(!is_browser_request(
+            ["Host", "User-Agent", "Content-Type"].into_iter()
+        ));
+        assert!(!is_browser_request(std::iter::empty()));
     }
 
     /// The bug the relay exists for: claude runs hooks through Git Bash, where `%VAR%` is
@@ -2139,12 +2263,18 @@ mod tests {
             /// Run the generated hook command under `sh` with our fake curl first on
             /// PATH, and return the URL it was invoked with.
             fn run(&self, cmd: &str, env: &[(&str, &str)]) -> String {
+                self.run_in("sh", cmd, env)
+            }
+
+            /// `run` under a named shell, so a test can hold dash and bash to the same answer.
+            fn run_in(&self, shell: &str, cmd: &str, env: &[(&str, &str)]) -> String {
+                let _ = fs::remove_file(self.dir.join("url"));
                 let path = format!(
                     "{}:{}",
                     self.dir.display(),
                     std::env::var("PATH").unwrap_or_default()
                 );
-                let mut c = Command::new("sh");
+                let mut c = Command::new(shell);
                 c.arg("-c")
                     .arg(cmd)
                     .env("PATH", path)
@@ -2226,6 +2356,54 @@ mod tests {
                 ],
             );
             assert!(url.contains("127.0.0.1:8425"), "got {url}");
+        }
+
+        /// The same corrupt file under every POSIX shell this host has. dash (Ubuntu's
+        /// `/bin/sh`) treats a syntax error in a sourced file as fatal and exits 2 -- which
+        /// blocks a `UserPromptSubmit` -- while bash shrugs it off, so a macOS-only run
+        /// never saw it. A shell the host lacks is skipped, not failed.
+        #[test]
+        fn a_corrupt_endpoint_file_falls_through_under_every_posix_shell() {
+            let h = Harness::new("corrupt-shells");
+            let bad = h.dir.join("bad.sh");
+            fs::write(&bad, "this is not shell (((\n").unwrap();
+            let good = h.dir.join("good.sh");
+            fs::write(&good, "CONDUIT_HOOK_PORT=8431\n").unwrap();
+            let mut ran = 0;
+            for shell in ["dash", "bash", "sh"] {
+                let present = Command::new(shell)
+                    .args(["-c", "exit 0"])
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !present {
+                    continue;
+                }
+                ran += 1;
+                for event in ["UserPromptSubmit", "Stop"] {
+                    let cmd = command(event, 8423)["command"]
+                        .as_str()
+                        .unwrap()
+                        .to_string();
+                    let run_with = |endpoint: &std::path::Path| {
+                        let ep = endpoint.to_string_lossy().into_owned();
+                        h.run_in(
+                            shell,
+                            &cmd,
+                            &[
+                                ("CONDUIT_HOOK_ENDPOINT", ep.as_str()),
+                                ("CONDUIT_HOOK_PORT", "8425"),
+                                ("CONDUIT_SESSION_ID", "s1"),
+                            ],
+                        )
+                    };
+                    let url = run_with(&bad);
+                    assert!(url.contains("127.0.0.1:8425"), "{shell}/{event}: got {url}");
+                    // A valid file is still honoured: the guard must not swallow the read.
+                    let url = run_with(&good);
+                    assert!(url.contains("127.0.0.1:8431"), "{shell}/{event}: got {url}");
+                }
+            }
+            assert!(ran > 0, "no POSIX shell found");
         }
 
         #[test]
@@ -2660,6 +2838,13 @@ mod tests {
         assert_eq!(ask[0].matcher, Some("AskUserQuestion"));
     }
 
+    /// The curl invocation and what follows it. `ENDPOINT_PRELUDE` silences its own probe of
+    /// the endpoint file with `>/dev/null`; only curl's stdout is the blocking hook's answer.
+    #[cfg(not(windows))]
+    fn curl_part(cmd: &str) -> &str {
+        cmd.find("curl ").map_or(cmd, |i| &cmd[i..])
+    }
+
     #[test]
     fn only_the_blocking_entries_carry_a_timeout_and_a_long_curl() {
         let entries = entries_for(&claude_profile().rows, 8423);
@@ -2682,7 +2867,7 @@ mod tests {
                         assert!(cmd.contains("/permission?session=${CONDUIT_SESSION_ID:-unknown}"));
                         assert!(cmd.contains(" -f "), "an HTTP error must print nothing");
                         assert!(
-                            !cmd.contains(" >/dev/null"),
+                            !curl_part(cmd).contains(" >/dev/null"),
                             "the response body IS the hook's stdout"
                         );
                         assert!(cmd.contains("CONDUIT_HOOK_ENDPOINT"));
@@ -2707,7 +2892,7 @@ mod tests {
                         assert!(cmd.contains("/ask?session="));
                         assert!(cmd.contains(" -f "), "an HTTP error must print nothing");
                         assert!(
-                            !cmd.contains(" >/dev/null"),
+                            !curl_part(cmd).contains(" >/dev/null"),
                             "the response body IS the hook's stdout"
                         );
                     }
@@ -2997,6 +3182,17 @@ mod tests {
             !saved.contains("CONDUIT_SESSION_ID"),
             "backup must be the pre-Conduit file, not a post-install one"
         );
+    }
+
+    #[test]
+    fn agent_teams_settings_enable_teams_and_keep_teammates_out_of_tmux_panes() {
+        let v = agent_teams_settings();
+        assert_eq!(v["env"]["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"], "1");
+        // Anything but in-process lets Claude split panes inside Conduit's own tmux session.
+        assert_eq!(v["teammateMode"], "in-process");
+        // It is merged over the hooks file for worktree sessions: it must never carry a
+        // `hooks` key of its own, or the merge would replace Conduit's hooks.
+        assert!(v.get("hooks").is_none());
     }
 
     #[test]
@@ -3303,6 +3499,17 @@ mod tests {
             1,
             "re-install must overwrite, not duplicate the plugin body"
         );
+    }
+
+    #[test]
+    fn only_agents_that_choose_their_own_id_have_it_captured_from_sessionstart() {
+        use crate::agent::AgentId::*;
+        for a in [CommandCode, ConduitCode] {
+            assert!(captures_conversation_from_sessionstart(a), "{a:?}");
+        }
+        for a in [Claude, Codex, Gemini, OpenCode, Antigravity, Hermes] {
+            assert!(!captures_conversation_from_sessionstart(a), "{a:?}");
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import sharedPalette from "../src-tauri/src/project_palette.json";
 import {
   cycleTabRef,
   isMixedLayout,
@@ -322,5 +323,11 @@ describe("insertTabAt", () => {
   it("falls back to the first group when the target is gone", () => {
     const r = insertTabAt(L(), "nope", 0, { kind: "session", ref: "s9" });
     expect(r.groups[0].tabs[0].ref).toBe("s9");
+  });
+});
+
+describe("the shared palette file", () => {
+  it("the palette file Rust reads is the palette the UI draws", () => {
+    expect(sharedPalette).toEqual(PROJECT_PALETTE);
   });
 });

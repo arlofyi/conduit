@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { desktopOs, shiftShortcut } from "../platform";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
@@ -161,21 +162,21 @@ export function GeneralSettings() {
         title="Continuity view"
         checked={continuityViewEnabled}
         onChange={setContinuityViewEnabled}
-        detail="A live map of this project's sessions: who is messaging whom through Continuity, and any question a Claude session is waiting on you to answer. ⇧⌘K. Off = the view and its question cards are hidden, and questions appear in the terminal as usual."
+        detail={`A live map of this project's sessions: who is messaging whom through Continuity, and any question a Claude session is waiting on you to answer. ${shiftShortcut(desktopOs(navigator.userAgent), "K")}. Off = the view and its question cards are hidden, and questions appear in the terminal as usual.`}
       />
       <SettingRow
         id="canvas-enabled"
         title="Canvas"
         checked={canvasEnabled}
         onChange={setCanvasEnabled}
-        detail="The global board you arrange sessions on by hand (⇧⌘C). Off hides its button, shortcut and palette entry. Your board is kept and comes back when you turn this on."
+        detail={`The global board you arrange sessions on by hand (${shiftShortcut(desktopOs(navigator.userAgent), "C")}). Off hides its button, shortcut and palette entry. Your board is kept and comes back when you turn this on.`}
       />
       <SettingRow
         id="board-enabled"
         title="Task board"
         checked={boardEnabled}
         onChange={setBoardEnabled}
-        detail="The per-project Kanban backed by .conduit/ files (⇧⌘B). Off hides its button, shortcut and palette entry. Cards are kept and come back when you turn this on."
+        detail={`The per-project Kanban backed by .conduit/ files (${shiftShortcut(desktopOs(navigator.userAgent), "B")}). Off hides its button, shortcut and palette entry. Cards are kept and come back when you turn this on.`}
       />
 
       <SettingRow

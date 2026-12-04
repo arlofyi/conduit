@@ -80,12 +80,23 @@ function buildCommands(close: () => void): Command[] {
     }
   }
 
-  // --- Projects, for jumping between them.
+  // --- Projects, for jumping between them. Each also gets a "start a session there" row
+  // right after it, so searching a project's name offers both errands; ties keep this
+  // order, so the jump stays first. The open project has no jump row but keeps the other.
   for (const p of st.projects) {
-    if (p.id === st.selectedProjectId) continue;
-    act(`project:${p.id}`, p.name, () => st.selectProject(p.id), {
+    if (p.id !== st.selectedProjectId) {
+      act(`project:${p.id}`, p.name, () => st.selectProject(p.id), {
+        section: "Open project",
+        hint: p.path,
+      });
+    }
+    // `addSession` selects the project itself. It carries the same path hint as the jump
+    // row on purpose: the matcher scores a row with a path differently from one without,
+    // and without it this row outranked the project it belongs to.
+    act(`project-new-session:${p.id}`, `${p.name} >> New Session`, () => void st.addSession(p.id), {
       section: "Open project",
       hint: p.path,
+      searchOnly: true,
     });
   }
 

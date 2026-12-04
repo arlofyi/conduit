@@ -140,6 +140,10 @@ class BgWatchService : Service() {
       "pending" -> r.onSnapshot(WatchRules.itemsOf(o.optJSONArray("asks")) + WatchRules.itemsOf(o.optJSONArray("permissions")))
       "pendingAdded" -> o.optJSONObject("item")?.let { WatchRules.itemOf(it) }?.let { r.onAdded(it) }
       "resolved" -> o.optString("id").takeIf { it.isNotEmpty() }?.let { r.onResolved(it) }
+      // a Linux computer's "sudo for sessions": its own frames, its own snapshot family
+      "sudoPending" -> r.onSnapshot(WatchRules.sudoItemsOf(o.optJSONArray("items")), sudo = true)
+      "sudoAdded" -> o.optJSONObject("item")?.let { WatchRules.sudoItemOf(it) }?.let { r.onAdded(it) }
+      "sudoResolved" -> o.optString("id").takeIf { it.isNotEmpty() }?.let { r.onResolved(it) }
       "rootChats" -> r.onChats(WatchRules.chatTitlesOf(o))
       "rootChatEvent" -> {
         val chatId = o.optString("chatId").takeIf { it.isNotEmpty() } ?: return

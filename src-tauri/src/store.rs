@@ -217,6 +217,12 @@ pub struct Session {
     /// Skipped when false so older state.json files stay byte-identical.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_approve: bool,
+    /// Agent Teams (Claude only): the session starts with Claude Code's experimental agent
+    /// teams switched on, so it can lead a team of teammates (see
+    /// `hooks::agent_teams_settings`). Set at creation, read at every spawn. Skipped when
+    /// false so older state.json files stay byte-identical.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_teams: bool,
 }
 
 /// Directed READ policy: may `caller` read `target`'s output? The single source of truth for
@@ -1601,9 +1607,36 @@ impl Store {
         true
     }
 
+    /// Move a session's record to the END of another project, keeping its id. Returns the
+    /// project it left; `None` (and nothing changed) for an unknown session or project, or
+    /// when it is already there. `channels` are cleared: the mailbox is project-scoped.
+    ///
+    /// Only the record moves. A session's cwd, worktree and resume transcript are rooted in
+    /// its project, so the caller decides whether a move is allowed and carries the
+    /// transcript (`app_control::move_refusal`, `carry_conversation`).
+    pub fn move_session(&self, session_id: &str, to_project_id: &str) -> Option<String> {
+        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        let from = projects
+            .iter()
+            .position(|p| p.sessions.iter().any(|s| s.id == session_id))?;
+        let to = projects.iter().position(|p| p.id == to_project_id)?;
+        if from == to {
+            return None;
+        }
+        let at = projects[from]
+            .sessions
+            .iter()
+            .position(|s| s.id == session_id)?;
+        let mut session = projects[from].sessions.remove(at);
+        session.channels.clear();
+        projects[to].sessions.push(session);
+        let left = projects[from].id.clone();
+        self.save(&projects);
+        Some(left)
+    }
+
     /// Move a session to `to_index` within its own project (same post-removal insertion
-    /// semantics as `reorder_project`). Cross-project moves are deliberately unsupported:
-    /// a session's cwd, worktree and resume transcript are all rooted in its project.
+    /// semantics as `reorder_project`). For a move to ANOTHER project see `move_session`.
     pub fn reorder_session(&self, project_id: &str, session_id: &str, to_index: usize) -> bool {
         let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
         let Some(project) = projects.iter_mut().find(|p| p.id == project_id) else {
@@ -2284,6 +2317,34 @@ impl Store {
             self.save(&projects);
         }
         true
+    }
+
+    /// Mark a session as an Agent Teams lead (see `Session::agent_teams`). Saves only on a
+    /// change. False when the session is unknown.
+    pub fn set_session_agent_teams(&self, session_id: &str, on: bool) -> bool {
+        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(s) = projects
+            .iter_mut()
+            .flat_map(|p| &mut p.sessions)
+            .find(|s| s.id == session_id)
+        else {
+            return false;
+        };
+        if s.agent_teams != on {
+            s.agent_teams = on;
+            self.save(&projects);
+        }
+        true
+    }
+
+    /// Whether the session starts with agent teams on.
+    pub fn session_agent_teams(&self, session_id: &str) -> bool {
+        self.projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .any(|s| s.id == session_id && s.agent_teams)
     }
 
     /// Whether the session auto-approves its permission prompts.
@@ -3118,6 +3179,71 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_session_lands_at_the_end_and_keeps_its_id() {
+        let dir = temp_dir("move_session");
+        let store = Store::for_test(&dir);
+        let a = store.add_project("/repo-a".into(), store.active_profile());
+        let b = store.add_project("/repo-b".into(), store.active_profile());
+        let mk = |project: &str, name: &str| {
+            store
+                .add_session(
+                    project,
+                    name.into(),
+                    false,
+                    crate::agent::AgentId::Claude,
+                    SessionRole::Worker,
+                )
+                .unwrap()
+        };
+        let moved = mk(&a.id, "mover");
+        let stays = mk(&a.id, "stays");
+        let already = mk(&b.id, "already there");
+        store.set_session_trust(
+            &moved.id,
+            SessionTrust {
+                channels: vec!["team".into()],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(store.move_session(&moved.id, &b.id), Some(a.id.clone()));
+
+        let raw = fs::read(dir.join("state.json")).unwrap();
+        let state: PersistState = serde_json::from_slice(&raw).unwrap();
+        let ids = |i: usize| -> Vec<String> {
+            state.projects[i]
+                .sessions
+                .iter()
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        assert_eq!(ids(0), vec![stays.id.clone()]);
+        assert_eq!(ids(1), vec![already.id.clone(), moved.id.clone()]);
+        assert!(state.projects[1].sessions[1].channels.is_empty());
+        assert_eq!(state.projects[1].sessions[1].name, "mover");
+    }
+
+    #[test]
+    fn moving_to_the_same_or_an_unknown_project_changes_nothing() {
+        let dir = temp_dir("move_session_noop");
+        let store = Store::for_test(&dir);
+        let a = store.add_project("/repo-a".into(), store.active_profile());
+        let s = store
+            .add_session(
+                &a.id,
+                "s".into(),
+                false,
+                crate::agent::AgentId::Claude,
+                SessionRole::Worker,
+            )
+            .unwrap();
+        assert_eq!(store.move_session(&s.id, &a.id), None);
+        assert_eq!(store.move_session(&s.id, "no-such-project"), None);
+        assert_eq!(store.move_session("no-such-session", &a.id), None);
+        assert_eq!(store.list()[0].sessions.len(), 1);
+    }
+
+    #[test]
     fn stopped_and_mcp_allowlist_survive_a_save_load_round_trip() {
         // Hibernation is only useful if it outlives a restart -- otherwise restore-on-open
         // relaunches what the user stopped. This is that guarantee, through real state.json.
@@ -3918,6 +4044,25 @@ mod tests {
         let old: Session =
             serde_json::from_value(serde_json::json!({"id": "x", "name": "x"})).unwrap();
         assert_eq!(old.agent_state, None);
+    }
+
+    #[test]
+    fn agent_teams_is_absent_when_false_and_round_trips() {
+        let mut s: Session = serde_json::from_value(serde_json::json!({
+            "id": "s", "name": "n", "createdAt": 1
+        }))
+        .unwrap();
+        assert!(
+            !s.agent_teams,
+            "a session written before the feature leads no team"
+        );
+        let v = serde_json::to_value(&s).unwrap();
+        assert!(v.get("agentTeams").is_none(), "{v}");
+        s.agent_teams = true;
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["agentTeams"], true);
+        let back: Session = serde_json::from_value(v).unwrap();
+        assert!(back.agent_teams);
     }
 
     #[test]
@@ -5099,6 +5244,8 @@ mod tests {
             AgentId::OpenCode,
             AgentId::Antigravity,
             AgentId::CommandCode,
+            AgentId::Hermes,
+            AgentId::ConduitCode,
         ]);
     }
 

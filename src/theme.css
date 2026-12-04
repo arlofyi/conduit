@@ -2573,16 +2573,42 @@ button {
   font-size: 11px;
   opacity: 0.7;
 }
-.diag-path {
-  font-family: var(--mono-font);
-  font-size: 11px;
+/* Settings -> About -> Diagnostics. A padded card of label/value pairs with its actions
+   in a footer. Labels size the first column and never wrap, so every row is one line. */
+.diag-card {
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: color-mix(in srgb, var(--sidebar-bg) 55%, transparent);
+}
+.about-facts {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  gap: 7px 24px; align-items: baseline;
+  margin: 0; font-size: 12px;
+}
+.about-facts dt { color: var(--text-dim); white-space: nowrap; }
+.about-facts dd {
+  margin: 0; min-width: 0; color: var(--text-bright);
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: text; user-select: text;
+}
+/* A sentence rather than a value: quieter, and it wraps. */
+.about-facts dd.about-prose { color: var(--text-mid); line-height: 1.5; }
+.about-facts dd.diag-path {
+  font-family: var(--mono-font); font-size: 11px; color: var(--text-mid);
   overflow-wrap: anywhere;
 }
+.diag-actions {
+  display: flex; flex-direction: column; gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.diag-note { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--text-dim); }
 .diag-recent summary {
   cursor: pointer;
   font-size: 12px;
   color: var(--text-mid);
-  margin: 8px 0 4px;
+  margin: 0 0 6px;
 }
 .diag-recent pre {
   max-height: 220px;
@@ -4079,31 +4105,6 @@ label.setting-row-title {
 .about-link:hover {
   text-decoration: underline;
 }
-.about-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 4px;
-}
-.about-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-}
-.about-key {
-  width: 64px;
-  flex-shrink: 0;
-  color: var(--text-dim);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  font-size: 10px;
-}
-.about-val {
-  color: var(--text-mid);
-  font-variant-numeric: tabular-nums;
-}
-
 /* ---- Accounts manager ---- */
 .account-list {
   display: flex;
@@ -5397,6 +5398,65 @@ input[type="number"]:focus {
 }
 .continuity-body { flex: 1; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .continuity-meta { flex: none; color: var(--text-dim); font-size: 11px; white-space: nowrap; }
+
+/* ---- Jobs (`conduit run`): a list over the selected job's output ---- */
+.jobs-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.jobs-list { flex: none; max-height: 45%; overflow-y: auto; border-bottom: 1px solid var(--border); }
+.job-row {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 26px;
+  padding: 4px 10px; border-bottom: 1px solid var(--border);
+  font-family: var(--ui-font); font-size: 12px; color: var(--text-mid); cursor: pointer;
+}
+.job-row:last-child { border-bottom: none; }
+.job-row:hover, .job-row.selected { background: var(--selection-bg); }
+.job-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.job-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--border); }
+/* A ring, not a filled dot: the accent and the failure red sit close together on the dark
+   themes, and two filled dots side by side read as the same state. */
+.job-dot.running {
+  background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent);
+  animation: job-pulse 1.6s ease-in-out infinite;
+}
+.job-dot.ok { background: var(--green); }
+.job-dot.failed { background: var(--red); }
+.job-dot.stopped { background: var(--text-dim); }
+@keyframes job-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .job-dot.running { animation: none; } }
+.job-id { flex: none; font-family: var(--mono-font); font-size: 11px; color: var(--text-dim); }
+.job-name { flex: none; max-width: 30%; color: var(--text-bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.job-command {
+  flex: 1; min-width: 0; font-family: var(--mono-font); font-size: 11px; color: var(--text-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.job-meta { flex: none; font-size: 11px; color: var(--text-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.job-stop {
+  flex: none; padding: 1px 8px; border: 1px solid var(--border); border-radius: 4px;
+  background: none; font-family: var(--ui-font); font-size: 11px; color: var(--text-mid); cursor: pointer;
+}
+.job-stop:hover { color: var(--red); border-color: var(--red); }
+.job-output {
+  flex: 1; min-height: 0; margin: 0; padding: 8px 10px; overflow: auto;
+  font-family: var(--mono-font); font-size: 11.5px; line-height: 1.45; color: var(--text-mid);
+  white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text;
+}
+/* ---- Settings -> Privacy: the statistics request, shown ---- */
+.telemetry-preview { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.telemetry-state { display: flex; align-items: baseline; gap: 8px; margin: 0 0 10px; font-size: 13px; color: var(--text-bright); }
+.telemetry-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; align-self: center; background: var(--text-dim); }
+.telemetry-state.on .telemetry-dot { background: var(--green); }
+.telemetry-reason { color: var(--text-dim); }
+.telemetry-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 12px; font-size: 12px; }
+.telemetry-facts dt { color: var(--text-dim); }
+.telemetry-facts dd { margin: 0; color: var(--text-mid); min-width: 0; overflow-wrap: anywhere; }
+.telemetry-label { margin: 0 0 6px; font-size: 12px; color: var(--text-dim); }
+.telemetry-payload {
+  margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel-bg); font-family: var(--mono-font); font-size: 11.5px; line-height: 1.5;
+  color: var(--text-mid); white-space: pre-wrap; overflow-wrap: anywhere;
+  user-select: text; -webkit-user-select: text;
+}
+.telemetry-note { margin: 8px 0 0; font-size: 11.5px; color: var(--text-dim); }
+.telemetry-preview code { font-family: var(--mono-font); font-size: 11.5px; }
 
 .modal.continuity-detail { width: min(640px, 90vw); }
 .continuity-prose {
@@ -7196,3 +7256,72 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
 .usage-prefs-value { font-size: 12px; color: var(--text-mid); font-variant-numeric: tabular-nums; }
 /* A Switch with its label beside it, outside a SettingRow. */
 .ui-switch-label { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 12px; color: var(--text-bright); cursor: pointer; }
+
+/* Settings -> Machines */
+.mach-panel { display: flex; flex-direction: column; gap: 18px; }
+.mach-empty { margin: 0; padding: 10px 0; font-size: 12px; color: var(--text-mid); }
+.mach-foot { margin: 0; font-size: 11px; line-height: 1.5; color: var(--text-mid); }
+.mach-list, .mach-tailnet, .mach-runs { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.mach-tailnet { margin-bottom: 14px; max-height: 50vh; overflow-y: auto; }
+.mach-dialog { width: min(480px, 92vw); max-height: 86vh; }
+.mach-dialog.wide { width: min(620px, 92vw); }
+.mach-dialog > h2 { margin-bottom: 14px; }
+.mach-dialog > .mach-form + * { margin-top: 20px; }
+.mach-row, .mach-node, .mach-run-head {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: none; border-bottom: 1px solid var(--border);
+  background: transparent; color: var(--text-bright); font: 12px var(--ui-font); text-align: left; cursor: pointer;
+}
+.mach-row:last-child, .mach-node:last-child, .mach-run:last-child > .mach-run-head:last-child { border-bottom: none; }
+.mach-row:hover, .mach-row.selected, .mach-node:not(:disabled):hover, .mach-run-head:hover { background: var(--selection-bg); }
+.mach-row:focus-visible, .mach-node:focus-visible, .mach-run-head:focus-visible, .mach-project:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.mach-node:disabled { opacity: 0.5; cursor: default; }
+.mach-row-name, .mach-node-name { flex: none; font-family: var(--mono-font); font-weight: 600; }
+.mach-row-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-mid); font-family: var(--mono-font); font-size: 11.5px; }
+.mach-row-tags { flex: none; display: flex; gap: 6px; }
+.mach-node-os { flex: 1; color: var(--text-mid); font-size: 11px; }
+.mach-node-state { flex: none; color: var(--text-mid); font-size: 11px; }
+.mach-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--border); }
+.mach-dot.on { background: var(--green); }
+.mach-form { display: flex; flex-direction: column; gap: 12px; }
+.mach-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.mach-field .mp-input { flex: none; }
+.mach-label { font-size: 11px; color: var(--text-mid); }
+.mach-pair { display: flex; gap: 10px; }
+.mach-pair > .mach-field { flex: 1; }
+.mach-pair > .mach-field-port { flex: 0 0 90px; }
+.mach-projects { display: flex; flex-wrap: wrap; gap: 6px; }
+.mach-project {
+  padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: transparent;
+  color: var(--text-mid); font: 12px var(--ui-font); cursor: pointer;
+}
+.mach-project:hover { color: var(--text-bright); }
+span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor: default; }
+.mach-project-x { border: none; background: none; padding: 0 0 0 2px; color: var(--text-mid); font-size: 13px; line-height: 1; cursor: pointer; }
+.mach-project-x:hover { color: var(--text-bright); }
+.mach-pick { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.mach-pick-list { display: flex; flex-direction: column; max-height: 168px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; }
+.mach-pick-item { text-align: left; padding: 6px 10px; border: none; background: none; color: var(--text-bright); font: 12px var(--ui-font); cursor: pointer; }
+.mach-pick-item:hover { background: var(--selection-bg); }
+.mach-pick-none { padding: 6px 10px; font-size: 11px; color: var(--text-mid); }
+.mach-project.on { color: var(--text-bright); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.mach-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mach-grow { flex: 1; }
+.mach-check, .mach-run-out {
+  margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--panel-bg); color: var(--text-bright); font: 11.5px/1.5 var(--mono-font); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.mach-check.ok { border-color: color-mix(in srgb, var(--green) 45%, var(--border)); }
+.mach-check.bad { border-color: color-mix(in srgb, var(--red) 45%, var(--border)); }
+.mach-run { border-bottom: 1px solid var(--border); }
+.mach-run:last-child { border-bottom: none; }
+.mach-run-head { border-bottom: none; }
+.mach-run-out { border: none; border-top: 1px solid var(--border); border-radius: 0; }
+.mach-run-when, .mach-run-who { flex: none; color: var(--text-mid); font-size: 11px; }
+.mach-run-cmd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px var(--mono-font); }
+.mach-run-end { flex: none; font-size: 11px; color: var(--text-mid); }
+.mach-run-end.ok { color: var(--green); }
+.mach-run-end.bad { color: var(--red); }
+
+/* "sudo for sessions" card (SudoDock.tsx): the password field and a refusal under it. */
+.sudo-card-pw { display: block; width: 100%; box-sizing: border-box; margin: 8px 0 0; }
+.sudo-card-error { color: var(--red); }

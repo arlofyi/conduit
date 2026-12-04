@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 /// Which coding-agent CLI a session runs. Persisted on each Session; serializes as a
-/// lowercase string ("claude"/"codex"/"gemini"/"opencode"/"antigravity"/"commandcode"/"hermes").
+/// lowercase string ("claude"/"codex"/"gemini"/"opencode"/"antigravity"/"commandcode"/"hermes"/"conduitcode").
 /// Unknown/absent → Claude, and that back-compat promise is now KEPT rather than merely
 /// documented: see `store::PersistedEnum` for what one unreadable value used to cost.
 /// `Hash`/`Eq` let it key the per-agent default-account maps (serde emits it as a JSON string
@@ -19,6 +19,7 @@ pub enum AgentId {
     Antigravity,
     CommandCode,
     Hermes,
+    ConduitCode,
 }
 
 impl crate::store::PersistedEnum for AgentId {
@@ -31,6 +32,7 @@ impl crate::store::PersistedEnum for AgentId {
             "antigravity" => Some(AgentId::Antigravity),
             "commandcode" => Some(AgentId::CommandCode),
             "hermes" => Some(AgentId::Hermes),
+            "conduitcode" => Some(AgentId::ConduitCode),
             _ => None,
         }
     }
@@ -94,6 +96,22 @@ pub fn session_mcp_config_json(servers: &[McpServer], fleet_block: Option<&str>)
         };
         map.insert(s.name.clone(), entry);
     }
+    serde_json::json!({ "mcpServers": serde_json::Value::Object(map) }).to_string()
+}
+
+/// Add one more `{"mcpServers": {...}}` block (the machines server) to a config document
+/// that may already exist. With no document, or one that will not parse, the result is the
+/// block alone. A server already in the document under the same name keeps its entry
+/// replaced by the block's: both are Conduit's own, and the block is the newer.
+pub fn add_mcp_block(existing: Option<&str>, block: &str) -> String {
+    let servers_of = |raw: &str| {
+        serde_json::from_str::<serde_json::Value>(raw)
+            .ok()
+            .and_then(|v| v.get("mcpServers").and_then(|m| m.as_object()).cloned())
+            .unwrap_or_default()
+    };
+    let mut map = existing.map(servers_of).unwrap_or_default();
+    map.extend(servers_of(block));
     serde_json::json!({ "mcpServers": serde_json::Value::Object(map) }).to_string()
 }
 
@@ -280,6 +298,7 @@ pub fn default_profile_dir(agent: AgentId) -> Option<&'static str> {
         AgentId::Claude | AgentId::Antigravity => Some(".claude"),
         AgentId::CommandCode => Some(".commandcode"),
         AgentId::Hermes => Some(".hermes"),
+        AgentId::ConduitCode => Some(".conduit"),
         AgentId::Codex | AgentId::Gemini | AgentId::OpenCode => None,
     }
 }
@@ -470,7 +489,13 @@ impl ProviderAdapter for ClaudeAdapter {
         "claude"
     }
     fn install_command(&self) -> Option<String> {
-        Some("npm install -g @anthropic-ai/claude-code".into())
+        // Anthropic's own installer on macOS and Linux: it needs no Node.js, which a stock
+        // Ubuntu does not have, and it puts `claude` in `~/.local/bin`. Windows keeps npm.
+        if cfg!(windows) {
+            Some("npm install -g @anthropic-ai/claude-code".into())
+        } else {
+            Some("curl -fsSL https://claude.ai/install.sh | bash".into())
+        }
     }
     fn supports_worktree(&self) -> bool {
         true
@@ -1308,7 +1333,7 @@ pub fn inject_fleet_mcp(
     root["mcp"] = serde_json::json!({
         "fleet": {
             "type": "remote",
-            "url": format!("http://127.0.0.1:{mcp_port}/mcp?conductor={conductor_id}"),
+            "url": crate::fleet::mcp_url(mcp_port, conductor_id),
             "enabled": true,
         }
     });
@@ -1444,6 +1469,17 @@ pub fn capability_card(agent: AgentId) -> serde_json::Value {
             "mailbox": true,
             "whenToUse": "Spreading load across ~58 models from one subscription -- Anthropic, OpenAI, Google, xAI and a large open-source set -- when the point is to NOT spend a Claude or Codex quota. Per-session model and reasoning effort are selectable (`--model`, `--effort`): pass `model` to fleet_spawn to pin any one of them exactly (`claude-opus-5`, `google/gemini-3.7-flash`, `deepseek/deepseek-v4-flash`), or `modelTier` for the coarse cheap/standard/hard mapping. A cheap open model can take mechanical work while the expensive quotas stay for work that needs them.",
             "whenNotToUse": "Conducting: the Conductor persona and its orchestration tools are Claude-only. Work that must run on one specific vendor's own subscription rather than through Command Code's."
+        }),
+        AgentId::ConduitCode => serde_json::json!({
+            "agent": "conduitcode",
+            // Tier 2 on arrival. It reads `<repo>/.mcp.json`, but only once the repo is
+            // trusted, and nothing has verified a Conduit Code worker against the fleet
+            // MCP server -- so both flags stay false rather than lying to the router.
+            "tier": 2,
+            "structuredResult": false,
+            "mailbox": false,
+            "whenToUse": "Work that should pick its own model per job: Conduit Code routes between Claude, GLM, local (Ollama) and OpenRouter models from one session, cheap first and a stronger model when its check keeps failing. Pass `model` to pin one (`zai/glm-5.3-flash`, `ollama/<id>`, `openrouter/<id>`, or `auto`).",
+            "whenNotToUse": "Anything needing a fleet_result or the mailbox -- there is no verified result channel yet. Anything that must start from a brief: Conduit Code takes no prompt on its command line, so a dispatched task is not delivered and has to be sent afterwards with fleet_send."
         }),
         AgentId::Hermes => serde_json::json!({
             "agent": "hermes",
@@ -1675,6 +1711,73 @@ impl ProviderAdapter for HermesAdapter {
     }
 }
 
+pub struct ConduitCodeAdapter;
+
+/// Conduit Code (`npm install -g @conduitcode/cli`), the TUI harness from the same house.
+///
+/// Every flag here was read from `conduit-code --help` and the CLI's own argument parser
+/// (0.1.1), which is `strict`: an unknown flag makes it exit, so nothing is guessed.
+impl ProviderAdapter for ConduitCodeAdapter {
+    fn id(&self) -> AgentId {
+        AgentId::ConduitCode
+    }
+    /// `conduit-code`, never the package's second bin `conduit`: that name is Conduit's
+    /// own CLI shim, and which of the two a bare `conduit` reaches depends on PATH order.
+    fn binary(&self) -> &'static str {
+        "conduit-code"
+    }
+    fn install_command(&self) -> Option<String> {
+        Some("npm install -g @conduitcode/cli".into())
+    }
+    // `supports_worktree` stays at its default (false): it means "takes Claude's
+    // `--worktree` flag", which pty.rs would then append, and this CLI's strict parser
+    // rejects it. A fleet worker still gets a Conduit-made worktree (the non-flag arm in
+    // `pty_spawn`) and runs with that directory as its cwd.
+    //
+    // `--model <id>` and `--effort low|medium|high|xhigh|max`, spelled as Claude spells
+    // them, so the trait defaults for both flags are right.
+    fn supports_model_flags(&self) -> bool {
+        true
+    }
+    /// `/model` switches mid-session and takes the id as its argument.
+    fn model_switch_command(
+        &self,
+        model: &str,
+        _provider: Option<&str>,
+        _effort: Option<&str>,
+    ) -> Option<String> {
+        Some(format!("/model {model}"))
+    }
+    /// Resume by the id Conduit Code chose for itself.
+    ///
+    /// There is no `--session-id` to pin Conduit's id, so `resume_token` is the id the CLI
+    /// reported in its own `sessionstart` (see `hooks::captures_conversation_from_sessionstart`).
+    /// An older CLI reports nothing, the token stays absent, and every launch is a fresh
+    /// session -- there is deliberately no scan of `~/.conduit/sessions` to guess one.
+    ///
+    /// `prompt_arg` is ignored on purpose: the CLI takes no prompt on its command line, and
+    /// its parser rejects a stray positional. `--trust` is never passed -- trusting a
+    /// repository is the user's call, as it is with Claude.
+    ///
+    /// `|| <bare>` guards only the resume branch, for a session deleted from disk.
+    fn build_invocation(
+        &self,
+        _session_id: &str,
+        _projects_dir: Option<&Path>,
+        flags: &str,
+        _prompt_arg: Option<&str>,
+        resume_token: Option<&str>,
+    ) -> String {
+        match resume_token {
+            Some(tok) => {
+                let id = crate::pty::quote_arg(tok);
+                format!("conduit-code{flags} --resume {id} || conduit-code{flags}")
+            }
+            None => format!("conduit-code{flags}"),
+        }
+    }
+}
+
 /// Resolve the adapter for an agent id.
 pub fn adapter_for(agent: AgentId) -> Box<dyn ProviderAdapter> {
     match agent {
@@ -1685,6 +1788,7 @@ pub fn adapter_for(agent: AgentId) -> Box<dyn ProviderAdapter> {
         AgentId::Antigravity => Box::new(AntigravityAdapter),
         AgentId::CommandCode => Box::new(CommandCodeAdapter),
         AgentId::Hermes => Box::new(HermesAdapter),
+        AgentId::ConduitCode => Box::new(ConduitCodeAdapter),
     }
 }
 
@@ -1732,6 +1836,7 @@ pub fn all_adapters() -> Vec<Box<dyn ProviderAdapter>> {
         Box::new(AntigravityAdapter),
         Box::new(CommandCodeAdapter),
         Box::new(HermesAdapter),
+        Box::new(ConduitCodeAdapter),
     ]
 }
 
@@ -1744,6 +1849,7 @@ fn label_for(id: AgentId) -> &'static str {
         AgentId::Antigravity => "Antigravity (agy)",
         AgentId::CommandCode => "Command Code",
         AgentId::Hermes => "Hermes Agent",
+        AgentId::ConduitCode => "Conduit Code",
     }
 }
 
@@ -1961,18 +2067,92 @@ pub fn detect_agents() -> Vec<AgentInfo> {
         .collect()
 }
 
+/// Folders agent installers put binaries in, which the user's login shell may not have on
+/// PATH. Claude's own installer writes `~/.local/bin/claude`, and Ubuntu adds that folder in
+/// `~/.profile` -- which bash skips when a `~/.bash_profile` exists, and which a shell set up
+/// by hand may not do at all. Appended, never prepended: whatever the user's PATH resolves
+/// first still wins. Pure: `nvm_bins` are the `~/.nvm/versions/node/*/bin` dirs, oldest first.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn fallback_bin_dirs(
+    home: &Path,
+    nvm_bins: &[PathBuf],
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = [
+        ".local/bin",
+        ".claude/local",
+        "bin",
+        ".npm-global/bin",
+        ".bun/bin",
+        ".volta/bin",
+        ".cargo/bin",
+        ".local/share/pnpm",
+        ".opencode/bin",
+        ".deno/bin",
+    ]
+    .iter()
+    .map(|r| home.join(r))
+    .collect();
+    // Newest Node first: an agent is likelier installed under the current nvm default.
+    dirs.extend(nvm_bins.iter().rev().cloned());
+    dirs.extend(["/usr/local/bin", "/snap/bin"].iter().map(PathBuf::from));
+    dirs.into_iter().filter(|d| exists(d)).collect()
+}
+
+/// `export PATH="$PATH":'<dir>':...; ` for the fallback folders that exist on this machine,
+/// or "" when there are none. Prefixed to every POSIX shell command that has to find an
+/// agent -- detection, install, MCP and the session spawn itself -- so a binary detection
+/// finds is also one a session can start.
+#[cfg(not(windows))]
+pub fn posix_path_fallback() -> String {
+    let Some(home) = dirs::home_dir() else {
+        return String::new();
+    };
+    let mut nvm: Vec<PathBuf> = std::fs::read_dir(home.join(".nvm/versions/node"))
+        .map(|rd| rd.flatten().map(|e| e.path().join("bin")).collect())
+        .unwrap_or_default();
+    nvm.sort();
+    path_export(&fallback_bin_dirs(&home, &nvm, |p| p.is_dir()))
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn path_export(dirs: &[PathBuf]) -> String {
+    if dirs.is_empty() {
+        return String::new();
+    }
+    let quoted: Vec<String> = dirs
+        .iter()
+        .map(|d| crate::pty::shell_quote(&d.to_string_lossy()))
+        .collect();
+    format!("export PATH=\"$PATH\":{}; ", quoted.join(":"))
+}
+
+/// Drop the two lines bash prints when `-i` runs without a terminal. They are harmless, and
+/// they buried the real error in the install dialog.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn strip_job_control_noise(out: &str) -> String {
+    out.lines()
+        .filter(|l| {
+            !l.contains("cannot set terminal process group")
+                && !l.contains("no job control in this shell")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Scan the user's LOGIN-shell PATH for every agent binary in a SINGLE shell
 /// invocation. Shell init (`zsh -i -l` sourcing rc/nvm) dominates the cost — ~0.5s —
 /// so one shell for all binaries is far cheaper than one shell per binary. Scrubs
 /// npm_config_prefix so detection sees the same PATH the spawned sessions will.
 #[cfg(not(windows))]
 pub fn detect_agents() -> Vec<AgentInfo> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    let shell = crate::pty::login_shell();
     let adapters = all_adapters();
     let bins: Vec<&str> = adapters.iter().map(|a| a.binary()).collect();
     // One shell prints "<binary>\t<resolved-path-or-empty>" for each binary.
     let script = format!(
-        "for b in {}; do printf '%s\\t%s\\n' \"$b\" \"$(command -v \"$b\" 2>/dev/null)\"; done",
+        "{}for b in {}; do printf '%s\\t%s\\n' \"$b\" \"$(command -v \"$b\" 2>/dev/null)\"; done",
+        posix_path_fallback(),
         bins.join(" ")
     );
     let stdout = std::process::Command::new(&shell)
@@ -2854,7 +3034,11 @@ mod tests {
     fn adapters_report_install_commands() {
         assert_eq!(
             ClaudeAdapter.install_command().as_deref(),
-            Some("npm install -g @anthropic-ai/claude-code")
+            Some(if cfg!(windows) {
+                "npm install -g @anthropic-ai/claude-code"
+            } else {
+                "curl -fsSL https://claude.ai/install.sh | bash"
+            })
         );
         assert_eq!(
             CodexAdapter.install_command().as_deref(),
@@ -3195,6 +3379,24 @@ mod tests {
     }"#;
 
     #[test]
+    fn add_mcp_block_keeps_what_was_there() {
+        let block = r#"{"mcpServers":{"conduit-machines":{"type":"http","url":"http://x/mcp"}}}"#;
+        let alone: serde_json::Value = serde_json::from_str(&add_mcp_block(None, block)).unwrap();
+        assert_eq!(alone["mcpServers"].as_object().unwrap().len(), 1);
+        let fleet = crate::fleet::mcp_config_json(8475, "s1");
+        let both: serde_json::Value =
+            serde_json::from_str(&add_mcp_block(Some(&fleet), block)).unwrap();
+        assert!(both["mcpServers"]["conduit-fleet"]["url"].is_string());
+        assert_eq!(
+            both["mcpServers"]["conduit-machines"]["url"],
+            "http://x/mcp"
+        );
+        let broken: serde_json::Value =
+            serde_json::from_str(&add_mcp_block(Some("{nope"), block)).unwrap();
+        assert_eq!(broken["mcpServers"].as_object().unwrap().len(), 1);
+    }
+
+    #[test]
     fn plugin_mcp_servers_resolves_the_plugin_root() {
         let got = plugin_mcp_servers("/opt/continuity-plugin", PLUGIN_MANIFEST);
         assert_eq!(got.len(), 1);
@@ -3265,7 +3467,7 @@ mod tests {
         assert_eq!(v["provider"]["conduit"]["npm"], "@ai-sdk/openai-compatible");
         assert_eq!(
             v["mcp"]["fleet"]["url"],
-            "http://127.0.0.1:8480/mcp?conductor=cond-1"
+            crate::fleet::mcp_url(8480, "cond-1")
         );
         assert_eq!(v["mcp"]["fleet"]["type"], "remote");
         assert_eq!(v["mcp"]["fleet"]["enabled"], true);
@@ -3280,7 +3482,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&merged.config_json).unwrap();
         assert_eq!(
             v["mcp"]["fleet"]["url"],
-            "http://127.0.0.1:8480/mcp?conductor=cond-2"
+            crate::fleet::mcp_url(8480, "cond-2")
         );
         assert!(
             v.get("provider").is_none(),
@@ -3379,6 +3581,58 @@ mod tests {
     }
 
     #[test]
+    fn conduit_code_resumes_by_the_id_it_reported_and_falls_back_bare() {
+        let a = ConduitCodeAdapter;
+        assert_eq!(a.binary(), "conduit-code");
+        assert_eq!(
+            a.install_command().as_deref(),
+            Some("npm install -g @conduitcode/cli")
+        );
+        assert_eq!(
+            a.build_invocation("s", None, "", None, None),
+            "conduit-code"
+        );
+        let id = crate::pty::quote_arg("abc-1");
+        assert_eq!(
+            a.build_invocation("s", None, " --model x", None, Some("abc-1")),
+            format!("conduit-code --model x --resume {id} || conduit-code --model x")
+        );
+    }
+
+    #[test]
+    fn conduit_code_never_puts_a_prompt_or_trust_on_the_command_line() {
+        let cmd = ConduitCodeAdapter.build_invocation("s", None, "", Some("'do it'"), Some("id"));
+        assert!(!cmd.contains("do it") && !cmd.contains("--trust"), "{cmd}");
+        let fresh = ConduitCodeAdapter.build_invocation("s", None, "", Some("'do it'"), None);
+        assert_eq!(fresh, "conduit-code");
+    }
+
+    #[test]
+    fn conduit_code_flags_and_seams() {
+        let a = ConduitCodeAdapter;
+        // `supports_worktree` means "has its own `--worktree` flag" (pty.rs appends it), and
+        // this CLI's strict parser has none. Conduit-driven worktrees still apply to it.
+        assert!(!a.supports_worktree() && a.supports_model_flags());
+        assert_eq!((a.model_flag(), a.effort_flag()), ("--model", "--effort"));
+        assert_eq!(
+            a.model_switch_command("m", None, None).as_deref(),
+            Some("/model m")
+        );
+        // Conduit writes no file for this agent: the CLI reports itself from the env.
+        assert!(a.hooks_profile().is_none() && a.plugin_profile().is_none());
+        assert!(a.project_mcp_config_rel_path().is_none());
+        use crate::store::PersistedEnum;
+        assert_eq!(
+            AgentId::from_wire("conduitcode"),
+            Some(AgentId::ConduitCode)
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentId::ConduitCode).unwrap(),
+            r#""conduitcode""#
+        );
+    }
+
+    #[test]
     fn capability_cards_are_tier_labeled_and_complete() {
         let cards = capability_cards();
         // Derived from the registry, not a literal: a hardcoded count only ever fails the
@@ -3393,6 +3647,7 @@ mod tests {
             (AgentId::CommandCode, 1),
             (AgentId::Antigravity, 3),
             (AgentId::Hermes, 2),
+            (AgentId::ConduitCode, 2),
         ];
         assert_eq!(
             expected_tiers.len(),
@@ -3518,5 +3773,56 @@ mod tests {
             .mcp_add_command(&s)
             .unwrap()
             .starts_with("gemini mcp add -s user"));
+    }
+}
+
+#[cfg(test)]
+mod fallback_path_tests {
+    use super::*;
+
+    #[test]
+    fn fallback_dirs_keep_only_existing_folders_in_a_fixed_order() {
+        let home = Path::new("/home/u");
+        let nvm = vec![
+            PathBuf::from("/home/u/.nvm/versions/node/v18.0.0/bin"),
+            PathBuf::from("/home/u/.nvm/versions/node/v22.1.0/bin"),
+        ];
+        let present = [
+            "/home/u/.local/bin",
+            "/home/u/.bun/bin",
+            "/home/u/.nvm/versions/node/v18.0.0/bin",
+            "/home/u/.nvm/versions/node/v22.1.0/bin",
+            "/snap/bin",
+        ];
+        let got = fallback_bin_dirs(home, &nvm, |p| present.iter().any(|x| Path::new(x) == p));
+        let want: Vec<PathBuf> = [
+            "/home/u/.local/bin",
+            "/home/u/.bun/bin",
+            "/home/u/.nvm/versions/node/v22.1.0/bin",
+            "/home/u/.nvm/versions/node/v18.0.0/bin",
+            "/snap/bin",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn path_export_appends_quoted_dirs_and_is_empty_without_any() {
+        assert_eq!(path_export(&[]), "");
+        assert_eq!(
+            path_export(&[
+                PathBuf::from("/home/a b/.local/bin"),
+                PathBuf::from("/snap/bin")
+            ]),
+            "export PATH=\"$PATH\":'/home/a b/.local/bin':'/snap/bin'; "
+        );
+    }
+
+    #[test]
+    fn job_control_noise_is_dropped_and_real_errors_kept() {
+        let out = "bash: cannot set terminal process group (4613): Inappropriate ioctl for device\nbash: no job control in this shell\nCommand 'npm' not found";
+        assert_eq!(strip_job_control_noise(out), "Command 'npm' not found");
     }
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { desktopOs, shiftShortcut } from "../platform";
 import { invoke } from "@tauri-apps/api/core";
 import type * as Monaco from "monaco-editor";
 import { monaco, languageFor, setLastFocusedEditor } from "../monaco/setup";
@@ -838,7 +839,7 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
           <button
             className="md-toggle-btn"
             onClick={() => setPreviewOn((v) => !v)}
-            title="Toggle Markdown preview (⇧⌘V)"
+            title={`Toggle Markdown preview (${shiftShortcut(desktopOs(navigator.userAgent), "V")})`}
           >
             {previewOn ? "Source" : "Preview"}
           </button>

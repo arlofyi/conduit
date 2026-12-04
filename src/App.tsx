@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import type { SessionMoved } from "./appControl";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, open } from "@tauri-apps/plugin-dialog";
+import { confirmDialog } from "./confirmDialog";
 import {
   useStore,
   findSession,
@@ -31,9 +33,10 @@ import {
 
 import { type ChatItem } from "./rootChat";
 import { type PendingDecision } from "./rootProposals";
-import { awaitsUser, holdsOffWorking, notificationStatus } from "./statusRules";
+import { awaitsUser, holdsOffWorking, needsKind, notificationStatus } from "./statusRules";
 import { type ThemePref } from "./themes";
 import { useClaudeAmbient } from "./hooks/useClaudeAmbient";
+import { useDoneSeen } from "./hooks/useDoneSeen";
 import { useAutoStopIdle } from "./hooks/useAutoStopIdle";
 import { useIdeBridge } from "./hooks/useIdeBridge";
 import { useSessionDirs } from "./hooks/useSessionDirs";
@@ -50,6 +53,8 @@ import { ConversationRepairNotice } from "./components/ConversationRepairNotice"
 import { Toasts } from "./components/Toasts";
 import { AskDock } from "./components/AskDock";
 import { PermissionDock } from "./components/PermissionCard";
+import { MachineAskDock } from "./components/MachineAskDock";
+import { SudoDock } from "./components/SudoDock";
 import { PairPrompt } from "./components/PairPrompt";
 import type { PairRequest } from "./mobilePairing";
 import { NewProjectDialog } from "./components/NewProjectDialog";
@@ -123,6 +128,7 @@ export default function App() {
   // sidebar-hosted poller).
   useClaudeAmbient();
   useAutoStopIdle();
+  useDoneSeen();
   useSessionDirs();
   useIdeBridge();
   useSessionContext();
@@ -432,6 +438,7 @@ export default function App() {
             globalSelectedSessionId(st) === session && document.hasFocus();
           if (!active) {
             st.setStatus(session, next);
+            st.setNeedsKind(session, needsKind(body?.notification_type));
             doNotify(session, body?.message ?? "needs your input");
           }
           break;
@@ -908,7 +915,7 @@ export default function App() {
     // as the sidebar's (stop_session RETIRES, so the scrollback and conversation survive);
     // `rename` is the desktop's own rename, so both views agree.
     const un = listen<{
-      action: "stop" | "delete" | "restart" | "rename";
+      action: "stop" | "start" | "delete" | "restart" | "rename";
       projectId: string;
       sessionId: string;
       name?: string;
@@ -917,6 +924,8 @@ export default function App() {
       if (!st.windowProfile.isMain) return;
       const { projectId, sessionId } = payload;
       if (payload.action === "stop") void st.stopSession(projectId, sessionId);
+      // `start` comes from an agent's `session_start` (app_mcp.rs), never from a phone.
+      else if (payload.action === "start") void st.requestSessionStart(projectId, sessionId);
       else if (payload.action === "delete") void st.removeSession(projectId, sessionId);
       else if (payload.action === "restart") {
         void (async () => {
@@ -929,6 +938,39 @@ export default function App() {
     });
     return () => {
       void un.then((f) => f());
+    };
+  }, []);
+
+  // App control: an agent operating Conduit through the `conduit-app` MCP server. Rust
+  // made the change; the main window brings what it owns into line and tells the person.
+  useEffect(() => {
+    const unMoved = listen<SessionMoved>("session-moved", ({ payload }) => {
+      const st = useStore.getState();
+      if (!st.windowProfile.isMain) return;
+      void st.sessionMoved(payload.sessionId, payload.toProjectId);
+    });
+    // `file_open`: an agent showing the person a file instead of naming its path.
+    const unFile = listen<{ projectId: string; path: string; line?: number | null }>(
+      "app-open-file",
+      ({ payload }) => {
+        const st = useStore.getState();
+        if (!st.windowProfile.isMain) return;
+        if (!st.projects.some((p) => p.id === payload.projectId)) return;
+        st.openFile(
+          payload.projectId,
+          payload.path,
+          payload.line ? { reveal: { line: payload.line } } : undefined,
+        );
+      },
+    );
+    const unNotice = listen<{ text: string }>("app-control", ({ payload }) => {
+      const st = useStore.getState();
+      if (st.windowProfile.isMain && payload.text) st.pushToast(payload.text);
+    });
+    return () => {
+      void unMoved.then((f) => f());
+      void unFile.then((f) => f());
+      void unNotice.then((f) => f());
     };
   }, []);
 
@@ -970,11 +1012,12 @@ export default function App() {
       const msg = payload.dirty
         ? `The Conductor wants to stop "${payload.name}"${where}.\n\nIt has uncommitted changes — those stay on disk, but its running process will be terminated. Allow?`
         : `The Conductor wants to stop "${payload.name}"${where}. Its running process will be terminated. Allow?`;
-      const approved = window.confirm(msg);
-      void invoke("conductor_confirm_response", {
-        requestId: payload.requestId,
-        approved,
-      }).catch(() => {});
+      void confirmDialog(msg).then((approved) =>
+        invoke("conductor_confirm_response", {
+          requestId: payload.requestId,
+          approved,
+        }).catch(() => {}),
+      );
     });
     return () => {
       void unSpawn.then((f) => f());
@@ -1269,6 +1312,8 @@ export default function App() {
       {/* One bottom-right column: permissions above the docked question. A sibling overlay,
           never inside the terminal tree. */}
       <div className="hold-dock">
+        <SudoDock />
+        <MachineAskDock />
         <PermissionDock />
         <AskDock />
       </div>

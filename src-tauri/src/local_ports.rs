@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 /// Hook server 8423.., mobile bridge 8455.., fleet MCP 8475.., root MCP ..8516. They live in
 /// Conduit's own process and are excluded by pid too; this is the backstop for when the OS
 /// does not say who owns a socket.
-pub const CONDUIT_RESERVED: RangeInclusive<u16> = 8423..=8516;
+pub const CONDUIT_RESERVED: RangeInclusive<u16> = 8423..=8558;
 
 /// Debugger endpoints, never offered even though they answer HTTP: Chrome DevTools (9222)
 /// and the V8 inspector (`node --inspect` 9229, wrangler/workerd 9229-9231). Their

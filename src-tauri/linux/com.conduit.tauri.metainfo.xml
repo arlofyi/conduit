@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata: what Linux software centers show for Conduit (name, summary,
+     description, links). Installed to /usr/share/metainfo by tauri.linux.conf.json. -->
+<component type="desktop-application">
+  <id>com.conduit.tauri</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Conduit</name>
+  <summary>Run coding agents side by side across your projects</summary>
+  <description>
+    <p>
+      Conduit is a desktop app for running multiple real Claude Code sessions, and other
+      coding agents such as Codex, Gemini and OpenCode, side by side in one window.
+    </p>
+    <p>
+      Each session runs in a live terminal with a file tree, git graph and per-session
+      to-dos. Sessions survive a restart under tmux, and a paired phone can follow and
+      answer them over Tailscale.
+    </p>
+  </description>
+  <launchable type="desktop-id">Conduit.desktop</launchable>
+  <url type="homepage">https://conduit.arlo.fyi</url>
+  <url type="vcs-browser">https://github.com/arlofyi/conduit</url>
+  <url type="bugtracker">https://github.com/arlofyi/conduit/issues</url>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

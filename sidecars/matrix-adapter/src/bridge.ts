@@ -2,9 +2,13 @@
 // keeps one control connection (for `list`) plus one connection per bound session.
 // Everything reconnects with backoff — Conduit quitting and relaunching is normal.
 
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import WebSocket from "ws";
 import {
   attachFrame,
+  authFrame,
   gitFrame,
   inputFrame,
   killFrame,
@@ -21,6 +25,40 @@ const PORT_RANGE_START = 8455;
 const PORT_RANGE_END = 8474; // 8475 is fleet MCP's
 const PROBE_TIMEOUT_MS = 1200;
 const RECONNECT_MS = 15_000;
+
+/** Conduit's data directory, resolved the way the app does (`store::data_dir`):
+ *  the platform's data dir plus `CONDUIT_DATA_DIR_NAME` (default `ConduitTauri`). */
+export function conduitDataDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = os.homedir(),
+): string {
+  const name = env.CONDUIT_DATA_DIR_NAME?.trim() || "ConduitTauri";
+  if (platform === "darwin") return path.join(home, "Library", "Application Support", name);
+  if (platform === "win32") return path.join(env.APPDATA || path.join(home, "AppData", "Roaming"), name);
+  return path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), name);
+}
+
+/** The bridge's local token: `CONDUIT_BRIDGE_TOKEN`, else `<dataDir>/bridge-token`.
+ *  Read on every connect, never cached: Conduit mints a new one each time it starts.
+ *  Null when there is none (an older Conduit, which asks for nothing). */
+export function readLocalToken(env: NodeJS.ProcessEnv = process.env): string | null {
+  const override = env.CONDUIT_BRIDGE_TOKEN?.trim();
+  if (override) return override;
+  try {
+    const token = fs.readFileSync(path.join(conduitDataDir(env), "bridge-token"), "utf8").trim();
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Send the local token, when there is one, ahead of anything else on a fresh socket.
+ *  An older Conduit ignores an `auth` it did not ask for. */
+function sendAuth(ws: WebSocket): void {
+  const token = readLocalToken();
+  if (token) ws.send(authFrame(token));
+}
 
 /** Find the bridge: CONDUIT_BRIDGE_URL overrides the URL; by default probe loopback
  *  ports until one actually ANSWERS `list` with a `projects` frame. A completed
@@ -44,7 +82,10 @@ export async function discoverBridgeUrl(): Promise<string | null> {
         }
         resolve(v);
       };
-      ws.once("open", () => ws.send(listFrame()));
+      ws.once("open", () => {
+        sendAuth(ws);
+        ws.send(listFrame());
+      });
       ws.once("error", () => done(false));
       ws.on("message", (raw) => {
         if (parseServerFrame(String(raw))?.type === "projects") done(true);
@@ -70,9 +111,10 @@ export function spawnSession(
       ws.terminate();
       resolve(null);
     }, 6000);
-    ws.once("open", () =>
-      ws.send(spawnFrame(projectId, prompt, opts.agent, opts.worktree ?? false)),
-    );
+    ws.once("open", () => {
+      sendAuth(ws);
+      ws.send(spawnFrame(projectId, prompt, opts.agent, opts.worktree ?? false));
+    });
     ws.once("error", () => {
       clearTimeout(timer);
       resolve(null);
@@ -100,7 +142,10 @@ export function fetchProjects(url: string): Promise<BridgeProject[]> {
       ws.terminate();
       reject(new Error("bridge list timed out"));
     }, 5000);
-    ws.once("open", () => ws.send(listFrame()));
+    ws.once("open", () => {
+      sendAuth(ws);
+      ws.send(listFrame());
+    });
     ws.once("error", (e) => {
       clearTimeout(timer);
       reject(e);
@@ -200,7 +245,10 @@ export class SessionLink {
     if (this.closed) return;
     const ws = new WebSocket(this.url, { handshakeTimeout: PROBE_TIMEOUT_MS });
     this.ws = ws;
-    ws.once("open", () => ws.send(attachFrame(this.sessionId)));
+    ws.once("open", () => {
+      sendAuth(ws);
+      ws.send(attachFrame(this.sessionId));
+    });
     ws.on("message", (raw) => this.handle(parseServerFrame(String(raw))));
     const drop = (why: string) => {
       if (this.closed) return;

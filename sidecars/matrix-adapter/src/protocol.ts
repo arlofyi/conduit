@@ -88,6 +88,9 @@ export function parseServerFrame(text: string): ServerFrame | null {
 
 // ---- client -> server frames ---------------------------------------------------
 
+/** First frame on every connection: proves this process can read Conduit's data directory.
+ *  Conduit no longer trusts a peer for being on loopback. */
+export const authFrame = (token: string): string => JSON.stringify({ type: "auth", token });
 export const listFrame = (): string => JSON.stringify({ type: "list" });
 export const attachFrame = (sessionId: string): string =>
   JSON.stringify({ type: "attach", session_id: sessionId });

@@ -1,0 +1,6 @@
+{
+  "name": "conduit-machines",
+  "version": "1.0.0",
+  "description": "How to run commands on the other computers the person has given this project, through Conduit.",
+  "author": { "name": "Conduit" }
+}

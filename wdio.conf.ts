@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -34,6 +34,15 @@ export const E2E_CONTINUITY_DB = join(tmpdir(), "conduit-e2e-continuity", "conti
 process.env.CONTINUITY_DB_PATH = E2E_CONTINUITY_DB;
 
 /**
+ * A stand-in `ssh`, first on the app's PATH, so the Machines spec signs in to nothing
+ * real. It runs its last argument (the command) in a local shell, and a hang-up
+ * (`-O exit`) does nothing. Fixed path for the same reason as the database above;
+ * `onPrepare` writes it. POSIX only: the Machines spec skips itself on Windows.
+ */
+export const E2E_BIN_DIR = join(tmpdir(), "conduit-e2e-bin");
+if (platform() !== "win32") process.env.PATH = `${E2E_BIN_DIR}:${process.env.PATH ?? ""}`;
+
+/**
  * The service SPAWNS this path, so on macOS it must be the executable inside the bundle
  * — a `.app` is a directory and spawning it fails with EACCES. It still has to be the
  * bundled copy rather than `target/debug/conduit-tauri`, because only the bundle carries
@@ -57,9 +66,28 @@ export function e2eDataDir(): string {
   return join(base, E2E_DATA_DIR);
 }
 
+/**
+ * Every spec, listed from the directory rather than matched by a glob.
+ *
+ * The recursive glob this used (every `.e2e.ts` under `e2e/`) matched nothing in two places: in CI (the `e2e` workflow
+ * exited "No specs found to run" on every push, so it had been testing nothing), and in
+ * any checkout whose path has a dot-directory in it, such as a worktree under
+ * `.claude/worktrees/`. An explicit list of files has no pattern to go wrong, and a
+ * directory that cannot be read fails loudly here instead of reporting zero specs.
+ */
+function specFiles(): string[] {
+  const dir = resolve("e2e");
+  const files = readdirSync(dir)
+    .filter((f) => f.endsWith(".e2e.ts"))
+    .sort()
+    .map((f) => join(dir, f));
+  if (files.length === 0) throw new Error(`no *.e2e.ts specs in ${dir}`);
+  return files;
+}
+
 export const config: WebdriverIO.Config = {
   runner: "local",
-  specs: ["./e2e/**/*.e2e.ts"],
+  specs: specFiles(),
   // One app instance: the specs share the app's state deliberately (the second spec
   // asserts the FIRST one's project was not added twice).
   maxInstances: 1,
@@ -92,6 +120,12 @@ export const config: WebdriverIO.Config = {
     rmSync(e2eDataDir(), { recursive: true, force: true });
     rmSync(join(tmpdir(), "conduit-e2e-continuity"), { recursive: true, force: true });
     mkdirSync(join(tmpdir(), "conduit-e2e-continuity"), { recursive: true });
+    if (platform() !== "win32") {
+      mkdirSync(E2E_BIN_DIR, { recursive: true });
+      const ssh = join(E2E_BIN_DIR, "ssh");
+      writeFileSync(ssh, '#!/bin/sh\ncase "$*" in *"-O exit"*) exit 0 ;; esac\nfor last; do :; done\nexec /bin/sh -c "$last"\n');
+      chmodSync(ssh, 0o755);
+    }
     // Needs the `sqlite3` CLI, which not every runner image has (the Windows one may not).
     // Only the Continuity-view spec writes this DB, and it skips itself when the file is
     // absent; every other spec only needs CONTINUITY_DB_PATH to point AWAY from the real

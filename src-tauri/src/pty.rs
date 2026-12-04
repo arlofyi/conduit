@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use base64::Engine;
 use dashmap::DashMap;
@@ -144,8 +145,14 @@ impl RingBuffer {
 /// early and turn the remainder into keystrokes. A mission brief has no business carrying
 /// escape sequences, and the alternative is an injection surface.
 pub fn paste_and_submit(text: &str) -> String {
+    format!("{}\r", paste_only(text))
+}
+
+/// The same bracketed paste with no Enter after it: the text is left on the line. ESC is
+/// dropped for the reason `paste_and_submit` gives.
+pub fn paste_only(text: &str) -> String {
     let body: String = text.chars().filter(|c| *c != '\u{1b}').collect();
-    format!("\u{1b}[200~{body}\u{1b}[201~\r")
+    format!("\u{1b}[200~{body}\u{1b}[201~")
 }
 
 /// Remove ANSI CSI/OSC escape sequences so peeked output is human/agent-readable.
@@ -254,6 +261,18 @@ pub struct PtyManager {
     /// `set_keep_agents_in_project` like `persist`; read at spawn, so it applies to the
     /// next session started rather than to one already running.
     keep_in_project: AtomicBool,
+    /// What the person has typed into each session and not yet sent, so a machine write
+    /// (`write_machine`) can stay out of a half-written message. See `input_gate`.
+    gates: DashMap<String, Mutex<crate::input_gate::Gate>>,
+}
+
+/// What became of a machine write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineWrite {
+    /// It went in.
+    Sent,
+    /// The person was still typing when the limit passed. Nothing was written.
+    Held,
 }
 
 /// Why a session's processes are being ended. The two verbs kill the same things; they
@@ -293,6 +312,7 @@ impl PtyManager {
             lifecycle: Mutex::new(()),
             ide_host: std::sync::OnceLock::new(),
             keep_in_project: AtomicBool::new(true),
+            gates: DashMap::new(),
         }
     }
 
@@ -374,6 +394,9 @@ impl PtyManager {
         // Continuity (Node-gated): the bundled continuity plugin dir, passed to
         // `claude --plugin-dir <dir>` when Some. Additive only -- None changes nothing.
         plugin_dir: Option<String>,
+        // Conduit's own bundled skill plugins (`conduit`, `conduit-machines`): one more
+        // `--plugin-dir` each. Empty changes nothing.
+        extra_plugin_dirs: Vec<String>,
         system_prompt_file: Option<String>,
         initial_prompt: Option<String>,
         account_config_dir: Option<String>,
@@ -466,6 +489,7 @@ impl PtyManager {
                     settings_path.as_deref(),
                     mcp_config_path.as_deref(),
                     plugin_dir.as_deref(),
+                    &extra_plugin_dirs,
                     system_prompt_file.as_deref(),
                     initial_prompt.as_deref(),
                     prompt_file.as_deref(),
@@ -492,10 +516,11 @@ impl PtyManager {
 
         #[cfg(not(windows))]
         let mut cmd = {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+            let shell = login_shell();
             let inner = if shell_only {
                 format!(
-                    "cd {dir} 2>/dev/null; exec {shell} -i -l",
+                    "{sudo}cd {dir} 2>/dev/null; exec {shell} -i -l",
+                    sudo = companion_sudo_env(&session_id),
                     dir = shell_quote(&working_directory),
                     shell = shell,
                 )
@@ -528,6 +553,7 @@ impl PtyManager {
                     settings_path.as_deref(),
                     mcp_config_path.as_deref(),
                     plugin_dir.as_deref(),
+                    &extra_plugin_dirs,
                     system_prompt_file.as_deref(),
                     initial_prompt.as_deref(),
                     prompt_file.as_deref(),
@@ -538,7 +564,15 @@ impl PtyManager {
                     strict_mcp,
                     ide_port,
                 );
-                format!("{}{script}", env_export_prefix(&session_env))
+                // The fallback PATH rides the same line, so an agent that detection found in
+                // `~/.local/bin` (or nvm, bun...) also starts when the login shell's own
+                // PATH lacks that folder.
+                format!(
+                    "{}{}{}{script}",
+                    crate::agent::posix_path_fallback(),
+                    sudo_path_export(),
+                    env_export_prefix(&session_env)
+                )
             };
             // Persistence: run `inner` inside a tmux session named after this session id,
             // so the agent survives the app quitting. `new-session -A` is attach-or-create,
@@ -850,6 +884,132 @@ impl PtyManager {
         Ok(())
     }
 
+    /// Input from a PERSON: the desktop's `pty_write` and a phone's `input`. Written at
+    /// once, exactly like `write` -- keystroke order is the order of these calls -- and
+    /// also shown to the session's input gate so machine writers know someone is typing.
+    pub fn write_human(&self, session_id: &str, data: &str) -> Result<(), String> {
+        if let Ok(mut gate) = self.gates.entry(session_id.to_string()).or_default().lock() {
+            gate.human(data.as_bytes(), std::time::Instant::now());
+        }
+        self.write(session_id, data)
+    }
+
+    /// How much longer a machine write into this session should hold.
+    pub fn machine_wait(&self, session_id: &str) -> Duration {
+        self.machine_wait_with(
+            session_id,
+            crate::input_gate::quiet(),
+            crate::input_gate::draft_limit(),
+        )
+    }
+
+    fn machine_wait_with(&self, session_id: &str, quiet: Duration, draft: Duration) -> Duration {
+        self.gates
+            .get(session_id)
+            .and_then(|g| {
+                g.lock()
+                    .ok()
+                    .map(|g| g.wait(std::time::Instant::now(), quiet, draft))
+            })
+            .unwrap_or(Duration::ZERO)
+    }
+
+    /// Input from a MACHINE that pastes and submits (`fleet_send`, worker news). Waits
+    /// until the person has stopped typing in this terminal, for at most `limit`, then
+    /// writes. `Held` means the limit passed first and nothing was written.
+    ///
+    /// Blocks the calling thread, so never call it from a sync Tauri command.
+    pub fn write_machine(
+        &self,
+        session_id: &str,
+        data: &str,
+        limit: Duration,
+    ) -> Result<MachineWrite, String> {
+        self.write_machine_with(
+            session_id,
+            data,
+            limit,
+            crate::input_gate::quiet(),
+            crate::input_gate::draft_limit(),
+        )
+    }
+
+    /// `write_machine` with the gate's two limits passed in, so tests need neither the
+    /// real seconds nor a process-wide environment variable.
+    fn write_machine_with(
+        &self,
+        session_id: &str,
+        data: &str,
+        limit: Duration,
+        quiet: Duration,
+        draft: Duration,
+    ) -> Result<MachineWrite, String> {
+        const POLL: Duration = Duration::from_millis(50);
+        let started = std::time::Instant::now();
+        loop {
+            if !self.has(session_id) {
+                return Err("no such session".to_string());
+            }
+            let wait = self.machine_wait_with(session_id, quiet, draft);
+            if wait.is_zero() {
+                self.write(session_id, data)?;
+                return Ok(MachineWrite::Sent);
+            }
+            if started.elapsed() >= limit {
+                return Ok(MachineWrite::Held);
+            }
+            thread::sleep(wait.min(POLL));
+        }
+    }
+
+    /// A session backed by a real PTY running `argv`, for tests that need bytes to arrive
+    /// somewhere. Returns everything the program writes back.
+    #[cfg(all(test, unix))]
+    pub(crate) fn insert_test_session(&self, session_id: &str, argv: &[&str]) -> Receiver<String> {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("openpty");
+        let mut cmd = CommandBuilder::new(argv[0]);
+        cmd.args(&argv[1..]);
+        let child = pair.slave.spawn_command(cmd).expect("spawn");
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().expect("reader");
+        let writer = pair.master.take_writer().expect("writer");
+        let (tx, rx) = sync_channel::<String>(1024);
+        thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0
+                    || tx
+                        .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self.sessions.insert(
+            session_id.to_string(),
+            Mutex::new(PtySession {
+                writer,
+                master: pair.master,
+                child,
+                sink: Arc::new(Mutex::new(None)),
+                subscribers: Arc::new(Mutex::new(Vec::new())),
+                next_sub_id: Arc::new(AtomicU64::new(0)),
+                size: Arc::new((AtomicU16::new(80), AtomicU16::new(24))),
+                output: Arc::new(RingBuffer::new(4096)),
+                suppress_remote: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        rx
+    }
+
     /// Recent (ANSI-stripped) terminal output for a session, for `fleet_peek`.
     /// None if the session isn't running.
     pub fn recent_output(&self, session_id: &str, max_bytes: usize) -> Option<String> {
@@ -1035,6 +1195,7 @@ impl PtyManager {
         if how.keeps_snapshot() {
             self.save_scrollback_for(session_id);
         }
+        self.gates.remove(session_id);
         if let Some((_, m)) = self.sessions.remove(session_id) {
             if let Ok(mut session) = m.lock() {
                 // Windows: child.kill() is TerminateProcess on cmd.exe only, which orphans
@@ -1208,6 +1369,84 @@ pub(crate) fn claude_projects_dir() -> Option<PathBuf> {
     }
 }
 
+/// The user's login shell, for every POSIX spawn that runs `<shell> -i -l -c ...`.
+///
+/// `$SHELL` first, as before. When it is unset or names a shell that is not there (a GUI
+/// launch with a scrubbed environment, a `.desktop` entry run by something other than the
+/// session manager), Linux reads the account's own shell from `/etc/passwd` by the uid in
+/// `/proc/self/status`. The last resort is per-platform: `/bin/zsh` is macOS's default
+/// shell, but a stock Ubuntu has no zsh at all, so falling back to it there made every
+/// session, agent probe and titler fail to start rather than run under the default shell.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn login_shell() -> String {
+    pick_login_shell(
+        std::env::var("SHELL").ok(),
+        passwd_shell(),
+        cfg!(target_os = "macos"),
+        |p| Path::new(p).is_file(),
+    )
+}
+
+/// `login_shell` with every input injected. Pure.
+#[cfg_attr(windows, allow(dead_code))]
+fn pick_login_shell(
+    env_shell: Option<String>,
+    passwd_shell: Option<String>,
+    macos: bool,
+    exists: impl Fn(&str) -> bool,
+) -> String {
+    let usable = |s: &Option<String>| {
+        s.as_deref()
+            .map(str::trim)
+            .filter(|s| s.starts_with('/') && exists(s))
+            .map(str::to_string)
+    };
+    if let Some(s) = usable(&env_shell).or_else(|| usable(&passwd_shell)) {
+        return s;
+    }
+    let defaults: &[&str] = if macos {
+        &["/bin/zsh", "/bin/bash", "/bin/sh"]
+    } else {
+        &["/bin/bash", "/usr/bin/bash", "/bin/sh"]
+    };
+    defaults
+        .iter()
+        .find(|d| exists(d))
+        .unwrap_or(&"/bin/sh")
+        .to_string()
+}
+
+/// This account's shell from `/etc/passwd`, matched by the real uid. Linux only: macOS keeps
+/// accounts in Directory Services, and its `/etc/passwd` lists only system users.
+#[cfg_attr(windows, allow(dead_code))]
+fn passwd_shell() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+        passwd_shell_for(&status, &passwd)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The shell field of the `/etc/passwd` line whose uid is the real uid in `status`
+/// (`/proc/self/status`'s `Uid:` line). Pure.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn passwd_shell_for(status: &str, passwd: &str) -> Option<String> {
+    let uid = status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .next()?;
+    passwd.lines().find_map(|line| {
+        let f: Vec<&str> = line.split(':').collect();
+        (f.len() >= 7 && f[2] == uid && !f[6].is_empty()).then(|| f[6].to_string())
+    })
+}
+
 /// Single-quote a string for safe interpolation into a /bin/sh -c command.
 /// (Windows spawns route through cmd.exe and use `win_quote`, so this is unused there.)
 #[cfg_attr(windows, allow(dead_code))]
@@ -1254,8 +1493,19 @@ pub(crate) fn win_quote_cmdline(s: &str) -> String {
     win_quote_with(s, |q| q.replace('^', "^^").replace('%', "^%"))
 }
 
+///
+/// A control character never survives: a CR or LF ends the batch (or `cmd /C`) line and runs
+/// whatever follows as a NEW command, so a model id arriving from an MCP tool call as
+/// `opus<CR><LF>calc.exe` would have executed `calc.exe`. They become spaces -- no argument
+/// quoted here has a legitimate line break (a prompt with one is rerouted to a file first,
+/// see `windows_prompt_arg`).
 #[cfg(windows)]
 fn win_quote_with(s: &str, escape_percent: impl Fn(&str) -> String) -> String {
+    let flat: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let s = flat.as_str();
     let simple = !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_./:@=\\".contains(c));
@@ -1520,6 +1770,7 @@ fn build_script(
     settings: Option<&str>,
     mcp_config: Option<&str>,
     plugin_dir: Option<&str>,
+    extra_plugin_dirs: &[String],
     system_prompt_file: Option<&str>,
     initial_prompt: Option<&str>,
     // The file `write_prompt_file_in` put `initial_prompt` in; see `posix_prompt`.
@@ -1563,6 +1814,10 @@ fn build_script(
     // dir, resolved by `continuity::continuity_asset_dir`. None (continuity off) leaves
     // this flag out entirely -- same additive shape as `--mcp-config` above.
     if let Some(dir) = plugin_dir {
+        flags.push_str(&format!(" --plugin-dir {}", shell_quote(dir)));
+    }
+    // Conduit's own skill plugins. `--plugin-dir` is repeatable (`claude --help`).
+    for dir in extra_plugin_dirs {
         flags.push_str(&format!(" --plugin-dir {}", shell_quote(dir)));
     }
     // File, not inline text: see `fleet::write_persona_file` for the Windows
@@ -1643,6 +1898,29 @@ fn build_script(
     )
 }
 
+/// The sudo shim's PATH entry (`sudo_relay::path_export`), or "" off Linux.
+#[cfg_attr(windows, allow(dead_code))]
+fn sudo_path_export() -> String {
+    #[cfg(target_os = "linux")]
+    return crate::sudo_relay::path_export();
+    #[cfg(not(target_os = "linux"))]
+    String::new()
+}
+
+/// A companion shell gets the sudo shim too, and the session id the shim's client needs to
+/// say which project is asking. Nothing at all when there is no shim.
+#[cfg_attr(windows, allow(dead_code))]
+fn companion_sudo_env(session_id: &str) -> String {
+    let path = sudo_path_export();
+    if path.is_empty() {
+        return path;
+    }
+    format!(
+        "export CONDUIT_SESSION_ID={}; {path}",
+        shell_quote(session_id)
+    )
+}
+
 /// `export K='v' ...; ` for env that must reach the agent through the tmux server boundary
 /// (see the call site in `spawn`), or "" when there is none. Keys are adapter-supplied
 /// constants; anything that is not a plain env name is dropped rather than interpolated.
@@ -1693,6 +1971,7 @@ fn build_script_win(
     settings: Option<&str>,
     mcp_config: Option<&str>,
     plugin_dir: Option<&str>,
+    extra_plugin_dirs: &[String],
     system_prompt_file: Option<&str>,
     initial_prompt: Option<&str>,
     // The file `write_prompt_file_in` put `initial_prompt` in; see `windows_prompt_arg`.
@@ -1727,6 +2006,9 @@ fn build_script_win(
     }
     // Continuity: same additive shape as the POSIX `build_script` above, cmd-quoted.
     if let Some(dir) = plugin_dir {
+        flags.push_str(&format!(" --plugin-dir {}", quote_arg(dir)));
+    }
+    for dir in extra_plugin_dirs {
         flags.push_str(&format!(" --plugin-dir {}", quote_arg(dir)));
     }
     // File, not inline text -- this is the actual fix for the Windows "command line is too
@@ -1962,6 +2244,7 @@ mod tests {
             None,
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2057,6 +2340,7 @@ mod tests {
             None,
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2087,6 +2371,7 @@ mod tests {
             None,
             Some("/cfg/mcp.json"),
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2116,6 +2401,7 @@ mod tests {
             None,
             Some("/cfg/mcp.json"),
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2144,6 +2430,7 @@ mod tests {
             Some("/cfg/hooks.json"),  // settings
             Some("/cfg/mcp.json"),    // mcp_config
             None,                     // plugin_dir
+            &[],                      // extra_plugin_dirs
             Some("/cfg/persona.txt"), // system_prompt_file
             None,                     // initial_prompt
             None,                     // prompt_file
@@ -2184,6 +2471,7 @@ mod tests {
             None,
             None,
             None,
+            &[], // extra_plugin_dirs
             None,
             Some("Refactor the parser and add sixteen distinct words here right now ok"),
             None, // prompt_file
@@ -2247,6 +2535,7 @@ mod tests {
                 None,
                 None,
                 None, // plugin_dir
+                &[],  // extra_plugin_dirs
                 None,
                 Some("implement the parser"),
                 file, // prompt_file
@@ -2330,6 +2619,7 @@ mod tests {
             None,
             None,
             None,
+            &[], // extra_plugin_dirs
             None,
             Some(&prompt),
             Some(&file),
@@ -2382,6 +2672,7 @@ mod tests {
             None,
             None,
             None,
+            &[], // extra_plugin_dirs
             None,
             Some(&prompt),
             Some(&file),
@@ -2535,6 +2826,20 @@ mod tests {
         assert_eq!(subs.len(), 2);
     }
 
+    /// A line break would end the batch line and run the rest as a new command.
+    #[cfg(windows)]
+    #[test]
+    fn win_quote_never_lets_a_line_break_through() {
+        for q in [
+            win_quote("opus\r\ncalc.exe"),
+            win_quote_cmdline("opus\ncalc.exe"),
+        ] {
+            assert!(!q.contains(['\r', '\n']), "{q:?}");
+            assert!(q.starts_with('"'), "a flattened value is quoted: {q:?}");
+        }
+        assert_eq!(win_quote("a\tb"), "\"a b\"");
+    }
+
     #[cfg(windows)]
     #[test]
     fn win_quote_bare_vs_quoted() {
@@ -2624,6 +2929,7 @@ mod tests {
             None,
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2648,6 +2954,7 @@ mod tests {
             Some(r"C:\cfg dir\hooks.json"),
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             Some(r"C:\cfg dir\persona.txt"),
             None,
             None, // prompt_file
@@ -2683,6 +2990,7 @@ mod tests {
             None,
             Some(r"C:\cfg\mcp.json"),
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2709,6 +3017,7 @@ mod tests {
             None,
             Some(r"C:\Users\u\AppData\Roaming\ConduitTauri\conductor-mcp-x.json"),
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             Some(persona_path),
             None,
             None, // prompt_file
@@ -2738,6 +3047,7 @@ mod tests {
             None,
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2765,6 +3075,7 @@ mod tests {
             None,
             None,
             None,
+            &[], // extra_plugin_dirs
             None,
             None,
             None,
@@ -2797,6 +3108,7 @@ mod tests {
             None,
             None,
             None, // plugin_dir
+            &[],  // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2820,6 +3132,7 @@ mod tests {
             None,
             None,
             None,
+            &[], // extra_plugin_dirs
             None,
             None,
             None,
@@ -2855,6 +3168,7 @@ mod tests {
             None,
             None,
             Some("/opt/continuity-plugin"), // plugin_dir
+            &[],                            // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2872,8 +3186,25 @@ mod tests {
 
         // None (continuity off) must add nothing -- purely additive.
         let without_plugin = build_script(
-            &*adapter, "sid-1", 8423, "/repo", "/bin/zsh", None, None, None, None, None, None,
-            None, None, None, None, None, false, None,
+            &*adapter,
+            "sid-1",
+            8423,
+            "/repo",
+            "/bin/zsh",
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
         );
         assert!(!without_plugin.contains("--plugin-dir"), "{without_plugin}");
     }
@@ -2889,6 +3220,7 @@ mod tests {
             None,
             None,
             Some(r"C:\continuity-plugin"), // plugin_dir
+            &[],                           // extra_plugin_dirs
             None,
             None,
             None, // prompt_file
@@ -2905,9 +3237,193 @@ mod tests {
 
         // None (continuity off) must add nothing -- purely additive.
         let without_plugin = build_script_win(
-            &*adapter, "sid-1", None, None, None, None, None, None, None, None, None, None, None,
+            &*adapter,
+            "sid-1",
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
             false,
         );
         assert!(!without_plugin.contains("--plugin-dir"), "{without_plugin}");
+    }
+    /// Everything the program has written back within `within`, joined.
+    #[cfg(unix)]
+    fn drain(rx: &Receiver<String>, within: Duration) -> String {
+        let deadline = std::time::Instant::now() + within;
+        let mut out = String::new();
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(chunk) => out.push_str(&chunk),
+                Err(_) => break,
+            }
+        }
+        out
+    }
+
+    #[cfg(unix)]
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_write_goes_in_at_once_when_nobody_is_typing() {
+        let pty = PtyManager::new();
+        let rx = pty.insert_test_session("s", &["cat"]);
+        let started = std::time::Instant::now();
+        let out = pty.write_machine_with("s", "hello-machine\r", MS(2000), MS(300), MS(1500));
+        assert_eq!(out, Ok(MachineWrite::Sent));
+        assert!(started.elapsed() < MS(200), "it waited with no one typing");
+        assert!(drain(&rx, MS(500)).contains("hello-machine"));
+        pty.kill("s");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_write_waits_for_the_person_to_send_their_draft() {
+        let pty = Arc::new(PtyManager::new());
+        let rx = pty.insert_test_session("s", &["cat"]);
+        // The person is mid-sentence...
+        pty.write_human("s", "half a thou").unwrap();
+        let writer = pty.clone();
+        let machine = thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let out = writer.write_machine_with("s", "MACHINE\r", MS(5000), MS(300), MS(4000));
+            (out, started.elapsed())
+        });
+        // ...and finishes 400 ms later.
+        thread::sleep(MS(400));
+        pty.write_human("s", "ght\r").unwrap();
+        let (out, took) = machine.join().unwrap();
+        assert_eq!(out, Ok(MachineWrite::Sent));
+        assert!(
+            took >= MS(400),
+            "it went in before the person pressed Enter ({took:?})"
+        );
+        assert!(
+            took < MS(2000),
+            "it kept waiting after the draft was sent ({took:?})"
+        );
+        let seen = drain(&rx, MS(500));
+        let human = seen
+            .find("half a thought")
+            .expect("the person's line arrived whole");
+        let machine = seen.find("MACHINE").expect("the machine's line arrived");
+        assert!(
+            human < machine,
+            "the machine's text landed inside the draft: {seen:?}"
+        );
+        pty.kill("s");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_write_is_held_when_the_person_never_stops() {
+        let pty = PtyManager::new();
+        let rx = pty.insert_test_session("s", &["cat"]);
+        pty.write_human("s", "still typing").unwrap();
+        let out = pty.write_machine_with("s", "MACHINE\r", MS(300), MS(300), MS(60_000));
+        assert_eq!(out, Ok(MachineWrite::Held));
+        assert!(
+            !drain(&rx, MS(300)).contains("MACHINE"),
+            "a held write was written anyway"
+        );
+        pty.kill("s");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_write_to_a_dead_session_is_an_error_not_a_wait() {
+        let pty = PtyManager::new();
+        assert!(pty
+            .write_machine_with("gone", "x", MS(5000), MS(300), MS(300))
+            .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tearing_a_session_down_forgets_what_was_typed_into_it() {
+        let pty = PtyManager::new();
+        let _rx = pty.insert_test_session("s", &["cat"]);
+        pty.write_human("s", "draft").unwrap();
+        assert!(!pty.machine_wait("s").is_zero());
+        pty.kill("s");
+        assert!(pty.machine_wait("s").is_zero());
+    }
+}
+
+#[cfg(test)]
+mod login_shell_tests {
+    use super::{passwd_shell_for, pick_login_shell};
+
+    fn on(present: &'static [&'static str]) -> impl Fn(&str) -> bool {
+        move |p| present.contains(&p)
+    }
+
+    #[test]
+    fn shell_env_wins_when_it_exists() {
+        let s = pick_login_shell(
+            Some("/usr/bin/fish".into()),
+            Some("/bin/bash".into()),
+            false,
+            on(&["/usr/bin/fish", "/bin/bash"]),
+        );
+        assert_eq!(s, "/usr/bin/fish");
+    }
+
+    #[test]
+    fn a_missing_or_relative_shell_env_falls_to_passwd() {
+        for env in [
+            None,
+            Some(String::new()),
+            Some("zsh".into()),
+            Some("/bin/zsh".into()),
+        ] {
+            let s = pick_login_shell(env, Some("/bin/bash".into()), false, on(&["/bin/bash"]));
+            assert_eq!(s, "/bin/bash");
+        }
+    }
+
+    /// The bug this exists for: a stock Ubuntu has no zsh, and the old fallback was zsh.
+    #[test]
+    fn linux_never_falls_back_to_a_zsh_it_does_not_have() {
+        let s = pick_login_shell(None, None, false, on(&["/bin/bash", "/bin/sh"]));
+        assert_eq!(s, "/bin/bash");
+        let s = pick_login_shell(None, None, false, on(&["/bin/sh"]));
+        assert_eq!(s, "/bin/sh");
+    }
+
+    #[test]
+    fn macos_keeps_zsh_as_its_default() {
+        let s = pick_login_shell(None, None, true, on(&["/bin/zsh", "/bin/bash"]));
+        assert_eq!(s, "/bin/zsh");
+    }
+
+    #[test]
+    fn nothing_present_still_names_a_shell() {
+        assert_eq!(pick_login_shell(None, None, false, |_| false), "/bin/sh");
+    }
+
+    #[test]
+    fn passwd_is_matched_by_the_real_uid_not_the_first_line() {
+        let status = "Name:\tconduit\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\n";
+        let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                      daemon:x:1:1::/usr/sbin:/usr/sbin/nologin\n\
+                      usman:x:1000:1000:Usman,,,:/home/usman:/usr/bin/zsh\n";
+        assert_eq!(
+            passwd_shell_for(status, passwd).as_deref(),
+            Some("/usr/bin/zsh")
+        );
+        // uid 10000 must not match 1000 by prefix.
+        let other = "Uid:\t10000\t10000\t10000\t10000\n";
+        assert_eq!(passwd_shell_for(other, passwd), None);
+        assert_eq!(passwd_shell_for("no uid here", passwd), None);
     }
 }

@@ -35,6 +35,27 @@ pub fn continuity_asset_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     None
 }
 
+/// One of Conduit's own bundled skill plugins (`conduit-plugin`, `conduit-machines-plugin`),
+/// resolved exactly as the continuity plugin is and with the same `\\\\?\\` strip. `None` when
+/// the directory is not there: a session then simply starts without the skill.
+pub fn bundled_plugin_dir(app: &tauri::AppHandle, name: &str) -> Option<PathBuf> {
+    let has_manifest = |p: &std::path::Path| p.join(".claude-plugin").join("plugin.json").exists();
+    for candidate in [format!("resources/{name}"), name.to_string()] {
+        if let Ok(p) = app
+            .path()
+            .resolve(&candidate, tauri::path::BaseDirectory::Resource)
+        {
+            if has_manifest(&p) {
+                return Some(strip_verbatim_prefix(p));
+            }
+        }
+    }
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join(name);
+    has_manifest(&dev).then_some(dev)
+}
+
 /// Strip Windows' extended-length (`\\?\`) prefix from a resolved path.
 ///
 /// Tauri's resource resolver canonicalizes, and on Windows canonicalization yields a VERBATIM

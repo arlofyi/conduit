@@ -13,11 +13,15 @@ mod agy_usage;
 mod asks;
 mod board;
 mod bridge;
+#[cfg(test)]
+mod bridge_protocol;
 mod bridge_view;
 mod broker;
 mod claude_status;
 mod claude_usage;
 // `pub` so `tests/cli_open.rs` can drive the real handler with a real shim process.
+mod app_control;
+mod app_mcp;
 pub mod cli_open;
 pub mod cli_shim;
 mod clipboard;
@@ -37,6 +41,8 @@ mod conversation_repair;
 mod diag;
 mod fleet;
 mod fleet_mcp;
+mod fleet_news;
+mod fleet_wait;
 mod format;
 mod fsops;
 mod git;
@@ -48,14 +54,19 @@ mod hooks;
 mod hotexit;
 pub mod ide_diagnostics;
 pub mod ide_host;
+mod input_gate;
+pub mod jobs;
 mod local_llm;
 mod local_ports;
+mod machines;
+mod machines_mcp;
 mod menu;
 mod mobile_devices;
 mod notify;
 mod openrouter_usage;
 mod orchestration_policy;
 mod pairing;
+mod phone_accounts;
 mod phone_fs;
 mod phone_usage;
 mod plugins;
@@ -63,11 +74,17 @@ mod port_tunnel;
 mod project_new;
 mod proposals;
 mod pty;
+mod report;
 mod root_chat;
 mod root_chat_agy;
 mod root_chat_options;
 mod root_mcp;
 mod routing;
+// tmux is the only source of a rendered screen, and tmux is not a Windows thing.
+#[cfg(not(windows))]
+mod screen_rules;
+#[cfg(not(windows))]
+mod screen_watch;
 mod scrollback;
 mod search;
 #[cfg_attr(windows, allow(dead_code))]
@@ -77,6 +94,10 @@ mod session_options;
 mod status_rules;
 mod store;
 mod subagents;
+#[cfg(target_os = "linux")]
+pub mod sudo_helper;
+#[cfg(target_os = "linux")]
+mod sudo_relay;
 mod tailscale;
 mod tasks;
 mod telemetry;
@@ -88,6 +109,7 @@ mod transcript_user;
 mod turn_review;
 mod updates;
 mod uploads;
+mod url_key;
 mod usage_tally;
 mod window_registry;
 mod worktree;
@@ -424,6 +446,90 @@ fn pty_spawn(
         None => (fleet_only_config().flatten(), false),
     };
 
+    // Machines: a real, non-private session whose project was given a machine gets the
+    // machines MCP server. Decided here only for DELIVERY -- every call is checked again
+    // when it is made (`machines_mcp`), so a project taken off a machine loses it at once.
+    // Claude takes it merged into its `--mcp-config` file (never strict because of this:
+    // `strict_mcp` is untouched); Command Code takes it in its worktree `.mcp.json` below.
+    let machines_block = (!shell_only)
+        .then(|| {
+            let ms = app.try_state::<Arc<machines::Machines>>()?;
+            let caller = machines::caller_for(&store.list(), &session_id)?;
+            ms.any_for(&caller.project_id)
+                .then(|| machines_mcp::mcp_config_json(&ms, &session_id))
+                .flatten()
+        })
+        .flatten();
+    let mcp_config_path = match (&machines_block, is_claude_session) {
+        (Some(block), true) => {
+            let existing = mcp_config_path
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            let path = crate::store::data_dir().join(format!("session-mcp-{session_id}.json"));
+            match write_owner_only(
+                &path,
+                &crate::agent::add_mcp_block(existing.as_deref(), block),
+            ) {
+                Ok(()) => Some(path.to_string_lossy().to_string()),
+                Err(e) => {
+                    crate::diag::warn(
+                        "spawn",
+                        format!(
+                            "machines mcp-config write failed ({e}); starting without machines"
+                        ),
+                    );
+                    mcp_config_path
+                }
+            }
+        }
+        _ => mcp_config_path,
+    };
+    // App control: every real, non-private session can operate Conduit itself
+    // (`app_mcp`). Like machines, this only decides DELIVERY -- each call is checked again
+    // when it is made -- and it never makes the config strict.
+    let app_block = (!shell_only)
+        .then(|| {
+            app_control::caller_for(&store.list(), &session_id)?;
+            app_mcp::mcp_config_json(&session_id)
+        })
+        .flatten();
+    let mcp_config_path = match (&app_block, is_claude_session) {
+        (Some(block), true) => {
+            let existing = mcp_config_path
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            let path = crate::store::data_dir().join(format!("session-mcp-{session_id}.json"));
+            match write_owner_only(
+                &path,
+                &crate::agent::add_mcp_block(existing.as_deref(), block),
+            ) {
+                Ok(()) => Some(path.to_string_lossy().to_string()),
+                Err(e) => {
+                    crate::diag::warn(
+                        "spawn",
+                        format!("app mcp-config write failed ({e}); starting without app control"),
+                    );
+                    mcp_config_path
+                }
+            }
+        }
+        _ => mcp_config_path,
+    };
+    // Conduit's own skills, as bundled plugins: `conduit` for every real Claude session,
+    // `machines` only beside the machines server.
+    let mut extra_plugin_dirs: Vec<String> = Vec::new();
+    if !shell_only && is_claude_session {
+        let mut add = |name: &str| {
+            if let Some(dir) = continuity::bundled_plugin_dir(&app, name) {
+                extra_plugin_dirs.push(dir.to_string_lossy().into_owned());
+            }
+        };
+        add("conduit-plugin");
+        if machines_block.is_some() {
+            add("conduit-machines-plugin");
+        }
+    }
+
     // Feature 4 silo: a siloed session (under private mode) must not stream its output to any
     // remote (mobile-bridge) viewer. Resolved here so the PTY reader can gate its fan-out.
     let suppress_remote =
@@ -581,6 +687,16 @@ fn pty_spawn(
             if let Some(rel) = adapter.project_mcp_config_rel_path() {
                 let mcp_port = fleet.mcp_port.load(Ordering::SeqCst);
                 crate::fleet::write_project_mcp_config(&wt_path, rel, mcp_port, &session_id);
+                // The machines server rides the same file, and only here: this worktree
+                // is one session's own directory.
+                for block in machines_block.iter().chain(app_block.iter()) {
+                    let file = std::path::Path::new(&wt_path).join(rel);
+                    let existing = std::fs::read_to_string(&file).ok();
+                    let _ = write_owner_only(
+                        &file,
+                        &crate::agent::add_mcp_block(existing.as_deref(), block),
+                    );
+                }
                 // The tools are useless if the worker does not know it has them, and
                 // this adapter has no system-prompt flag to be told through.
                 hooks::write_worker_brief_context(&wt_path);
@@ -613,6 +729,19 @@ fn pty_spawn(
             hooks::install_plugin(&working_directory, port, &plugin);
         }
         (working_directory.clone(), None, None)
+    };
+
+    // Agent Teams: the switch and the pinned teammate mode ride a `--settings` file (see
+    // `hooks::agent_teams_settings` for why not the environment). `--settings` takes one
+    // file, so a worktree session's hooks file is replaced by one carrying both. If the
+    // write fails the session starts as a plain one rather than not at all.
+    let settings_path = if !shell_only
+        && agent == crate::agent::AgentId::Claude
+        && store.session_agent_teams(&session_id)
+    {
+        hooks::write_agent_teams_settings_file(port, settings_path.is_some()).or(settings_path)
+    } else {
+        settings_path
     };
 
     // Resume token: the agent's own captured conversation id. agy resumes via
@@ -672,6 +801,7 @@ fn pty_spawn(
         settings_path,
         mcp_config_path,
         continuity_plugin_dir,
+        extra_plugin_dirs,
         system_prompt_file,
         initial_prompt,
         account_config_dir,
@@ -832,7 +962,7 @@ fn ide_at_mention(
 
 #[tauri::command]
 fn pty_write(session_id: String, data: String, pty: State<Arc<PtyManager>>) -> Result<(), String> {
-    pty.write(&session_id, &data)
+    pty.write_human(&session_id, &data)
 }
 
 #[tauri::command]
@@ -921,21 +1051,45 @@ fn busy_sessions(
     session_ids: Vec<String>,
     pty: State<Arc<PtyManager>>,
     store: State<Arc<store::Store>>,
+    jobs: State<Arc<jobs::Jobs>>,
 ) -> Vec<String> {
     if session_ids.is_empty() {
         return Vec::new();
     }
     let procs = crate::agent_activity::process_table();
+    // A job started with `conduit run` is a child of Conduit, not of the agent, so the
+    // process-tree check below cannot see it. It is the agent's work all the same.
+    let with_jobs = jobs.busy_owners();
     session_ids
         .into_iter()
         .filter(|id| {
-            pty.session_root_pid(id)
-                .is_some_and(|root| crate::agent_activity::has_background_work(&procs, root))
+            with_jobs.contains(id)
+                || pty
+                    .session_root_pid(id)
+                    .is_some_and(|root| crate::agent_activity::has_background_work(&procs, root))
                 || pty::session_projects_dir(&store, id).is_some_and(|projects| {
                     subagents::has_running_subagent(&projects, &store.claude_conversation_id(id))
                 })
         })
         .collect()
+}
+
+/// Every job (`conduit run`), running and recently finished, for the Jobs panel.
+#[tauri::command]
+fn jobs_list(jobs: State<Arc<jobs::Jobs>>) -> Vec<jobs::JobView> {
+    jobs.list()
+}
+
+/// The last `lines` lines a job wrote. Empty when the job is gone.
+#[tauri::command]
+fn job_output(id: String, lines: usize, jobs: State<Arc<jobs::Jobs>>) -> String {
+    jobs.read(&id, lines.clamp(1, 2000)).unwrap_or_default()
+}
+
+/// Stop a running job from the Jobs panel. `(async)`: ending a process tree runs `kill`.
+#[tauri::command(async)]
+fn job_kill(id: String, jobs: State<Arc<jobs::Jobs>>) {
+    let _ = jobs.kill(&id);
 }
 
 /// Settings -> Sessions "Remove stray NUL files": sweep every project folder for the
@@ -2011,6 +2165,9 @@ fn add_session(
     // Feature C: MCP registry names this session may load. None = inherit everything
     // (today's behavior). See `Session::mcp_servers` for why None != Some(<everything>).
     mcp_servers: Option<Vec<String>>,
+    // Start the session as an Agent Teams lead. Optional so a caller written before the
+    // feature still creates a plain session. Honoured for Claude only.
+    agent_teams: Option<bool>,
     model: Option<String>,
     // `conduit open --worktree <slug>`: use this slug instead of the one derived from the
     // name. Ignored without `use_worktree`; an invalid slug is dropped (derived one stays).
@@ -2039,6 +2196,13 @@ fn add_session(
     if model.is_some() {
         store.set_session_model(&session.id, model.clone());
         session.model = model;
+    }
+    // Claude only, decided here rather than trusted from the caller: the setting is a
+    // Claude Code switch, and a flag stored on another agent's session would be a lie the
+    // UI later reads back.
+    if agent_teams == Some(true) && agent == crate::agent::AgentId::Claude {
+        store.set_session_agent_teams(&session.id, true);
+        session.agent_teams = true;
     }
     if use_worktree {
         if let Some(slug) = worktree_slug.filter(|s| crate::worktree::valid_slug(s)) {
@@ -2204,9 +2368,12 @@ fn set_account_agents(
     store.set_account_agents(&account_id, agents);
 }
 
-#[tauri::command]
+/// Async: moving a Claude session to another account copies its conversation's transcript
+/// into the new account's config dir (`phone_accounts::move_session_account`), and a
+/// transcript can be tens of MB -- never on the UI thread.
+#[tauri::command(async)]
 fn set_session_account(session_id: String, account_id: Option<String>, store: State<Arc<Store>>) {
-    store.set_session_account(&session_id, account_id);
+    crate::phone_accounts::move_session_account(&store, &session_id, account_id);
 }
 
 /// Pin or clear one session's model. `None` clears it, which is how a session goes back to
@@ -2569,7 +2736,11 @@ fn remove_session(
     session_id: String,
     store: State<Arc<Store>>,
     pty: State<Arc<PtyManager>>,
+    fleet: State<Arc<crate::fleet::FleetState>>,
+    jobs: State<Arc<jobs::Jobs>>,
 ) {
+    fleet.news.forget(&session_id);
+    jobs.kill_owned_by(&session_id);
     pty.kill(&session_id);
     pty.kill(&format!("{session_id}::term"));
     // A Hermes session owns a generated overlay directory under the data dir. Deleting the
@@ -2614,15 +2785,26 @@ fn stop_session(
     pty: State<Arc<PtyManager>>,
     fleet: State<Arc<crate::fleet::FleetState>>,
 ) {
+    retire_session(&store, &pty, &fleet, &session_id);
+}
+
+/// What "stop" means, for the sidebar's command above and for an agent's `session_stop`
+/// (`app_mcp.rs`), so the two end in the same state.
+pub(crate) fn retire_session(
+    store: &Store,
+    pty: &PtyManager,
+    fleet: &crate::fleet::FleetState,
+    session_id: &str,
+) {
     // `retire`, never `kill`: the session is coming back, so its scrollback snapshot has to
     // outlive the teardown. `kill` means destroy and deletes it.
-    pty.retire(&session_id);
+    pty.retire(session_id);
     pty.retire(&format!("{session_id}::term"));
     // The status mirror is hook-driven; with the agent gone no hook will ever clear a
     // stale "running", which would keep the quit guard warning about a dead process.
-    fleet.set_running(&session_id, false);
-    store.set_session_agent_state(&session_id, Some("idle"));
-    store.set_session_stopped(&session_id, true);
+    fleet.set_running(session_id, false);
+    store.set_session_agent_state(session_id, Some("idle"));
+    store.set_session_stopped(session_id, true);
 }
 
 /// Clear the stopped flag. Spawning stays with the frontend -- `TerminalView` owns the
@@ -2761,7 +2943,7 @@ fn claude_title(prompt: &str) -> Option<String> {
     };
     #[cfg(not(windows))]
     let mut builder = {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let shell = crate::pty::login_shell();
         let mut c = Command::new(shell);
         c.args(["-i", "-l", "-c", TITLER_COMMAND]);
         c
@@ -3077,6 +3259,7 @@ fn set_dirty_count(window: tauri::Window, count: usize, dirty: State<DirtyGuard>
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     pty.kill_all();
+    app.state::<Arc<jobs::Jobs>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.exit(0);
 }
@@ -3091,7 +3274,20 @@ fn prepare_for_update(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     // On Windows the installer exits the process without a RunEvent::Exit.
     diag::log_stats("before update");
     pty.kill_all();
+    app.state::<Arc<jobs::Jobs>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
+    app.state::<Arc<machines::Machines>>().shut_down();
+}
+
+/// A file that carries a per-session key: readable by the owner only where the OS allows.
+fn write_owner_only(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    std::fs::write(path, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 // ---- Notifications -----------------------------------------------------------
@@ -3147,7 +3343,8 @@ fn mcp_apply(
     };
     #[cfg(not(windows))]
     let out = {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let shell = crate::pty::login_shell();
+        let cmd = format!("{}{cmd}", crate::agent::posix_path_fallback());
         std::process::Command::new(shell)
             .args(["-i", "-l", "-c", &cmd])
             .env_remove("npm_config_prefix")
@@ -3187,7 +3384,8 @@ fn install_agent(agent: crate::agent::AgentId) -> Result<String, String> {
         .map_err(|e| format!("spawn installer: {e}"))?;
     #[cfg(not(windows))]
     let out = {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let shell = crate::pty::login_shell();
+        let cmd = format!("{}{cmd}", crate::agent::posix_path_fallback());
         std::process::Command::new(&shell)
             .args(["-i", "-l", "-c", &cmd])
             .env_remove("npm_config_prefix")
@@ -3196,11 +3394,11 @@ fn install_agent(agent: crate::agent::AgentId) -> Result<String, String> {
             .output()
             .map_err(|e| format!("spawn installer: {e}"))?
     };
-    let combined = format!(
+    let combined = crate::agent::strip_job_control_noise(&format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
-    );
+    ));
     if out.status.success() {
         Ok(combined.trim().to_string())
     } else if combined.trim().is_empty() {
@@ -3210,9 +3408,9 @@ fn install_agent(agent: crate::agent::AgentId) -> Result<String, String> {
     }
 }
 
-/// Open a directory in VS Code. Tries the `code` CLI first (cross-platform), then
-/// falls back to launching by macOS bundle id / app name so it still works when the
-/// `code` shell command isn't installed.
+/// Open a directory in VS Code. Tries the `code` CLI first (cross-platform), then each
+/// platform's own fallback: cmd.exe's PATHEXT on Windows, the bundle id / app name on macOS,
+/// the snap and Flatpak installs on Linux.
 #[tauri::command(async)]
 fn open_in_vscode(dir: String) -> Result<(), String> {
     use std::process::Command;
@@ -3257,11 +3455,33 @@ fn open_in_vscode(dir: String) -> Result<(), String> {
         }
     }
 
-    Err(
-        "Couldn't launch VS Code. Install the `code` command (VS Code → Cmd+Shift+P → \
-         \"Shell Command: Install 'code' command in PATH\") or make sure VS Code is installed."
-            .into(),
-    )
+    // Linux: the .deb/.rpm put `code` in /usr/bin, which the PATH check above finds. A snap
+    // lives in /snap/bin, absent from PATH in some GUI sessions, and a Flatpak has no `code`
+    // on PATH at all -- it is launched through `flatpak run`.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if ran({
+            let mut c = Command::new("/snap/bin/code");
+            c.arg(&dir).no_window();
+            c
+        }) {
+            return Ok(());
+        }
+        if ran({
+            let mut c = Command::new("flatpak");
+            c.args(["run", "com.visualstudio.code", &dir]).no_window();
+            c
+        }) {
+            return Ok(());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    let hint = "Install the `code` command (VS Code → Cmd+Shift+P → \"Shell Command: Install \
+                'code' command in PATH\") or make sure VS Code is installed.";
+    #[cfg(not(target_os = "macos"))]
+    let hint = "Make sure VS Code is installed and its `code` command is on your PATH.";
+    Err(format!("Couldn't launch VS Code. {hint}"))
 }
 
 /// Open an http(s) URL in the user's default browser. Mirrors `open_in_vscode`'s
@@ -3344,15 +3564,84 @@ fn reveal_path(path: String) -> Result<(), String> {
             .parent()
             .unwrap_or_else(|| Path::new("/"))
             .to_path_buf();
-        return match Command::new("xdg-open").arg(parent).no_window().status() {
+        match Command::new("xdg-open").arg(parent).no_window().status() {
             Ok(s) if s.success() => Ok(()),
             Ok(s) => Err(format!("opener exited with {s}")),
             Err(e) => Err(format!("failed to launch opener: {e}")),
-        };
+        }
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// The helper and client modes of this binary (`sudo_helper.rs`). Checked by `main` before
+/// any GUI starts: `Some(exit code)` when this process is one of them.
+pub fn sudo_entry() -> Option<i32> {
+    #[cfg(target_os = "linux")]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match args.first().map(String::as_str) {
+            Some(sudo_helper::HELPER_FLAG) => return Some(sudo_helper::helper_main(&args[1..])),
+            Some(sudo_helper::CLIENT_FLAG) => return Some(sudo_helper::client_main(&args[1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// "sudo for sessions" for the Settings row and the cards. `supported` is false off Linux.
+#[tauri::command]
+fn sudo_status(app: tauri::AppHandle) -> serde_json::Value {
+    #[cfg(target_os = "linux")]
+    if let Some(relay) = app.try_state::<Arc<sudo_relay::SudoRelay>>() {
+        let s = relay.status();
+        return serde_json::json!({ "supported": true, "unlocked": s.unlocked, "projectIds": s.project_ids });
+    }
+    let _ = app;
+    serde_json::json!({ "supported": false, "unlocked": false, "projectIds": [] })
+}
+
+/// Requests waiting for a card, for a window that opens after they were raised.
+#[tauri::command]
+fn sudo_pending(app: tauri::AppHandle) -> Vec<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    if let Some(relay) = app.try_state::<Arc<sudo_relay::SudoRelay>>() {
+        return relay
+            .pending()
+            .into_iter()
+            .filter_map(|v| serde_json::to_value(v).ok())
+            .collect();
+    }
+    let _ = app;
+    Vec::new()
+}
+
+/// A desktop card's answer. Async: an unlock waits for sudo to check the password.
+#[tauri::command(async)]
+fn sudo_answer(
+    app: tauri::AppHandle,
+    id: String,
+    allow: bool,
+    password: Option<String>,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if let Some(relay) = app.try_state::<Arc<sudo_relay::SudoRelay>>() {
+        return relay.answer(&id, allow, password, asks::By::Desktop);
+    }
+    let _ = (app, id, allow, password);
+    Err("sudo for sessions is not available here.".into())
+}
+
+/// Lock now: the helper stops taking commands and exits once running ones end.
+#[tauri::command]
+fn sudo_lock(app: tauri::AppHandle) {
+    #[cfg(target_os = "linux")]
+    if let Some(relay) = app.try_state::<Arc<sudo_relay::SudoRelay>>() {
+        relay.lock();
+        let _ = tauri::Emitter::emit(&app, "sudo-changed", ());
+    }
+    let _ = app;
+}
+
 pub fn run() {
     // Local log file + panic hook first, so a failure anywhere below is on disk.
     diag::init();
@@ -3399,17 +3688,35 @@ pub fn run() {
         store::data_dir().join("mobile-devices.json"),
     ));
 
+    let bridge_controller = Arc::new(bridge::BridgeController::new(mobile_devices.clone()));
+    // Before the listener is up, so a helper never finds the port without the token.
+    bridge_controller.publish_local_token(&store::data_dir());
+
+    // sudo for sessions (Linux): the shim goes first on every session's PATH.
+    #[cfg(target_os = "linux")]
+    let sudo_relay = {
+        let relay = Arc::new(sudo_relay::SudoRelay::new(&store::data_dir()));
+        if let Some(bin) = relay.install_shim(&store::data_dir()) {
+            sudo_relay::set_shim_dir(bin);
+        }
+        relay
+    };
+    #[cfg(target_os = "linux")]
+    let builder = builder.manage(sudo_relay);
+
     builder
         .manage(Arc::new(PtyManager::new()))
         .manage(crate::ide_host::IdeHost::new())
         .manage(Arc::new(Store::new()))
-        .manage(Arc::new(bridge::BridgeController::new(
-            mobile_devices.clone(),
-        )))
+        .manage(bridge_controller)
         .manage(mobile_devices)
         .manage(Arc::new(pairing::Pairing::default()))
         .manage(Arc::new(HookState::default()))
         .manage(Arc::new(crate::fleet::FleetState::default()))
+        .manage(Arc::new(crate::jobs::Jobs::default()))
+        .manage(Arc::new(
+            machines::Machines::load(&crate::store::data_dir()),
+        ))
         .manage(Arc::new(crate::board::BoardState::default()))
         .manage(Arc::new(TaskBoard::default()))
         .manage(Arc::new(claude_usage::ClaudeAuth::default()))
@@ -3538,6 +3845,17 @@ pub fn run() {
             let ask_gate = app.state::<Arc<asks::AskGate>>().inner().clone();
             // agy prompts as permission cards (agy fires no permission hook).
             agy_prompts::start(app.handle().clone());
+            // Dialogs read off the screen, for agents whose hooks cannot report them.
+            #[cfg(not(windows))]
+            screen_watch::start(app.handle().clone());
+            {
+                // The Jobs panel refetches on this; a job starting or ending is the only
+                // thing that changes its list.
+                let app_for_jobs = app.handle().clone();
+                app.state::<Arc<jobs::Jobs>>().set_notifier(move || {
+                    let _ = app_for_jobs.emit("jobs-changed", ());
+                });
+            }
             hooks::start(
                 app.handle().clone(),
                 hook_state,
@@ -3694,9 +4012,20 @@ pub fn run() {
                 let fleet_for_sweep = fleet.clone();
                 let app_for_sweep = app.handle().clone();
                 let store_for_stale = store.clone();
+                let pty_for_sweep = app.state::<Arc<PtyManager>>().inner().clone();
                 std::thread::spawn(move || loop {
                     std::thread::sleep(std::time::Duration::from_secs(60));
                     let swept = fleet_for_sweep.sweep_stale_working();
+                    // A session that just stopped reading as `running` may be a Conductor
+                    // with worker news held for the end of its turn. `kick` is a no-op for
+                    // anything with nothing queued.
+                    for id in &swept {
+                        crate::fleet_news::kick(
+                            pty_for_sweep.clone(),
+                            fleet_for_sweep.clone(),
+                            id.clone(),
+                        );
+                    }
                     // A stale "running" must not survive into state.json either, or the next
                     // launch would resume a session nothing was happening in.
                     for id in &swept {
@@ -3706,6 +4035,28 @@ pub fn run() {
                         let _ = app_for_sweep.emit("session-stale", swept);
                     }
                 });
+            }
+
+            {
+                let machines = app.state::<Arc<machines::Machines>>().inner().clone();
+                let app_for_machines = app.handle().clone();
+                machines.set_on_change(Box::new(move || {
+                    let _ = app_for_machines.emit("machines-changed", ());
+                }));
+                machines_mcp::start(store.clone(), machines);
+            }
+
+            {
+                // App control: every real session can operate Conduit itself.
+                let app_for_control = app.handle().clone();
+                app_mcp::start(app_mcp::Ctx::new(
+                    store.clone(),
+                    app.state::<Arc<PtyManager>>().inner().clone(),
+                    app.state::<Arc<crate::fleet::FleetState>>().inner().clone(),
+                    Arc::new(move |name, payload| {
+                        let _ = app_for_control.emit(name, payload);
+                    }),
+                ));
             }
 
             let proposals = app.state::<Arc<proposals::Proposals>>().inner().clone();
@@ -3759,6 +4110,9 @@ pub fn run() {
             set_keep_agents_in_project,
             remove_stray_nul_files,
             busy_sessions,
+            jobs_list,
+            job_output,
+            job_kill,
             any_agent_running,
             load_projects,
             add_project,
@@ -3890,6 +4244,21 @@ pub fn run() {
             reveal_path,
             claude_status::fetch_claude_status,
             tailscale::tailscale_status,
+            machines::machines_list,
+            machines::machines_waiting,
+            machines::machines_tailnet,
+            machines::machine_create,
+            machines::machine_update,
+            machines::machine_remove,
+            machines::machine_set_password,
+            machines::machine_forget_password,
+            machines::machine_check,
+            machines::machine_runs,
+            machines::machine_answer,
+            sudo_status,
+            sudo_pending,
+            sudo_answer,
+            sudo_lock,
             mobile_devices::mobile_settings,
             mobile_devices::mobile_set_enabled,
             mobile_devices::mobile_set_mirroring,
@@ -3921,10 +4290,13 @@ pub fn run() {
             mcp_apply,
             install_agent,
             telemetry::telemetry_ping,
+            telemetry::telemetry_preview,
+            telemetry::telemetry_forget,
             diag::diagnostics,
             diag::log_frontend_error,
             updates::update_should_notify,
             clipboard::clipboard_read_for_paste,
+            clipboard::clipboard_write_text,
             plugins::list_plugins,
             plugins::read_plugin_source,
             plugins::set_plugin_enabled,
@@ -3937,6 +4309,8 @@ pub fn run() {
         .run(|app_handle, event| match event {
             tauri::RunEvent::ExitRequested { .. } => {
                 app_handle.state::<Arc<PtyManager>>().kill_all();
+                app_handle.state::<Arc<jobs::Jobs>>().kill_all();
+                app_handle.state::<Arc<machines::Machines>>().shut_down();
                 app_handle
                     .state::<Arc<root_chat::RootChatState>>()
                     .kill_all();

@@ -239,13 +239,10 @@ pub fn write_token_file_in(dir: &Path) -> String {
         uuid::Uuid::new_v4().simple()
     );
     let path = token_file_path_in(dir);
-    if let Err(e) = fs::write(&path, format!("{token}\n")) {
+    // Created 0600, not written and then narrowed: on a first run there was a moment when
+    // the file existed with the umask's mode.
+    if let Err(e) = crate::machines::write_private(&path, format!("{token}\n").as_bytes(), 0o600) {
         crate::diag::error("cli", format!("could not write cli token: {e}"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
     }
     token
 }
@@ -265,12 +262,9 @@ pub(crate) fn secret_eq(a: &str, b: &str) -> bool {
         == 0
 }
 
-/// Authenticate and parse one `/open` request. Pure -- no IO, no Tauri.
-pub fn parse_open(
-    headers: &[(String, String)],
-    body: &str,
-    expected: &str,
-) -> Result<OpenRequest, Reject> {
+/// The two checks every route that ACTS must pass, shared so no route can skip one:
+/// `/open` here, and `/job` in `jobs.rs`. Pure -- no IO, no Tauri.
+pub fn authenticate(headers: &[(String, String)], expected: &str) -> Result<(), Reject> {
     // Origin FIRST: a page must not be able to use this route as a token oracle.
     if headers
         .iter()
@@ -287,6 +281,16 @@ pub fn parse_open(
     if expected.is_empty() || !secret_eq(supplied, expected) {
         return Err(Reject::BadToken);
     }
+    Ok(())
+}
+
+/// Authenticate and parse one `/open` request. Pure -- no IO, no Tauri.
+pub fn parse_open(
+    headers: &[(String, String)],
+    body: &str,
+    expected: &str,
+) -> Result<OpenRequest, Reject> {
+    authenticate(headers, expected)?;
     let req: OpenRequest = serde_json::from_str(body).map_err(|_| Reject::BadBody)?;
     if req.path.trim().is_empty() {
         return Err(Reject::BadBody);

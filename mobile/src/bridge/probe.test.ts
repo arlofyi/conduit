@@ -36,6 +36,25 @@ describe("probe", () => {
     expect(closed).toHaveLength(20);
   });
 
+  it("a_conduit_that_wants_its_local_token_is_left_out", async () => {
+    const make = (): ProbeSocket => {
+      const s: ProbeSocket = { onmessage: null, onclose: null, onerror: null, close: () => undefined };
+      setTimeout(() =>
+        s.onmessage?.({
+          data: JSON.stringify({
+            type: "hello",
+            macName: "Installed",
+            conduitVersion: "0.56.0",
+            protocolVersion: 1,
+            loopbackAuth: true,
+          }),
+        }),
+      );
+      return s;
+    };
+    expect(await probePort(8455, make, 50)).toBeNull();
+  });
+
   it("silent_port_times_out_to_null", async () => {
     expect(await probePort(8455, factory({}, []), 10)).toBeNull();
   });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import {
@@ -7,6 +7,8 @@ import {
   clampMinutes,
   type LaunchRestore,
 } from "../sessionLifecycle";
+import { listen } from "@tauri-apps/api/event";
+import type { SudoStatus } from "../sudo";
 import { Dropdown } from "./Dropdown";
 import { Button, SettingRow } from "./ui";
 
@@ -122,6 +124,8 @@ export function SessionSettings() {
         detail="Returns Claude's shell to the session's folder after every command (Claude Code's CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR). Without it, one `cd /` or `cd ~` sticks for the rest of the session, which is how agents end up working on files outside the project. Applies to sessions started after the change."
       />
 
+      <SudoRow />
+
       {isWindows && (
         <SettingRow
           id="clean-nul"
@@ -138,5 +142,50 @@ export function SessionSettings() {
         />
       )}
     </div>
+  );
+}
+
+/** "sudo for sessions" (Linux only): what is unlocked, and Lock now. */
+function SudoRow() {
+  const [status, setStatus] = useState<SudoStatus | null>(null);
+  const projects = useStore((s) => s.projects);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      invoke<SudoStatus>("sudo_status")
+        .then((s) => alive && setStatus(s))
+        .catch(() => {});
+    void load();
+    const offs = [listen("sudo-changed", load), listen("sudo-resolved", load)];
+    return () => {
+      alive = false;
+      offs.forEach((p) => void p.then((f) => f()));
+    };
+  }, []);
+
+  if (!status?.supported) return null;
+  const names = status.projectIds
+    .map((id) => projects.find((p) => p.id === id)?.name)
+    .filter((n): n is string => !!n);
+  return (
+    <SettingRow
+      id="sudo-sessions"
+      title="sudo for sessions"
+      control={
+        <div className="setting-inline">
+          <span className="setting-note">
+            {status.unlocked ? `Unlocked for ${names.length ? names.join(", ") : "no project yet"}` : "Locked"}{" "}
+          </span>
+          <Button
+            disabled={!status.unlocked}
+            onClick={() => void invoke("sudo_lock").then(() => invoke<SudoStatus>("sudo_status").then(setStatus))}
+          >
+            Lock now
+          </Button>
+        </div>
+      }
+      detail="When an agent or a session's shell runs sudo, Conduit shows a card here and on your paired phone. Your password is passed once to sudo, which starts a small root helper; the password itself is not kept anywhere. From then on, sessions of the unlocked projects (and only those) run sudo without asking, until you lock it, quit Conduit, or the computer restarts. sudo -i, -s, -e and other users still go to the real sudo."
+    />
   );
 }

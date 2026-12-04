@@ -38,6 +38,7 @@ CONDUIT_DATA_DIR_NAME=ConduitTauri-dev pnpm tauri dev
 ```
 
 This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app coexist.
+(On Linux the base is `~/.local/share/` — `$XDG_DATA_HOME` — and the same rule applies.)
 
 ## Testing reality
 
@@ -50,12 +51,14 @@ This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app c
   typecheck + `pnpm test` + `pnpm build` on one job, `cargo fmt --check` + `cargo clippy
   -D warnings` + `cargo test` on another. Clippy is strict; fix the lint rather than
   weakening the gate.
-- **The Rust job is a matrix: macOS AND Windows.** The two compile different programs
-  (`tmux`/`session_budget` are cfg-gated; spawn, PTY, path and process-kill each have a
-  Windows arm), so a green macOS leg proves nothing about Windows. It was macOS-only for
-  76 commits and the Windows build was broken that whole time. If you add a
-  `#[cfg(windows)]` block, the Windows leg is the only thing that will ever compile or
-  lint it.
+- **The Rust job is a matrix: macOS, Windows AND Linux.** The three compile different
+  programs (`tmux`/`session_budget` are cfg-gated; spawn, PTY, path and process-kill each
+  have a Windows arm; memory, `ss`, hostname and the Tailscale paths each have a Linux arm),
+  so a green macOS leg proves nothing about the other two. It was macOS-only for 76
+  commits and the Windows build was broken that whole time. If you add a `#[cfg(windows)]`
+  or `target_os = "linux"` block, that leg is the only thing that will ever compile or lint
+  it. Note `not(windows)` means macOS AND Linux: a macOS-only assumption there (a path under
+  `/Applications`, `open`, zsh) is a Linux bug. See "Where Linux lives".
 - **Component tests are deliberately absent.** Testing `Terminal.tsx` needs a mounted
   xterm, a PTY, and the Tauri bridge, and a shallow render would assert nothing worth
   maintaining. Verify UI changes with `pnpm exec tsc --noEmit` / `pnpm build` **and by
@@ -409,6 +412,103 @@ place that decides how.
   is dropped under `prefers-reduced-motion`. The ring still distinguishes the states without
   it, and the meaning is in the tooltip so it never rests on hue alone.
 
+## Where Linux lives
+
+Linux (x86_64, `.deb`) shares macOS's POSIX code almost everywhere — the same PTY spawn
+through a login shell, the same tmux keep-alive, the same hook commands. What is its own:
+
+- **`/bin/sh` is dash, not bash.** Claude Code runs hooks through `sh`, and dash is stricter:
+  a syntax error in a `.`-sourced file kills the whole shell (exit 2), and exit 2 from a
+  `UserPromptSubmit` hook BLOCKS the prompt. `hooks::ENDPOINT_PRELUDE` sources the endpoint
+  file in a subshell first for that reason; `..._under_every_posix_shell` runs the generated
+  commands under dash and bash. Any new POSIX hook text must stay POSIX — test it on dash.
+- **Never fall back to zsh.** Every `<shell> -i -l -c` spawn takes `pty::login_shell()`:
+  `$SHELL`, else the account's `/etc/passwd` shell (by the uid in `/proc/self/status`), else
+  bash. A stock Ubuntu has no zsh, and a GUI launch may have no `$SHELL`.
+- **The login shell's PATH is not trusted to find agents.** Claude's installer writes
+  `~/.local/bin/claude`, and Ubuntu adds that folder in `~/.profile`, which bash skips when
+  a `~/.bash_profile` exists. `agent::posix_path_fallback()` APPENDS the usual install
+  folders that exist (`~/.local/bin`, `~/.claude/local`, nvm, bun, volta, ...) and is
+  prefixed to detection, install, `mcp_apply` AND the session spawn. All four, or detection
+  finds an agent that a session then cannot start. Claude's one-click install on macOS and
+  Linux is Anthropic's `install.sh` (no Node.js needed; a stock Ubuntu has no `npm`).
+- **A GUI-launched app has no `$HOSTNAME`** (bash never exports it), so `bridge::system_name`
+  reads `/proc/sys/kernel/hostname`.
+- **Tailscale is a daemon plus CLI, with no app.** `find_cli` looks in `/usr/bin`,
+  `/usr/local/bin`, `/snap/bin`; `status --json`/`whois` need no root. `tailscale_open_app`
+  returns an explicit error naming `sudo tailscale up` — Conduit still never runs `up`.
+- **Packaging is `tauri.linux.conf.json`**, merged over `tauri.conf.json` only on a Linux
+  build: `.deb` target, `Depends: curl` (every hook posts through it; a stock Ubuntu desktop
+  lacks it), `Recommends: tmux, git`. `createUpdaterArtifacts` is off there so a local build
+  needs no signing key; `release.yml` passes `tauri.release-linux.conf.json` to turn them back
+  on. The installed app's bundle type is baked in at bundling time, so a `.deb` install asks
+  `latest.json` for `linux-x86_64-deb` (installed with `pkexec dpkg -i`) and an AppImage for
+  `linux-x86_64`. A release with neither gives the plugin's "fallback platforms" error, which
+  `updateMessages.ts` turns into plain words.
+- **Release builds run on `ubuntu-22.04`, the oldest Ubuntu with WebKitGTK 4.1.** The binary
+  links the build host's glibc: built on 24.04 (glibc 2.39) it will not start on 22.04. Do not
+  move that leg to `ubuntu-latest`. After publishing, the leg installs its own `.deb` through
+  apt and requires the app to still be running 20 s after start under xvfb.
+- **The GUI e2e runs on Linux too** (`e2e.yml`, under `xvfb-run`). The embedded WebDriver
+  provider lives inside the app, so no WebKitWebDriver is needed; the `WebKitWebDriver not
+  found` warning the service prints is harmless.
+- **Not supported on Linux, on purpose:** the Tailscale app button (above), file selection in
+  the file manager (`xdg-open` opens the containing folder; the label says so via
+  `platform.ts revealLabel`), and macOS's overlay title bar (native decorations instead).
+- **Unverified on hardware until noted otherwise:** WebKitGTK under Wayland can open a blank
+  window on some GPU drivers (`WEBKIT_DISABLE_DMABUF_RENDERER=1` is the known workaround; it
+  is documented in the README, deliberately NOT set by Conduit until a machine needs it), and
+  the WebGL terminal renderer and image paste under Wayland.
+
+## Where sudo for sessions lives
+
+Linux only. `sudo_helper.rs` (the root helper + the `sudo` client; both are THIS binary run
+with `--sudo-helper` / `--sudo-client`, dispatched in `main.rs` before any GUI),
+`sudo_relay.rs` (cards, unlock, grants, the `/sudo` route), `SudoDock.tsx` + `src/sudo.ts`,
+the phone's `SudoPrompt.tsx` + `logic/sudo.ts`. Design:
+`docs/superpowers/specs/2026-12-01-linux-sudo-relay-design.md`.
+
+- **The password is never kept.** It goes once into the stdin of
+  `sudo -k -S -p '' -- <exe> --sudo-helper <socket> <app pid> <app start>` and the buffer is
+  zeroed. What persists is the helper PROCESS. Never cache the password to "skip a card",
+  never log it, and keep `ClientMsg::SudoUnlock`'s hand-written `Debug`.
+- **The helper decides who may run, from the kernel, not the request.** `SO_PEERCRED` gives
+  the caller's pid; it must descend (`/proc/<pid>/status` PPid) from a pane the app GRANTed,
+  and the pane's start time must still match (pid reuse). The session id in a request is
+  for the log only. Grants are made per request (`handle_sudo` -> `session_root_pid`), so a
+  session started after the unlock needs no wiring. The client in turn refuses a helper
+  whose peer uid is not 0: a same-user process that bound the path first would otherwise
+  receive the caller's terminal fds.
+- **The helper must never outlive the app, by two independent paths**: the control pipe
+  (EOF or a `quit` line) AND polling the app's pid + start time. The pipe alone is not
+  enough: Ubuntu sets `use_pty`, and if sudo ever has a terminal it relays stdin through a
+  pty where EOF may never arrive. That is also why sudo is spawned under `setsid`.
+- **Running jobs finish when the helper closes; a job whose CALLER dies is killed** (SIGTERM,
+  then SIGKILL after `KILL_GRACE`). An agent's shell tool timing out must not leave a root
+  process behind.
+- **The socket is `/run/user/<uid>/conduit-sudo-<data dir name>.sock`**, created 0600 via
+  umask and `lchown`ed (never `chown`: the directory is the user's, and a root `chown`
+  through a planted symlink would hand them any file). Per data dir, so a dev build and the
+  installed app never share a helper.
+- **The shim (`<dataDir>/bin/sudo`) serves `sudo [-H] [-n] [-u root] [--] cmd` and
+  `sudo [-n] -v`** (clusters like `-nv` too); every other form (`-i`, `-s`, `-e`, `-l`,
+  `-k`, `-S`, `-A`, `-E`, another user) goes to the real `/usr/bin/sudo` unchanged. `-n`
+  and `-v` MUST stay served: agents probe with `sudo -n true` first, and under the user's
+  always-ask policy the real sudo fails that probe, so the agent decides sudo is unusable
+  even in an unlocked project (measured, 2026-12-01). `-n` never raises a card; locked, it
+  prints how to get asked and fails as `sudo -n` does. It rides `build_script`'s export line AND the
+  companion shell's, which also gets `CONDUIT_SESSION_ID` there for that reason.
+- **sudo travels in its OWN bridge frames** (`sudoPending`/`sudoAdded`/`sudoResolved`/
+  `sudoResult`, client `sudounlock`), never as a new `kind` in `pending`: a released phone
+  maps an unknown kind to a question card but ignores an unknown frame type. A private
+  session's request is never pushed, and `sudounlock` for one is refused.
+- **Android's background watcher notifies sudo requests too** (kind `"sudo"` in
+  `WatchRules.kt` / `watch.ts`, under the permission switch). `sudoPending` is a snapshot of
+  the sudo FAMILY only: `onSnapshot(list, sudo = true)` must never drop asks/permissions, and
+  a `pending` snapshot must never drop sudo items -- the two arrive in separate frames.
+- Tests run the real helper unprivileged (fd passing, refusal, caller death, both shutdown
+  paths); nothing in the suite runs sudo. The uid switch itself is only exercised by hand.
+
 ## Where the Windows spawn command lives
 
 `pty.rs` spawns Windows sessions as `cmd.exe /K <one argument>`, and that argument **must
@@ -531,6 +631,25 @@ with `set -g mouse on`, which the WHEEL needs and the BUTTONS must not have.
   stalls nor bolts. It never scrolls xterm's own buffer. If the swallow ever stops taking
   (an xterm upgrade moving the parser registry) the handler checks `term.modes.mouseTrackingMode`
   and hands the wheel back rather than leaving the pane unscrollable.
+- **Never test `term.buffer.active.type === "alternate"` to learn what the inner program is
+  doing.** tmux is itself a full-screen program to xterm, so the buffer is ALWAYS alternate
+  under it. The wheel handler once bailed out on that check, so every wheel fell to xterm's
+  arrow-key fallback and walked the shell's history. Only tmux knows (`#{alternate_on}`).
+- **An agent pane whose agent exited is a bare shell too, and is not `shellOnly`.** tmux
+  answers its buttons, so `tmux::MOUSE_BINDINGS` makes those answers sane: right-click does
+  nothing unless the program asked for the mouse (no Split/Kill menu), and the wheel sends
+  arrows to a full-screen program that did not. The drag stays tmux's copy-mode; releasing
+  copies through OSC 52.
+- **Scrollback is tmux copy-mode, stripped of its mode.** The same `MOUSE_BINDINGS` empty
+  the `copy-mode` key table down to the mouse, blank `copy-mode-position-format` (the yellow
+  `[14/24]` badge) and bind `Any` to `send-keys -X cancel ; send-keys`, which leaves the mode
+  and re-sends the key. Without it a scrolled-back pane swallows typing and paste until `q`.
+  A key added to that table is a key that stops reaching the shell while scrolled.
+- **OSC 52 is handled by hand** (`parseOsc52` + `registerOscHandler(52)`), for every pane.
+  xterm has no built-in handler, so `set-clipboard on` was copying into nothing. Writes only:
+  a `?` read request is never answered. The write goes through Rust (`clipboard_write_text`)
+  because WebKit refuses a clipboard write outside a user gesture and the sequence arrives
+  after the mouse-up.
 - Trade, accepted deliberately: a mouse-aware TUI run INSIDE the companion shell (vim
   `set mouse=a`) does not get the mouse there. Selection is the commoner need in a scratch
   shell; agent panes are untouched.
@@ -571,13 +690,160 @@ plus install/remove/status), and one listener in `App.tsx`.
   `cli_shim.rs` pin all of it, including that `release.yml` passes no `--features`.
 - Design: `docs/superpowers/specs/2026-09-04-conduit-cli-launcher-design.md`.
 
+## Where jobs (`conduit run`) live
+
+`jobs.rs` (engine + the `/job` route), the job subcommands in `cli_shim.rs`'s POSIX shim,
+`src/jobs.ts` + `JobsPanel.tsx` + `hooks/useJobs.ts`. An agent hands a slow command to
+Conduit instead of holding its own shell tool: `conduit run --bg -- cargo build`, then
+`conduit wait <job>` / `read` / `jobs` / `kill`.
+
+- **A CLI, not an MCP tool, on purpose.** The agent calls `conduit` through its own shell
+  tool, so the user's allow and deny rules for commands still apply. One MCP tool that runs
+  commands would be a single switch that skips all of them. Do not add `fleet_run`.
+- **`/job` passes the same two checks as `/open`** (`cli_open::authenticate`: Origin
+  refused first, then the per-boot token). It is handled on its own thread because `wait`
+  blocks, and it answers PLAIN TEXT so a POSIX shell needs no JSON parser.
+- **The shim sends its own `PATH` and directory.** Conduit is a GUI app; its PATH has none
+  of the user's tools. The job runs `/bin/sh -c` with the caller's PATH in the caller's
+  directory. One argument is a shell command as written; several are quoted word by word
+  (`sh_quote`, which keeps an argument's trailing newline -- a printf format ends in one).
+- **A job never cold-starts Conduit**, unlike `conduit <path>`: with nothing running there
+  is nowhere for it to run.
+- **`close_inherited_fds` runs in every job before exec, and is not optional.** On macOS a
+  pipe or accepted socket is created first and marked close-on-exec second, so a fork in
+  between hands the child someone else's descriptor. A job lives for minutes, and whoever
+  reads that pipe waits for EOF until the job exits -- in the app that reader is a `git`
+  call. A test pins it with a pipe deliberately left inheritable.
+- **`tests/cli_jobs.rs` runs one test at a time** (`ONE_AT_A_TIME`). Its tests spawn
+  long-lived shim processes from the same process that forks jobs, which is that same race
+  in the harness: 1 failure in 12 runs, then 7 in 15, before it was serialized.
+- **A job is its own process group** (`process_group(0)`); `kill_tree` signals the group, so
+  a pipeline dies with its shell. Jobs are killed with their owning session
+  (`remove_session`), on quit, and before an update.
+- **`busy_sessions` counts `Jobs::busy_owners`.** A job is a child of Conduit, not of the
+  agent, so the process-tree check cannot see it; without this, idle auto-stop would stop
+  an agent that is waiting on its own build.
+- **Limits:** 16 running, 64 kept (oldest finished dropped first, a running job never),
+  256 KB of output per job (the tail), ids `j1, j2, …` never reused in a run.
+- **The Jobs tab exists only while the project has jobs** (`jobsForProject`): owner's
+  project first, then the directory, and a job that belongs to no project shows in every
+  project so it is never running unseen. The list is event-driven (`jobs-changed`); only a
+  RUNNING job's output is polled.
+- **Windows:** the engine compiles and is tested there, but `conduit.cmd` refuses the job
+  subcommands by name (falling through would try to open a folder called `run`).
+- The shim marker went to `conduit-cli-shim-v4`; an installed v3 reads as outdated.
+
+## Where the shared `conduit` name lives
+
+Conduit Code (npm `@conduitcode/cli`) installs a command called `conduit` too. Both keep
+the name, so both follow ONE rule and the answer cannot depend on `PATH` order: the FIRST
+argument decides who answers. The contract text is in the conduit-code repo
+(`docs/conduit-bin-contract.md`, version 1); this side pins it in `cli_shim.rs`
+(`BIN_CONTRACT_VERSION`, `APP_FIRST_FLAGS`, `CODE_BIN`, `HANDOFF_ENV`).
+
+- **Ours:** the six verbs, `--skill`, the open form's own leading flags (`-a`, `--agent`,
+  `--worktree`, `--name`, `--prompt-file`, `--provider`), and a path (`.`, `..`, `~`,
+  anything starting `/`, `./`, `../`, `~/`, or the name of an existing directory). A verb
+  wins over a folder of the same name. **Everything else is Conduit Code's**, including
+  no argument at all, `-h`/`--help`, and `--model`/`--effort` when they LEAD a call (both
+  products have those two, so the open form must start with the path or `--agent`).
+- **The hand-off is `exec conduit-code "$@"`**, never `conduit`: that is the name being
+  shared, and `conduit-code` never hands anything back. `CONDUIT_BIN_HANDOFF=1` marks a
+  call that was already handed over; a shim that sees it answers the call itself, so two
+  `conduit`s cannot pass one call back and forth.
+- **Without Conduit Code installed the old behaviour stands:** no argument opens the
+  current folder and `-h` prints the app's usage. Any other Conduit Code command exits
+  127 with one line naming the npm package. A user with only the app sees no change.
+- **`install_dir` skips `/usr/local/bin` when the `conduit` there is not ours**
+  (`use_shared_dir`). npm's global bin directory is `/usr/local/bin` on some machines,
+  and `install` rightly refuses to replace a file Conduit did not write -- which used to
+  leave no way to install the command at all. `~/.local/bin` is where Conduit Code looks.
+- The verbs in the rule are read from the shim's own dispatch by a test, so a new
+  subcommand cannot ship without being claimed from Conduit Code; adding one (or a
+  leading flag) bumps the contract version in BOTH repos.
+- `tests/cli_open.rs`'s `shared_name` module runs the real shim against a stand-in
+  `conduit-code`. Tests that need "not installed" set `PATH` to the system's own
+  directories, because a developer machine may really have `conduit-code`.
+- The Windows half (`conduit.cmd`) follows the same rule but has only been compiled and
+  text-checked, never run. The marker went to `conduit-cli-shim-v5`.
+
+## Where the agent manual lives
+
+`cli_shim::SKILL`, printed by `conduit --skill`. It is the one place an agent learns the
+`conduit` command; both fleet briefs point at it.
+
+- **Three tests tie it to the shim**: every subcommand the shim dispatches on is taught,
+  every `conduit <word>` and flag the manual shows is one the shim parses, and every number
+  in it (16 jobs, 256 KB, 180 s, 64 KB) is compared with the constant that enforces it. An
+  agent follows a manual literally, so a manual that drifts is worse than none.
+- It is embedded in a QUOTED here-document; the shim test compares the printed text with
+  the constant byte for byte, because the manual contains `$CONDUIT_SESSION_ID`.
+- This is the small half of Herdr's "shape the app by asking your agent". The large half
+  (agents editing layouts and panels as plain files) needs the plugin system and belongs to
+  that spec, not here.
+
+## Where screen rules live
+
+`screen_rules/` (engine + vendored rule files) and `screen_watch.rs` (the poller). An
+agent sitting on a dialog its hooks cannot report -- Antigravity fires none, and a
+folder-trust prompt runs before any exist -- is read off its own screen.
+
+- **The rule files are Herdr's, copied UNMODIFIED** (`manifests/antigravity.toml`,
+  `gemini.toml`, `opencode.toml`; Apache-2.0; `NOTICE.md` + `LICENSE-APACHE-2.0` beside
+  them; commit `ee5bfb5`). Their authors measured the patterns against live agents, which
+  is the reason to adopt rather than write our own. A test pins each file's bytes and
+  `.gitattributes` marks them `-text`, so "unmodified" stays true on a Windows checkout.
+  Editing one means recording the change in `NOTICE.md` (the license requires it).
+- **The engine is ours and implements only what those files use**: regions `whole_recent`
+  and `bottom_non_empty_lines(N)`. A file naming any other region (Herdr has `osc_title`,
+  prompt-marker regions...) fails to load WHOLE. To adopt another agent's file, add its
+  regions first; never map an unknown region onto the whole screen.
+- **Only Antigravity, Gemini and OpenCode get rules.** Claude, Codex, Command Code and
+  Hermes report through hooks Conduit installs and measured itself; a second opinion from
+  the screen would only be a way for the two to disagree.
+- **No match means no opinion, never idle.** Herdr falls back to idle for an unknown
+  screen, and its own docs list that as the hole that lets automation type into a dialog.
+- **The watcher fills ONE gap**: it reports `blocked` once when a dialog appears and the
+  hooks have not said so, then hands the session back (`working` if the screen shows work,
+  `idle` after two empty looks in a row). It never raises over a status hooks set and lets
+  go as soon as hooks move the session on (`Tracker`).
+- **It reports through `report.rs`'s door** (a `report` event POSTed to our own hook
+  server, `source: "screen"`), so no consumer has a "screen" case. `seq_key` gives each
+  reporter its own counter per session: the watcher uses the clock, a script counts 1, 2, 3.
+- **The screen is `tmux capture-pane`, never the PTY ring.** The ring is a history of
+  repaints; an "esc to cancel" from a turn that ended a minute ago is still in it. So no
+  tmux means no screen status, and both modules are `#[cfg(not(windows))]`.
+
+## Where `conduit report` lives
+
+`report.rs` + the `report` subcommand in the POSIX shim. A program in a session says what
+it is doing, with no hook installer: wrappers, custom agents, agents with thin hooks.
+
+- **`translate` rewrites a report into the lifecycle event it stands for, in `hooks.rs`,
+  before anything reads the event.** `working` → `prompt`, `idle`/`done` → `stop`,
+  `blocked` → `notification` (with `--kind permission|question` mapped onto Claude's own
+  `notification_type` words), `error` → `stopfailure`. Nothing downstream, Rust or
+  frontend, has a "report" case, so a reported status and a hooked one cannot mean
+  different things. An unknown state moves nothing.
+- **It posts to `/hook`, not a token-gated route.** A report is display data like every
+  other hook event, and the provenance gate (`store.has_session`) applies to it unchanged.
+- **`SeqGate` drops late reports.** A reporter fires and forgets, so `working` can land
+  after the `idle` that followed it. With `--seq`, a report is taken only if its number is
+  higher than the last accepted for that session; without one it is always taken. This is
+  the principled version of the 3 s done-holdoff, which stays for agents that send no seq.
+- **The shim prefers the session's own `CONDUIT_HOOK_PORT`** over the published endpoint
+  file (the dev-build-inside-installed-app case, same as the hook relays), does nothing
+  without `CONDUIT_SESSION_ID`, and exits 0 whatever happens after argument checking: a
+  status report must never break the work it reports.
+
 ## Where the mobile bridge lives
 
 `bridge.rs` (WebSocket server + `BridgeController`), `tailscale.rs`, `mobile_devices.rs`,
 `pairing.rs`; UI in `MobilePanel.tsx` (Settings -> Mobile) and the `pair-request` prompt.
 
-- **Where it listens is the whole security story.** Loopback always (unauthenticated: the
-  matrix sidecar and simulator rely on it) plus the Tailscale IPv4 ONLY while mobile access
+- **Where it listens is the whole security story.** Loopback always (a loopback peer must
+  prove the local token; see "Where the local trust boundary lives") plus the Tailscale IPv4
+  ONLY while mobile access
   is on and Tailscale is `Running`. Never `0.0.0.0`/`::`. `plan_listeners` (pure) decides it
   and is re-run every 30 s and on the toggle, so a restart or new address re-binds within a
   tick. Only an address inside the tailnet range (`tailscale::is_tailnet_addr`) is ever
@@ -593,8 +859,8 @@ plus install/remove/status), and one listener in `App.tsx`.
   http://<dialled host>:<port>` and JS cannot remove it -- a blanket "no Origin" rule
   refused every phone. `localhost` is NOT admitted: any local web page has that origin, and
   the Simulator dials the literal IP. Never compare it to `Host` (DNS rebinding).
-  Every peer gets `hello`; a non-loopback peer must `auth` with its device token (or
-  `pair`/`discover`) within 5 s; the WebSocket upgrade itself has ONE 5 s overall deadline
+  Every peer gets `hello`; a peer must `auth` within 5 s -- a phone with its device token
+  (or `pair`/`discover`), a loopback peer with the local token; the WebSocket upgrade itself has ONE 5 s overall deadline
   (a watchdog shuts the socket down, so a byte-dribbling peer cannot hold the thread).
   Pre-auth frames are capped at 4 KiB and the cap is
   lifted on auth. Success is acked with an `authOk` frame; a pair request waiting on the Mac
@@ -624,6 +890,22 @@ plus install/remove/status), and one listener in `App.tsx`.
 - **What leaves the Mac is a whitelist.** The `projects` frame is built by `bridge_view.rs`
   (`projects_view`) field by field, never by serializing `Project`/`Session` (those carry
   `seedMemory`, account ids, paths). Add a field there deliberately, and to the key-list test.
+- **Accounts reach the phone as opaque refs, never ids** (`phone_accounts.rs`). The `projects`
+  frame carries `accounts` (ref = one-way hash, label, agents, per-agent usage key), each
+  session's `accountRef` (its own pin) + `accountLabel` (what it runs on), and each project's
+  `defaultAccounts`; `spawn` and `sessionset` take `account` (a ref, `""` = default) and an
+  unknown ref is refused, never guessed. **Moving a Claude session between accounts copies its
+  conversation's transcript** into the new account's `projects` dir first
+  (`move_session_account`, also behind the desktop's `set_session_account`, hence `async`):
+  without it the restart finds nothing to `--resume` and starts over. It never overwrites.
+- **The phone ships inside the Conduit release** (`.github/workflows/release.yml`): one `v*` tag
+  carries the `.dmg`, the `.msi`, `conduit-mobile-<v>-b<build>.apk` and an unsigned
+  `conduit-mobile-<v>-unsigned.ipa`. `<build>` is derived from the version (0.51.0 -> 510009),
+  so it only goes up; `mobile/src/logic/update.ts` reads it from the APK's name and never offers
+  a prerelease. There are no phone-only releases any more (`mobile-b100`/`b101` predate this and
+  are still parsed). The APK is signed with the private key from the `MOBILE_*` secrets
+  (`mobile/plugins/withReleaseSigning.js`); the template's debug key is public, and in-app
+  updates install whatever APK the release carries, so a debug-signed APK fails the job.
 - **Private sessions are refused, not just hidden.** `bridge_view::session_is_private`
   (`silo || local_only`) gates every session-scoped message (`session_scope`: attach, input,
   resize, git, kill, interrupt) from ANY peer, loopback included, with `{error: "private
@@ -721,8 +1003,11 @@ plus install/remove/status), and one listener in `App.tsx`.
   `LiveProvider` owns the one socket. Chat messages go into the PTY as a bracketed paste +
   `\r` (`promptInput`, the twin of `pty::paste_and_submit`) -- a bare `text + "\r"` leaves a
   long message unsent in Claude's composer. To drive it end to end, run the desktop as
-  `CONDUIT_DATA_DIR_NAME=ConduitTauri-dev pnpm tauri dev` and pick ITS port in the
-  Simulator's loopback scan (the installed Conduit answers on loopback too, usually 8455).
+  `CONDUIT_DATA_DIR_NAME=ConduitTauri-dev CONDUIT_BRIDGE_TRUST_LOOPBACK=1 pnpm tauri dev`
+  and pick ITS port in the Simulator's loopback scan. Without that variable (and in every
+  release build, whatever the environment) loopback wants the local token, which the
+  Simulator cannot read; such a Conduit says `loopbackAuth` in its `hello` and the scan
+  leaves it out -- so the installed Conduit no longer shows up there.
   A dev build launched from a terminal inside the installed Conduit inherits that app's
   `CONDUIT_HOOK_*` env; `build_script` now exports `CONDUIT_HOOK_ENDPOINT` so its sessions'
   hooks still reach the dev build, not the installed one.
@@ -742,6 +1027,24 @@ plus install/remove/status), and one listener in `App.tsx`.
   desktop's MAIN window runs its own `stopSession`/`removeSession`, so a phone action and a
   sidebar click end in the same state, and a broadcast never runs a delete twice. A phone
   delete keeps the worktree -- the desktop asks before removing one; a remote tap cannot.
+
+### The bridge protocol is frozen against installed phones
+
+`bridge_protocol.rs` (tests only) + `bridge_protocol_released.json`. A phone updates on its
+own schedule, so the desktop must keep parsing every frame a released phone sends and keep
+sending every frame type it reads.
+
+- **ADD, never edit.** `clientFrames` records example frames with the value each must
+  still parse to (`Debug` text, secrets redacted). A new message or field gets NEW entries
+  with `"parsed": ""`, filled by `CONDUIT_BLESS_BRIDGE_PROTOCOL=1 cargo test
+  bridge_protocol`, which never rewrites an entry that already has a value.
+- **It records values, not just "it parsed"**, because the silent break is a renamed
+  OPTIONAL field: serde reads it as the default and the phone's setting is ignored.
+- **`wire_type` has no wildcard arm.** A new `ClientMsg` variant fails to compile there,
+  and `the_type_list_matches_the_enum` then demands a frozen frame for it.
+- `serverFrameTypes` is checked by scanning `src/*.rs` for `"type": "<word>"` literals,
+  since server frames are built with `json!` where they are sent. A frame type built any
+  other way would not be seen; keep building them as literals.
 
 ## Where the phone's files, Antigravity chats and general chat live
 
@@ -894,6 +1197,23 @@ rule all keep working, which browsing to the computer's tailnet name breaks.
   10 ms poll woke every idle browser keep-alive tunnel 100 times a second.
 - Design: `docs/superpowers/specs/2026-10-31-port-mirroring-design.md`.
 
+## Where the telemetry preview lives
+
+`telemetry.rs` (`telemetry_preview`, `telemetry_forget`) + `TelemetryPreview.tsx` under
+Settings → Privacy. The page shows the request itself, not a description of it.
+
+- **The preview is built by `build_payload`**, the function that builds the real request,
+  so the page cannot list fewer fields than are sent. A test pins the key counts.
+- **`not_sending_reason` takes the same four inputs as `should_send_policy`** and a test
+  walks all sixteen combinations: the page saying "sending" while the gate is shut (or the
+  reverse) is worse than no page. The user's own choice is named first.
+- **Looking never creates the id.** The preview reads `telemetry_client_id` if it exists
+  and shows a placeholder otherwise; only a real send creates it.
+- **Opting out deletes the id** (`store.setTelemetryOptOut` → `telemetry_forget`).
+- `DO_NOT_TRACK` (anything but empty, `0`, `false`) joins `CONDUIT_DISABLE_TELEMETRY`.
+- The opt-out itself still lives in the frontend (`useTelemetry` stops pinging); Rust's
+  `is_opted_out()` is the old belt-and-braces stub and the preview is told the choice.
+
 ## Where diagnostics live
 
 Local only -- `diag.rs` shares nothing with the opt-out PostHog ping in `telemetry.rs`, and
@@ -995,7 +1315,8 @@ protocol is UNDOCUMENTED and was pinned empirically against claude 2.1.267 — t
 
 Root chat (HQ) reaches Conduit through a SECOND in-app MCP server, `root_mcp.rs`, on
 `/mcp?rootchat=<chat-id>` (`start` binds the first free port in 8496..=8516, clear of the
-hook server's 8423..=8443, the mobile bridge's 8455..=8474, and fleet's own 8475..=8495).
+hook server's 8423..=8443, the mobile bridge's 8455..=8474, and fleet's own 8475..=8495;
+the machines server takes 8517..=8537, app control 8538..=8558).
 It is deliberately not part of `fleet_mcp.rs`: every fleet tool is project-scoped by
 construction, root chat is global, and teaching one authorizer both shapes is what
 produced the earlier cross-project leak. The two surfaces share no `authorize()` — only
@@ -1308,6 +1629,38 @@ installed CLI (`hermes --help`, `hermes chat --help`) and its own source, not fr
   a Hermes worker against Conduit's fleet MCP server the way OpenCode's spike did, so
   `structuredResult`/`mailbox` stay false rather than lying to the router.
 - Design: `docs/superpowers/specs/2026-09-19-hermes-agent-and-provider-routing-design.md`.
+
+## Where Conduit Code lives
+
+An eighth adapter (`npm install -g @conduitcode/cli`, binary `conduit-code`), and the first
+agent that reports to Conduit by itself instead of through a hook file Conduit installs.
+Flags were read from `conduit-code --help` and its argument parser (0.1.1), which is
+STRICT: an unknown flag or a stray positional makes it exit.
+
+- **Conduit writes no file for it.** No `hooks_profile`, no `plugin_profile`, nothing under
+  `~/.conduit` (machine-wide, and the CLI never reads `~/.claude`). The CLI finds the hook
+  server from the env every session already gets (`CONDUIT_SESSION_ID`, `CONDUIT_HOOK_PORT`,
+  `CONDUIT_HOOK_ENDPOINT`) and POSTs the lifecycle verbs to `/hook` itself.
+- **Resume is CAPTURED, like Command Code.** There is no `--session-id`; the id arrives in
+  the CLI's own `sessionstart` body and lands in `Session.agent_conversation_id`.
+  `hooks::captures_conversation_from_sessionstart` is the one predicate for both agents.
+  The id is the PROVIDER's session id, announced only once the first turn is under way,
+  so a session quit before its first prompt has nothing to resume; and `--resume` continues
+  Claude-backed sessions only (another target warns and starts fresh).
+  There is deliberately NO scan of `~/.conduit/sessions`: a CLI too old to report starts
+  fresh every launch and shows no status ring, and nothing errors.
+- **`supports_worktree` is false and must stay false.** That flag means "takes Claude's
+  `--worktree`", which `pty.rs` then appends; the strict parser rejects it. A fleet worker
+  still gets a Conduit-made worktree as its cwd.
+- **No prompt reaches it at spawn.** The CLI takes no prompt argument, so `build_invocation`
+  drops `prompt_arg`. A dispatched brief has to be sent afterwards; the capability card
+  says so, and that is one reason it is Tier 2.
+- **`--trust` is never passed.** Trusting a repository is the user's call. Until they do,
+  the CLI ignores the repo's `.mcp.json`, which is the other reason for Tier 2.
+- **The npm package also installs a bin named `conduit`**, the name of Conduit's own CLI
+  shim. Both keep it and route by first argument; see "Where the shared `conduit` name
+  lives". The adapter only ever names `conduit-code`, which never hands a call on.
+- Design: `docs/superpowers/specs/2026-11-20-conduit-code-agent-design.md`.
 
 ## Where per-agent model endpoints live
 
@@ -1667,6 +2020,21 @@ agrees), the 3-second done-holdoff against out-of-order tool hooks, and the clas
 types are a no-op). Design:
 `docs/superpowers/specs/2026-08-10-nodeterm-lessons-round-2-design.md`.
 
+### `done` is "finished unseen", and only in the frontend
+
+`statusRules.doneSeenIn` + `hooks/useDoneSeen.ts` + `store.markSeen`. A `done` session that
+has been in front of the user (the same test `askShouldHandOff` uses, so a card and a dot
+cannot disagree about what is being watched) becomes `idle`.
+
+- **Never sooner than `DONE_HOLDOFF_MS`.** `holdsOffWorking` needs the status to still read
+  `done` while a late tool hook from the finished turn can arrive.
+- **`markSeen` keeps `updatedAt`**, unlike `setStatus`. Idle auto-stop counts from it, and
+  looking at a session must not restart that clock.
+- **Rust keeps `done`.** `fleet_list` answers "did the worker finish", not "did a person
+  glance at it". This is the one status rule that deliberately has no Rust twin.
+- `LiveState.needsKind` (`statusRules.needsKind`, from `notification_type`) says what a
+  `needsInput` session waits for; `setStatus` clears it, so it never outlives its block.
+
 ## Where the transcript readers live
 
 Four separate consumers read Claude's transcript store, and all of them resolve it per
@@ -1779,6 +2147,217 @@ worktree is deleted the server holds a dead inode and every pane it later forks 
 *in preference to `-c`* (tmux 3.7b), which is why new terminals greeted users with
 `shell-init: error retrieving current directory: getcwd`. An already-poisoned server keeps
 the bad cwd until it is killed — the fix only prevents new ones.
+
+## Where Machines lives
+
+`machines.rs` (registry, ssh runner, Keychain, ask-first, run log), `machines_mcp.rs` (the
+tools server), `src/machines.ts` + `MachinesPanel.tsx` + `MachineAskDock.tsx` +
+`hooks/useMachines.ts`, and two bundled skill plugins under `src-tauri/resources/`. An
+agent names a machine and a command; Conduit signs in over SSH and hands back the output.
+The agent never holds a key or a password.
+
+- **This is not session hosting.** One command at a time, from this computer. Hosting a
+  session on another machine was declined on 2026-11-17 and is still not built.
+- **It is not containment either, and the page says so.** Every agent has a shell here and
+  can type `ssh` itself. Machines adds the machines it could not reach, a record, and
+  ask-first.
+- **`machines.json`, never `state.json`** (the orphan-sweep rule), with the
+  `mobile-devices.json` rules: an unparseable file is set aside as `.bak.<secs>-<8 hex>`,
+  one that cannot be read refuses every write. `SignIn` reads an unknown value as `own`
+  (`#[serde(from = "String")]`), so a downgrade cannot break the file. The run log is
+  `machine-runs.json`; one that will not parse is simply started again.
+- **The system `ssh`, no library.** Tailnet names, Tailscale SSH, jump hosts, the agent and
+  `known_hosts` then behave as in the user's terminal. The command is ONE argument after
+  `--` and the host, so no local shell reads it; `is_machine_host`/`is_machine_user` keep a
+  host or user from ever being an option. `StrictHostKeyChecking=accept-new`: a changed host
+  key is refused and never worked around.
+- **The control socket is `~/.ssh/conduit-%C`**, not the data dir: a socket path may not
+  pass 104 characters. Windows OpenSSH has no ControlMaster, so those options are left out
+  there (`control_path` returns `None`).
+- **A password is written and never read by Conduit.** `security -i` takes it on stdin as
+  hex; only the generated `machine-askpass.sh` reads it back, and that script answers only
+  a prompt containing `assword`, so it cannot answer "continue connecting?". macOS only:
+  a `password` machine is refused elsewhere. The frontend gets `hasPassword`, nothing more.
+  No command text, output, password or key goes to `diag`.
+- **Access is by project, checked at CALL time** (`caller_for` + `usable_by`). A private
+  session (`silo || local_only`) is no caller. A machine the project was not given answers
+  exactly as one that does not exist; a test compares the two messages. `allProjects`
+  (the default for a new machine) admits every project, including ones added later, and
+  leaves `projectIds` stored but unread; a file written before the field reads it as false.
+- **Delivery is decided at spawn, and only for Claude and Command Code.** `pty_spawn`
+  merges the machines block into the session's `--mcp-config` (`agent::add_mcp_block`)
+  without making it strict; Command Code gets it in its worktree `.mcp.json`, never the
+  shared project root. Other agents have no measured per-session MCP path and get nothing.
+  A project added to a machine reaches a session at its next start.
+- **The server is a THIRD one** (`8517..=8537`, inside `local_ports::CONDUIT_RESERVED`),
+  sharing no `authorize()` with fleet or root chat. Its address carries
+  `HMAC-SHA256(<dataDir>/machines-secret, session id)`: derived, so a still-running agent
+  keeps a valid address across a Conduit restart. `Origin` is refused FIRST (`admit`), so
+  the route is not a key oracle. HMAC is hand-written over `sha2` and pinned by RFC 4231
+  vectors.
+- **Never add this server to `--allowedTools`.** The agent's own permission prompt for an
+  MCP tool is one of the guards, and the user's allow and deny rules apply to it. (This is
+  why an MCP tool was acceptable here when `conduit run` had to be a CLI.)
+- **Ask-first has its own card, not a permission card.** The broker's cards need the ask
+  gate (Continuity view on) and are hidden for the terminal in front of the user, because
+  Claude's dialog asks there. Nothing else asks about a machine command, so either rule
+  would leave a command nobody can approve. After the wait the machine is read AGAIN:
+  removed, or taken from the project, means nothing is sent. Desktop only; a phone card
+  needs a new frame in the frozen bridge protocol.
+- **The numbers in the tool text come from the constants** (`run_description`), and a test
+  pins them. An agent follows a tool description literally.
+- **Skills are two plugins so the machines one costs nothing where there are no machines**:
+  `conduit-plugin` on every real Claude session, `conduit-machines-plugin` only beside the
+  server. The `conduit` skill points at `conduit --skill` and copies none of it, so
+  `cli_shim::SKILL` stays the one tested manual. `--plugin-dir` is repeatable; `pty.rs`
+  takes the extra dirs as a list beside continuity's own `plugin_dir`, whose `is_some()`
+  still means "continuity is on".
+- The ssh tests fork a stand-in script and run one at a time (the `tests/cli_jobs.rs`
+  race). The e2e spec uses the stand-in `ssh` that `wdio.conf.ts` puts first on PATH.
+- Design: `docs/superpowers/specs/2026-11-28-machines-design.md`.
+
+## Where app control lives
+
+`app_mcp.rs` (the `conduit-app` MCP server) + `app_control.rs` (its rules, pure) +
+`src/appControl.ts` and three listeners in `App.tsx` + the `conduit-app` skill in
+`conduit-plugin`. Any real Claude or Command Code session can operate Conduit itself:
+list, stop, start, move and reorder sessions, create, update and reorder projects, type
+into and read a session's companion shell.
+
+- **A FOURTH server (`8538..=8558`), sharing no `authorize()` with the other three.** Its
+  scope is the whole app. Fleet's is one project; putting both in one authorizer is what
+  produced the earlier cross-project leak. Key scope `app` (`url_key`), Origin refused first.
+- **Never add it to `--allowedTools`.** `shell_type` runs a command in another session's
+  folder; the agent's permission prompt and the person's allow and deny rules are the only
+  review. `conduit run` stays a CLI for the same reason it always was -- a person who
+  allow-lists `mcp__conduit-app__shell_type` has made the single switch that note warns of.
+- **Private sessions answer as sessions that do not exist** (`NO_SUCH_SESSION`, one
+  constant, and a test compares the two answers). They are no caller either, decided at
+  call time.
+- **There is no delete tool, and a test says so.** Not reversible, and not asked for.
+- **`file_open` shows a file; it is not the IDE protocol's `openFile`.** That one
+  (`ide_host.rs`) is called by Claude's own editor integration, not chosen by the agent.
+  This one is a tool the agent picks when the person should look at a file. The path must
+  be a regular file inside the project's folder after links are followed
+  (`file_to_open`), and it is handed to the editor as project folder + relative path, the
+  Files panel's spelling, so one file never gets two tabs. `app-open-file` has the main
+  window call the store's own `openFile`. Not a change: no toast, no rate limit.
+- **Stop is done in Rust, then the window is told.** `retire_session` (lib.rs) is the one
+  body behind the sidebar's `stop_session` and the tool; the `mobile-session-action` event
+  that follows makes the window run its own `stopSession`, which is idempotent and is what
+  clears its `live` map.
+- **Start is the window's.** Rust cannot mint a terminal channel. `requestSessionStart`
+  sets `launchResume[id]`, the one flag both the lazy mount (`WorkspaceCenter`) and the
+  eager spawn (`Terminal.tsx`) read for a session in ANY project, so it starts without the
+  selection or focus moving. The tool waits 10 s for a live PTY and says what it saw.
+- **A move carries the record, then the conversation.** Only a stopped session with no
+  worktree that is not a Conductor. Claude keeps transcripts under a folder named for the
+  working directory (`claude_slug`: every non-alphanumeric becomes `-`), so
+  `carry_conversation` copies the transcript to the DESTINATION folder's slug, never over
+  a file; if the copy fails the record is moved back. The projects dir is resolved before
+  and after, because the destination project may put the session on another account.
+  `session-moved` then has the window repair every layout and rewrite the session's board
+  card (`CanvasNode.projectId` is required, so it would otherwise point at the old project).
+- **`project_create` dedupes by folder itself** (`project_at`, canonicalized):
+  `Store::add_project` does not.
+- **A colour is a palette NAME, never a CSS string.** `project_palette.json` is embedded by
+  Rust and compared with `PROJECT_PALETTE` by a vitest test.
+- **Shell text goes through `write_machine`** on `<session>::term`, so it waits for the
+  person; control bytes other than newline and tab are refused. `shell_read` is
+  `tmux capture-pane` with history, so it does not exist on Windows.
+- **Names are flattened (`one_line`) wherever they are shown**: they are the person's text
+  and other sessions' text, and they appear in tool output and in toasts.
+- The skill is tied to `tool_specs()` by two tests; tool text takes its numbers from the
+  constants and a test pins each.
+- Design: `docs/superpowers/specs/2026-12-01-app-control-mcp-design.md`.
+
+## Where the local trust boundary lives
+
+Being on this computer is not a credential. Every user account and every sandboxed app can
+dial `127.0.0.1`, and a session id is not a secret (the bridge lists them, `state.json`
+holds them). A 2026-11-29 review found three listeners that trusted one or the other; each
+now wants proof that the caller can read this user's data directory.
+
+- **The phone bridge on loopback wants `<dataDir>/bridge-token`** (0600, minted per boot by
+  `BridgeController::publish_local_token`, sent as the ordinary `auth` frame, acked with
+  `authOk` and `deviceId: "local"`). It is checked BEFORE the device path, so a stranger
+  filling the per-IP failure limit on 127.0.0.1 cannot lock the sidecar out. It used to be
+  `authed = loopback`: any local process could type into any session's terminal and send
+  `approve` for any `perm-N`. The matrix sidecar reads the file on every connect
+  (`readLocalToken`), never caching it.
+- **`CONDUIT_BRIDGE_TRUST_LOOPBACK=1` restores the old trust, in a DEBUG build only**
+  (`loopback_trust(debug, env)`; a test pins that a release build ignores it). It exists for
+  the phone app in the Simulator. Do not widen it to release builds or add a setting for it.
+- **Fleet and root-chat addresses carry a key** (`url_key.rs`):
+  `&key=HMAC-SHA256(<dataDir>/mcp-secret, "<scope>:<id>")`, the machines server's scheme.
+  `fleet::mcp_url` and `root_mcp::mcp_url` are the ONLY builders -- the OpenCode config and
+  Command Code's worktree `.mcp.json` call them too -- and both servers run
+  `url_key::admit` (Origin first, then the key) before reading a byte of the body. The
+  scope is in the message, so a Conductor's key is not a chat's. Derived, so a running
+  agent's address survives a Conduit restart; the config files that hold one are written
+  0600. An agent started by a build from before this has an address with no key and loses
+  its fleet tools until its session is restarted.
+- **`/hook` refuses any request with `Origin`** like every other route on that server. It
+  stays otherwise unauthenticated on purpose (display data, provenance-gated by session id).
+- **A secret file is CREATED 0600, never written and then narrowed**: `machines::write_private`
+  (temp file opened with the mode, then renamed). `cli-token` used to be `fs::write` then
+  `set_permissions`.
+- **What none of this stops: a process running as this user that reads the token files.**
+  It can also run `tmux send-keys` against any session. Agents share the user's account;
+  only an OS sandbox separates them, and Conduit does not provide one. These checks are for
+  other users, sandboxed apps, and anything that only has a port number.
+- **The webview has a content security policy** (`tauri.conf.json`). No inline or remote
+  script; `blob:` is allowed for scripts and workers because the plugin sandbox builds its
+  worker that way. `dangerousDisableAssetCspModification: ["style-src"]` is required: Tauri
+  otherwise adds a nonce to `style-src`, which makes browsers ignore `'unsafe-inline'`, and
+  React, Monaco and xterm all set inline styles. A blocked load is logged locally
+  (`securitypolicyviolation` -> `cspViolationMessage`, directive and origin only). `tauri dev`
+  loads Vite's own server and does NOT apply the policy: test a change to it with
+  `pnpm tauri build --debug --no-bundle` and read `logs/conduit.log`.
+- **Git reads cannot run a program the repository's config names** (`git::command`,
+  `git::hardened_args`). Conduit runs `status`/`diff` on a timer in whatever folder was
+  opened; `core.fsmonitor`, `diff.external` and textconv would run there. A boolean
+  `core.fsmonitor` (git's built-in daemon) is left on -- it is what keeps `status` fast in a
+  large repository -- so the value is probed (`git config --get`, cached 60 s per folder)
+  and overridden only when it names a program. Every `Command::new("git")` in a user's
+  folder goes through `git::command`. Not closed: clean/smudge filters.
+- **Task-board replies carry `notice`** (`fleet_mcp::CARD_TEXT_NOTICE`): card text is written
+  by the user and by other sessions, and is read by agents as work. Same idea as the
+  `<conduit-fleet>` wrapper on a fleet note.
+
+## Where machine-typed input lives
+
+A session's PTY has one input stream and several writers. `input_gate.rs` (pure) decides
+when a MACHINE may type; design in
+`docs/superpowers/specs/2026-11-16-herdr-lessons-roadmap-design.md`.
+
+- **Three write paths on `PtyManager`, and picking the wrong one is the bug.**
+  `write_human` is a person (the desktop's `pty_write`, a phone's `input`): written at
+  once, and shown to the session's `Gate`. `write_machine` pastes and submits for an agent
+  (`fleet_send`): it waits until the person has sent or cleared their draft (60 s from
+  their last key), or 3 s of no keys, and answers `Held` without writing if they never
+  stop. Plain `write` is for keys that answer a menu already on screen (agy auto-approve,
+  the bridge's interrupt Esc) and must NOT wait. A new caller that pastes text must use
+  `write_machine`; `write_machine` blocks, so never call it from a sync Tauri command.
+- **`pty_write` also carries the terminal's own replies** (cursor reports, focus in/out,
+  mouse reports, OSC/DCS answers): xterm sends them through the same `onData`. The gate
+  parses and ignores them. Without that a pane merely gaining focus read as typing and
+  held every machine write for 3 s.
+- **Worker news is queued, never written on arrival** (`fleet_news.rs`). The old nudge was
+  dropped when the Conductor was mid-turn, and was typed into a Conductor on a permission
+  prompt (text plus Enter answers a menu). `decide` holds for `needsInput` and `running`;
+  the Conductor's own `stop`/`notification`/`sessionstart` and the stale sweep `kick` a
+  new pass. One pass per Conductor at a time (`begin`/`end`), and a pass re-reads the
+  status every loop because a dialog can open while it waits on typing.
+- **The note is `<conduit-fleet>…</conduit-fleet>`**, bracketed-pasted, and the persona
+  tells the Conductor it is data from Conduit, never its user. Session names are the
+  user's text: `clean` strips control bytes and `<`/`>` so a name cannot close the tag.
+- **`fleet_send` refuses a target at `needsInput`** unless `force: true` (`send_guard`).
+- **`fleet_wait` sleeps on `FleetState`'s change counter** (`fleet_wait.rs`). Read
+  `change_count` BEFORE the state you wait on. Anything a waiter could be waiting for must
+  call `notify_changed`: `record`, `set_running`, the stale sweep, and the `fleet_result`
+  arm do. A worker with a terminal that has never reported counts as `starting` for 30 s,
+  or a wait right after `fleet_spawn` would return at once.
 
 ## Where the fleet/Conductor orchestration lives
 

@@ -39,7 +39,7 @@ data class WatchSession(
 data class WatchItem(
   val id: String,
   val sessionId: String,
-  /** "ask" | "permission" */
+  /** "ask" | "permission" | "sudo" (a Linux computer's sudo request; `summary` = its command) */
   val kind: String,
   val isPrivate: Boolean,
   val question: String,
@@ -223,9 +223,12 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
     if (lost != null && !unreachable && now - lost >= UNREACHABLE_MS) unreachable = true
   }
 
-  fun onSnapshot(list: List<WatchItem>) {
+  /** watch.ts `snapshot`: the whole list of ONE family, asks + permissions (`pending`) or
+   * sudo requests (`sudoPending`, [sudo] = true). It replaces only its own family: the two
+   * arrive in separate frames, so one must never drop the other's items. */
+  fun onSnapshot(list: List<WatchItem>, sudo: Boolean = false) {
     val ids = list.map { it.id }.toSet()
-    items.keys.retainAll(ids)
+    items.entries.removeAll { (it.value.kind == "sudo") == sudo && it.key !in ids }
     for (it in list) add(it)
   }
 
@@ -255,7 +258,11 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
       if (if (isAsk) !prefs.question else !prefs.permission) continue
       val session = sessions[it.sessionId]
       val priv = it.isPrivate || session?.silo == true
-      val body = if (isAsk) it.question.trim().ifEmpty { "Asks you a question" } else permissionBody(it.toolName, it.summary)
+      val body = when {
+        isAsk -> it.question.trim().ifEmpty { "Asks you a question" }
+        it.kind == "sudo" -> sudoBody(it.summary)
+        else -> permissionBody(it.toolName, it.summary)
+      }
       out.add(made("item:${it.id}", "needs", session, priv, body, PRIVATE_NEEDS))
     }
     for ((sid, kind) in alerts) {
@@ -373,6 +380,24 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
       if (what.isEmpty() || what == tool) return if (tool.isNotEmpty()) "Wants to use $tool" else "Needs your permission"
       if (tool.isEmpty() || SHELL_TOOLS.matches(tool)) return "Wants to run: $what"
       return "Wants to use $tool: $what"
+    }
+
+    /** watch.ts `sudoBody`: a sudo request, counted as a permission for the reader's switches. */
+    fun sudoBody(command: String): String {
+      val what = command.trim()
+      return if (what.isEmpty()) "Needs sudo" else "Wants to run $what with sudo"
+    }
+
+    /** watch.ts `watchSudoItemOf`: one item of `sudoPending` / `sudoAdded`, or null. */
+    fun sudoItemOf(o: JSONObject): WatchItem? {
+      val id = o.str("id")?.ifEmpty { null } ?: return null
+      val sid = o.str("sessionId")?.ifEmpty { null } ?: return null
+      return WatchItem(id, sid, "sudo", o.optBoolean("private", false), "", "sudo", o.str("command") ?: "")
+    }
+
+    fun sudoItemsOf(a: JSONArray?): List<WatchItem> {
+      if (a == null) return emptyList()
+      return (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { sudoItemOf(it) } }
     }
 
     private fun made(key: String, channel: String, session: WatchSession?, isPrivate: Boolean, body: String, privateBody: String): WatchNotification {

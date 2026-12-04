@@ -24,7 +24,9 @@ The app is the phone half of Conduit's mobile bridge (`src-tauri/src/bridge.rs`)
 
 - **Sessions**: every session, grouped by project and filtered by profile, with anything
   waiting on you pinned on top. Long-press to select several, then Stop or Delete. "+"
-  starts a new Claude or Antigravity session. Opening one attaches to it: the transcript
+  starts a new Claude or Antigravity session, on the agent account you pick (an account whose
+  usage is spent is marked, and a spent default is passed over for one that can work). A
+  session's sheet moves it to another account; a Claude conversation comes with it. Opening one attaches to it: the transcript
   renders as a chat, new turns stream in, the composer types into the real terminal, and
   attachments (photos, camera, files) upload into the session's folder.
 - **Chats**: the computer's general (root) chat. Ask across your projects without a coding
@@ -79,8 +81,9 @@ Two ways to reach a computer:
   phone holds a device token in the iOS Keychain or Android Keystore; revoking it on the
   computer makes the phone forget that computer.
 - **Loopback (the Simulator, dev builds only).** "Find Conduit on this Mac" probes
-  `127.0.0.1:8455–8474` and LISTS every Conduit that answers with its port. It never picks
-  one for you, because the installed Conduit answers there too. Loopback needs no pairing.
+  `127.0.0.1:8455–8474` and LISTS every Conduit that will take the app without a token: a
+  debug desktop build started with `CONDUIT_BRIDGE_TRUST_LOOPBACK=1`. The installed Conduit
+  wants a token the Simulator cannot read, and is left out of the list.
 
 Verified end to end in the iOS Simulator against an isolated dev build (2026-10-30): connect,
 chat list, history, send, reply, Stop; and over the tailnet address with a device token:
@@ -117,9 +120,11 @@ npx expo run:ios --device "iPhone 17 Pro"
 To try it against a desktop without touching your real sessions, run the desktop as an
 isolated dev build (see the repo's CLAUDE.md) and pick **its** port in the scan list:
 ```bash
-CONDUIT_DATA_DIR_NAME=ConduitTauri-dev pnpm tauri dev   # from the repo root
+CONDUIT_DATA_DIR_NAME=ConduitTauri-dev CONDUIT_BRIDGE_TRUST_LOOPBACK=1 pnpm tauri dev   # from the repo root
 ```
-The dev build prints `conduit: mobile bridge on ws://127.0.0.1:<port>`; the same port is in
+`CONDUIT_BRIDGE_TRUST_LOOPBACK=1` lets the Simulator connect over loopback with no token. It
+works in debug builds only. The dev build prints `conduit: mobile bridge on
+ws://127.0.0.1:<port>`; the same port is in
 `~/Library/Application Support/ConduitTauri-dev/mobile-devices.json`. The installed Conduit
 usually holds 8455, so the dev build usually lands on 8456.
 
@@ -152,6 +157,60 @@ The bridge is plain `ws://` inside the Tailscale tunnel, so release builds set
 
 On Windows, the computer's firewall must let the phone in: allow Conduit inbound on TCP
 8455-8474 from `100.64.0.0/10` on the Private profile (Tailscale's network is Private).
+
+## Releases and in-app updates
+
+The phone app ships inside every Conduit release. `.github/workflows/release.yml` builds, from
+the same `vX.Y.Z` tag as the desktop's `.dmg` and `.msi`:
+
+- **Android:** `conduit-mobile-X.Y.Z-b<build>.apk`, signed with Conduit's release key. The phone
+  checks the releases when it opens (at most every 6 hours; Settings -> App -> "Check
+  automatically") and shows a badge on Settings. **Update** downloads the APK and opens Android's
+  installer: no USB debugging, no adb. The first time, Android asks you to allow installs from
+  Conduit.
+- **iOS:** `conduit-mobile-X.Y.Z-unsigned.ipa`, an unsigned Release build. Install it with a
+  sideloading tool (AltStore, Sideloadly), which signs it with your own Apple ID. App Store /
+  TestFlight distribution needs an iOS distribution certificate and profile in the repository
+  secrets; until then there are no in-app updates on iOS.
+
+To check a phone change before a release, run the workflow by hand (Actions -> Release -> Run
+workflow, on your branch): it builds both apps as artifacts and publishes nothing.
+
+- `<build>` is the Android versionCode and the iOS build number, derived from the version so it
+  only ever goes up: `((major*1000 + minor)*1000 + patch)*10 + 9` (0.51.0 -> 510009); a
+  prerelease `-rcN` ends in N instead of 9. The app's version name is the Conduit version.
+  Prereleases are never offered as an update. Local builds keep `app.json`'s version and
+  versionCode 1, so any published build counts as newer.
+- Builds 100 and 101 were published on their own as `mobile-b<build>` releases. The app still
+  reads those, but they cannot see the new releases: install the first Conduit release's APK
+  over them once by hand (same key, so no uninstall and no re-pairing).
+- **Signing.** Android installs an update only over an app signed with the same key. Release
+  builds are signed with Conduit's own key (`plugins/withReleaseSigning.js` reads
+  `CONDUIT_KEYSTORE`, `CONDUIT_KEYSTORE_PASSWORD`, `CONDUIT_KEY_ALIAS` and
+  `CONDUIT_KEY_PASSWORD` at build time), never the template's public debug key. The workflow
+  refuses to publish without the four repository secrets `MOBILE_KEYSTORE_BASE64`,
+  `MOBILE_KEYSTORE_PASSWORD`, `MOBILE_KEY_ALIAS` and `MOBILE_KEY_PASSWORD`, and fails if the APK
+  turns out debug-signed. Create the key once, outside the repository:
+  ```powershell
+  & ./mobile/scripts/New-ReleaseKey.ps1 -OutFile "$HOME/conduit-keys/conduit-release.jks" -SetSecrets
+  ```
+  Keep the `.jks` and its password (left on your clipboard, never printed) in a password manager.
+  Losing the key means every phone must uninstall Conduit once (and pair again) to take builds
+  signed with a new one. The same applies once, when moving from a hand-installed debug-signed
+  build to the first released one.
+- A local build signed with the release key installs over a released one:
+  `CONDUIT_KEYSTORE=... CONDUIT_KEYSTORE_PASSWORD=... CONDUIT_KEY_ALIAS=... CONDUIT_KEY_PASSWORD=...
+  ./gradlew assembleRelease`.
+
+## Tablets, landscape and split screen
+
+The app rotates and follows the WINDOW, not the device: a tablet, a phone in landscape and an
+Android split-screen or freeform window all resize it live. From 720 dp wide (`logic/split.ts`)
+the session list (or the general chats list) stays beside whatever is open (a chat, a general
+chat, a session's files) and the open row is marked. Drag the divider to resize the list, or tap
+it to reset. Settings -> Appearance -> "Side-by-side on wide screens" turns it off. A wide chat
+pane keeps a readable centred column. One chat is attached at a time, so the right pane shows one
+conversation; picking another row swaps it (`navRef.ts openPane`).
 
 ## First-time pairing (a real phone)
 
@@ -206,9 +265,12 @@ src/screens/                 Connect, Pair, Chats (sessions), Chat, Sheets, File
 src/theme/                   Warm palettes, type scale, tab-bar clearance
 modules/bg-watch/            Android foreground service: background notifications (Kotlin)
 modules/port-mirror/         Android foreground service: localhost port mirroring (Kotlin)
+modules/app-update/          Android: installed version + hand-off to the system installer (Kotlin)
+plugins/withReleaseSigning.js  config plugin: release builds signed with Conduit's own key
+app.config.js                app.json + the release build number (CONDUIT_MOBILE_BUILD)
 ```
 
-The two `modules/` are local Expo native modules, linked by `expo prebuild`. They are
+The three `modules/` are local Expo native modules, linked by `expo prebuild`. They are
 Android-only; on iOS `requireOptionalNativeModule` returns null and the app hides or explains
 the feature.
 

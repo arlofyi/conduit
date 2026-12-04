@@ -332,11 +332,16 @@ pub fn pressure_level() -> Option<u32> {
 /// Whether a `kern.memorystatus_vm_pressure_level` reading means the host is short of
 /// memory. 1 is normal, 2 warning, 4 critical; anything unrecognized is NOT read as
 /// pressure, on the same principle as an unreadable memory figure. Pure.
+///
+/// This and the two `vm_stat` parsers below are only CALLED on macOS, but are compiled and
+/// unit-tested everywhere so the Linux and Windows legs keep their tests honest.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn pressure_is_warned(level: u32) -> bool {
     level == 2 || level == 4
 }
 
 /// `vm_stat`'s page size from its header line. Pure.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn parse_vm_stat_page_size(text: &str) -> Option<u64> {
     let line = text.lines().next()?;
     let after = line.split("page size of ").nth(1)?;
@@ -344,6 +349,7 @@ pub fn parse_vm_stat_page_size(text: &str) -> Option<u64> {
 }
 
 /// Free + inactive + speculative pages from `vm_stat`. Pure.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn parse_vm_stat_pages(text: &str) -> Option<u64> {
     let field = |label: &str| -> Option<u64> {
         text.lines()

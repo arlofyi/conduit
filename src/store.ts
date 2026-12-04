@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { moveCanvasNodes } from "./appControl";
 import type { PendingAsk } from "./asks";
 import type { PairRequest } from "./mobilePairing";
 import type { PendingPermission, ResolvedBy } from "./permissionView";
@@ -22,6 +23,7 @@ import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
 import { AGENTS, type AgentId, type AgentInfo, DEFAULT_AGENT, type McpServer } from "./agents";
 import { check, type Update } from "@tauri-apps/plugin-updater";
+import { updateErrorText } from "./updateMessages";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { ask } from "@tauri-apps/plugin-dialog";
 import * as registry from "./monaco/registry";
@@ -126,6 +128,8 @@ export interface Session {
   keepRunning?: boolean;
   /** Conduit answers this session's permission prompts with Allow (agy only). */
   autoApprove?: boolean;
+  /** Starts with Claude Code's agent teams on, so it can lead a team (Claude only). */
+  agentTeams?: boolean;
 }
 
 /** A registered agent account (mirrors the Rust serde struct, camelCase). */
@@ -434,6 +438,8 @@ export interface LiveState {
    * the clock rather than trusting the event order.
    */
   updatedAt?: number;
+  /** What a `needsInput` session is waiting for. Only meaningful at that status. */
+  needsKind?: import("./statusRules").NeedsKind;
 }
 
 const EMPTY_LIVE: LiveState = { status: "idle", todos: [] };
@@ -449,7 +455,7 @@ export interface ContextMenuState {
 }
 
 export type TopTab = "files" | "changes" | "todos" | "subagents";
-export type BottomTab = "terminal" | "git" | "model" | "agent" | "decisions" | "messages";
+export type BottomTab = "terminal" | "git" | "model" | "agent" | "decisions" | "messages" | "jobs";
 
 // ---- Claude ambient (status + usage) — mirror Rust serde camelCase ----
 export interface StatusComponent { name: string; status: string; }
@@ -1755,7 +1761,7 @@ interface AppState {
 
   addProject: (path: string) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
-  addSession: (projectId: string, opts?: { name?: string; useWorktree?: boolean; worktreeSlug?: string | null; prompt?: string | null; agent?: AgentId; role?: SessionRole; account?: string | null; mcpServers?: string[] | null; model?: string | null; provider?: string | null }) => Promise<void>;
+  addSession: (projectId: string, opts?: { name?: string; useWorktree?: boolean; worktreeSlug?: string | null; prompt?: string | null; agent?: AgentId; role?: SessionRole; account?: string | null; mcpServers?: string[] | null; agentTeams?: boolean; model?: string | null; provider?: string | null }) => Promise<void>;
   renameSession: (projectId: string, sessionId: string, name: string) => Promise<void>;
   /** Rename a project's display label only (not the directory on disk). */
   renameProject: (projectId: string, name: string) => Promise<void>;
@@ -1771,6 +1777,12 @@ interface AppState {
   startSession: (projectId: string, sessionId: string) => Promise<void>;
   /** Stop every idle session in a project; resolves with how many were stopped. */
   stopIdleSessions: (projectId: string) => Promise<number>;
+  /** An agent asked for this session to start (`session_start`, app_mcp.rs). Starts it
+   *  wherever it lives, without moving the selection or focus. */
+  requestSessionStart: (projectId: string, sessionId: string) => Promise<void>;
+  /** An agent moved a session to another project (`session_move`). Rust already moved the
+   *  record; this brings layouts and the board into line. */
+  sessionMoved: (sessionId: string, toProjectId: string) => Promise<void>;
 
   /** A session created by the backend (Conductor fleet_spawn): merge it in + open it. */
   mergeSpawnedSession: (projectId: string, session: Session, task?: string) => void;
@@ -1912,6 +1924,12 @@ interface AppState {
   startProjectRename: (projectId: string) => void;
   cancelProjectRename: () => void;
   setStatus: (id: string, status: SessionStatus) => void;
+  /** Mark a `needsInput` session with what it is waiting for (statusRules `needsKind`). */
+  setNeedsKind: (id: string, kind: import("./statusRules").NeedsKind) => void;
+  /** The user has looked at a finished session: `done` becomes `idle` (statusRules
+   *  `doneSeenIn`). Keeps `updatedAt`, so looking at a session never restarts the clock
+   *  idle auto-stop counts from. */
+  markSeen: (id: string) => void;
   /** Apply the Rust stale-working sweep's verdict to the frontend's own `live` map. */
   markStale: (ids: string[]) => void;
   setTodos: (id: string, todos: TodoItem[]) => void;
@@ -2770,6 +2788,9 @@ export const useStore = create<AppState>((set, get) => {
     setTelemetryOptOut: (v) => {
       localStorage.setItem(TELEMETRY_OPTOUT_KEY, v ? "1" : "0");
       set({ telemetryOptOut: v });
+      // Off leaves nothing behind: the random id goes too, so a later opt-in is a new
+      // stranger rather than the same one resuming.
+      if (v) void invoke("telemetry_forget").catch(() => {});
     },
 
     // Detect installed agent binaries ONCE at startup and cache the result, so the
@@ -2932,7 +2953,10 @@ export const useStore = create<AppState>((set, get) => {
       // `provider` names the endpoint the new session runs on. It rides the CREATE call for
       // the same reason `model` does: set afterwards, the terminal has already spawned.
       const provider = opts?.provider ?? null;
-      const session = await invoke<Session | null>("add_session", { projectId, name, useWorktree, worktreeSlug, agent, role, mcpServers, model, provider });
+      // Rides the CREATE call like `model`: the first spawn reads it. Rust keeps it only
+      // for a Claude session.
+      const agentTeams = opts?.agentTeams === true;
+      const session = await invoke<Session | null>("add_session", { projectId, name, useWorktree, worktreeSlug, agent, role, mcpServers, agentTeams, model, provider });
       if (!session) return;
       // Pin an explicitly-chosen account (blank = inherit the project/global default).
       if (opts?.account) {
@@ -3087,6 +3111,38 @@ export const useStore = create<AppState>((set, get) => {
             : p,
         ),
       }));
+    },
+
+    requestSessionStart: async (projectId, sessionId) => {
+      // `launchResume` is the one flag both the lazy mount (WorkspaceCenter) and the eager
+      // spawn (Terminal.tsx) read for a session in ANY project, selected or not. Setting
+      // it mounts the terminal and lets it spawn where it sits; nothing is selected.
+      set((s) => ({ launchResume: { ...s.launchResume, [sessionId]: true } }));
+      get().unparkSession(sessionId);
+      await get().startSession(projectId, sessionId);
+    },
+
+    sessionMoved: async (sessionId, toProjectId) => {
+      // The record moved in Rust; take that first, so layouts are checked against the
+      // projects as they now are.
+      await get().mergeSyncedSlices();
+      set((st) => {
+        const knownProfileIds = new Set(st.profiles.map((p) => p.id));
+        // The old project's tab for this session now names a session it no longer has:
+        // repair prunes it, rather than leaving a pane with nothing in it.
+        const { layouts, maximized } = revalidateAllLayouts(
+          st.layouts,
+          st.maximized,
+          st.projects,
+          st.windowProfile.profileId,
+          knownProfileIds,
+        );
+        const nodes = moveCanvasNodes(st.canvas.nodes, sessionId, toProjectId);
+        if (nodes === st.canvas.nodes) return { layouts, maximized };
+        const canvas = { ...st.canvas, nodes };
+        writeCanvas(canvas);
+        return { layouts, maximized, canvas };
+      });
     },
 
     stopIdleSessions: async (projectId) => {
@@ -4147,9 +4203,23 @@ export const useStore = create<AppState>((set, get) => {
       set((s) => ({
         live: {
           ...s.live,
-          [id]: { ...(s.live[id] ?? EMPTY_LIVE), status, updatedAt: Date.now() },
+          // The kind belongs to ONE block: any new status ends it.
+          [id]: { ...(s.live[id] ?? EMPTY_LIVE), status, updatedAt: Date.now(), needsKind: undefined },
         },
       })),
+    setNeedsKind: (id, kind) =>
+      set((s) => {
+        const cur = s.live[id];
+        if (cur?.status !== "needsInput" || cur.needsKind === kind) return {};
+        return { live: { ...s.live, [id]: { ...cur, needsKind: kind } } };
+      }),
+    markSeen: (id) =>
+      set((s) => {
+        const cur = s.live[id];
+        // Guarded: a new turn may have started between the timer being set and firing.
+        if (cur?.status !== "done") return {};
+        return { live: { ...s.live, [id]: { ...cur, status: "idle" } } };
+      }),
     markStale: (ids) =>
       set((s) => {
         // The Rust watchdog swept these; mirror its answer so the sidebar and `fleet_list`
@@ -4304,7 +4374,7 @@ export const useStore = create<AppState>((set, get) => {
         // Fail open. A background check that errors leaves any existing pending
         // update untouched and stays quiet; only a manual check surfaces the error.
         if (manual) {
-          set({ updatePhase: "error", updateError: String(e) });
+          set({ updatePhase: "error", updateError: updateErrorText(e, navigator.userAgent) });
         } else if (get().updatePhase === "checking") {
           set({ updatePhase: "idle" });
         }

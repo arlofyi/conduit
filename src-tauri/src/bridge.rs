@@ -2,8 +2,13 @@
 //! forwards its keystrokes back.
 //!
 //! Where it listens is the whole security story, so it is narrow on purpose:
-//! - `127.0.0.1:<port>` always. Loopback peers stay unauthenticated (the matrix-adapter
-//!   sidecar and the simulator rely on it).
+//! - `127.0.0.1:<port>` always. A loopback peer is NOT trusted for being local: every user
+//!   and every sandboxed app on this computer can dial loopback. It proves it can read this
+//!   user's data directory by sending `auth` with the per-boot token in
+//!   `<dataDir>/bridge-token` (0600; see [`BridgeController::publish_local_token`]). The
+//!   matrix-adapter sidecar does that. The one exception is a DEBUG build started with
+//!   `CONDUIT_BRIDGE_TRUST_LOOPBACK=1`, for the phone app in the Simulator, which cannot
+//!   read that file ([`loopback_trusted`]).
 //! - `<Tailscale IPv4>:<port>` only while mobile access is on AND Tailscale is `Running`.
 //!   [`plan_listeners`] decides it every 30 s (and on the switch), so a restart or a new
 //!   address re-binds within one tick and a stale address is never left bound.
@@ -12,8 +17,9 @@
 //!   refused with 403 (a web page on your computer must never reach the bridge; the iOS app's
 //!   socket always sends its own dialled origin, see [`origin_allowed`]).
 //!
-//! Every peer is greeted with `hello`. A non-loopback peer must then `auth` with its
-//! device token within 5 s (or `pair`/`discover`); pre-auth frames are capped at 4 KiB,
+//! Every peer is greeted with `hello`. A peer must then `auth` within 5 s -- a phone with
+//! its device token (or `pair`/`discover`), a loopback peer with the local token; pre-auth
+//! frames are capped at 4 KiB,
 //! failures are rate-limited per IP and answered with one generic `unauthorized`.
 //! Revoking a device closes its open sockets on the next 20 ms tick.
 //!
@@ -98,6 +104,10 @@ pub enum ClientMsg {
         /// An explicit session title; absent or blank derives one from `prompt`.
         #[serde(default)]
         name: Option<String>,
+        /// Which account to start on (`phone_accounts::account_ref`); absent or blank
+        /// follows the project/global default.
+        #[serde(default)]
+        account: Option<String>,
     },
     /// First frame from a paired phone: its device token (verified hash-to-hash).
     Auth {
@@ -133,6 +143,16 @@ pub enum ClientMsg {
     Approve {
         id: String,
         allow: bool,
+    },
+    /// Answer a `sudoPending` item (Linux: "sudo for sessions"). `password` only when the
+    /// item says `needsPassword`; it goes once to sudo's stdin and is never kept. Acked with
+    /// `sudoResult`.
+    #[serde(rename = "sudounlock")]
+    SudoUnlock {
+        id: String,
+        allow: bool,
+        #[serde(default)]
+        password: Option<String>,
     },
     /// A file for a session (photo, camera shot, document), as numbered base64 chunks:
     /// each non-final chunk is acked with `uploadProgress`, the last with `uploadResult`
@@ -180,6 +200,10 @@ pub enum ClientMsg {
         keep_running: Option<bool>,
         #[serde(default)]
         auto_approve: Option<bool>,
+        /// Move the session to another account (`phone_accounts::account_ref`, `""` = the
+        /// default chain). A Claude conversation is carried across.
+        #[serde(default)]
+        account: Option<String>,
     },
     /// Every agent account's usage, from cached reads only (`phone_usage.rs`). Answered
     /// with `usage`.
@@ -366,6 +390,7 @@ impl std::fmt::Debug for ClientMsg {
                 agent,
                 worktree,
                 name,
+                account,
             } => f
                 .debug_struct("Spawn")
                 .field("project_id", project_id)
@@ -373,6 +398,7 @@ impl std::fmt::Debug for ClientMsg {
                 .field("agent", agent)
                 .field("worktree", worktree)
                 .field("name", name)
+                .field("account", account)
                 .finish(),
             Self::Auth { .. } => f.debug_struct("Auth").field("token", &R).finish(),
             Self::Pair {
@@ -504,6 +530,16 @@ impl std::fmt::Debug for ClientMsg {
                 .field("ask_id", ask_id)
                 .field("answers", &answers.len())
                 .finish(),
+            Self::SudoUnlock {
+                id,
+                allow,
+                password,
+            } => f
+                .debug_struct("SudoUnlock")
+                .field("id", id)
+                .field("allow", allow)
+                .field("password", &password.as_ref().map(|_| R))
+                .finish(),
             Self::Approve { id, allow } => f
                 .debug_struct("Approve")
                 .field("id", id)
@@ -535,6 +571,7 @@ impl std::fmt::Debug for ClientMsg {
                 name,
                 keep_running,
                 auto_approve,
+                account,
             } => f
                 .debug_struct("SessionSet")
                 .field("session_id", session_id)
@@ -544,6 +581,7 @@ impl std::fmt::Debug for ClientMsg {
                 .field("name", name)
                 .field("keep_running", keep_running)
                 .field("auto_approve", auto_approve)
+                .field("account", account)
                 .finish(),
             Self::Usage { request_id } => f
                 .debug_struct("Usage")
@@ -1231,6 +1269,7 @@ fn spawn_reply(
     agent: Option<&str>,
     worktree: bool,
     name: Option<&str>,
+    account: Option<&str>,
 ) -> serde_json::Value {
     use tauri::Emitter;
     let Some(agent_id) = spawn_agent(agent) else {
@@ -1239,6 +1278,14 @@ fn spawn_reply(
     let store = app.state::<Arc<Store>>();
     let Some(project) = store.list().into_iter().find(|p| p.id == project_id) else {
         return json!({ "type": "error", "message": "unknown project" });
+    };
+    // Resolved BEFORE the session exists: a refused account must not leave a session behind.
+    let accounts = store.list_accounts();
+    let account_id = match crate::phone_accounts::choose(&accounts, agent_id, account.unwrap_or(""))
+    {
+        Ok(crate::phone_accounts::AccountChoice::Default) => None,
+        Ok(crate::phone_accounts::AccountChoice::Account(a)) => Some(a.id.clone()),
+        Err(why) => return json!({ "type": "error", "message": why }),
     };
     // A worktree needs a git repo; refuse rather than spawn a broken session.
     if worktree && crate::git::current_branch(&project.path).is_none() {
@@ -1253,6 +1300,13 @@ fn spawn_reply(
     ) else {
         return json!({ "type": "error", "message": "could not create session" });
     };
+    // Pinned before `fleet-spawn`: the frontend spawns the PTY on that event, and the
+    // spawn reads the account from the store.
+    let mut session = session;
+    if account_id.is_some() {
+        store.set_session_account(&session.id, account_id.clone());
+        session.account_id = account_id;
+    }
     let _ = app.emit(
         "fleet-spawn",
         json!({ "projectId": project_id, "session": session, "task": prompt }),
@@ -1319,6 +1373,39 @@ fn auth_outcome(rate_ok: bool, enabled: bool, verified: bool) -> AuthOutcome {
 }
 
 /// First frame to every peer, before auth.
+/// The `deviceId` in the `authOk` a local-token peer gets. Not a device: nothing is
+/// registered under it.
+const LOCAL_DEVICE_ID: &str = "local";
+
+/// The local token's file name inside the data directory.
+pub const LOCAL_TOKEN_FILE: &str = "bridge-token";
+
+/// The `hello` field that tells a loopback peer this Conduit wants the local token first.
+/// The phone app's Simulator scan leaves such a Conduit out of its list: it could only
+/// fail to connect to it.
+const HELLO_LOOPBACK_AUTH: &str = "loopbackAuth";
+
+/// The environment variable that lets a DEBUG build trust loopback peers without a token.
+pub const TRUST_LOOPBACK_ENV: &str = "CONDUIT_BRIDGE_TRUST_LOOPBACK";
+
+/// Is a loopback peer trusted with no token? Only in a debug build AND only when asked
+/// for by name. `debug` is a parameter so the rule is testable; a release build passes
+/// `false` and no environment can open it.
+fn loopback_trust(debug: bool, env: Option<&str>) -> bool {
+    debug && env == Some("1")
+}
+
+/// [`loopback_trust`] for this process, read once.
+fn loopback_trusted() -> bool {
+    static TRUSTED: OnceLock<bool> = OnceLock::new();
+    *TRUSTED.get_or_init(|| {
+        loopback_trust(
+            cfg!(debug_assertions),
+            std::env::var(TRUST_LOOPBACK_ENV).ok().as_deref(),
+        )
+    })
+}
+
 fn hello_payload(mac_name: &str, version: &str) -> serde_json::Value {
     json!({
         "type": "hello",
@@ -1468,7 +1555,20 @@ fn system_name() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+/// Linux: the kernel's hostname. `$HOSTNAME` is a bash variable that is never exported, so a
+/// Conduit launched from the GNOME/KDE app grid does not have it, and every Linux computer
+/// was announced to the phone as plain "Conduit".
+#[cfg(target_os = "linux")]
+fn system_name() -> Option<String> {
+    ["/proc/sys/kernel/hostname", "/etc/hostname"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+}
+
+/// Any other unix (the BSDs): no supported way to ask without a subprocess or libc, and
+/// Conduit is not built or tested there; the caller falls back to "Conduit".
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn system_name() -> Option<String> {
     std::env::var("HOSTNAME").ok()
 }
@@ -1743,6 +1843,9 @@ pub struct BridgeController {
     /// Open tunnels' stop flags, by device id ("" for loopback). NOT `live`: a tunnel is
     /// not a phone a question can be held for. Revoke, access-off and mirroring-off set them.
     tunnels: Mutex<HashMap<String, Vec<Arc<AtomicBool>>>>,
+    /// What a loopback peer must send as its `auth` token. Minted per boot, held here and
+    /// published to `<dataDir>/bridge-token` for local helpers. Never logged.
+    local_token: String,
 }
 
 impl BridgeController {
@@ -1766,7 +1869,24 @@ impl BridgeController {
             permissions: OnceLock::new(),
             web_ports: Default::default(),
             tunnels: Mutex::new(HashMap::new()),
+            local_token: crate::mobile_devices::mint_secret(),
         }
+    }
+
+    /// Write the local token where a helper running as this user can read it:
+    /// `<dir>/bridge-token`, created 0600. Called once at startup with the data dir.
+    /// A new token every boot, so one copied out of a backup or a log is already dead.
+    pub fn publish_local_token(&self, dir: &std::path::Path) {
+        let path = dir.join(LOCAL_TOKEN_FILE);
+        let body = format!("{}\n", self.local_token);
+        if let Err(e) = crate::machines::write_private(&path, body.as_bytes(), 0o600) {
+            crate::diag::error("bridge", format!("could not write the bridge token: {e}"));
+        }
+    }
+
+    /// Is `token` this boot's local token? Constant-time, and an empty token never is.
+    fn local_token_ok(&self, token: &str) -> bool {
+        !token.is_empty() && crate::cli_open::secret_eq(token, &self.local_token)
     }
 
     /// Claim a tunnel slot for `device` ("" = loopback). None when it already has
@@ -2162,13 +2282,18 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
         return;
     }
     // `hello` goes to every peer first, before anything else and before auth.
-    let hello = hello_payload(&ctrl.mac_name(), env!("CARGO_PKG_VERSION"));
+    let trusted_loopback = loopback && loopback_trusted();
+    let mut hello = hello_payload(&ctrl.mac_name(), env!("CARGO_PKG_VERSION"));
+    if loopback && !trusted_loopback {
+        hello[HELLO_LOOPBACK_AUTH] = json!(true);
+    }
     if ws.send(Message::Text(hello.to_string())).is_err() {
         return;
     }
 
-    // Loopback is trusted (sidecar, simulator); everyone else proves a device token.
-    let mut authed = loopback;
+    // Nobody is trusted for where they connect from. A phone proves a device token, a
+    // loopback peer the local token; only a debug build asked to by name skips that.
+    let mut authed = trusted_loopback;
     // Set once a remote peer has authenticated; deregisters itself on every exit path.
     let mut device: Option<LiveConn> = None;
     let deadline = Instant::now() + AUTH_DEADLINE;
@@ -2227,6 +2352,8 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
     // Ids of the pending questions this socket has pushed (None = `pending` not sent yet),
     // and when the next diff is due.
     let mut pushed: Option<HashSet<String>> = None;
+    // The same for sudo requests, which travel in their own frames (`push_sudo`).
+    let mut pushed_sudo: Option<HashSet<String>> = None;
     let mut next_push = Instant::now();
     let mut next_private_check = Instant::now() + PRIVATE_RECHECK_EVERY;
     // When this (remote, authenticated) socket last sent a keepalive ping.
@@ -2260,8 +2387,37 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                 if text.len() > PREAUTH_MAX_BYTES {
                     break;
                 }
+                let parsed = parse_client_msg(&text);
+                // A loopback peer holding the local token: trusted like the app itself,
+                // with no device behind it. Checked before the device path so a local
+                // helper is never caught by the per-IP failure limit a stranger on
+                // loopback can fill.
+                let local = loopback
+                    && match &parsed {
+                        Some(
+                            ClientMsg::Auth { token }
+                            | ClientMsg::Tunnel {
+                                token: Some(token), ..
+                            },
+                        ) => ctrl.local_token_ok(token),
+                        _ => false,
+                    };
+                if local {
+                    if let Some(ClientMsg::Tunnel { port, .. }) = parsed {
+                        serve_tunnel(&ctrl, ws, "", port);
+                        return;
+                    }
+                    let ok = auth_ok_payload(LOCAL_DEVICE_ID);
+                    if ws.send(Message::Text(ok.to_string())).is_err() {
+                        break;
+                    }
+                    authed = true;
+                    lift_preauth_cap(&mut ws);
+                    bus_sub = Some(bus.subscribe());
+                    continue 'conn;
+                }
                 // (device id, came from `auth` -- which is acked with `authOk`).
-                let newly_authed = match parse_client_msg(&text) {
+                let newly_authed = match parsed {
                     Some(ClientMsg::Auth { token }) => match ctrl.authenticate(peer, &token) {
                         Ok(id) => Some((id, true)),
                         Err(outcome) => {
@@ -2486,7 +2642,9 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                         }
                     }
                     Some(ClientMsg::Input { session_id, data }) => {
-                        let _ = pty.write(&session_id, &data);
+                        // A phone message is a person typing: it goes in at once and
+                        // counts as typing for the session's input gate.
+                        let _ = pty.write_human(&session_id, &data);
                     }
                     Some(ClientMsg::Resize {
                         session_id,
@@ -2520,6 +2678,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                         agent,
                         worktree,
                         name,
+                        account,
                     }) => {
                         // Budgeted per phone: its device id, or the peer IP for loopback.
                         let key = device
@@ -2533,6 +2692,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                                 agent.as_deref(),
                                 worktree,
                                 name.as_deref(),
+                                account.as_deref(),
                             )
                         } else {
                             spawn_budget_error()
@@ -2626,6 +2786,16 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                     // Same rule for a permission: `resolve` is the check-and-set. A private
                     // session's is refused like every private request, tagged with its
                     // session, and the button still gets its `approveResult`.
+                    Some(ClientMsg::SudoUnlock {
+                        id,
+                        allow,
+                        password,
+                    }) => {
+                        let frame = sudo_unlock(&app, &id, allow, password);
+                        if !send_text(&mut ws, frame.to_string()) {
+                            break 'conn;
+                        }
+                    }
                     Some(ClientMsg::Approve { id, allow }) => {
                         let broker = app.state::<Arc<Broker>>();
                         let view = broker.get(&id);
@@ -3072,16 +3242,20 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                         name,
                         keep_running,
                         auto_approve,
+                        account,
                     }) => {
                         let reply = crate::session_options::apply_set(
                             &app,
                             &session_id,
                             &request_id,
-                            model,
-                            effort,
-                            name,
-                            keep_running,
-                            auto_approve,
+                            crate::session_options::SetFields {
+                                model,
+                                effort,
+                                name,
+                                keep_running,
+                                auto_approve,
+                                account,
+                            },
                         );
                         if !send_text(&mut ws, reply.to_string()) {
                             break 'conn;
@@ -3108,7 +3282,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                             });
                         }
                     }
-                    // Loopback (trusted, no token) may open a tunnel too. A remote phone's
+                    // An admitted loopback peer may open a tunnel too. A remote phone's
                     // CONTROL socket may not turn into one: it is registered in `live`.
                     Some(ClientMsg::Tunnel { port, .. }) if device.is_none() => {
                         unsubscribe_bus(&bus, &mut bus_sub);
@@ -3176,6 +3350,9 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
             if !push_pending(&app, &mut ws, &mut pushed) {
                 break;
             }
+            if !push_sudo(&app, &mut ws, &mut pushed_sudo) {
+                break;
+            }
         }
 
         // 2. Flush any buffered PTY output for the attached session -- to loopback only; a
@@ -3232,8 +3409,13 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
             // Which `usage` row each session draws from (opaque keys; see `phone_usage`).
             let usage_rows = crate::phone_usage::row_keys(&crate::phone_usage::rows(&app));
             let default_accounts = store.default_accounts();
+            let account_list = store.list_accounts();
             let known_accounts: HashSet<String> =
-                store.list_accounts().into_iter().map(|a| a.id).collect();
+                account_list.iter().map(|a| a.id.clone()).collect();
+            let accounts_ctx = crate::bridge_view::AccountsCtx {
+                list: account_list,
+                globals: default_accounts.clone(),
+            };
             let view = crate::bridge_view::projects_view(
                 &store.list(),
                 &store.list_profiles(),
@@ -3260,6 +3442,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                         &usage_rows,
                     )
                 },
+                &accounts_ctx,
             );
             ctrl.last_messages.sweep();
             let text = view.to_string();
@@ -3488,7 +3671,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
 }
 
 /// May this peer mirror ports now? A remote phone needs mobile access on as well as the
-/// mirroring switch; loopback (the Simulator, the sidecar) only the switch.
+/// mirroring switch; an admitted loopback peer only the switch.
 fn mirroring_allowed(ctrl: &BridgeController, remote: bool) -> bool {
     if remote {
         ctrl.devices.mirroring()
@@ -3606,6 +3789,100 @@ fn push_pending(
         }
     }
     *pushed = Some(ids);
+    true
+}
+
+/// A phone's answer to a sudo request: `{type: "sudoResult", id, ok, error?}`. A private
+/// session's request is never pushed, and is refused here too. Blocks while sudo checks a
+/// password (a second or two).
+fn sudo_unlock(
+    app: &AppHandle,
+    id: &str,
+    allow: bool,
+    password: Option<String>,
+) -> serde_json::Value {
+    #[cfg(target_os = "linux")]
+    if let Some(relay) = app.try_state::<Arc<crate::sudo_relay::SudoRelay>>() {
+        use tauri::Emitter;
+        let result = match relay.get(id) {
+            Some(v) if v.private => {
+                drop(password);
+                Err("Private session -- answer it on your computer.".to_string())
+            }
+            _ => relay.answer(id, allow, password, crate::asks::By::Phone),
+        };
+        let _ = app.emit("sudo-changed", ());
+        return match result {
+            Ok(()) => json!({ "type": "sudoResult", "id": id, "ok": true }),
+            Err(e) => json!({ "type": "sudoResult", "id": id, "ok": false, "error": e }),
+        };
+    }
+    let _ = (app, allow, password);
+    json!({ "type": "sudoResult", "id": id, "ok": false, "error": "Not available on this computer." })
+}
+
+/// sudo requests for this socket: `sudoPending {items}` once, then `sudoAdded {item}` /
+/// `sudoResolved {id, by}`. Separate from `pending` on purpose: a released phone maps any
+/// unknown `kind` there to a question card, while it ignores a frame type it does not know.
+fn push_sudo(
+    app: &AppHandle,
+    ws: &mut WebSocket<TcpStream>,
+    pushed: &mut Option<HashSet<String>>,
+) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(relay) = app.try_state::<Arc<crate::sudo_relay::SudoRelay>>() else {
+            return true;
+        };
+        let items: Vec<crate::bridge_view::PushItem> = relay
+            .pending()
+            .into_iter()
+            .filter(|v| !v.private)
+            .filter_map(|v| {
+                Some(crate::bridge_view::PushItem {
+                    id: v.id.clone(),
+                    item: serde_json::to_value(&v).ok()?,
+                })
+            })
+            .collect();
+        let unchanged = pushed
+            .as_ref()
+            .is_some_and(|p| p.len() == items.len() && items.iter().all(|i| p.contains(&i.id)));
+        if unchanged {
+            return true;
+        }
+        let ids: HashSet<String> = items.iter().map(|i| i.id.clone()).collect();
+        let frames: Vec<serde_json::Value> = match pushed.as_ref() {
+            None => vec![json!({
+                "type": "sudoPending",
+                "items": items.iter().map(|i| i.item.clone()).collect::<Vec<_>>(),
+            })],
+            Some(prev) => {
+                let (added, gone) = crate::bridge_view::diff_pending(prev, &items);
+                let recent = relay.recent_resolutions();
+                let mut f: Vec<serde_json::Value> = added
+                    .iter()
+                    .map(|i| json!({ "type": "sudoAdded", "item": i.item }))
+                    .collect();
+                for id in gone {
+                    let by = recent
+                        .iter()
+                        .rev()
+                        .find(|(i, _)| *i == id)
+                        .map_or(crate::asks::By::Cancelled, |(_, b)| *b);
+                    f.push(json!({ "type": "sudoResolved", "id": id, "by": by.as_str() }));
+                }
+                f
+            }
+        };
+        for frame in frames {
+            if ws.send(Message::Text(frame.to_string())).is_err() {
+                return false;
+            }
+        }
+        *pushed = Some(ids);
+    }
+    let _ = (app, ws, pushed);
     true
 }
 
@@ -3824,8 +4101,16 @@ mod tests {
                 effort: None,
                 name: None,
                 keep_running: None,
+                account: None,
                 ..
             })
+        ));
+        let m = parse_client_msg(
+            r#"{"type":"sessionset","sessionId":"s","requestId":"r","account":""}"#,
+        );
+        assert!(matches!(
+            m,
+            Some(ClientMsg::SessionSet { ref account, .. }) if account.as_deref() == Some("")
         ));
         assert!(matches!(
             parse_client_msg(r#"{"type":"usage","requestId":"r"}"#),
@@ -4164,6 +4449,7 @@ mod tests {
                 agent: None,
                 worktree: true,
                 name: None,
+                account: None,
             })
         );
         // A titled spawn with no first message (the agent starts idle).
@@ -4175,8 +4461,14 @@ mod tests {
                 agent: None,
                 worktree: false,
                 name: Some("Release notes".into()),
+                account: None,
             })
         );
+        // An account pick rides the spawn as an opaque ref.
+        assert!(matches!(
+            parse_client_msg(r#"{"type":"spawn","project_id":"p1","account":"uabc"}"#),
+            Some(ClientMsg::Spawn { ref account, .. }) if account.as_deref() == Some("uabc")
+        ));
     }
 
     #[test]
@@ -4864,6 +5156,57 @@ b"
     }
 
     #[test]
+    fn loopback_is_trusted_only_by_a_debug_build_asked_by_name() {
+        assert!(loopback_trust(true, Some("1")));
+        // A release build: no environment opens it.
+        assert!(!loopback_trust(false, Some("1")));
+        // A debug build that was not asked, or asked in some other spelling.
+        assert!(!loopback_trust(true, None));
+        assert!(!loopback_trust(true, Some("")));
+        assert!(!loopback_trust(true, Some("true")));
+        assert!(!loopback_trust(true, Some("0")));
+    }
+
+    #[test]
+    fn the_local_token_is_per_controller_and_an_empty_one_never_matches() {
+        let (a, b) = (controller(), controller());
+        assert_eq!(a.local_token.len(), 64);
+        assert_ne!(a.local_token, b.local_token, "minted per boot");
+        assert!(a.local_token_ok(&a.local_token.clone()));
+        assert!(!a.local_token_ok(&b.local_token));
+        assert!(!a.local_token_ok(""));
+        assert!(!a.local_token_ok(&a.local_token[..63]));
+    }
+
+    #[test]
+    fn the_local_token_is_published_owner_only() {
+        let dir =
+            std::env::temp_dir().join(format!("conduit-bridge-token-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = controller();
+        c.publish_local_token(&dir);
+        let path = dir.join(LOCAL_TOKEN_FILE);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().trim(),
+            c.local_token
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // A later boot replaces it; the old token is dead.
+        let next = controller();
+        next.publish_local_token(&dir);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().trim(),
+            next.local_token
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn revoke_flags_live_connection() {
         let c = controller();
         let d1 = c.register_live("d1");
@@ -5178,6 +5521,35 @@ b"
                 serde_json::json!({ "type": "approveResult", "id": "perm-1", "ok": false }),
             ]
         );
+    }
+
+    #[test]
+    fn sudo_unlock_parses_and_never_prints_the_password() {
+        let m = parse_client_msg(
+            r#"{"type":"sudounlock","id":"sudo-1","allow":true,"password":"hunter2"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            m,
+            ClientMsg::SudoUnlock {
+                id: "sudo-1".into(),
+                allow: true,
+                password: Some("hunter2".into())
+            }
+        );
+        let shown = format!("{m:?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+        // Allow/Deny without a password (an already unlocked computer) is valid.
+        assert_eq!(
+            parse_client_msg(r#"{"type":"sudounlock","id":"sudo-2","allow":false}"#),
+            Some(ClientMsg::SudoUnlock {
+                id: "sudo-2".into(),
+                allow: false,
+                password: None
+            })
+        );
+        assert_eq!(session_scope(&m), None);
     }
 
     #[test]
