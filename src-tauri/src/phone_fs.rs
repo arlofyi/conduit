@@ -221,6 +221,114 @@ pub fn resolve(root: &Path, rel: &str) -> Result<(PathBuf, fs::Metadata), FsErro
     Ok((path, meta))
 }
 
+/// Where a path an agent mentioned lives, as the phone names it.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Located {
+    /// Relative, `/`-separated: what `fsread`/`fslist` take.
+    pub path: String,
+    pub dir: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub col: Option<u32>,
+}
+
+/// Turn a path as an AGENT wrote it -- absolute (`/home/u/proj/src/a.ts`, `C:\\proj\\a.ts`),
+/// relative (`./src/a.ts`), or loose (`a.ts`, `components/A.tsx`), with `:line[:col]` or
+/// `#L12` -- into the phone's relative path inside `root`. The walker only SUGGESTS a
+/// path: whatever it finds is then checked by [`resolve`], so hidden names, links and
+/// anything outside the root are refused exactly as for a path the phone typed. An absolute
+/// path outside the root is `BadPath`, never searched for.
+pub fn locate(root: &Path, token: &str) -> Result<Located, FsError> {
+    let token = token
+        .trim()
+        .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']'))
+        .trim_end_matches(['.', ',', ';']);
+    let (path_part, line, col) = crate::fsops::parse_path_token(token);
+    let path_part = path_part.strip_prefix("file://").unwrap_or(path_part);
+    if path_part.is_empty() || path_part.len() > 4096 {
+        return Err(FsError::BadPath);
+    }
+    let rel = if is_absolute_anywhere(path_part) {
+        relative_to(root, path_part).ok_or(FsError::BadPath)?
+    } else {
+        path_part
+            .split(['/', '\\'])
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let found = |rel: &str| {
+        resolve(root, rel).map(|(_, m)| Located {
+            path: rel.to_string(),
+            dir: m.is_dir(),
+            line,
+            col,
+        })
+    };
+    match found(&rel) {
+        Err(FsError::NotFound) if !is_absolute_anywhere(path_part) => {
+            let hit = crate::fsops::find_by_suffix(root, &rel, is_hidden_name)
+                .ok_or(FsError::NotFound)?;
+            let rel = hit
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            found(&rel)
+        }
+        other => other,
+    }
+}
+
+/// Absolute on ANY desktop: an agent on Windows prints `C:\\x`, one on macOS `/x`, and the
+/// phone cannot tell which computer it talks to.
+fn is_absolute_anywhere(p: &str) -> bool {
+    let b = p.as_bytes();
+    p.starts_with('/')
+        || p.starts_with('\\')
+        || p.starts_with('~')
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\'))
+}
+
+/// `abs` relative to `root`, `/`-separated, or None when it is not inside it. Lexical
+/// first (keeps the namespace the agent printed), then through canonical paths (an agent
+/// that printed `/private/tmp/x` for a root of `/tmp/x`).
+fn relative_to(root: &Path, abs: &str) -> Option<String> {
+    let abs = PathBuf::from(if let Some(rest) = abs.strip_prefix("~/") {
+        dirs::home_dir()?.join(rest)
+    } else {
+        PathBuf::from(abs)
+    });
+    let join = |p: &Path| {
+        let parts: Vec<String> = p
+            .components()
+            .map(|c| match c {
+                Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+                Component::CurDir => Some(String::new()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(
+            parts
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join("/"),
+        )
+    };
+    if let Ok(rest) = abs.strip_prefix(root) {
+        return join(rest);
+    }
+    let real_root = fs::canonicalize(root).ok()?;
+    let real = fs::canonicalize(&abs).ok()?;
+    join(real.strip_prefix(&real_root).ok()?)
+}
+
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
@@ -426,6 +534,71 @@ mod tests {
         ));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn locate_maps_what_an_agent_printed_to_a_phone_path() {
+        let root = tmp("locate");
+        fs::create_dir_all(root.join("src/components")).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join("src/store.ts"), b"x").unwrap();
+        fs::write(root.join("src/components/A.tsx"), b"x").unwrap();
+        fs::write(root.join(".git/config"), b"x").unwrap();
+        fs::write(root.join("README.md"), b"x").unwrap();
+        let at = |t: &str| locate(&root, t);
+        let ok = |p: &str, line: Option<u32>| Located {
+            path: p.into(),
+            dir: false,
+            line,
+            col: None,
+        };
+        assert_eq!(at("README.md").unwrap(), ok("README.md", None));
+        assert_eq!(
+            at("./src/store.ts:12").unwrap(),
+            ok("src/store.ts", Some(12))
+        );
+        assert_eq!(at("`store.ts`").unwrap(), ok("src/store.ts", None));
+        assert_eq!(
+            at("components/A.tsx#L3").unwrap(),
+            ok("src/components/A.tsx", Some(3))
+        );
+        let abs = root.join("src/store.ts");
+        assert_eq!(
+            at(&format!("{}:4", abs.display())).unwrap(),
+            ok("src/store.ts", Some(4))
+        );
+        assert_eq!(
+            at(&root.join("src").display().to_string()).unwrap(),
+            Located {
+                path: "src".into(),
+                dir: true,
+                line: None,
+                col: None
+            }
+        );
+        assert_eq!(at("src\\store.ts").unwrap(), ok("src/store.ts", None));
+        // Outside the root, hidden, or climbing: never found, never searched for.
+        assert_eq!(at("/etc/passwd"), Err(FsError::BadPath));
+        assert_eq!(at(".git/config"), Err(FsError::BadPath));
+        assert_eq!(
+            at("config"),
+            Err(FsError::NotFound),
+            "the walker skips .git"
+        );
+        assert_eq!(at("../x/store.ts"), Err(FsError::BadPath));
+        assert_eq!(at("nothing.rs"), Err(FsError::NotFound));
+        assert_eq!(at(""), Err(FsError::BadPath));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn absolute_on_any_desktop() {
+        for p in ["/x", "\\\\srv\\x", "C:\\x", "c:/x", "~/x"] {
+            assert!(is_absolute_anywhere(p), "{p}");
+        }
+        for p in ["x", "src/x", "./x", "c:x"] {
+            assert!(!is_absolute_anywhere(p), "{p}");
+        }
     }
 
     #[test]

@@ -8,6 +8,20 @@ import { modeLabel, nextMode } from "../permissionMode";
 import { renderMarkdown, splitInsights } from "../markdown";
 import { pasteAndSubmit } from "../terminalInput";
 import { ArrowUpIcon } from "./Icons";
+import { enhanceRichContent, handleRichClick } from "../richContent";
+import { sessionBases } from "../fileOpen";
+
+/** Rendered markdown whose file paths, diagrams and pictures can be opened. */
+function RichBlock({ html, className }: { html: string; className: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (ref.current) void enhanceRichContent(ref.current, { fileLinks: true });
+  }, [html]);
+  return <div ref={ref} className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+/** Tool events whose `mono` is the file the tool touched. */
+const FILE_EVENTS = new Set(["read", "edit"]);
 
 /**
  * The rich session view: an agent's conversation rendered as UI instead of read out of a
@@ -89,7 +103,14 @@ function CallLine({ call }: { call: Call }) {
           {STATUS_GLYPH[call.status]}
         </span>
         <span className="hq-tool-verb">{mark}</span>
-        {item.mono && <code>{item.mono}</code>}
+        {item.mono &&
+          (FILE_EVENTS.has(item.event ?? "") ? (
+            <code className="file-link" data-file={item.mono} title={`Open ${item.mono}`}>
+              {item.mono}
+            </code>
+          ) : (
+            <code>{item.mono}</code>
+          ))}
       </div>
       {call.status === "error" && call.errorText && (
         <div className="hq-call-err">{call.errorText}</div>
@@ -217,7 +238,7 @@ function PlanCard({ markdown }: { markdown: string }) {
   return (
     <div className="hq-plan">
       <span className="hq-plan-title">Plan</span>
-      <div className="hq-assistant" dangerouslySetInnerHTML={{ __html: html }} />
+      <RichBlock className="hq-assistant" html={html} />
     </div>
   );
 }
@@ -245,10 +266,10 @@ function Item({ item }: { item: TranscriptItem }) {
           seg.kind === "insight" ? (
             <aside key={i} className="hq-insight">
               <span className="hq-insight-label">★ Insight</span>
-              <div className="hq-assistant" dangerouslySetInnerHTML={{ __html: seg.html }} />
+              <RichBlock className="hq-assistant" html={seg.html} />
             </aside>
           ) : (
-            <div key={i} className="hq-assistant" dangerouslySetInnerHTML={{ __html: seg.html }} />
+            <RichBlock key={i} className="hq-assistant" html={seg.html} />
           ),
         )}
       </>
@@ -396,6 +417,12 @@ export function SessionChat({
 
       <div
         className="hq-scroll"
+        // File paths open in the editor, links go to the browser (an <a href> must never
+        // navigate the app's own webview), pictures and diagrams open in the viewer.
+        onClick={(e) => {
+          const where = sessionBases(sessionId);
+          handleRichClick(e, { projectId: where?.projectId, bases: where?.bases });
+        }}
         onScroll={(e) => {
           const el = e.currentTarget;
           setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 40);

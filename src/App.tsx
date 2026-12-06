@@ -70,6 +70,7 @@ import { useFileWatch } from "./hooks/useFileWatch";
 import { useHotExit } from "./hooks/useHotExit";
 import { useStoreSync } from "./hooks/useStoreSync";
 import { initPlugins, feedHook, feedFleet } from "./plugins";
+import { Lightbox } from "./components/Lightbox";
 
 /** How long an answered question card stays up showing its done state. */
 const ASK_DONE_HOLD_MS = 1600;
@@ -1308,6 +1309,7 @@ export default function App() {
       <UpdateNotice />
       <TmuxNotice />
       <ConversationRepairNotice />
+      <Lightbox />
       <Toasts />
       {/* One bottom-right column: permissions above the docked question. A sibling overlay,
           never inside the terminal tree. */}
