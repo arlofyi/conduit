@@ -129,6 +129,12 @@ describe("file links and viewers", () => {
   });
 
   it("opens Markdown formatted, with its picture and a drawn diagram", async () => {
+    // The editor shows the SELECTED project's layout; opening its session selects it.
+    await clickFirst(".session-row");
+    await browser.waitUntil(async () => (await count(".tab")) > 0, {
+      timeout: 10_000,
+      timeoutMsg: "selecting the session opened no tab",
+    });
     await emit("app-open-file", { projectId: project.id, path: join(projectDir, "docs", "guide.md") });
     await $(".md-preview h1").waitForExist({ timeout: 15_000 });
     await browser.waitUntil(async () => (await count(".md-preview img[src^='data:image/png']")) === 1, {
@@ -144,6 +150,26 @@ describe("file links and viewers", () => {
   it("opens the diagram in the viewer and closes it with Esc", async () => {
     await clickFirst(".md-preview .mermaid-diagram");
     await $(".lightbox img").waitForExist({ timeout: 5_000 });
+    // "Save PNG" draws the diagram on a canvas. WebKit taints a canvas that drew a
+    // foreignObject, so this is what htmlLabels:false buys: the export must not throw.
+    const png = (await browser.executeAsync((done: (r: string) => void) => {
+      const svg = document.querySelector(".md-preview .mermaid-diagram svg")!.outerHTML;
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const c = document.createElement("canvas");
+          c.width = 200;
+          c.height = 200;
+          c.getContext("2d")!.drawImage(img, 0, 0, 200, 200);
+          done(c.toDataURL("image/png").slice(0, 22));
+        } catch (e) {
+          done(`threw: ${String(e)}`);
+        }
+      };
+      img.onerror = () => done("the SVG did not load as an image");
+      img.src = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
+    })) as string;
+    expect(png).toBe("data:image/png;base64,");
     expect(await (await $("button=Save PNG…")).isExisting()).toBe(true);
     await browser.keys("Escape");
     await browser.waitUntil(async () => (await count(".lightbox")) === 0, {
@@ -181,6 +207,13 @@ describe("file links and viewers", () => {
       timeout: 10_000,
       timeoutMsg: "clicking store.ts in the chat did not open src/store.ts",
     });
+  });
+
+  afterEach(async function () {
+    const dir = process.env.CONDUIT_E2E_SHOTS;
+    if (dir && this.currentTest?.state === "failed") {
+      await browser.saveScreenshot(`${dir}/${this.currentTest.title.replace(/\W+/g, "-")}.png`);
+    }
   });
 
   after(async () => {
