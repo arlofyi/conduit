@@ -299,11 +299,11 @@ fn is_absolute_anywhere(p: &str) -> bool {
 /// first (keeps the namespace the agent printed), then through canonical paths (an agent
 /// that printed `/private/tmp/x` for a root of `/tmp/x`).
 fn relative_to(root: &Path, abs: &str) -> Option<String> {
-    let abs = PathBuf::from(if let Some(rest) = abs.strip_prefix("~/") {
+    let abs = if let Some(rest) = abs.strip_prefix("~/") {
         dirs::home_dir()?.join(rest)
     } else {
         PathBuf::from(abs)
-    });
+    };
     let join = |p: &Path| {
         let parts: Vec<String> = p
             .components()
