@@ -12,6 +12,7 @@
       "appleTeamId": "Y4SXF5YHY6",
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Conduit connects to your Mac over Tailscale to mirror your agent sessions.",
+        "NSPhotoLibraryAddUsageDescription": "Conduit saves pictures and diagrams from your project's files to Photos when you choose Save Image.",
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true,
           "NSExceptionDomains": {

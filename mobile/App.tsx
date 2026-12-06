@@ -23,6 +23,7 @@ import type { RootStackParamList, TabParamList } from "./src/navigation";
 import { ConnectScreen } from "./src/screens/ConnectScreen";
 import { AppUpdateProvider, useAppUpdate } from "./src/data/AppUpdateProvider";
 import { ChatPane, FilesPane, FileViewPane, GeneralChatPane, GeneralTab, SessionsTab } from "./src/screens/Panes";
+import { ImageViewScreen } from "./src/screens/ImageViewScreen";
 import { useIsSplit } from "./src/components/SplitFrame";
 import { navigationRef, openChatPane, openGeneralPane } from "./src/navRef";
 import { PairScreen } from "./src/screens/PairScreen";
@@ -206,6 +207,12 @@ function Inner() {
             <Stack.Screen name="Pair" component={PairScreen} />
             <Stack.Screen name="Files" component={FilesPane} options={pane} />
             <Stack.Screen name="FileView" component={FileViewPane} options={pane} />
+            {/* full screen and no edge-swipe: a pan on a zoomed picture must not go "back" */}
+            <Stack.Screen
+              name="ImageView"
+              component={ImageViewScreen}
+              options={{ presentation: "fullScreenModal", animation: "fade", gestureEnabled: false, fullScreenGestureEnabled: false }}
+            />
             <Stack.Screen name="GeneralChat" component={GeneralChatPane} options={pane} />
             <Stack.Screen name="GeneralScope" component={GeneralScopeScreen} options={sheet} />
             <Stack.Screen name="GeneralNew" component={GeneralNewScreen} options={sheet} />

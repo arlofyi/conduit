@@ -61,6 +61,7 @@ import {
 } from "../logic/files";
 import {
   fsAckMsg,
+  fsResolveMsg,
   fsDownloadMsg,
   fsListMsg,
   fsReadMsg,
@@ -180,6 +181,8 @@ const ACTION_TIMEOUT_MS = 15_000;
 export type FsListOutcome = { ok: true; path: string; entries: WireFsEntry[]; truncated: number } | { ok: false; error: string };
 export type FsReadOutcome = ({ ok: true } & WireFsText) | { ok: false; error: string };
 export type FsWriteOutcome = { ok: true; mtimeMs: number; size: number } | { ok: false; error: string };
+/** A mentioned path, found: what `fsRead`/`fsList` take, and the line it pointed at. */
+export type FsResolveOutcome = { ok: true; path: string; dir: boolean; line: number | null } | { ok: false; error: string };
 /** `uri` is a file in this phone's cache, ready for an <Image> or the share sheet. */
 export type FsDownloadOutcome = { ok: true; uri: string; name: string; size: number } | { ok: false; error: string };
 export interface FsDownloadOptions {
@@ -191,6 +194,8 @@ export interface FsDownloadOptions {
 }
 type FsFail = { type: "fail"; error: string };
 const FS_TIMEOUT_MS = 15_000;
+/** `fsresolve` walks the session folder at most once; a computer that never answers is too old. */
+const FS_RESOLVE_TIMEOUT_MS = 6_000;
 /** Per chunk: ~384 KiB, the same budget uploads use. */
 const FS_CHUNK_TIMEOUT_MS = 30_000;
 function fsErr(r: WireFsReply | FsFail): string {
@@ -317,6 +322,8 @@ export interface LiveValue {
   fsRead: (sessionId: string, path: string, confirm?: boolean) => Promise<FsReadOutcome>;
   /** save an edit; `base` is the stat it started from (a newer file is a "conflict") */
   fsWrite: (sessionId: string, path: string, content: string, base: { mtimeMs: number; size: number }) => Promise<FsWriteOutcome>;
+  /** find the file an agent's message names (absolute, relative or loose) in a session */
+  fsResolve: (sessionId: string, path: string) => Promise<FsResolveOutcome>;
   /** copy a file into this phone's cache (one at a time: a new one cancels the last) */
   fsDownload: (sessionId: string, path: string, opts?: FsDownloadOptions) => Promise<FsDownloadOutcome>;
   /** the general chat (the computer's root chat): every chat, null until the first `rootChats` */
@@ -505,7 +512,14 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       }
       return false;
     }
-    if (m.type !== "fsListResult" && m.type !== "fsReadResult" && m.type !== "fsWriteResult" && m.type !== "fsChunk") return false;
+    if (
+      m.type !== "fsListResult" &&
+      m.type !== "fsReadResult" &&
+      m.type !== "fsWriteResult" &&
+      m.type !== "fsChunk" &&
+      m.type !== "fsResolveResult"
+    )
+      return false;
     fsWaitersRef.current.get(m.requestId)?.settle(m);
     return true;
   }, []);
@@ -534,6 +548,16 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       const r = await fsExchange(sessionId, id, fsWriteMsg(sessionId, id, path, content, base), FS_TIMEOUT_MS);
       if (r.type !== "fsWriteResult" || r.error !== undefined) return { ok: false, error: fsErr(r) };
       return { ok: true, mtimeMs: r.mtimeMs, size: r.size };
+    },
+    [fsExchange],
+  );
+  const fsResolve = useCallback(
+    async (sessionId: string, path: string): Promise<FsResolveOutcome> => {
+      const id = genId("fs");
+      // Short: a computer from before this message ignores it, and the caller then falls back.
+      const r = await fsExchange(sessionId, id, fsResolveMsg(sessionId, id, path), FS_RESOLVE_TIMEOUT_MS);
+      if (r.type !== "fsResolveResult" || r.error !== undefined) return { ok: false, error: fsErr(r) };
+      return { ok: true, path: r.path, dir: r.dir, line: r.line ?? null };
     },
     [fsExchange],
   );
@@ -1783,6 +1807,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       fsList,
       fsRead,
       fsWrite,
+      fsResolve,
       fsDownload,
       rootChats,
       rootFeeds,
@@ -1830,6 +1855,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       fsList,
       fsRead,
       fsWrite,
+      fsResolve,
       fsDownload,
       sendFrames,
       spawn,

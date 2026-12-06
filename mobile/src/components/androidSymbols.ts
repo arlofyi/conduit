@@ -77,6 +77,9 @@ export const ANDROID_SYMBOLS = {
   power: "power_settings_new",
   "server.rack": "dns",
   terminal: "terminal",
+  "textformat.size.smaller": "text_decrease",
+  "textformat.size.larger": "text_increase",
+  "arrow.up.left.and.arrow.down.right": "fit_screen",
 } as const satisfies Partial<Record<SFSymbol, AndroidSymbol>>;
 
 /** Every symbol the app draws: an SF Symbol name that has an Android equivalent. */

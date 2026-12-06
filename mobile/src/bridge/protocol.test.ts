@@ -1,4 +1,4 @@
-import { rootChatCreateMsg, rootChatOptionsMsg, rootChatSettingsMsg, rootChatHistoryMsg, rootChatScopeMsg, rootChatSendMsg, rootChatsMsg, rootChatStopMsg, answerMsg, fsAckMsg, fsDownloadMsg, fsListMsg, fsReadMsg, fsWriteMsg, approveMsg, attachMsg, authMsg, discoverMsg, inputMsg, interruptMsg, listMsg, pairMsg, promptInput, type ServerMsg } from "./protocol";
+import { rootChatCreateMsg, rootChatOptionsMsg, rootChatSettingsMsg, rootChatHistoryMsg, rootChatScopeMsg, rootChatSendMsg, rootChatsMsg, rootChatStopMsg, answerMsg, fsAckMsg, fsDownloadMsg, fsResolveMsg, fsListMsg, fsReadMsg, fsWriteMsg, approveMsg, attachMsg, authMsg, discoverMsg, inputMsg, interruptMsg, listMsg, pairMsg, promptInput, type ServerMsg } from "./protocol";
 
 describe("promptInput", () => {
   it("prompt_enter_falls_outside_the_paste", () => {
@@ -95,6 +95,8 @@ describe("file browser frames", () => {
     });
     expect(fsDownloadMsg("s", "r", "a", true)).toEqual({ type: "fsdownload", sessionId: "s", requestId: "r", path: "a", confirm: true });
     expect(fsAckMsg("r")).toEqual({ type: "fsack", requestId: "r" });
+    // the shape bridge_protocol_released.json pins on the computer
+    expect(fsResolveMsg("s-1", "r-1", "src/a.ts:12")).toEqual({ type: "fsresolve", sessionId: "s-1", requestId: "r-1", path: "src/a.ts:12" });
   });
 });
 

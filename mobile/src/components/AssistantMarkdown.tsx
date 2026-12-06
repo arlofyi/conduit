@@ -7,7 +7,9 @@
 import React, { useMemo } from "react";
 import { Alert, Linking, ScrollView, StyleSheet, Text, View } from "react-native";
 import Markdown, { MarkdownIt, type RenderRules } from "react-native-markdown-display";
+import { findFileRefs, wholeFileRef } from "../logic/fileLinks";
 import { safeLink } from "../logic/links";
+import { useFileLink } from "./FileLinkContext";
 import { splitInsights } from "../logic/markdown";
 import { hq } from "../theme/hq";
 import type { Palette } from "../theme/palettes";
@@ -30,7 +32,7 @@ const MARKDOWN = MarkdownIt({ typographer: true });
 const NO_IMAGE_HANDLERS: string[] = [];
 
 /** Open a reply's link only for http(s)/mailto, and only after the reader has seen its host. */
-function confirmOpen(href: string | undefined): void {
+export function confirmOpen(href: string | undefined): void {
   const v = safeLink(href);
   if (!v.ok) return;
   Alert.alert("Open this link?", v.host, [
@@ -48,6 +50,38 @@ function onLinkPress(url: string): boolean {
 /** Props that never change, as one object (the typings omit `allowedImageHandlers`, which the
  * runtime takes; the `image` rule below would ignore it anyway). */
 const STABLE_PROPS = { markdownit: MARKDOWN, onLinkPress, allowedImageHandlers: NO_IMAGE_HANDLERS };
+
+/** Prose with the file names in it tappable (when a FileLinkContext says who opens them). */
+function FileRefsText({ text, style, linkStyle }: { text: string; style: unknown; linkStyle: unknown }) {
+  const open = useFileLink();
+  const refs = open ? findFileRefs(text) : [];
+  if (!open || refs.length === 0) return <Text style={style as never}>{text}</Text>;
+  const parts: React.ReactNode[] = [];
+  let at = 0;
+  refs.forEach((r, i) => {
+    if (r.start > at) parts.push(text.slice(at, r.start));
+    parts.push(
+      <Text key={i} style={linkStyle as never} accessibilityRole="link" accessibilityHint="Opens the file" onPress={() => open(r.token)}>
+        {text.slice(r.start, r.end)}
+      </Text>,
+    );
+    at = r.end;
+  });
+  if (at < text.length) parts.push(text.slice(at));
+  return <Text style={style as never}>{parts}</Text>;
+}
+
+/** Inline code that IS a file name opens it. */
+function CodeRefText({ text, style, linkStyle }: { text: string; style: unknown; linkStyle: unknown }) {
+  const open = useFileLink();
+  const ref = open ? wholeFileRef(text) : null;
+  if (!open || !ref) return <Text style={style as never}>{text}</Text>;
+  return (
+    <Text style={[style, linkStyle] as never} accessibilityRole="link" accessibilityHint="Opens the file" onPress={() => open(ref.token)}>
+      {text}
+    </Text>
+  );
+}
 
 function makeRules(p: Palette): RenderRules {
   const h = hq(p);
@@ -81,7 +115,20 @@ function makeRules(p: Palette): RenderRules {
       </Text>
     </ScrollView>
   );
+  const fileLink = { textDecorationLine: "underline" as const, textDecorationStyle: "dotted" as const, textDecorationColor: p.accent };
   return {
+    // `parent` tells whether a text run sits inside a link: a link's words are its own.
+    text: (node, _children, parent, styles, inherited = {}) =>
+      parent.some((x) => x.type === "link" || x.type === "blocklink") ? (
+        <Text key={node.key} style={[inherited, styles.text]}>
+          {node.content}
+        </Text>
+      ) : (
+        <FileRefsText key={node.key} text={node.content} style={[inherited, styles.text]} linkStyle={fileLink} />
+      ),
+    code_inline: (node, _children, _parent, styles, inherited = {}) => (
+      <CodeRefText key={node.key} text={node.content} style={[inherited, styles.code_inline]} linkStyle={fileLink} />
+    ),
     fence: (node) => block(node.key, node.content),
     code_block: (node) => block(node.key, node.content),
     link,

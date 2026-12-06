@@ -5,6 +5,30 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — Click a file name an agent mentions to open it.** In the rich session view, file
+  paths in Claude's messages and in its tool lines ("read src/store.ts", "edited …") open the
+  file in the editor, at the line when one is given (`src/a.ts:42`, `#L42`). A loose name
+  works too: `store.ts` finds `src/store.ts` in the session's folder. Ctrl/Cmd-click in the
+  terminal gains the same finder, and in a worktree session now opens the worktree's copy.
+- **Added — Tap a file name in the phone chat to open it.** File names in an agent's replies
+  and its tool lines are tappable on the phone and open in the file viewer, at the named line.
+  A folder button in the chat header opens the session's files directly. Needs the computer
+  updated to this version too; an older one still opens plain relative paths.
+- **Added — Markdown opens formatted, with diagrams and pictures.** Markdown files open as a
+  preview by default (Settings → General → "Open Markdown as preview"; Source is one click
+  away). Mermaid diagrams are drawn, the file's own pictures show, links to other files open
+  them, and `#section` links scroll. The same on the phone, where the page also pinch-zooms
+  and has a text size control.
+- **Added — Zoom and save pictures and diagrams.** Click an image, a diagram, or a picture in
+  the chat to open it full window: zoom with the wheel or a pinch, drag to pan, and save it
+  as PNG (diagrams also as SVG). On the phone: pinch, pan and double-tap to zoom, then save it
+  to Photos through Share (iPhone) or to a folder (Android). An `.svg` file has a View button
+  in the editor.
+- **Added — Easier reading on the phone.** Code and documents have A−/A+ text size (pinch on
+  code too), kept per phone. Images in the file viewer zoom in place and open full screen.
+- **Fixed — Links in the rich session view no longer replace the app window.** A web link in
+  Claude's message opened inside Conduit's own window, with no way back; it now opens in
+  your browser.
 - **Added — Claude sees the type errors its edits introduce.** After a Claude session edits a
   file, Conduit runs the project's own TypeScript checker in the background and tells Claude
   about the errors that edit caused, the way VS Code does, so it can fix them in the same turn.
