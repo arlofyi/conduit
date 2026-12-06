@@ -54,6 +54,13 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — A restarted Claude session no longer leaves a dead diff review behind.** A review
   that was open when its session's connection dropped is cleared instead of waiting forever.
 
+- **Fixed — Claude usage read 1% as 100%.** Low usage was misread, so a 5-hour window you
+  had just started could show as "limit reached" on the phone, and the desktop meters were
+  far too high early in each window (0.5% showed as 50%). Usage is now read as the
+  percentage Claude reports.
+- **Changed — the phone's "limit reached" notice can be closed.** It stays closed until
+  that limit resets or another one is reached.
+
 ## 0.59.0 — 2026-12-02
 
 - **Added — Agents can show you a file.** A Claude or Command Code session can now open a

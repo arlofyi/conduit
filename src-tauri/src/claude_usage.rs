@@ -422,9 +422,11 @@ pub async fn fetch_claude_usage(
 
 const USAGE_ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
 
-/// Parse the /api/oauth/usage body into ordered windows. Defensive against the
-/// undocumented shape: tolerates `utilization` as a fraction (0..1) OR a
-/// percentage (0..100), and `resets_at` as an RFC3339 string OR a numeric epoch.
+/// Parse the /api/oauth/usage body into ordered windows. `utilization` is ALWAYS a
+/// percentage (0..100, captured live): it used to be guessed per value -- "<= 1.0 is a
+/// fraction" -- which read 1 % as 100 %, so every fresh 5-hour window showed as spent
+/// ("limit reached, back in 4h 48m" minutes after starting) and 0.5 % read as 50 %.
+/// `resets_at` may be an RFC3339 string OR a numeric epoch.
 /// Returns None on shape mismatch (caller degrades to local-only / "unavailable").
 pub fn parse_plan(body: &str) -> Option<Vec<PlanWindow>> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
@@ -439,8 +441,7 @@ pub fn parse_plan(body: &str) -> Option<Vec<PlanWindow>> {
         let Some(util) = w.get("utilization").and_then(|u| u.as_f64()) else {
             continue;
         };
-        // utilization may be a 0..1 fraction or a 0..100 percentage.
-        let pct = if util > 1.0 { util / 100.0 } else { util };
+        let pct = util / 100.0;
         let resets_at = w.get("resets_at").and_then(|r| {
             r.as_str()
                 .map(|s| s.to_string())
@@ -1006,11 +1007,22 @@ mod tests {
 
     #[test]
     fn plan_normalizes_scale_and_handles_missing() {
-        // Fraction scale (<=1.0) passes through unchanged.
-        let frac = super::parse_plan(r#"{"five_hour": {"utilization": 0.68, "resets_at": "x"}}"#)
+        // A small percentage is a small percentage, never a fraction: 1.0 is 1 %, not 100 %
+        // (it used to be guessed per value, and a fresh window read as spent).
+        let one = super::parse_plan(r#"{"five_hour": {"utilization": 1.0, "resets_at": "x"}}"#)
             .expect("one");
-        assert_eq!(frac.len(), 1);
-        assert!((frac[0].pct_used - 0.68).abs() < 1e-9);
+        assert_eq!(one.len(), 1);
+        assert!(
+            (one[0].pct_used - 0.01).abs() < 1e-9,
+            "got {}",
+            one[0].pct_used
+        );
+        let half = super::parse_plan(r#"{"five_hour": {"utilization": 0.5}}"#).expect("half");
+        assert!(
+            (half[0].pct_used - 0.005).abs() < 1e-9,
+            "got {}",
+            half[0].pct_used
+        );
         // Percentage over 100 clamps to 1.0; missing resets_at → None.
         let over = super::parse_plan(r#"{"five_hour": {"utilization": 150.0}}"#).expect("over");
         assert_eq!(over[0].pct_used, 1.0);

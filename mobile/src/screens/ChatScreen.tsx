@@ -145,7 +145,11 @@ export function ChatScreen({ route, navigation }: ChatProps) {
   // than letting a send fail into the transcript (founder report: 0 % 5 h read as usable while
   // the week was spent).
   const avail = availability(usageRow);
-  const spent = avail.state === "blocked" && !session?.session.silo;
+  // The banner can be closed. It stays closed for THIS block only: the key names the account
+  // and when it comes back, so a later block (or a new reset time) shows it again.
+  const spentKey = avail.state === "blocked" ? `${header.usageKey ?? ""}|${avail.until ?? ""}` : "";
+  const [closedSpent, setClosedSpent] = useState<string | null>(null);
+  const spent = avail.state === "blocked" && !session?.session.silo && closedSpent !== spentKey;
   const canSwitch = spent && accountOptions(view, projectId, header.agent, usage?.rows ?? null).length > 1;
   const [spentH, setSpentH] = useState(0);
   // A tablet's pane can be far wider than a readable line: the conversation and the composer
@@ -478,6 +482,15 @@ export function ChatScreen({ route, navigation }: ChatProps) {
                   <Text style={{ color: p.meText, fontWeight: "600", fontSize: TYPE.footnote }}>Switch account</Text>
                 </Pressable>
               ) : null}
+              <Pressable
+                onPress={() => setClosedSpent(spentKey)}
+                accessibilityRole="button"
+                accessibilityLabel="Hide this notice"
+                hitSlop={10}
+                style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1, padding: 2 })}
+              >
+                <Icon name="xmark" size={13} color={p.textMid} />
+              </Pressable>
             </View>
           ) : null}
           {refused ? null : (
