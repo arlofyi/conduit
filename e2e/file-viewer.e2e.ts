@@ -41,6 +41,16 @@ const activeTabText = (): Promise<string> =>
     () => Array.from(document.querySelectorAll(".tab.active")).map((t) => t.textContent ?? "").join("|"),
   ) as Promise<string>;
 
+/** Open this spec's own session (other specs' sessions share the sidebar). */
+const openSession = (sessionName: string): Promise<void> =>
+  browser.execute((n: string) => {
+    const row = Array.from(document.querySelectorAll(".session-row")).find((r) =>
+      (r.textContent ?? "").includes(n),
+    ) as HTMLElement | undefined;
+    if (!row) throw new Error(`no session row named ${n}`);
+    row.click();
+  }, sessionName) as Promise<void>;
+
 const clickFirst = (selector: string): Promise<void> =>
   browser.execute((sel: string) => {
     const el = document.querySelector(sel) as HTMLElement | null;
@@ -130,7 +140,7 @@ describe("file links and viewers", () => {
 
   it("opens Markdown formatted, with its picture and a drawn diagram", async () => {
     // The editor shows the SELECTED project's layout; opening its session selects it.
-    await clickFirst(".session-row");
+    await openSession("Linker");
     await browser.waitUntil(async () => (await count(".tab")) > 0, {
       timeout: 10_000,
       timeoutMsg: "selecting the session opened no tab",
@@ -187,7 +197,7 @@ describe("file links and viewers", () => {
   });
 
   it("opens a file named loosely in the chat view", async () => {
-    await clickFirst(".session-row");
+    await openSession("Linker");
     const chat = await $("button*=Chat");
     await chat.waitForExist({ timeout: 10_000 });
     await chat.click();
