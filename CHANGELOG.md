@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.60.0 — 2026-12-06
+
 - **Added — Click a file name an agent mentions to open it.** In the rich session view, file
   paths in Claude's messages and in its tool lines ("read src/store.ts", "edited …") open the
   file in the editor, at the line when one is given (`src/a.ts:42`, `#L42`). A loose name
