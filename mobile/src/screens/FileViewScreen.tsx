@@ -11,7 +11,6 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  Image,
   Keyboard,
   Platform,
   Pressable,
@@ -24,8 +23,14 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLive } from "../bridge/LiveProvider";
 import type { WireFsText } from "../bridge/protocol";
-import { AssistantMarkdown } from "../components/AssistantMarkdown";
+import { DocView } from "../components/DocView";
+import { FileLinkContext } from "../components/FileLinkContext";
 import { GlassCircle } from "../components/Glass";
+import { ZoomableImage } from "../components/ZoomableImage";
+import { usePrefs } from "../data/PrefsProvider";
+import { clampTextScale } from "../data/prefs";
+import { useOpenFileRef } from "../hooks/useOpenFileRef";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import {
   baseName,
   canEdit,
@@ -35,6 +40,7 @@ import {
   fsErrorText,
   INLINE_IMAGE_MAX,
   languageOf,
+  mimeOf,
   NEEDS_CONFIRM,
   SECRET_PROMPT,
   splitLines,
@@ -88,28 +94,81 @@ function Note({ text, tone = "info" }: { text: string; tone?: "info" | "warn" })
   );
 }
 
-/** Lines in monospace, virtualized (a 1 MB file is tens of thousands of lines). */
-function CodeView({ text, numbers, wrap }: { text: string; numbers: boolean; wrap: boolean }) {
+/** Lines in monospace, virtualized (a 1 MB file is tens of thousands of lines). `line` (1-based)
+ * is scrolled to and marked: the line an agent named. Pinch changes the text size. */
+function CodeView({
+  text,
+  numbers,
+  wrap,
+  scale,
+  line,
+  onScale,
+}: {
+  text: string;
+  numbers: boolean;
+  wrap: boolean;
+  scale: number;
+  line?: number;
+  onScale: (s: number) => void;
+}) {
   const { palette: p } = useTheme();
   const insets = useSafeAreaInsets();
   // The code text scales with the system font size, so the gutter's digit width must too, or
   // large text wraps or clips the line numbers.
   const { fontScale } = useWindowDimensions();
   const lines = useMemo(() => splitLines(text), [text]);
-  const gutter = Math.ceil(String(lines.length).length * 8 * fontScale) + 14;
+  const size = Math.round(CODE_SIZE * scale * 10) / 10;
+  const lead = Math.round(CODE_LEAD * scale);
+  const gutter = Math.ceil(String(lines.length).length * 8 * scale * fontScale) + 14;
+  const listRef = useRef<FlatList<string>>(null);
+  const target = line && line >= 1 && line <= lines.length ? line - 1 : null;
+  useEffect(() => {
+    if (target === null) return;
+    const t = setTimeout(() => listRef.current?.scrollToIndex({ index: target, viewPosition: 0.3, animated: false }), 60);
+    return () => clearTimeout(t);
+  }, [target]);
+  // Pinch: the size follows the fingers in steps and is kept when they lift.
+  const pinchStart = useRef(scale);
+  const pinch = useMemo(
+    () =>
+      Gesture.Pinch()
+        .runOnJS(true)
+        .onStart(() => {
+          pinchStart.current = scale;
+        })
+        .onUpdate((e) => {
+          const next = clampTextScale(Math.round(pinchStart.current * e.scale * 10) / 10);
+          if (next !== scale) onScale(next);
+        }),
+    [scale, onScale],
+  );
   const list = (
     <FlatList
+      ref={listRef}
       data={lines}
       keyExtractor={(_l, i) => String(i)}
-      initialNumToRender={80}
+      initialNumToRender={target !== null ? Math.max(80, target + 20) : 80}
       maxToRenderPerBatch={80}
       windowSize={15}
+      onScrollToIndexFailed={(info) => {
+        // Rows wrap, so their heights are not known up front: get close, then try again.
+        listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
+        setTimeout(() => listRef.current?.scrollToIndex({ index: info.index, viewPosition: 0.3, animated: false }), 80);
+      }}
       contentContainerStyle={{ paddingTop: 10, paddingBottom: 10 + insets.bottom, paddingRight: 12 }}
       renderItem={({ item, index }) => (
-        <View style={{ flexDirection: "row" }}>
+        <View style={{ flexDirection: "row", backgroundColor: index === target ? p.selectionBg : undefined }}>
           {numbers ? (
             <Text
-              style={{ width: gutter, paddingRight: 8, textAlign: "right", fontFamily: MONO, fontSize: CODE_SIZE, lineHeight: CODE_LEAD, color: p.textMid }}
+              style={{
+                width: gutter,
+                paddingRight: 8,
+                textAlign: "right",
+                fontFamily: MONO,
+                fontSize: size,
+                lineHeight: lead,
+                color: index === target ? p.accent : p.textMid,
+              }}
             >
               {index + 1}
             </Text>
@@ -121,8 +180,8 @@ function CodeView({ text, numbers, wrap }: { text: string; numbers: boolean; wra
             style={{
               flex: wrap ? 1 : undefined,
               fontFamily: MONO,
-              fontSize: CODE_SIZE,
-              lineHeight: CODE_LEAD,
+              fontSize: size,
+              lineHeight: lead,
               color: p.textBright,
             }}
           >
@@ -132,18 +191,28 @@ function CodeView({ text, numbers, wrap }: { text: string; numbers: boolean; wra
       )}
     />
   );
-  if (wrap) return list;
   return (
-    <ScrollView horizontal style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1 }}>
-      {list}
-    </ScrollView>
+    <GestureDetector gesture={pinch}>
+      <View style={{ flex: 1 }} collapsable={false}>
+        {wrap ? (
+          list
+        ) : (
+          <ScrollView horizontal style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1 }}>
+            {list}
+          </ScrollView>
+        )}
+      </View>
+    </GestureDetector>
   );
 }
 
 export function FileViewScreen({ navigation, route }: FileViewProps) {
   const { palette: p } = useTheme();
   const insets = useSafeAreaInsets();
-  const { sessionId, path } = route.params;
+  const { sessionId, path, line } = route.params;
+  const { prefs, setPrefs } = usePrefs();
+  // File names inside a formatted document open like the chat's do.
+  const openFile = useOpenFileRef(sessionId);
   const name = baseName(path) || path;
   const kind = fileKind(name);
   const { fsRead, fsWrite, fsDownload } = useLive();
@@ -153,7 +222,8 @@ export function FileViewScreen({ navigation, route }: FileViewProps) {
   const [image, setImage] = useState<ImageState>({ phase: "idle" });
   const [numbers, setNumbers] = useState(true);
   const [wrap, setWrap] = useState(true);
-  const [mdMode, setMdMode] = useState<"preview" | "source">("preview");
+  // A Markdown file opened at a line (an agent pointed at it) shows that line in the source.
+  const [mdMode, setMdMode] = useState<"preview" | "source">(line ? "source" : "preview");
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
@@ -338,6 +408,14 @@ export function FileViewScreen({ navigation, route }: FileViewProps) {
     </View>
   );
 
+  // Text size, kept per phone: one for code, one for formatted documents.
+  const docShown = isMarkdown && mdMode === "preview";
+  const bumpText = (dir: 1 | -1) => {
+    if (docShown) setPrefs({ docTextScale: clampTextScale(prefs.docTextScale + dir * 0.1) });
+    else setPrefs({ codeTextScale: clampTextScale(prefs.codeTextScale + dir * 0.1) });
+  };
+  const setCodeScale = useCallback((v: number) => setPrefs({ codeTextScale: v }), [setPrefs]);
+
   // The view toggles under the title: Preview/Source for markdown, numbers + wrap for code.
   const codeShown = showsText && !editing && (!isMarkdown || mdMode === "source");
   const toolbar =
@@ -354,6 +432,8 @@ export function FileViewScreen({ navigation, route }: FileViewProps) {
           />
         ) : null}
         <View style={{ flex: 1 }} />
+        <GlassCircle symbol="textformat.size.smaller" label="Smaller text" onPress={() => bumpText(-1)} size={32} symbolSize={14} />
+        <GlassCircle symbol="textformat.size.larger" label="Larger text" onPress={() => bumpText(1)} size={32} symbolSize={14} />
         {codeShown ? (
           <>
             <GlassCircle symbol="list.number" label={numbers ? "Hide line numbers" : "Show line numbers"} onPress={() => setNumbers((v) => !v)} size={32} symbolSize={14} primary={numbers} />
@@ -388,8 +468,15 @@ export function FileViewScreen({ navigation, route }: FileViewProps) {
       d.size > INLINE_IMAGE_MAX ? (
         <Note text={`Too large to show here (${formatSize(d.size)}). Download it to open it in another app.`} />
       ) : image.phase === "ok" ? (
-        <View style={{ flex: 1, padding: 12 }}>
-          <Image source={{ uri: image.uri }} accessibilityLabel={name} resizeMode="contain" style={{ width: "100%", height: "100%" }} />
+        <View style={{ flex: 1, paddingBottom: insets.bottom }}>
+          <ZoomableImage
+            uri={image.uri}
+            label={name}
+            onSingleTap={() => navigation.navigate("ImageView", { uri: image.uri, name, mime: mimeOf(name) })}
+          />
+          <Text style={{ textAlign: "center", color: p.textDim, fontSize: TYPE.caption, paddingVertical: 6 }}>
+            Pinch or double-tap to zoom · tap for full screen
+          </Text>
         </View>
       ) : image.phase === "error" ? (
         <Note tone="warn" text={fsErrorText(image.error)} />
@@ -436,8 +523,8 @@ export function FileViewScreen({ navigation, route }: FileViewProps) {
             paddingHorizontal: 12,
             paddingVertical: 10,
             fontFamily: MONO,
-            fontSize: CODE_SIZE,
-            lineHeight: CODE_LEAD,
+            fontSize: Math.round(CODE_SIZE * prefs.codeTextScale * 10) / 10,
+            lineHeight: Math.round(CODE_LEAD * prefs.codeTextScale),
             color: p.textBright,
             backgroundColor: p.panelBg,
           }}
@@ -454,25 +541,25 @@ export function FileViewScreen({ navigation, route }: FileViewProps) {
     );
     body =
       isMarkdown && mdMode === "preview" ? (
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}>
+        <View style={{ flex: 1, paddingBottom: insets.bottom }}>
           {notes}
-          <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
-            <AssistantMarkdown text={d.content} />
-          </View>
-        </ScrollView>
+          <DocView sessionId={sessionId} path={path} source={d.content} textScale={prefs.docTextScale} />
+        </View>
       ) : (
         <View style={{ flex: 1 }}>
           {notes}
-          <CodeView text={d.content} numbers={numbers} wrap={wrap} />
+          <CodeView text={d.content} numbers={numbers} wrap={wrap} scale={prefs.codeTextScale} line={line} onScale={setCodeScale} />
         </View>
       );
   }
 
   return (
-    <View style={{ flex: 1, backgroundColor: p.panelBg }}>
-      <FilesHeader title={name} subtitle={subtitle} onBack={() => navigation.goBack()} right={right} below={toolbar} />
-      {body}
-      {!editing ? <DownloadStrip progress={download.progress} onCancel={download.cancel} /> : null}
-    </View>
+    <FileLinkContext.Provider value={openFile}>
+      <View style={{ flex: 1, backgroundColor: p.panelBg }}>
+        <FilesHeader title={name} subtitle={subtitle} onBack={() => navigation.goBack()} right={right} below={toolbar} />
+        {body}
+        {!editing ? <DownloadStrip progress={download.progress} onCancel={download.cancel} /> : null}
+      </View>
+    </FileLinkContext.Provider>
   );
 }

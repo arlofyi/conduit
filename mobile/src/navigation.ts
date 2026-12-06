@@ -46,7 +46,9 @@ export type RootStackParamList = {
   /** one folder of a session's directory ("" = its root), pushed per folder; `title` names the root */
   Files: { sessionId: string; path: string; title?: string };
   /** one file of a session's directory */
-  FileView: { sessionId: string; path: string; title?: string };
+  FileView: { sessionId: string; path: string; title?: string; line?: number };
+  /** a picture full screen: zoom, pan, save or share. `uri` is a file in this phone's cache */
+  ImageView: { uri: string; name: string; mime?: string };
   /** one general chat; `title` until the list knows it */
   GeneralChat: { chatId: string; title?: string };
   /** the scope chip on a general chat: which projects it may see */
@@ -78,6 +80,7 @@ export type ChatsMenuProps = NativeStackScreenProps<RootStackParamList, "ChatsMe
 export type QuickActionsProps = NativeStackScreenProps<RootStackParamList, "QuickActions">;
 export type FilesProps = NativeStackScreenProps<RootStackParamList, "Files">;
 export type FileViewProps = NativeStackScreenProps<RootStackParamList, "FileView">;
+export type ImageViewProps = NativeStackScreenProps<RootStackParamList, "ImageView">;
 export type GeneralProps = CompositeScreenProps<
   NativeBottomTabScreenProps<TabParamList, "General">,
   NativeStackScreenProps<RootStackParamList>

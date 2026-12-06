@@ -985,6 +985,16 @@ function readCanvas(): CanvasState {
 // Rich session view: render the agent's conversation as UI instead of reading it out of the
 // terminal. Off by default -- it is an alternative way to look at a session, not a
 // replacement for the terminal, and defaulting it on would hide the thing people came for.
+// Markdown opens as a formatted preview (the source is one click away). On by default:
+// a README or a plan an agent wrote is read far more often than it is edited.
+const MD_PREVIEW_KEY = "conduit.mdPreviewDefault";
+function readMdPreviewDefault(): boolean {
+  try {
+    return localStorage.getItem(MD_PREVIEW_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 const RICH_VIEW_KEY = "conduit.richSessionView";
 function readRichView(): boolean {
   try {
@@ -1385,6 +1395,9 @@ interface AppState {
    *  `richViewOpen` -- this is the master switch that makes the toggle exist. */
   richSessionView: boolean;
   setRichSessionView: (v: boolean) => void;
+  /** Persisted. Markdown files open in Preview rather than Source. */
+  mdPreviewDefault: boolean;
+  setMdPreviewDefault: (v: boolean) => void;
   /** Which sessions currently SHOW the rich view. Not persisted: it is a way of looking at
    *  a session right now, and coming back to a terminal you cannot see would be a bad
    *  surprise after a restart. */
@@ -2090,6 +2103,7 @@ export const useStore = create<AppState>((set, get) => {
     claudeStatus: null,
     claudeUsage: [],
     richSessionView: readRichView(),
+    mdPreviewDefault: readMdPreviewDefault(),
     richViewOpen: {},
     transcripts: {},
     routes: null,
@@ -4271,6 +4285,15 @@ export const useStore = create<AppState>((set, get) => {
         const u = await invoke<ClaudeAccountUsage[]>("fetch_claude_usage");
         set({ claudeUsage: u });
       } catch { /* fail-open: keep last-known */ }
+    },
+
+    setMdPreviewDefault: (v) => {
+      try {
+        localStorage.setItem(MD_PREVIEW_KEY, v ? "1" : "0");
+      } catch {
+        /* quota - non-fatal */
+      }
+      set({ mdPreviewDefault: v });
     },
 
     setRichSessionView: (v) => {

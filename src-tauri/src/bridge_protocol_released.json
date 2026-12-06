@@ -427,6 +427,15 @@
         "type": "sudounlock"
       },
       "parsed": "SudoUnlock { id: \"sudo-2\", allow: false, password: None }"
+    },
+    {
+      "frame": {
+        "path": "src/a.ts:12",
+        "requestId": "r-1",
+        "sessionId": "s-1",
+        "type": "fsresolve"
+      },
+      "parsed": "FsResolve { session_id: \"s-1\", request_id: \"r-1\", path: \"src/a.ts:12\" }"
     }
   ],
   "serverFrameTypes": [
@@ -440,6 +449,7 @@
     "fsChunk",
     "fsListResult",
     "fsReadResult",
+    "fsResolveResult",
     "fsWriteResult",
     "gitresult",
     "hello",
