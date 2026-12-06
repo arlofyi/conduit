@@ -68,8 +68,8 @@ This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app c
   WebdriverIO (`wdio.conf.ts`, `e2e/`); `.github/workflows/e2e.yml` runs it on
   `workflow_dispatch` and pushes to `main`, not on pull requests, because it costs a
   full app build per run. It does not replace launching the app by hand for UI work —
-  it covers three specific CLI-launcher assertions plus the conversation-continuity and
-  Continuity-view specs. Every spec runs with `CONTINUITY_DB_PATH` pointed at a hermetic
+  it covers three specific CLI-launcher assertions plus the conversation-continuity,
+  Continuity-view and IDE-review specs. Every spec runs with `CONTINUITY_DB_PATH` pointed at a hermetic
   fixture DB, but that covers **Conduit's own READS only**: the vendored continuity
   plugin's `hooks.json`/`.mcp.json` set `CONTINUITY_DB_PATH` from `${user_config.dbPath}`
   (falling back to `~/.continuity`), so a `claude` a spec spawns inside a GIT repo writes
@@ -1233,6 +1233,42 @@ through `src/reportError.ts` -> `log_frontend_error` (capped, 20/min, deduped fo
 UI: Settings -> About -> Diagnostics (`diagnostics` command; its `report` is pre-redacted).
 The phone keeps its own local log (see `mobile/README.md`); the two never exchange logs.
 
+## Where file links and viewers live
+
+Clicking/tapping a file an agent names, formatted Markdown, and the image/diagram viewers,
+on the desktop and the phone. Design: `docs/superpowers/specs/2026-12-06-file-links-and-viewers-design.md`.
+
+- **Finding paths in text is one module, twice**: `src/fileLinks.ts` and its line-for-line twin
+  `mobile/src/logic/fileLinks.ts` (Metro cannot bundle outside `mobile/`); the vitest and jest
+  cases mirror each other. A span is only a CANDIDATE -- nothing stats it up front; a click
+  resolves it and a miss says "not found".
+- **Resolving is Rust's**: `fsops::resolve_terminal_path` falls back to `find_by_suffix` (bounded
+  walk, shallowest match, skips dot-dirs/`node_modules`/`target`, refused from `~` or `/`). The
+  phone's `fsresolve` (`phone_fs::locate`) maps an agent's absolute/relative/loose path to the
+  phone's relative path and then checks it with `resolve` -- the walker only suggests. It is
+  session-scoped (`session_scope`), frozen in `bridge_protocol_released.json`; an older desktop
+  ignores it and the phone falls back to plain relative paths after 6 s.
+- **Desktop rendering**: `richContent.ts` (linkify, `data-local-src` images, mermaid, one click
+  handler) serves `MarkdownPreview` and `SessionChat`. Every anchor click is intercepted --
+  an `<a href>` that reaches the webview navigates the whole app away. `markdown.ts`'s
+  sanitizer parks a relative image in `data-local-src`; only `loadLocalImages` reads it, and
+  only image extensions. `mermaidRender.ts` is a lazy chunk with `securityLevel: "strict"` and
+  `htmlLabels: false`: WebKit taints a canvas that drew a `foreignObject`, so PNG export would
+  fail on macOS and Linux with HTML labels. `Lightbox.tsx` saves through the dialog plugin's
+  `save()` + `write_file_base64`.
+- **Phone documents are a WebView** (`DocView.tsx`, page from `logic/docHtml.ts`): markdown-it
+  with `html: false`, CSP `default-src 'none'` (no network, `data:` images only), no navigation
+  (`onShouldStartLoadWithRequest`), no file access. Remote images are never fetched. The page
+  posts taps; RN decides. Mermaid is `mobile/assets/vendor/mermaid.min.js.txt`, copied from
+  node_modules by `metro.config.js` on every bundle (gitignored) and inlined only for a
+  document with a mermaid fence.
+- **Saving pictures asks for no photo permission on either OS.** `expo-media-library` was
+  rejected: its Android plugin adds storage/photo-read permissions `app.json` blocks. iOS saves
+  via the share sheet's "Save Image" (needs `NSPhotoLibraryAddUsageDescription`), Android via
+  the SAF folder picker (`saveFolder.ts`) or Share.
+- `ZoomableImage` drives RN `Animated` from gesture-handler with `runOnJS(true)`: there is no
+  reanimated in this app. Its arithmetic is `logic/zoom.ts`.
+
 ## Where the IDE integration lives
 
 Conduit announces itself to the `claude` CLI as an IDE (the VS Code/JetBrains protocol):
@@ -1280,6 +1316,36 @@ protocol is UNDOCUMENTED and was pinned empirically against claude 2.1.267 — t
   hardcoded known-IDE `ps` grep that Conduit will never match. Conduit-spawned sessions
   bypass that via the env port match; don't chase external-discovery bugs.
 - Design: `docs/superpowers/specs/2026-09-23-ide-integration-design.md`.
+- **What claude 2.1.312 actually USES** (audited from the binary, then live): `openDiff`,
+  `close_tab`/`closeAllDiffTabs`, `openFile`, `getDiagnostics`, `selection_changed`,
+  `at_mentioned`. Only `mcp__ide__getDiagnostics`/`executeCode` reach the MODEL; the other
+  read tools are served for older CLIs and never called -- don't invest in them.
+- **Never reply `TAB_CLOSED` to an `openDiff` to "hand it back".** claude reads it as
+  "closed with the proposed contents" and ACCEPTS the edit. "Answer in terminal" sends
+  NOTHING: the terminal prompt runs in parallel and its answer makes claude `close_tab`.
+  Keep with every change reverted is a reject (zero edits) -- the button says so.
+- **Diagnostics come from a checker cache, never Monaco** (`ide_diagnostics.rs`; Monaco has
+  no language service). One cache per session dir, filled by the project's own
+  `tsc --noEmit --incremental` (opt-in `cargo check`, which takes the agent's target-dir
+  lock). claude's baseline (`{uri}`, 500 ms budget) is the "edit imminent" signal that
+  schedules a run (`EDIT_SETTLE` 300 ms); its workspace fetch (`{}`, 2 s) waits up to
+  `WORKSPACE_WAIT` 1.8 s. A file whose baseline was taken COLD is withheld from workspace
+  replies -- against an empty baseline every pre-existing error reads as new. Monaco
+  markers are drawn FROM the cache (`useIdeBridge.ts`) and must never be pushed back up.
+- **`selection_changed` goes to ONE session** (`route_selection`, pure): claude keeps the
+  last one for the life of the connection and attaches it to every prompt. A clear is
+  `{text: "", selection: {start,end}}` with NO `filePath` (zod rejects null) -- verified
+  live. Target = `ideTargetSession(layout)`, the same rule as "Send selection to Claude".
+- **Parked diffs die with their connection**: diff ids restart at `d0` per connection, so
+  a survivor collided with the next one (answered with a dead rpc id, or deduped away in
+  the frontend). `hiddenDiffs` is pruned on every queue change for the same reason.
+- **`claude -p` never connects to an IDE.** An end-to-end check of this protocol must drive
+  an INTERACTIVE claude (tmux), and must pass `CLAUDE_CONFIG_DIR` explicitly -- a tmux
+  server keeps its own environment.
+- **Review last turn** (`turn_review.rs`, `TurnReviewOverlay.tsx`) rebuilds the turn from the
+  transcript: last human prompt, then every Edit/Write result; the before-state is the first
+  `originalFile`, else the patches reverse-applied to disk, else honestly unknown. Read-only.
+- Design (this round): `docs/superpowers/specs/2026-11-03-ide-coverage-design.md`.
 
 ## Where root chat's orchestration lives
 
@@ -2205,6 +2271,13 @@ into and read a session's companion shell.
   constant, and a test compares the two answers). They are no caller either, decided at
   call time.
 - **There is no delete tool, and a test says so.** Not reversible, and not asked for.
+- **`file_open` shows a file; it is not the IDE protocol's `openFile`.** That one
+  (`ide_host.rs`) is called by Claude's own editor integration, not chosen by the agent.
+  This one is a tool the agent picks when the person should look at a file. The path must
+  be a regular file inside the project's folder after links are followed
+  (`file_to_open`), and it is handed to the editor as project folder + relative path, the
+  Files panel's spelling, so one file never gets two tabs. `app-open-file` has the main
+  window call the store's own `openFile`. Not a change: no toast, no rate limit.
 - **Stop is done in Rust, then the window is told.** `retire_session` (lib.rs) is the one
   body behind the sidebar's `stop_session` and the tool; the `mobile-session-action` event
   that follows makes the window run its own `stopSession`, which is idempotent and is what

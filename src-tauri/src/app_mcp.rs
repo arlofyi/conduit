@@ -190,6 +190,15 @@ pub fn tool_specs() -> Vec<Value> {
             "inputSchema": { "type": "object", "required": ["session"], "properties": { "session": session_arg() } }
         }),
         json!({
+            "name": "file_open",
+            "description": "Show a file to the person in Conduit's editor, instead of only telling them its path. It opens as a tab in the project the file belongs to. The path is absolute, or relative to your own working folder. Only a file inside a project's folder can be opened; left out, the project is your own. Pass line to scroll to a line. This shows the file; it does not change it.",
+            "inputSchema": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string", "description": "The file: a full path, or one relative to your working folder." },
+                "project": { "type": "string", "description": "The project the file is in, when it is not your own: its id, or its name when only one project has that name." },
+                "line": { "type": "integer", "minimum": 1, "description": "A line to scroll to." }
+            }}
+        }),
+        json!({
             "name": "session_stop",
             "description": "Stop a session, the way the Stop button in Conduit does: its agent and shell end, its conversation and scrollback are kept, and session_start brings it back. You cannot stop your own session. A session that is running or waiting for input is in the middle of a turn, and stopping it throws that turn away: it is refused unless you pass force: true, which you do only when the person wants that.",
             "inputSchema": { "type": "object", "required": ["session"], "properties": {
@@ -405,6 +414,36 @@ pub(crate) fn dispatch(
         "session_status" => {
             let (p, s) = rules::resolve_session(&projects, str_arg(args, "session"))?;
             Ok(pretty(&session_facts(ctx, p, s)))
+        }
+        "file_open" => {
+            let mine = projects.iter().find(|p| p.id == caller.project_id);
+            let (project, base) = match str_arg(args, "project") {
+                "" => {
+                    let p = mine.ok_or_else(|| rules::NO_SUCH_PROJECT.to_string())?;
+                    // The caller's own folder: its worktree when it has one.
+                    let base = p
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == caller.session_id)
+                        .and_then(|s| s.worktree_path.clone())
+                        .unwrap_or_else(|| p.path.clone());
+                    (p, base)
+                }
+                named => {
+                    let p = rules::resolve_project(&projects, named)?;
+                    (p, p.path.clone())
+                }
+            };
+            let path = rules::file_to_open(&project.path, &base, str_arg(args, "path"))?;
+            let line = args.get("line").and_then(Value::as_u64).filter(|l| *l >= 1);
+            (ctx.emit)(
+                "app-open-file",
+                json!({ "projectId": project.id, "path": path, "line": line }),
+            );
+            Ok(format!(
+                "Opened {path} in Conduit's editor, in {}.",
+                rules::one_line(&project.name)
+            ))
         }
         "session_stop" => {
             let (p, s) = rules::resolve_session(&projects, str_arg(args, "session"))?;
@@ -998,12 +1037,12 @@ mod tests {
         for t in CHANGE_TOOLS {
             assert!(all.contains(&t.to_string()), "{t}");
         }
-        // Everything that is not a change is a read, and there are four of them.
+        // Everything else changes nothing: four reads, and `file_open`, which shows a file.
         let reads: Vec<&String> = all
             .iter()
             .filter(|n| !CHANGE_TOOLS.contains(&n.as_str()))
             .collect();
-        assert_eq!(reads.len(), 4, "{reads:?}");
+        assert_eq!(reads.len(), 5, "{reads:?}");
     }
 
     #[test]
@@ -1048,6 +1087,65 @@ mod tests {
         assert_eq!(rows[0]["sessions"], 2);
         assert_eq!(rows[0]["position"], 1);
         assert_eq!(rows[1]["folder"], "/repo-b");
+    }
+
+    #[test]
+    fn a_file_is_shown_in_the_project_it_belongs_to() {
+        let (ctx, events) = ctx("file_open");
+        let dir = std::fs::canonicalize(temp_dir("file_open_proj")).unwrap();
+        let (a_dir, b_dir) = (dir.join("a"), dir.join("b"));
+        std::fs::create_dir_all(a_dir.join("src")).unwrap();
+        std::fs::create_dir_all(&b_dir).unwrap();
+        std::fs::write(a_dir.join("src").join("main.rs"), "x").unwrap();
+        std::fs::write(b_dir.join("notes.md"), "x").unwrap();
+        let a = ctx.store.add_project(a_dir.to_string_lossy().into(), None);
+        let b = ctx.store.add_project(b_dir.to_string_lossy().into(), None);
+        let me = add(&ctx, &a.id, "me");
+        let caller = Caller {
+            session_id: me.id,
+            project_id: a.id.clone(),
+        };
+        let main = a_dir
+            .join("src")
+            .join("main.rs")
+            .to_string_lossy()
+            .to_string();
+        let notes = b_dir.join("notes.md").to_string_lossy().to_string();
+
+        dispatch(
+            &ctx,
+            &caller,
+            "file_open",
+            &json!({ "path": "src/main.rs", "line": 12 }),
+        )
+        .unwrap();
+        dispatch(
+            &ctx,
+            &caller,
+            "file_open",
+            &json!({ "path": "notes.md", "project": b.id }),
+        )
+        .unwrap();
+        let seen = events.lock().unwrap().clone();
+        assert_eq!(
+            seen[0],
+            (
+                "app-open-file".to_string(),
+                json!({ "projectId": a.id, "path": main, "line": 12 })
+            )
+        );
+        assert_eq!(
+            seen[1],
+            (
+                "app-open-file".to_string(),
+                json!({ "projectId": b.id, "path": notes, "line": null })
+            )
+        );
+        // Another project's file is not reachable through your own project.
+        let out = dispatch(&ctx, &caller, "file_open", &json!({ "path": notes }));
+        assert!(out.unwrap_err().contains("outside"));
+        assert!(dispatch(&ctx, &caller, "file_open", &json!({ "path": "nope.rs" })).is_err());
+        assert_eq!(names(&events).len(), 2);
     }
 
     #[test]
@@ -1347,7 +1445,14 @@ mod tests {
         let mut found = Vec::new();
         for piece in SKILL.split('`').skip(1).step_by(2) {
             let word = piece.trim();
-            let starts = ["session_", "sessions_", "project_", "projects_", "shell_"];
+            let starts = [
+                "session_",
+                "sessions_",
+                "project_",
+                "projects_",
+                "shell_",
+                "file_",
+            ];
             if starts.iter().any(|s| word.starts_with(s))
                 && word.chars().all(|c| c.is_ascii_lowercase() || c == '_')
             {

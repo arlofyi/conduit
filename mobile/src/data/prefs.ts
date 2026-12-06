@@ -32,7 +32,19 @@ export interface Prefs {
   splitListWidth: number;
   /** Android: look for a newer phone app on GitHub Releases when the app starts */
   updateCheck: boolean;
+  /** file viewer: code text size, as a multiple of the default (A-/A+ and pinch) */
+  codeTextScale: number;
+  /** file viewer: formatted Markdown text size, as a multiple of the default */
+  docTextScale: number;
   theme: ThemeId;
+}
+
+/** Text size multipliers the file viewer accepts. */
+export const TEXT_SCALE_MIN = 0.6;
+export const TEXT_SCALE_MAX = 2.5;
+
+export function clampTextScale(v: number): number {
+  return Math.round(Math.min(TEXT_SCALE_MAX, Math.max(TEXT_SCALE_MIN, v)) * 100) / 100;
 }
 
 export const PREFS_KEY = "prefs";
@@ -53,6 +65,8 @@ export const DEFAULT_PREFS: Prefs = {
   splitView: true,
   splitListWidth: 360,
   updateCheck: true,
+  codeTextScale: 1,
+  docTextScale: 1,
   theme: DEFAULT_THEME,
 };
 
@@ -83,6 +97,8 @@ export function parsePrefs(raw: string | null): Prefs {
   if (!o || typeof o !== "object" || Array.isArray(o)) return DEFAULT_PREFS;
   const r = o as Record<string, unknown>;
   const bool = (k: BoolKey): boolean => (typeof r[k] === "boolean" ? (r[k] as boolean) : DEFAULT_PREFS[k]);
+  const scale = (k: "codeTextScale" | "docTextScale"): number =>
+    typeof r[k] === "number" && Number.isFinite(r[k]) ? clampTextScale(r[k] as number) : DEFAULT_PREFS[k];
   const theme =
     typeof r.theme === "string" && Object.prototype.hasOwnProperty.call(PALETTES, r.theme)
       ? (r.theme as ThemeId)
@@ -104,6 +120,8 @@ export function parsePrefs(raw: string | null): Prefs {
         ? Math.round(r.splitListWidth)
         : DEFAULT_PREFS.splitListWidth,
     updateCheck: bool("updateCheck"),
+    codeTextScale: scale("codeTextScale"),
+    docTextScale: scale("docTextScale"),
     theme,
   };
 }

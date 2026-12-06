@@ -5,12 +5,67 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — Click a file name an agent mentions to open it.** In the rich session view, file
+  paths in Claude's messages and in its tool lines ("read src/store.ts", "edited …") open the
+  file in the editor, at the line when one is given (`src/a.ts:42`, `#L42`). A loose name
+  works too: `store.ts` finds `src/store.ts` in the session's folder. Ctrl/Cmd-click in the
+  terminal gains the same finder, and in a worktree session now opens the worktree's copy.
+- **Added — Tap a file name in the phone chat to open it.** File names in an agent's replies
+  and its tool lines are tappable on the phone and open in the file viewer, at the named line.
+  A folder button in the chat header opens the session's files directly. Needs the computer
+  updated to this version too; an older one still opens plain relative paths.
+- **Added — Markdown opens formatted, with diagrams and pictures.** Markdown files open as a
+  preview by default (Settings → General → "Open Markdown as preview"; Source is one click
+  away). Mermaid diagrams are drawn, the file's own pictures show, links to other files open
+  them, and `#section` links scroll. The same on the phone, where the page also pinch-zooms
+  and has a text size control.
+- **Added — Zoom and save pictures and diagrams.** Click an image, a diagram, or a picture in
+  the chat to open it full window: zoom with the wheel or a pinch, drag to pan, and save it
+  as PNG (diagrams also as SVG). On the phone: pinch, pan and double-tap to zoom, then save it
+  to Photos through Share (iPhone) or to a folder (Android). An `.svg` file has a View button
+  in the editor.
+- **Added — Easier reading on the phone.** Code and documents have A−/A+ text size (pinch on
+  code too), kept per phone. Images in the file viewer zoom in place and open full screen.
+- **Fixed — Links in the rich session view no longer replace the app window.** A web link in
+  Claude's message opened inside Conduit's own window, with no way back; it now opens in
+  your browser.
+- **Added — Claude sees the type errors its edits introduce.** After a Claude session edits a
+  file, Conduit runs the project's own TypeScript checker in the background and tells Claude
+  about the errors that edit caused, the way VS Code does, so it can fix them in the same turn.
+  The same errors show as squiggles in Conduit's editor. Rust projects can opt in to
+  `cargo check` too (off by default, because it makes an agent's own builds wait). Settings →
+  General → "Check TypeScript for Claude" / "Check Rust for Claude".
+- **Added — Review last turn.** Right-click a Claude session (in the sidebar or its tab) →
+  "Review last turn" shows every file it changed since your last prompt as a read-only diff,
+  so edits it made with auto-accept on no longer go unseen. Works without git.
+- **Added — A better diff review.** When Claude asks you to approve an edit, the review now
+  shows how many more are waiting ("1 of 3"), jumps straight to the first change, lets you
+  step between changes, revert a single change from the margin arrow before keeping the rest,
+  and switch between side-by-side and inline. ⌘↩ keeps, Esc rejects. "Answer in terminal"
+  hides the review so you can answer Claude's own prompt instead.
+- **Added — "Diff waiting" badges.** A session with a diff review waiting for you is marked in
+  the sidebar and on its tab, so a review in a session you are not looking at is not missed.
+- **Changed — Your editor selection goes only to the session you are looking at.** Selecting
+  text in the editor used to tell every Claude session in the project, and Claude kept
+  mentioning a file you had already closed. Now only the session in front of you is told, it
+  forgets the selection when you close the file, and switching sessions moves it.
+- **Fixed — Claude opening a file lands on the right line.** When Claude opens a file in
+  Conduit's editor and names a passage, the editor now jumps to it.
+- **Fixed — A restarted Claude session no longer leaves a dead diff review behind.** A review
+  that was open when its session's connection dropped is cleared instead of waiting forever.
+
 - **Fixed — Claude usage read 1% as 100%.** Low usage was misread, so a 5-hour window you
   had just started could show as "limit reached" on the phone, and the desktop meters were
   far too high early in each window (0.5% showed as 50%). Usage is now read as the
   percentage Claude reports.
 - **Changed — the phone's "limit reached" notice can be closed.** It stays closed until
   that limit resets or another one is reached.
+
+## 0.59.0 — 2026-12-02
+
+- **Added — Agents can show you a file.** A Claude or Command Code session can now open a
+  file in Conduit's editor, at a line if it helps, instead of only telling you its path.
+  Ask "show me that file". Only files inside a project's folder can be opened.
 
 ## 0.58.0 — 2026-12-01
 

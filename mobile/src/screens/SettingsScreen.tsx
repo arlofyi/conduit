@@ -59,7 +59,7 @@ export function SettingsScreen({ navigation }: SettingsProps) {
     );
   };
 
-  const toggle = (key: keyof Omit<Prefs, "theme" | "splitListWidth">, title: string, first?: boolean, subtitle?: string) => (
+  const toggle = (key: keyof Omit<Prefs, "theme" | "splitListWidth" | "codeTextScale" | "docTextScale">, title: string, first?: boolean, subtitle?: string) => (
     <Row
       first={first}
       title={title}

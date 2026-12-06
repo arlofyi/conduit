@@ -38,6 +38,7 @@ import { type ThemePref } from "./themes";
 import { useClaudeAmbient } from "./hooks/useClaudeAmbient";
 import { useDoneSeen } from "./hooks/useDoneSeen";
 import { useAutoStopIdle } from "./hooks/useAutoStopIdle";
+import { useIdeBridge } from "./hooks/useIdeBridge";
 import { useSessionDirs } from "./hooks/useSessionDirs";
 import { useSessionContext } from "./hooks/useSessionContext";
 import { getLastFocusedEditor } from "./monaco/setup";
@@ -69,6 +70,7 @@ import { useFileWatch } from "./hooks/useFileWatch";
 import { useHotExit } from "./hooks/useHotExit";
 import { useStoreSync } from "./hooks/useStoreSync";
 import { initPlugins, feedHook, feedFleet } from "./plugins";
+import { Lightbox } from "./components/Lightbox";
 
 /** How long an answered question card stays up showing its done state. */
 const ASK_DONE_HOLD_MS = 1600;
@@ -129,6 +131,7 @@ export default function App() {
   useAutoStopIdle();
   useDoneSeen();
   useSessionDirs();
+  useIdeBridge();
   useSessionContext();
   const projects = useStore((s) => s.projects);
   const selectedProjectId = useStore((s) => s.selectedProjectId);
@@ -860,14 +863,19 @@ export default function App() {
     const unDiff = listen<PendingDiff>("ide-open-diff", ({ payload }) => {
       useStore.getState().ideDiffArrived(payload);
     });
-    const unOpen = listen<{ sessionId: string; filePath: string }>(
-      "ide-open-file",
-      ({ payload }) => {
-        const st = useStore.getState();
-        const found = findSession(st.projects, payload.sessionId);
-        if (found) st.openFile(found.project.id, payload.filePath);
-      },
-    );
+    const unOpen = listen<{
+      sessionId: string;
+      filePath: string;
+      reveal: { line: number; col: number } | null;
+    }>("ide-open-file", ({ payload }) => {
+      const st = useStore.getState();
+      const found = findSession(st.projects, payload.sessionId);
+      // `reveal` is where claude's startText was found (Rust searched the file).
+      if (found)
+        st.openFile(found.project.id, payload.filePath, {
+          reveal: payload.reveal ?? undefined,
+        });
+    });
     const unClosed = listen<{ sessionId: string; tabName: string | null }>(
       "ide-diff-closed",
       ({ payload }) => {
@@ -942,12 +950,27 @@ export default function App() {
       if (!st.windowProfile.isMain) return;
       void st.sessionMoved(payload.sessionId, payload.toProjectId);
     });
+    // `file_open`: an agent showing the person a file instead of naming its path.
+    const unFile = listen<{ projectId: string; path: string; line?: number | null }>(
+      "app-open-file",
+      ({ payload }) => {
+        const st = useStore.getState();
+        if (!st.windowProfile.isMain) return;
+        if (!st.projects.some((p) => p.id === payload.projectId)) return;
+        st.openFile(
+          payload.projectId,
+          payload.path,
+          payload.line ? { reveal: { line: payload.line } } : undefined,
+        );
+      },
+    );
     const unNotice = listen<{ text: string }>("app-control", ({ payload }) => {
       const st = useStore.getState();
       if (st.windowProfile.isMain && payload.text) st.pushToast(payload.text);
     });
     return () => {
       void unMoved.then((f) => f());
+      void unFile.then((f) => f());
       void unNotice.then((f) => f());
     };
   }, []);
@@ -1286,6 +1309,7 @@ export default function App() {
       <UpdateNotice />
       <TmuxNotice />
       <ConversationRepairNotice />
+      <Lightbox />
       <Toasts />
       {/* One bottom-right column: permissions above the docked question. A sibling overlay,
           never inside the terminal tree. */}

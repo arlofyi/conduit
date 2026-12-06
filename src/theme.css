@@ -6465,6 +6465,150 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
   flex: 1 1 auto;
   min-height: 0;
 }
+.diff-review-queue {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--selection-bg);
+  color: var(--text-mid);
+  flex: 0 0 auto;
+}
+.diff-review-nav {
+  display: flex;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.diff-review-nav button {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-mid);
+  cursor: pointer;
+}
+.diff-review-nav button:hover {
+  color: var(--text-bright);
+  border-color: var(--text-dim);
+}
+.diff-review-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
+/* ---- Last-turn review (TurnReviewOverlay) ---- */
+.turn-review-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+.turn-review-files {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  width: 220px;
+  flex: 0 0 auto;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+}
+.turn-review-files button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-mid);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.turn-review-files button:hover { color: var(--text-bright); }
+.turn-review-files button.active { background: var(--selection-bg); color: var(--text-bright); }
+.turn-review-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.turn-review-status {
+  font-size: 10px;
+  font-weight: 600;
+  width: 12px;
+  flex: 0 0 auto;
+  color: var(--amber);
+}
+.turn-review-status.created { color: var(--green); }
+.turn-review-status.deleted { color: var(--red, #e06c75); }
+.turn-review-edits { font-size: 10px; color: var(--text-dim); flex: 0 0 auto; }
+.turn-review-diff {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.turn-review-empty {
+  padding: 24px;
+  font-size: 12px;
+  color: var(--text-dim);
+  max-width: 520px;
+}
+
+/* A review the user chose to answer in the terminal: hidden, still parked. The chip
+   brings it back. Bottom-right, above the terminal's content but out of its prompt. */
+.diff-waiting-chip {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--amber);
+  background: var(--panel-bg, #16161e);
+  color: var(--text-bright);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+.diff-waiting-chip button {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-mid);
+  cursor: pointer;
+}
+.diff-waiting-chip button:hover {
+  color: var(--text-bright);
+}
+
+/* "Diff waiting" marker on a sidebar row and a session tab. Amber like needs-you, but a
+   distinct word: a diff is answered differently (in the review, not the prompt). */
+.pill-diff {
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--amber);
+  color: var(--amber);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.tab-diff {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  flex: 0 0 auto;
+}
 
 /* ---- Continuity view: session avatars ---- */
 .session-avatar {
@@ -7181,3 +7325,131 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
 /* "sudo for sessions" card (SudoDock.tsx): the password field and a refusal under it. */
 .sudo-card-pw { display: block; width: 100%; box-sizing: border-box; margin: 8px 0 0; }
 .sudo-card-error { color: var(--red); }
+
+/* ---- File links, diagrams, and the image viewer (richContent.ts, Lightbox.tsx) ---- */
+
+/* A file an agent named: dotted so it reads as "openable" without shouting like a URL. */
+.file-link {
+  color: inherit;
+  text-decoration: underline dotted color-mix(in srgb, var(--accent) 70%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.file-link:hover {
+  color: var(--accent);
+  text-decoration-style: solid;
+}
+code.file-link:hover {
+  background: color-mix(in srgb, var(--accent) 16%, var(--selection-bg));
+}
+
+.md-preview-body img,
+.hq-assistant img,
+.hq-image {
+  max-width: 100%;
+  cursor: zoom-in;
+}
+.md-preview-body img.img-missing {
+  cursor: default;
+}
+.image-preview img.image-preview-zoomable {
+  cursor: zoom-in;
+}
+
+.mermaid-diagram {
+  margin: 0 0 0.9em;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-bg);
+  overflow-x: auto;
+  cursor: zoom-in;
+  text-align: center;
+}
+.mermaid-diagram svg {
+  max-width: 100%;
+  height: auto;
+}
+.mermaid-error {
+  margin: -0.6em 0 0.9em;
+  font-size: 11px;
+  color: var(--red);
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--panel-bg) 94%, black);
+  font-family: var(--ui-font);
+}
+.lightbox-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  padding-top: max(8px, env(safe-area-inset-top));
+  border-bottom: 1px solid var(--border);
+  background: var(--sidebar-bg);
+  color: var(--text-mid);
+  font-size: 12px;
+}
+.lightbox-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-bright);
+}
+.lightbox-zoom {
+  min-width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.lightbox-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 4px;
+}
+.lightbox-bar button {
+  border: 1px solid var(--border);
+  background: var(--selection-bg);
+  color: var(--text-bright);
+  border-radius: 5px;
+  padding: 3px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lightbox-bar button:hover {
+  border-color: var(--accent);
+}
+.lightbox-bar .lightbox-close {
+  margin-left: 4px;
+}
+.lightbox-stage {
+  flex: 1 1 auto;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+}
+.lightbox-stage:active {
+  cursor: grabbing;
+}
+.lightbox-stage img {
+  flex: 0 0 auto;
+  max-width: none;
+  max-height: none;
+  transform-origin: center center;
+  user-select: none;
+  -webkit-user-drag: none;
+  image-rendering: auto;
+}

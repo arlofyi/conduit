@@ -288,6 +288,43 @@ pub fn project_at<'a>(projects: &'a [Project], path: &str) -> Option<&'a Project
     })
 }
 
+/// The file an agent may show in Conduit's editor, as the path the editor is given.
+///
+/// `path` may be absolute, or relative to `base` (the caller's own working folder). It
+/// must be an existing regular file INSIDE `root` (the project's folder) once links are
+/// followed, so `../` and a link pointing out of the project are both refused. What comes
+/// back is `root` plus the file's place inside it: the same spelling the Files panel
+/// uses, so the same file never gets two tabs.
+pub fn file_to_open(root: &str, base: &str, path: &str) -> Result<String, String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("Give the file's path.".into());
+    }
+    let wanted = if Path::new(path).is_absolute() {
+        Path::new(path).to_path_buf()
+    } else {
+        Path::new(base).join(path)
+    };
+    let missing = || "There is no file at that path.".to_string();
+    let real = fs::canonicalize(&wanted).map_err(|_| missing())?;
+    if !real.is_file() {
+        return Err(if real.is_dir() {
+            "That is a folder. Give a file.".to_string()
+        } else {
+            missing()
+        });
+    }
+    let real_root = fs::canonicalize(root).map_err(|_| missing())?;
+    let inside = real.strip_prefix(&real_root).map_err(|_| {
+        "That file is outside the project's folder. Only a file inside the project can be opened."
+            .to_string()
+    })?;
+    Ok(Path::new(root.trim_end_matches(['/', '\\']))
+        .join(inside)
+        .to_string_lossy()
+        .into_owned())
+}
+
 /// The folder name Claude Code keeps a working directory's transcripts under: every
 /// character that is not an ASCII letter or digit becomes `-`.
 pub fn claude_slug(cwd: &str) -> String {
@@ -617,6 +654,52 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let ps = vec![project("p1", "one", &real.to_string_lossy(), vec![])];
         assert_eq!(project_at(&ps, &link.to_string_lossy()).unwrap().id, "p1");
+    }
+
+    #[test]
+    fn a_file_to_open_must_be_a_file_inside_the_project() {
+        // NOT canonicalized: on Windows that gives a `\\?\` path, in which `/` and `..`
+        // are literal, and no project folder is ever stored that way.
+        let dir = temp_dir("file_open");
+        let root = dir.join("proj");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src").join("a.rs"), "x").unwrap();
+        fs::write(dir.join("outside.txt"), "x").unwrap();
+        let r = root.to_string_lossy().to_string();
+        let want = root.join("src").join("a.rs").to_string_lossy().to_string();
+
+        // Relative to the caller's folder, absolute, and through `..`: one spelling out.
+        assert_eq!(file_to_open(&r, &r, "src/a.rs").unwrap(), want);
+        assert_eq!(file_to_open(&r, &r, &want).unwrap(), want);
+        assert_eq!(file_to_open(&r, &r, "src/../src/a.rs").unwrap(), want);
+        assert_eq!(
+            file_to_open(&format!("{r}/"), &r, " src/a.rs ").unwrap(),
+            want
+        );
+        let from_sub = root.join("src").to_string_lossy().to_string();
+        assert_eq!(file_to_open(&r, &from_sub, "a.rs").unwrap(), want);
+
+        assert!(file_to_open(&r, &r, "").is_err());
+        assert!(file_to_open(&r, &r, "src/missing.rs").is_err());
+        assert!(file_to_open(&r, &r, "src").unwrap_err().contains("folder"));
+        let out = file_to_open(&r, &r, "../outside.txt").unwrap_err();
+        assert!(out.contains("outside"), "{out}");
+        let abs = dir.join("outside.txt").to_string_lossy().to_string();
+        assert!(file_to_open(&r, &r, &abs).unwrap_err().contains("outside"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_project_is_not_a_way_out() {
+        let dir = fs::canonicalize(temp_dir("file_open_link")).unwrap();
+        let root = dir.join("proj");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(dir.join("secret.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.join("secret.txt"), root.join("link.txt")).unwrap();
+        let r = root.to_string_lossy().to_string();
+        assert!(file_to_open(&r, &r, "link.txt")
+            .unwrap_err()
+            .contains("outside"));
     }
 
     #[test]

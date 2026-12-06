@@ -21,12 +21,16 @@ export function GeneralSettings() {
   const setOpenBehavior = useStore((s) => s.setOpenBehavior);
   const announceAsIde = useStore((s) => s.announceAsIde);
   const setAnnounceAsIde = useStore((s) => s.setAnnounceAsIde);
+  const ideDiagnostics = useStore((s) => s.ideDiagnostics);
+  const setIdeDiagnostics = useStore((s) => s.setIdeDiagnostics);
   const persistSessions = useStore((s) => s.persistSessions);
   const setPersistSessions = useStore((s) => s.setPersistSessions);
   const tmuxAvailable = useStore((s) => s.tmuxAvailable);
   const tmuxInstall = useStore((s) => s.tmuxInstall);
   const tmuxSupported = useStore((s) => s.tmuxSupported);
   const richSessionView = useStore((s) => s.richSessionView);
+  const mdPreviewDefault = useStore((s) => s.mdPreviewDefault);
+  const setMdPreviewDefault = useStore((s) => s.setMdPreviewDefault);
   const setRichSessionView = useStore((s) => s.setRichSessionView);
   const continuityViewEnabled = useStore((s) => s.continuityViewEnabled);
   const setContinuityViewEnabled = useStore((s) => s.setContinuityViewEnabled);
@@ -115,6 +119,22 @@ export function GeneralSettings() {
       />
 
       <SettingRow
+        id="ide-diag-ts"
+        title="Check TypeScript for Claude"
+        checked={ideDiagnostics.typescript}
+        onChange={(on) => setIdeDiagnostics({ ...ideDiagnostics, typescript: on })}
+        detail="After a Claude session edits a file, Conduit runs the project's own TypeScript (tsc --noEmit, incremental, low priority) and hands Claude the errors its edit introduced, the way VS Code does. The same errors show as squiggles in Conduit's editor. Needs typescript installed in the project's node_modules. Claude Code's own LSP plugins are an alternative that works without Conduit."
+      />
+
+      <SettingRow
+        id="ide-diag-rust"
+        title="Check Rust for Claude"
+        checked={ideDiagnostics.rust}
+        onChange={(on) => setIdeDiagnostics({ ...ideDiagnostics, rust: on })}
+        detail="The same for Rust projects, with cargo check. Off by default: cargo check shares the build directory's lock with the agent's own builds, so an agent running cargo test can be made to wait for it."
+      />
+
+      <SettingRow
         id="auto-colors"
         title="Color-code projects automatically"
         checked={autoProjectColors}
@@ -129,6 +149,14 @@ export function GeneralSettings() {
         onChange={(on) => setProfileWindowMode(on ? "window" : "switch")}
         status="Takes effect after restarting Conduit."
         detail="Picking a profile opens (or focuses) a separate window pinned to it, like Obsidian vaults, instead of re-filtering this one. Each window shows and runs only its profile's projects; closing a window leaves its sessions running."
+      />
+
+      <SettingRow
+        id="md-preview-default"
+        title="Open Markdown as preview"
+        checked={mdPreviewDefault}
+        onChange={setMdPreviewDefault}
+        detail="Markdown files open formatted, with their pictures and Mermaid diagrams drawn. Click a diagram or picture to zoom it or save it as an image. Source is one click away in the editor's toolbar, and the choice is remembered per file while it is open."
       />
 
       <SettingRow

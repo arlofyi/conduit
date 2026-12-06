@@ -260,6 +260,14 @@ pub enum ClientMsg {
         #[serde(default)]
         confirm: bool,
     },
+    /// A path an agent mentioned (absolute, relative or loose, with `:line`) mapped to the
+    /// phone's relative path in this session (`phone_fs::locate`). `fsResolveResult`.
+    #[serde(rename_all = "camelCase")]
+    FsResolve {
+        session_id: String,
+        request_id: String,
+        path: String,
+    },
     #[serde(rename_all = "camelCase")]
     FsAck {
         request_id: String,
@@ -442,6 +450,16 @@ impl std::fmt::Debug for ClientMsg {
                 .field("request_id", request_id)
                 .field("path", path)
                 .field("confirm", confirm)
+                .finish(),
+            Self::FsResolve {
+                session_id,
+                request_id,
+                path,
+            } => f
+                .debug_struct("FsResolve")
+                .field("session_id", session_id)
+                .field("request_id", request_id)
+                .field("path", path)
                 .finish(),
             Self::FsWrite {
                 session_id,
@@ -859,6 +877,7 @@ fn session_scope(msg: &ClientMsg) -> Option<&str> {
         | ClientMsg::Upload { session_id, .. }
         | ClientMsg::FsList { session_id, .. }
         | ClientMsg::FsRead { session_id, .. }
+        | ClientMsg::FsResolve { session_id, .. }
         | ClientMsg::FsWrite { session_id, .. }
         | ClientMsg::FsDownload { session_id, .. }
         | ClientMsg::SessionOptions { session_id, .. }
@@ -2900,6 +2919,26 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                             break 'conn;
                         }
                     }
+                    Some(ClientMsg::FsResolve {
+                        session_id,
+                        request_id,
+                        path,
+                    }) => {
+                        // A tree walk, bounded (fsops::FIND_MAX_ENTRIES), on this socket's
+                        // own thread: it delays only this phone's frames.
+                        let reply = match fs_root(&app, &session_id)
+                            .and_then(|root| crate::phone_fs::locate(&root, &path))
+                        {
+                            Ok(l) => json!({
+                                "type": "fsResolveResult", "requestId": request_id,
+                                "path": l.path, "dir": l.dir, "line": l.line, "col": l.col,
+                            }),
+                            Err(e) => fs_error("fsResolveResult", &request_id, &e),
+                        };
+                        if !send_text(&mut ws, reply.to_string()) {
+                            break 'conn;
+                        }
+                    }
                     Some(ClientMsg::FsWrite {
                         session_id,
                         request_id,
@@ -4057,6 +4096,7 @@ mod tests {
             r#"{"type":"interrupt","sessionId":"s"}"#,
             r#"{"type":"fslist","sessionId":"s","requestId":"r","path":""}"#,
             r#"{"type":"fsread","sessionId":"s","requestId":"r","path":"a"}"#,
+            r#"{"type":"fsresolve","sessionId":"s","requestId":"r","path":"a.ts:3"}"#,
             r#"{"type":"fswrite","sessionId":"s","requestId":"r","path":"a","content":"x","baseMtimeMs":1.5,"baseSize":1}"#,
             r#"{"type":"fsdownload","sessionId":"s","requestId":"r","path":"a","confirm":true}"#,
             r#"{"type":"sessionoptions","sessionId":"s","requestId":"r"}"#,
