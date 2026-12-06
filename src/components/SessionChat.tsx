@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { findSession, useStore, type TranscriptItem } from "../store";
@@ -11,13 +11,21 @@ import { ArrowUpIcon } from "./Icons";
 import { enhanceRichContent, handleRichClick } from "../richContent";
 import { sessionBases } from "../fileOpen";
 
-/** Rendered markdown whose file paths, diagrams and pictures can be opened. */
+/** Rendered markdown whose file paths, diagrams and pictures can be opened.
+ *
+ *  The markup is written by hand, not through `dangerouslySetInnerHTML`: React re-applies
+ *  that on every re-render (the transcript poll re-renders every 5 s), which wiped the
+ *  file links and drawn diagrams added after the first paint. Here it is written once per
+ *  distinct `html` and then enhanced, and React never touches the children. */
 function RichBlock({ html, className }: { html: string; className: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (ref.current) void enhanceRichContent(ref.current, { fileLinks: true });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.innerHTML = html;
+    void enhanceRichContent(el, { fileLinks: true });
   }, [html]);
-  return <div ref={ref} className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div ref={ref} className={className} />;
 }
 
 /** Tool events whose `mono` is the file the tool touched. */

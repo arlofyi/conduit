@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as registry from "../monaco/registry";
 import { renderMarkdown } from "../markdown";
 import { dirOf } from "../fileLinks";
@@ -52,9 +52,13 @@ export function MarkdownPreview({ projectId, path, visible, onClose }: MarkdownP
 
   // After every render: the document's own images, Mermaid diagrams, and file paths in
   // its prose become things you can open (richContent.ts).
-  useEffect(() => {
+  // Written by hand rather than through dangerouslySetInnerHTML, which React re-applies on
+  // any re-render and would wipe the diagrams and links added below (see SessionChat).
+  useLayoutEffect(() => {
     const body = bodyRef.current;
-    if (!body || !html) return;
+    if (!body) return;
+    body.innerHTML = html;
+    if (!html) return;
     void enhanceRichContent(body, {
       fileLinks: true,
       docDir: dirOf(path),
@@ -94,7 +98,7 @@ export function MarkdownPreview({ projectId, path, visible, onClose }: MarkdownP
       onAuxClick={onClick}
       onKeyDown={onKeyDown}
     >
-      <div ref={bodyRef} className="md-preview-body" dangerouslySetInnerHTML={{ __html: html }} />
+      <div ref={bodyRef} className="md-preview-body" />
     </div>
   );
 }
