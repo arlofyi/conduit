@@ -17,6 +17,7 @@ import {
 import type { TerminalRenderer } from "./terminalRenderer";
 import { initialRoute, lastRouteWrite, savedRoutePath, type OpenBehavior } from "./startup";
 import { router } from "./router/history";
+import { sessionInFront } from "./inFront";
 import {
   resolveRoute,
   sameRoute,
@@ -1303,20 +1304,28 @@ export function activeSessionIdOf(layout: ProjectLayout | undefined): string | n
   return tab?.kind === "session" ? tab.ref : null;
 }
 
-/** The session in front of the user, or null. A room or a Now/Work/Docs view covers the
- *  workspace, and `selectedProjectId` stays set underneath it (it is the "last project"),
- *  so without the cover check a session nobody can see read as selected: its sidebar row
- *  stayed highlighted, its questions were handed to a terminal that was not on screen,
- *  and returning to the window cleared its "needs you". */
+/** The session in front of the user, or null: `sessionInFront` (src/inFront.ts) over the
+ *  current route and that route's project's layout. Window focus is passed as `true`: every
+ *  caller that cares about focus checks it itself (`document.hasFocus()`, a focus event).
+ *  The sidebar's highlighted row reads this, so a row is highlighted only while its
+ *  terminal is the one on screen -- never under the canvas, the board, the Continuity view,
+ *  a room or Now/Work/Docs, where `selectedProjectId` still names the last project.
+ *  Reads the router, so as a store selector it re-runs on the mirror write every route
+ *  change that can move the answer makes. */
 export function globalSelectedSessionId(state: {
-  selectedProjectId: string | null;
   layouts: Record<string, ProjectLayout>;
-  selectedRootChatId?: string | null;
-  globalView?: GlobalView | null;
 }): string | null {
-  if (!state.selectedProjectId) return null;
-  if (state.selectedRootChatId || state.globalView) return null;
-  return activeSessionIdOf(state.layouts[state.selectedProjectId]);
+  return inFrontIn(state, true);
+}
+
+/** `sessionInFront` for the current route against the store's layouts. */
+export function inFrontIn(
+  state: { layouts: Record<string, ProjectLayout> },
+  windowFocused: boolean,
+): string | null {
+  const route = router.current();
+  const layout = route.name === "project" ? state.layouts[route.projectId] : undefined;
+  return sessionInFront(route, layout, windowFocused);
 }
 
 /** The account key a session resolves to (session → project default → global default →

@@ -1,0 +1,34 @@
+// src/inFront.ts -- which session the person is looking at. Pure: type-only imports, so
+// vitest runs it in a node env (store.ts touches localStorage at module scope).
+import type { ProjectLayout } from "./store";
+import type { Route } from "./router/routes";
+
+/**
+ * The ONE answer to "which session is in front of the person", or null.
+ *
+ * Only a project page in panes mode shows an agent terminal as the thing in front, and then
+ * it is the session of the layout's active tab (the URL's own session id is an intent the
+ * page applies on entry; the layout is the truth once it has). Everything else shows no
+ * session in front: the task board and the Continuity view cover the panes, the canvas shows
+ * many at once, and home, a room and Now/Work/Docs show none. An unfocused window has none
+ * either.
+ *
+ * Used by the question hand-off, the permission dock's filter, "done" becoming seen, the
+ * focus-return "needs you" clear and the sidebar's highlighted row, so a card and a dot
+ * cannot disagree about what is being watched.
+ *
+ * `layout` is the route's project's layout (the caller looks it up).
+ */
+export function sessionInFront(
+  route: Route,
+  layout: ProjectLayout | undefined,
+  windowFocused: boolean,
+): string | null {
+  if (!windowFocused) return null;
+  if (route.name !== "project" || route.mode !== "panes") return null;
+  if (!layout) return null;
+  const g = layout.groups.find((x) => x.id === layout.activeGroupId) ?? layout.groups[0];
+  if (!g || !g.activeRef) return null;
+  const tab = g.tabs.find((t) => t.ref === g.activeRef);
+  return tab?.kind === "session" ? tab.ref : null;
+}
