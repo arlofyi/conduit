@@ -341,7 +341,8 @@ struct PtySession {
     /// atomic so marking a *running* session sensitive can cut its remote stream immediately.
     suppress_remote: Arc<AtomicBool>,
     /// The cold-spawn scrollback snapshot a HEADLESS spawn took off disk but had no terminal
-    /// to send to. Handed to the first terminal that attaches (`first_frame_for_attach`).
+    /// to send to. Handed to the first terminal that attaches (`attach_frame`, called by
+    /// `reattach`).
     held_snapshot: Option<Vec<u8>>,
     /// Whether this session's command was wrapped in tmux (always false on Windows). Decides
     /// whether an attach needs the ring replayed: tmux repaints the whole pane itself.
@@ -1002,7 +1003,8 @@ impl PtyManager {
             // never re-attached, never detached via a clean window close, never killed)
             // — a safety net so a stuck Channel doesn't retry forever. This never ends
             // the loop: the child may still be alive, so send failure only clears the
-            // sink (see `send_to_sink`'s `Failed` arm below). Resets on any successful
+            // sink (see the `SinkSend::Failed` arm of the `send_batch_to_sink` match
+            // below). Resets on any successful
             // send, so reload gaps don't trip it.
             let mut consecutive_fails: u32 = 0;
             let mut last_flush: Option<std::time::Instant> = None;
