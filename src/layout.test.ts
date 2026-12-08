@@ -331,3 +331,73 @@ describe("the shared palette file", () => {
     expect(sharedPalette).toEqual(PROJECT_PALETTE);
   });
 });
+
+describe("the pane grid in layout operations", () => {
+  const f = (ref: string) => ({ kind: "file" as const, ref });
+  const two: ProjectLayout = {
+    groups: [
+      { id: "g1", tabs: [f("a"), f("b")], activeRef: "a" },
+      { id: "g2", tabs: [f("c")], activeRef: "c" },
+    ],
+    activeGroupId: "g1",
+    weights: [0.5, 0.5],
+  };
+  const all = [{ id: "p", sessions: [] }];
+
+  it("splits a tab down into a new pane under its own", () => {
+    const l = splitTab(two, "b", "g1", "bottom", "n");
+    expect(l.groups.map((g) => g.id)).toEqual(["g1", "n", "g2"]);
+    expect(l.activeGroupId).toBe("n");
+    expect(l.grid).toEqual({
+      dir: "row",
+      children: [
+        { dir: "col", children: [{ group: "g1" }, { group: "n" }], weights: [0.5, 0.5] },
+        { group: "g2" },
+      ],
+      weights: [0.5, 0.5],
+    });
+  });
+
+  it("splits up and left as well, with the new pane first", () => {
+    expect(splitTab(two, "b", "g1", "top", "n").groups.map((g) => g.id)).toEqual(["n", "g1", "g2"]);
+    expect(splitTab(two, "b", "g2", "left", "n").groups.map((g) => g.id)).toEqual(["g1", "n", "g2"]);
+  });
+
+  it("still writes no grid for a sideways split", () => {
+    const l = splitTab(two, "b", "g1", "right", "n");
+    expect("grid" in l).toBe(false);
+    expect(l.weights).toEqual([0.25, 0.25, 0.5]);
+  });
+
+  it("keeps the grid through a tab move", () => {
+    const stacked = splitTab(two, "b", "g1", "bottom", "n");
+    const moved = moveTab(stacked, "g2", "c", "g1", 0);
+    expect(moved.grid).toEqual(stacked.grid);
+  });
+
+  it("collapses the split when a pane's last tab leaves, and drops the grid once flat", () => {
+    const stacked = splitTab(two, "b", "g1", "bottom", "n");
+    const emptied = moveTab(stacked, "n", "b", "g1", 0);
+    const fixed = repairLayout(emptied, "p", all, "e");
+    expect(fixed.groups.map((g) => g.id)).toEqual(["g1", "g2"]);
+    expect("grid" in fixed).toBe(false);
+    expect(fixed.weights).toEqual([0.5, 0.5]);
+  });
+
+  it("splitting a pane's only tab off leaves the new pane where the old one was", () => {
+    const fixed = repairLayout(splitTab(two, "c", "g2", "bottom", "n"), "p", all, "e");
+    expect(fixed.groups.map((g) => g.id)).toEqual(["g1", "n"]);
+    expect("grid" in fixed).toBe(false);
+  });
+
+  it("throws a grid that is not a tree away and keeps every tab", () => {
+    const fixed = repairLayout({ ...two, grid: 7 as never }, "p", all, "e");
+    expect(fixed.groups.map((g) => g.tabs.length)).toEqual([2, 1]);
+    expect("grid" in fixed).toBe(false);
+  });
+
+  it("is stable: repairing a repaired grid layout changes nothing", () => {
+    const once = repairLayout(splitTab(two, "b", "g1", "bottom", "n"), "p", all, "e");
+    expect(repairLayout(once, "p", all, "e")).toEqual(once);
+  });
+});

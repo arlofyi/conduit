@@ -386,6 +386,14 @@ pub struct ProjectLayout {
     pub active_group_id: Option<String>,
     #[serde(default)]
     pub weights: Vec<f64>,
+    /// The pane grid: a tree of splits whose leaves are group ids. Kept as loose JSON on
+    /// purpose. Only the frontend walks it (`src/grid.ts`, which repairs or ignores a bad
+    /// one); a typed recursive enum here would be one more way for `state.json` to fail to
+    /// parse, and a store that fails to parse costs every running session (the orphan
+    /// sweep). Absent means one row of `groups`, and it is skipped when absent so a layout
+    /// with no vertical split is what an older build writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -5502,6 +5510,35 @@ mod tests {
             project_id: None,
         };
         assert!(!serde_json::to_string(&local).unwrap().contains("projectId"));
+    }
+
+    #[test]
+    fn a_layout_from_before_the_pane_grid_still_loads_and_grows_no_key() {
+        // Every layout in every existing state.json has no `grid`. It must read as a
+        // plain row, and writing it back must not add the key: a flat layout is what a
+        // build from before the grid writes.
+        let json = r#"{"groups":[{"id":"g1","tabs":[],"activeRef":null}],"activeGroupId":"g1","weights":[1.0]}"#;
+        let old: ProjectLayout = serde_json::from_str(json).unwrap();
+        assert!(old.grid.is_none());
+        assert!(!serde_json::to_string(&old).unwrap().contains("grid"));
+    }
+
+    #[test]
+    fn a_pane_grid_survives_a_round_trip_whatever_its_shape() {
+        let json = r#"{"groups":[],"activeGroupId":null,"weights":[],"grid":{"dir":"col","children":[{"group":"a"},{"group":"b"}],"weights":[0.5,0.5]}}"#;
+        let l: ProjectLayout = serde_json::from_str(json).unwrap();
+        let back = serde_json::to_string(&l).unwrap();
+        assert!(back.contains(r#""dir":"col""#), "{back}");
+        // The frontend validates the tree. Rust must load ANY value there, because one
+        // unparseable layout is an empty store, and an empty store is every live session
+        // read as an orphan.
+        for odd in ["7", r#""x""#, "[1,2]", r#"{"dir":"diagonal"}"#, "null"] {
+            let json = format!(r#"{{"groups":[],"weights":[],"grid":{odd}}}"#);
+            assert!(
+                serde_json::from_str::<ProjectLayout>(&json).is_ok(),
+                "grid {odd} must not fail the layout"
+            );
+        }
     }
 
     #[test]

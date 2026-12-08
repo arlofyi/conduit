@@ -5,6 +5,15 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — panes split up and down, not only sideways.** Drag a tab or a session to any
+  edge of a pane to split it that way, as deep as you like; drop in the middle to add it
+  as a tab. A box shows exactly where it will land before you let go. Each pane has its own
+  header, and the bars between panes drag in both directions (double-click one to even the
+  two panes beside it).
+- **Added — split and move between panes from the keyboard.** Cmd+\ splits the active tab
+  to the right and Shift+Cmd+\ splits it down; Opt+Cmd+Arrow moves to the pane on that
+  side (Ctrl+Alt in place of Cmd on Windows and Linux). "Split Right" and "Split Down" are
+  in a tab's right-click menu, and the command palette adds "Even out all panes".
 - **Added — tables in Live Preview.** A markdown table in a note is drawn as a table,
   with bold, links and tags inside its cells, instead of rows of pipes. Click a cell to
   edit: the table's source appears with the cursor on that row, and it is drawn again

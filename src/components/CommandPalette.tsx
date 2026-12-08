@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { type Command, rankCommands } from "../commands";
-import { findSession, liveState, useStore } from "../store";
+import { activeGroup, findSession, liveState, useStore } from "../store";
 import type { SettingsTab } from "./Settings";
 
 const RESULT_LIMIT = 60;
@@ -144,6 +144,19 @@ function buildCommands(close: () => void): Command[] {
     act("view-maximize", "Toggle maximized pane", () => st.toggleMaximizeGroup(project.id), {
       section: "View",
     });
+    // Panes. A split needs a second tab to split off, so it is offered only then.
+    const g = activeGroup(st.layouts[project.id]);
+    if (g && g.tabs.length > 1) {
+      act("pane-split-right", "Split pane right", () => st.splitActiveTab(project.id, "right"), {
+        section: "View",
+      });
+      act("pane-split-down", "Split pane down", () => st.splitActiveTab(project.id, "bottom"), {
+        section: "View",
+      });
+    }
+    if ((st.layouts[project.id]?.groups.length ?? 0) > 1) {
+      act("pane-even", "Even out all panes", () => st.evenPanes(project.id), { section: "View" });
+    }
   }
   // The canvas is the one global surface (⇧⌘C) — not project-scoped like the task board
   // above, so this offers regardless of whether a project is selected.

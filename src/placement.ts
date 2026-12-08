@@ -10,6 +10,7 @@ import type { ProjectLayout } from "./store";
 import type { CanvasNode } from "./canvas";
 import type { TerminalPlacement } from "./components/TerminalStack";
 import { FOOTER_H, HEADER_H, LIVE_ZOOM_MIN, nodeH, nodeW } from "./canvas";
+import { rects, treeOf, type Rect } from "./grid";
 
 /** How far outside the viewport a node still counts as live, in screen pixels. Generous, so
  *  scrolling a node into frame does not flash a card first. */
@@ -21,16 +22,38 @@ const hidden = (): TerminalPlacement => ({
   style: { display: "none" } as CSSProperties,
 });
 
-/** Left/width percentages per group, derived from weights — no DOM measurement. */
-export function geometry(weights: number[]): { left: number; width: number }[] {
-  const sum = weights.reduce((a, b) => a + b, 0) || 1;
-  let acc = 0;
-  return weights.map((w) => {
-    const width = (w / sum) * 100;
-    const left = acc;
-    acc += width;
-    return { left, width };
-  });
+const FULL: Rect = { left: 0, top: 0, width: 100, height: 100 };
+
+/** Each group's box in percent of the workspace, parallel to `layout.groups`, from the
+ *  pane grid. No DOM measurement. A maximized group takes the whole workspace; the others
+ *  keep their boxes (they are hidden, not moved, so nothing refits). */
+export function paneRects(layout: ProjectLayout | undefined, maxIdx = -1): Rect[] {
+  if (!layout) return [];
+  const rs = rects(treeOf(layout));
+  return layout.groups.map((g, i) => (i === maxIdx ? FULL : (rs.get(g.id) ?? FULL)));
+}
+
+/** Where a pane's HEADER sits: the top of its box. Its height is the stylesheet's
+ *  (`--tabstrip-h`). */
+export function chromeStyle(r: Rect): CSSProperties {
+  return { left: `${r.left}%`, width: `${r.width}%`, top: `${r.top}%` };
+}
+
+/**
+ * Where a pane's BODY sits (its terminal, editor or placeholder): its box less the header.
+ * The stack these are children of covers the whole workspace, so the header's height is
+ * taken off here, per pane, in CSS. `right`/`bottom` are cleared because the hosts are
+ * `inset: 0` and a leftover 0 would fight the height set here.
+ */
+export function bodyStyle(r: Rect): CSSProperties {
+  return {
+    left: `${r.left}%`,
+    width: `${r.width}%`,
+    top: `calc(${r.top}% + var(--tabstrip-h))`,
+    height: `calc(${r.height}% - var(--tabstrip-h))`,
+    right: "auto",
+    bottom: "auto",
+  };
 }
 
 /** The group holding a tab with this ref, by ref alone (borrowed tabs included), or -1. */
@@ -44,8 +67,8 @@ export interface PaneGeometry {
   activeGroupId: string | undefined;
   /** Index of the maximized group, or -1. */
   maxIdx: number;
-  /** Per-group slots, with the maximized group (if any) already widened to 100%. */
-  geom: { left: number; width: number }[];
+  /** Per-group boxes (`paneRects`), the maximized group (if any) already the whole area. */
+  geom: Rect[];
 }
 
 /** Pane placement: a session shows in the group whose ACTIVE tab it is. */
@@ -66,7 +89,7 @@ export function placePaneSession(sessionId: string, p: PaneGeometry): TerminalPl
     // Only the active group's terminal may grab focus on reveal — restoring from
     // maximize reveals several panes at once and they must not steal the keyboard.
     inActiveGroup: p.activeGroupId === g.id,
-    style: { left: `${p.geom[gi].left}%`, width: `${p.geom[gi].width}%` } as CSSProperties,
+    style: bodyStyle(p.geom[gi]),
   };
 }
 

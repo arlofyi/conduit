@@ -1,6 +1,6 @@
 # Pane grid and a stronger editor
 
-Date: 2026-12-09. Status: design, not built. Branch: `feat/ide-grid`.
+Date: 2026-12-09. Status: stage 1 built on `feat/ide-grid`; stages 2 to 5 are design only.
 
 ## Why
 
@@ -96,11 +96,10 @@ one optional field, `grid`.
   group's rectangle, less the header's height at the top. Still CSS on a mounted element;
   still no reparenting and no reordering.
 - Each `.group-chrome` sits at its own group's `top` and `left`.
-- Every layer that reads `--tabstrip-h` as "where the content starts" is checked: the
-  board and Continuity overlays cover the whole workspace under the TOP row of headers
-  only if there is one such row, so they move to covering the workspace from `top: 0` with
-  their own close control, or stay under the first header. This is the one open layout
-  question; it is decided in the plan after reading each of those layers.
+- The board and Continuity views still start under the top band of headers
+  (`top: var(--tabstrip-h)`). While one is open, only the headers along the top edge are
+  drawn and the dividers are hidden: a lower pane's header sits above the view in z-order
+  and would paint through it. The top headers stay because the view's own toggle is there.
 - Maximize is unchanged in meaning: the maximized group gets the whole rectangle and the
   others are hidden but mounted.
 - A terminal is refit when its logical box changes. Splitting a pane changes boxes, so the
@@ -110,8 +109,8 @@ one optional field, `grid`.
 
 One divider per boundary between two children of a split, drawn from the tree: vertical
 bars inside a `row`, horizontal bars inside a `col`. Dragging one changes the two weights
-beside it, with the existing minimum (`MIN_WEIGHT`), measured against that split's own
-size, not the window's. Double-click evens that split.
+beside it, down to a minimum in pixels (220 wide, 140 tall), and the drag distance is
+measured against that split's own size, not the window's. Double-click evens that split.
 
 ### Drop targets
 
@@ -136,11 +135,12 @@ While a tab or a sidebar session is dragged, each pane shows five zones and ONE 
   a two-child split.
 - `moveTab`, `insertTabAt`, `reopenTabAt` are unchanged; they act on groups, and repair
   folds the tree after them.
-- Commands and shortcuts: split right (Cmd+\), split down (Cmd+K then Cmd+\), focus the
-  pane to the left, right, above or below (Cmd+K then an arrow), move the tab to the next
-  pane, even all panes, close pane. All in the command palette, and "Split right" and
-  "Split down" in the tab's right-click menu. Shortcuts follow `navKey`'s rule about what
-  fires inside a terminal.
+- Commands and shortcuts (`paneKey.ts`): split right (Cmd+\), split down (Shift+Cmd+\),
+  focus the pane to the left, right, above or below (Opt+Cmd+Arrow). On Windows and Linux
+  the same with Ctrl+Alt in place of Cmd, because Ctrl+\ alone is SIGQUIT in a terminal.
+  No Cmd+K chord: Cmd+K is already "Find or jump". "Split pane right", "Split pane down"
+  and "Even out all panes" are in the command palette, and "Split Right" and "Split Down"
+  in the tab's right-click menu. A split needs a second tab in the pane to split from.
 - "Focus the pane to the left" is geometric: the pane whose rectangle is nearest in that
   direction, pure and tested.
 
@@ -248,6 +248,6 @@ Stage 5 last because it is the largest and the only one that adds a long-lived p
 
 ## Open questions for the plan
 
-1. Where the board and Continuity overlays sit once headers are no longer one band.
+1. (Settled in stage 1: see Geometry.)
 2. Whether a language server's first start in a project asks first.
 3. The size limits for large files.

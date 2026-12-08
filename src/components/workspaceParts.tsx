@@ -23,7 +23,17 @@ import {
 } from "../store";
 import { hasSessionDrag, readSessionDrag, resolveProjectColor, tabProjectId } from "../layout";
 import { mountedInWindow, normalizeProfileId } from "../profiles";
-import { geometry, groupIndexOfRef } from "../placement";
+import { bodyStyle, chromeStyle, groupIndexOfRef, paneRects } from "../placement";
+import {
+  dividers,
+  dropZoneAt,
+  movedBoundary,
+  splitAt,
+  treeOf,
+  zonePreview,
+  type Divider,
+  type DropZone,
+} from "../grid";
 import { CodeEditorPane } from "./CodeEditorPane";
 import { BoardView } from "./BoardView";
 import { ContinuityView } from "./ContinuityView";
@@ -39,9 +49,21 @@ import { desktopOs, revealLabel, shiftShortcut } from "../platform";
 
 /** Payload carried by a native tab drag (shared between the workspace and GroupTabStrip). */
 export type TabDrag = { fromGroupId: string; tab: WsTab };
-export type PaneZone = "left" | "center" | "right";
+export type PaneZone = DropZone;
 
-const MIN_WEIGHT = 0.14;
+/** What the drop preview says, so the result is named before the button is released. */
+const DROP_LABEL: Record<DropZone, string> = {
+  left: "Split left",
+  right: "Split right",
+  top: "Split up",
+  bottom: "Split down",
+  center: "Add as tab",
+};
+
+/** The least a pane may be dragged down to, in pixels: wide enough for a tab and the
+ *  session row's first words, tall enough for the header and a few lines. */
+const MIN_PANE_W = 220;
+const MIN_PANE_H = 140;
 
 /** A right-clicked tab (menu rendered by the workspace, fixed-position). */
 export type TabMenuState = { x: number; y: number; groupId: string; tab: WsTab };
@@ -70,8 +92,7 @@ export function usePaneGeometry(projectId: string | null) {
   const maxGroupId = useStore((s) => (projectId ? s.maximized[projectId] : undefined));
   const maxIdx = layout && maxGroupId ? layout.groups.findIndex((g) => g.id === maxGroupId) : -1;
   const isMax = maxIdx !== -1;
-  const geomBase = layout ? geometry(layout.weights) : [];
-  const geom = isMax ? geomBase.map((g, i) => (i === maxIdx ? { left: 0, width: 100 } : g)) : geomBase;
+  const geom = useMemo(() => paneRects(layout, maxIdx), [layout, maxIdx]);
   return { layout, ag, maxIdx, isMax, geom };
 }
 export type PaneGeom = ReturnType<typeof usePaneGeometry>;
@@ -213,12 +234,15 @@ export function PaneGroupChromes({
   pane,
   drag,
   onTabContext,
+  covered = false,
 }: {
   projectId: string;
   projects: Project[];
   home: string | null;
   mixed: boolean;
   pane: PaneGeom & { layout: ProjectLayout };
+  /** The board or the Continuity view is over the panes. */
+  covered?: boolean;
   drag: PaneDrag;
   onTabContext: (e: React.MouseEvent, groupId: string, tab: WsTab) => void;
 }) {
@@ -227,11 +251,14 @@ export function PaneGroupChromes({
   return (
     <>
       {layout.groups.map((g, i) =>
-        g.tabs.length > 0 && (!isMax || i === maxIdx) ? (
+        // Under the board or the Continuity view only the headers along the top stay: the
+        // view covers everything below that band, and a lower pane's header would paint
+        // through it (headers sit above the view so its own toggle stays reachable).
+        g.tabs.length > 0 && (!isMax || i === maxIdx) && (!covered || geom[i].top < 0.01) ? (
           <div
             className="group-chrome"
             key={g.id}
-            style={{ left: `${geom[i].left}%`, width: `${geom[i].width}%` }}
+            style={chromeStyle(geom[i])}
           >
             <GroupTabStrip
               projectId={projectId}
@@ -254,44 +281,44 @@ export function PaneGroupChromes({
   );
 }
 
-/** The draggable dividers between groups (hidden while a group is maximized). Children of
- *  `.workspace`; `wsRef` is that element, measured at drag start. */
+/**
+ * The draggable boundaries between panes (hidden while one is maximized, or while a view
+ * covers the panes). One per boundary of every split in the grid: a vertical bar inside a
+ * row, a horizontal one inside a column. Children of `.workspace`; `wsRef` is that
+ * element, measured at drag start.
+ */
 export function GroupDividers({
   projectId,
   pane,
   wsRef,
+  covered = false,
 }: {
   projectId: string | null;
   pane: PaneGeom;
   wsRef: React.RefObject<HTMLDivElement | null>;
+  covered?: boolean;
 }) {
-  const setGroupWeights = useStore((s) => s.setGroupWeights);
-  const { layout, isMax, geom } = pane;
+  const setSplitWeights = useStore((s) => s.setSplitWeights);
+  const { layout, isMax } = pane;
+  const tree = useMemo(() => (layout ? treeOf(layout) : null), [layout]);
+  const bars = useMemo(() => dividers(tree), [tree]);
 
-  const startDrag = (e: React.MouseEvent, boundary: number) => {
-    if (!layout || !wsRef.current || !projectId) return;
+  const startDrag = (e: React.MouseEvent, bar: Divider) => {
+    const split = splitAt(tree, bar.path);
+    if (!split || !wsRef.current || !projectId) return;
     e.preventDefault();
     const rect = wsRef.current.getBoundingClientRect();
-    const startX = e.clientX;
-    const start = [...layout.weights];
-    const total = start.reduce((a, b) => a + b, 0) || 1;
-    const min = MIN_WEIGHT * total;
+    const row = bar.dir === "row";
+    // The split's own length in pixels: a drag distance is a share of THAT, not of the
+    // window, or a nested split would move at a fraction of the pointer's speed.
+    const spanPx = ((row ? rect.width : rect.height) * bar.span) / 100;
+    if (!(spanPx > 0)) return;
+    const startAt = row ? e.clientX : e.clientY;
+    const start = [...split.weights];
+    const min = (row ? MIN_PANE_W : MIN_PANE_H) / spanPx;
     const onMove = (ev: MouseEvent) => {
-      const d = ((ev.clientX - startX) / rect.width) * total;
-      let a = start[boundary] + d;
-      let b = start[boundary + 1] - d;
-      if (a < min) {
-        b -= min - a;
-        a = min;
-      }
-      if (b < min) {
-        a -= min - b;
-        b = min;
-      }
-      const w = [...start];
-      w[boundary] = a;
-      w[boundary + 1] = b;
-      setGroupWeights(projectId, w);
+      const delta = ((row ? ev.clientX : ev.clientY) - startAt) / spanPx;
+      setSplitWeights(projectId, bar.path, movedBoundary(start, bar.index, delta, min));
     };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
@@ -301,19 +328,34 @@ export function GroupDividers({
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
-    document.body.style.cursor = "col-resize";
+    document.body.style.cursor = row ? "col-resize" : "row-resize";
     document.body.style.userSelect = "none";
   };
 
-  if (!layout || isMax) return null;
+  /** Double-click: the two panes beside the bar share their space evenly. */
+  const even = (bar: Divider) => {
+    const split = splitAt(tree, bar.path);
+    if (!split || !projectId) return;
+    const w = [...split.weights];
+    const pair = w[bar.index] + w[bar.index + 1];
+    w[bar.index] = w[bar.index + 1] = pair / 2;
+    setSplitWeights(projectId, bar.path, w);
+  };
+
+  if (!layout || isMax || covered) return null;
   return (
     <>
-      {layout.groups.slice(1).map((g, i) => (
+      {bars.map((bar) => (
         <div
-          className="group-divider"
-          key={"div-" + g.id}
-          style={{ left: `${geom[i + 1].left}%` }}
-          onMouseDown={(e) => startDrag(e, i)}
+          className={`group-divider ${bar.dir === "row" ? "vertical" : "horizontal"}`}
+          key={`div-${bar.path.join(".")}-${bar.index}`}
+          style={
+            bar.dir === "row"
+              ? { left: `${bar.at}%`, top: `${bar.from}%`, height: `${bar.length}%` }
+              : { top: `${bar.at}%`, left: `${bar.from}%`, width: `${bar.length}%` }
+          }
+          onMouseDown={(e) => startDrag(e, bar)}
+          onDoubleClick={() => even(bar)}
         />
       ))}
     </>
@@ -357,7 +399,7 @@ export function PaneStackLayers({
               projectId={projectId}
               groupId={g.id}
               visible={!!activeTab && activeTab.kind === "file" && (!isMax || gi === maxIdx)}
-              style={{ left: `${geom[gi].left}%`, width: `${geom[gi].width}%` }}
+              style={bodyStyle(geom[gi])}
             />
           );
         })}
@@ -385,7 +427,7 @@ export function PaneStackLayers({
             <div
               key={projectId + "::foreign::" + g.id}
               className="foreign-session-tab"
-              style={{ left: `${geom[gi].left}%`, width: `${geom[gi].width}%` }}
+              style={bodyStyle(geom[gi])}
             >
               <span>This session lives in another profile's window.</span>
               <button
@@ -397,58 +439,80 @@ export function PaneStackLayers({
           );
         })}
 
-      {/* Directional drop overlay — a separate absolutely-positioned sibling layer that
-          only exists mid-drag. It NEVER wraps/reparents the panes above (keep-alive).
-          left/right thirds split into a new column; the center moves into the group. */}
+      {/* The drop layer: a separate absolutely-positioned sibling that exists only
+          mid-drag and NEVER wraps or reparents the panes under it (keep-alive). One
+          invisible target per pane, covering header and body; where the pointer is in it
+          picks one of five zones (`dropZoneAt`), and a single tinted box shows exactly the
+          area the tab will take. */}
       {showDropZones &&
         layout &&
         projectId &&
-        layout.groups.map((g, gi) =>
-          isMax && gi !== maxIdx ? null : (
+        layout.groups.map((g, gi) => {
+          if (isMax && gi !== maxIdx) return null;
+          const here = dropZone?.groupId === g.id ? dropZone.zone : null;
+          const box = here ? zonePreview(here) : null;
+          const zoneOf = (e: React.DragEvent<HTMLDivElement>): DropZone => {
+            const r = e.currentTarget.getBoundingClientRect();
+            return dropZoneAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+          };
+          return (
             <div
-              className="pane-dropzones"
+              className="pane-drop"
               key={"pdz-" + g.id}
-              style={{ left: `${geom[gi].left}%`, width: `${geom[gi].width}%` }}
-            >
-              {(["left", "center", "right"] as PaneZone[]).map((zone) => (
-                <div
-                  key={zone}
-                  className={`pane-dropzone ${zone} ${
-                    dropZone?.groupId === g.id && dropZone.zone === zone ? "active" : ""
-                  }`}
-                  onDragOver={(e) => {
-                    if (!dragData.current && !hasSessionDrag(e.dataTransfer)) return;
-                    e.preventDefault();
-                    setDropZone({ groupId: g.id, zone });
-                  }}
-                  onDragLeave={() =>
-                    setDropZone((cur) =>
-                      cur && cur.groupId === g.id && cur.zone === zone ? null : cur,
-                    )
+              style={{
+                left: `${geom[gi].left}%`,
+                top: `${geom[gi].top}%`,
+                width: `${geom[gi].width}%`,
+                height: `${geom[gi].height}%`,
+              }}
+              onDragOver={(e) => {
+                if (!dragData.current && !hasSessionDrag(e.dataTransfer)) return;
+                e.preventDefault();
+                const zone = zoneOf(e);
+                setDropZone((cur) =>
+                  cur && cur.groupId === g.id && cur.zone === zone ? cur : { groupId: g.id, zone },
+                );
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                setDropZone((cur) => (cur && cur.groupId === g.id ? null : cur));
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const zone = zoneOf(e);
+                // A sidebar session wins: it is the only payload that can carry a
+                // FOREIGN project, and a tab drag never sets that MIME type.
+                const ext = readSessionDrag(e.dataTransfer);
+                const d = dragData.current;
+                if (ext) {
+                  dropSessionIntoPane(projectId, g.id, zone, ext.projectId, ext.sessionId);
+                } else if (d) {
+                  if (zone === "center") {
+                    moveTab(projectId, d.fromGroupId, d.tab.ref, g.id, g.tabs.length);
+                  } else {
+                    splitTab(projectId, d.tab.ref, g.id, zone);
                   }
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    // A sidebar session wins: it is the only payload that can carry a
-                    // FOREIGN project, and a tab drag never sets that MIME type.
-                    const ext = readSessionDrag(e.dataTransfer);
-                    const d = dragData.current;
-                    if (ext) {
-                      dropSessionIntoPane(projectId, g.id, zone, ext.projectId, ext.sessionId);
-                    } else if (d) {
-                      if (zone === "center") {
-                        moveTab(projectId, d.fromGroupId, d.tab.ref, g.id, g.tabs.length);
-                      } else {
-                        splitTab(projectId, d.tab.ref, g.id, zone);
-                      }
-                    }
-                    onTabDragEnd();
+                }
+                onTabDragEnd();
+              }}
+            >
+              {box && (
+                <div
+                  className={`pane-drop-preview ${here}`}
+                  style={{
+                    left: `${box.left * 100}%`,
+                    top: `${box.top * 100}%`,
+                    width: `${box.width * 100}%`,
+                    height: `${box.height * 100}%`,
                   }}
-                />
-              ))}
+                >
+                  <span>{DROP_LABEL[here!]}</span>
+                </div>
+              )}
             </div>
-          ),
-        )}
+          );
+        })}
     </>
   );
 }
@@ -964,6 +1028,7 @@ export function TabContextMenu({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const requestCloseTab = useStore((s) => s.requestCloseTab);
+  const splitTab = useStore((s) => s.splitTab);
   const revealInTree = useStore((s) => s.revealInTree);
   const layout = useStore((s) => s.layouts[projectId]);
   const group = layout?.groups.find((g) => g.id === menu.groupId);
@@ -1022,6 +1087,25 @@ export function TabContextMenu({
       </button>
       <button disabled={toRight.length === 0} onClick={() => closeMany(toRight)}>
         Close to the Right
+      </button>
+      {/* A split needs something left behind in the pane it splits from. */}
+      <button
+        disabled={!group || group.tabs.length < 2}
+        onClick={() => {
+          onClose();
+          splitTab(projectId, menu.tab.ref, menu.groupId, "right");
+        }}
+      >
+        Split Right
+      </button>
+      <button
+        disabled={!group || group.tabs.length < 2}
+        onClick={() => {
+          onClose();
+          splitTab(projectId, menu.tab.ref, menu.groupId, "bottom");
+        }}
+      >
+        Split Down
       </button>
       {isFile && (
         <>

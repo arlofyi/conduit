@@ -38,6 +38,17 @@ import {
   type Mirror,
 } from "./routeMirror";
 import { insertTabAt, repairLayout } from "./layout";
+import {
+  evened,
+  neighbour,
+  rects,
+  setWeightsAt,
+  treeOf,
+  withTree,
+  type DropZone,
+  type GridNode,
+  type Side,
+} from "./grid";
 import { nearestOnRef } from "./sessionHeader";
 import { pushDiff, popDiff, closeDiffs, diffQueueState, type PendingDiff } from "./ideBridge";
 import { chatDrafts, diffDrafts } from "./drafts";
@@ -362,6 +373,10 @@ export interface ProjectLayout {
   groups: EditorGroup[];
   activeGroupId: string | null;
   weights: number[]; // parallel to groups[], normalized to sum ~1
+  /** The pane grid: a tree of splits whose leaves are group ids. ABSENT means one row of
+   *  `groups` with `weights`, which is every layout written before the grid. Read it
+   *  through `treeOf` (grid.ts), never off the object, and write it only via `withTree`. */
+  grid?: GridNode | null;
 }
 
 export interface Project {
@@ -1313,7 +1328,9 @@ function sameLayout(a: ProjectLayout, b: ProjectLayout): boolean {
         g.activeRef === b.groups[i].activeRef &&
         g.tabs.length === b.groups[i].tabs.length &&
         g.tabs.every((t, j) => t.ref === b.groups[i].tabs[j].ref),
-    )
+    ) &&
+    // The arrangement too: a repair that only collapsed a split changes no group.
+    JSON.stringify(a.grid ?? null) === JSON.stringify(b.grid ?? null)
   );
 }
 
@@ -2027,17 +2044,25 @@ interface AppState {
     toGroupId: string,
     toIndex: number,
   ) => void;
-  splitTab: (projectId: string, ref: string, targetGroupId: string, side: "left" | "right") => void;
+  splitTab: (projectId: string, ref: string, targetGroupId: string, side: Side) => void;
+  /** Split the active pane's active tab off to one side (the split commands). Does nothing
+   *  for a pane with a single tab: there would be nothing left to split from. */
+  splitActiveTab: (projectId: string, side: Side) => void;
+  /** Move focus to the pane on that side of the active one, if there is one. */
+  focusPaneToward: (projectId: string, side: Side) => void;
+  /** Every split with equal shares. */
+  evenPanes: (projectId: string) => void;
   /** Drop a session (possibly from ANOTHER project) onto a pane: into the group, or split
    *  beside it. The one entry point for the sidebar-to-pane drag. */
   dropSessionIntoPane: (
     hostProjectId: string,
     groupId: string,
-    zone: "left" | "center" | "right",
+    zone: DropZone,
     ownerProjectId: string,
     sessionId: string,
   ) => void;
-  setGroupWeights: (projectId: string, weights: number[]) => void;
+  /** New shares for the children of the split at `path` (child indexes from the root). */
+  setSplitWeights: (projectId: string, path: number[], weights: number[]) => void;
   /** Open a file tab. `preview: true` opens transiently: it replaces the active
    *  group's current preview tab; a later explicit open (or an edit) pins it.
    *  `reveal` is a one-shot scroll target (terminal path-click's :line:col). */
@@ -4514,10 +4539,30 @@ export const useStore = create<AppState>((set, get) => {
       clearNeeds(sessionId);
     },
 
-    setGroupWeights: (projectId, weights) =>
+    setSplitWeights: (projectId, path, weights) =>
       applyLayout(projectId, (l) => {
-        l.weights = weights;
-        return l;
+        const tree = treeOf(l);
+        return tree ? withTree(l, setWeightsAt(tree, path, weights)) : l;
+      }),
+
+    splitActiveTab: (projectId, side) => {
+      const g = activeGroup(get().layouts[projectId]);
+      if (!g || !g.activeRef || g.tabs.length < 2) return;
+      get().splitTab(projectId, g.activeRef, g.id, side);
+    },
+
+    focusPaneToward: (projectId, side) => {
+      const l = get().layouts[projectId];
+      const g = activeGroup(l);
+      if (!l || !g) return;
+      const to = neighbour(rects(treeOf(l)), g.id, side);
+      if (to) get().setActiveGroup(projectId, to);
+    },
+
+    evenPanes: (projectId) =>
+      applyLayout(projectId, (l) => {
+        const tree = treeOf(l);
+        return tree ? withTree(l, evened(tree)) : l;
       }),
 
     setTopTab: (t) => set({ topTab: t }),

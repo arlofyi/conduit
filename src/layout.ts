@@ -2,6 +2,7 @@
 // exercise these in a node env (types are erased `import type`). validateLayout (in store.ts)
 // prunes any empty source group + renormalizes weights after these run.
 import type { EditorGroup, ProjectLayout, WsTab } from "./store";
+import { flatRow, normalizeGrid, splitLeaf, treeOf, wellFormed, withTree, type Side } from "./grid";
 
 /**
  * Which project a tab's session belongs to.
@@ -106,11 +107,15 @@ export function resolveProjectColor(
 }
 
 function clone(l: ProjectLayout): ProjectLayout {
-  return {
+  const next: ProjectLayout = {
     groups: l.groups.map((g) => ({ ...g, tabs: [...g.tabs] })),
     activeGroupId: l.activeGroupId,
     weights: [...l.weights],
   };
+  // The tree is never mutated in place (grid.ts returns new nodes), so sharing it is safe.
+  // Dropping it here would flatten the grid on every tab move.
+  if (l.grid) next.grid = l.grid;
+  return next;
 }
 
 /** Move `ref` from `fromGroupId` to `toGroupId` at `toIndex` (reorder when from === to). */
@@ -180,17 +185,22 @@ export function reopenTabAt(
   return l;
 }
 
-/** Split `ref` into a new single-tab column beside `targetGroupId` (half its width). */
+/**
+ * Split `ref` into a new single-tab pane beside `targetGroupId`, on any of its four sides.
+ * Beside a pane whose parent split already runs that way the new pane takes half the
+ * target's share; otherwise the target itself is halved (see `splitLeaf`).
+ */
 export function splitTab(
   layout: ProjectLayout,
   ref: string,
   targetGroupId: string,
-  side: "left" | "right",
+  side: Side,
   newGroupId: string,
 ): ProjectLayout {
   const l = clone(layout);
-  const targetIdx = l.groups.findIndex((g) => g.id === targetGroupId);
-  if (targetIdx === -1) return layout;
+  if (!l.groups.some((g) => g.id === targetGroupId)) return layout;
+  const tree = treeOf(l);
+  if (!tree) return layout;
   let tab: WsTab | undefined;
   for (const g of l.groups) {
     const i = g.tabs.findIndex((t) => t.ref === ref);
@@ -201,13 +211,11 @@ export function splitTab(
     }
   }
   if (!tab) return layout;
-  const insertAt = side === "left" ? targetIdx : targetIdx + 1;
-  const half = l.weights[targetIdx] / 2;
-  l.weights[targetIdx] = half;
-  l.weights.splice(insertAt, 0, half);
-  l.groups.splice(insertAt, 0, { id: newGroupId, tabs: [tab], activeRef: ref });
+  l.groups.push({ id: newGroupId, tabs: [tab], activeRef: ref });
   l.activeGroupId = newGroupId;
-  return l;
+  // A target left empty by this (its only tab was the one split off) keeps its leaf until
+  // the repair prunes it, which collapses the split and leaves the new pane in its place.
+  return withTree(l, splitLeaf(tree, targetGroupId, side, newGroupId));
 }
 
 /** Just enough of a Project for the repair: its id and which sessions it holds. */
@@ -226,6 +234,9 @@ export interface LayoutProject {
  * tab against the host would prune every cross-project pane on the next repair -- and a
  * repair runs on every layout write, so the split would collapse the instant it was made.
  *
+ * The pane grid is repaired here too (`normalizeGrid`), and `withTree` writes `groups` in
+ * leaf order, `weights`, and `grid` only when the tree is not one row.
+ *
  * `emptyGroupId` is used only when nothing survives; passed in rather than generated so
  * this stays pure (`store.ts` supplies `uid()`).
  */
@@ -242,16 +253,14 @@ export function repairLayout(
     return !!owner && (byProject.get(owner)?.has(t.ref) ?? false);
   };
   const groups: EditorGroup[] = [];
-  const weights: number[] = [];
-  layout.groups.forEach((g, i) => {
+  for (const g of layout.groups) {
     const tabs = g.tabs.filter((t) => (t.kind === "file" ? true : liveSession(t)));
-    if (tabs.length === 0) return; // prune empty group + its weight
+    if (tabs.length === 0) continue; // prune the empty group; its leaf goes with it below
     const activeRef = tabs.some((t) => t.ref === g.activeRef)
       ? g.activeRef
       : tabs[tabs.length - 1].ref;
     groups.push({ id: g.id, tabs, activeRef });
-    weights.push(layout.weights?.[i] ?? 1);
-  });
+  }
   if (groups.length === 0) {
     return {
       groups: [{ id: emptyGroupId, tabs: [], activeRef: null }],
@@ -259,12 +268,21 @@ export function repairLayout(
       weights: [1],
     };
   }
-  const sum = weights.reduce((a, b) => a + b, 0) || 1;
-  const norm = weights.map((w) => w / sum);
   const activeGroupId = groups.some((g) => g.id === layout.activeGroupId)
     ? layout.activeGroupId
     : groups[0].id;
-  return { groups, activeGroupId, weights: norm };
+  // The tree is read from the layout AS IT WAS (every group, pruned ones included, so a
+  // surviving column keeps its own weight), then repaired against what survived. A stored
+  // `grid` that is not a tree is ignored and the layout falls back to one row: a bad tree
+  // must never cost the tabs.
+  const ids = groups.map((g) => g.id);
+  const stored = wellFormed(layout.grid)
+    ? layout.grid
+    : flatRow(
+        layout.groups.map((g) => g.id),
+        layout.weights ?? [],
+      );
+  return withTree({ groups, activeGroupId, weights: [] }, normalizeGrid(stored, ids));
 }
 
 

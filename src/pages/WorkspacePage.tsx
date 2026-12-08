@@ -112,19 +112,20 @@ export function WorkspacePage({
               home={home}
               mixed={mixed}
               pane={{ ...pane, layout }}
+              covered={mode !== "panes"}
               drag={drag}
               onTabContext={onTabContext}
             />
           )}
 
-          <GroupDividers projectId={projectId} pane={pane} wsRef={wsRef} />
+          <GroupDividers projectId={projectId} pane={pane} wsRef={wsRef} covered={mode !== "panes"} />
 
           {/* No error boundary around the stack: its "Reload panel" would remount the
               terminals mid-turn. */}
           <TerminalStack
             sessions={sessions}
             place={placeSession}
-            className=""
+            className="panes"
             onFocusGroupFor={(id) => focusGroupHandler(projectId, layout, id)}
           >
             <PaneStackLayers
