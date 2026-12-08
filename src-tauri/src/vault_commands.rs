@@ -153,3 +153,79 @@ pub fn vault_absolute_path(path: String, vault: Vault) -> Result<String, String>
         .map(|p| p.to_string_lossy().to_string())
         .map_err(|e| e.message())
 }
+
+/// `obsidian://open?path=<percent-encoded absolute path>`. Built here, from a path this
+/// module validated, so the view never hands the OS a URI of its own making.
+fn obsidian_uri(abs_path: &str) -> String {
+    let mut out = String::from("obsidian://open?path=");
+    for b in abs_path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Hand one URI to the OS, as a single argument and never through a shell.
+fn open_uri(uri: &str) -> Result<(), String> {
+    use std::process::Command;
+    #[cfg(windows)]
+    let res = {
+        use crate::NoWindow;
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", uri])
+            .no_window()
+            .status()
+    };
+    #[cfg(target_os = "macos")]
+    let res = Command::new("open").arg(uri).status();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let res = Command::new("xdg-open").arg(uri).status();
+    match res {
+        Ok(s) if s.success() => Ok(()),
+        Ok(_) => Err("Nothing on this computer could open that.".into()),
+        Err(e) => Err(format!("Could not open it: {e}")),
+    }
+}
+
+/// Open a vault entry (or, with an empty path, the vault itself) in Obsidian.
+#[tauri::command(async)]
+pub fn vault_open_in_obsidian(path: String, vault: Vault) -> Result<(), String> {
+    let abs =
+        crate::vault_paths::resolve_existing(&vault.root()?, &path).map_err(|e| e.message())?;
+    open_uri(&obsidian_uri(&abs.to_string_lossy()))
+        .map_err(|_| "Obsidian did not open. Is it installed on this computer?".to_string())
+}
+
+/// Open the OS page where the user lets Conduit read their folders. macOS only.
+#[tauri::command(async)]
+pub fn vault_open_privacy_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        open_uri("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("This computer has no such settings page.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn obsidian_uri_encodes_everything_that_is_not_plainly_safe() {
+        assert_eq!(
+            obsidian_uri("/Users/me/My Vault/A & B #1?.md"),
+            "obsidian://open?path=%2FUsers%2Fme%2FMy%20Vault%2FA%20%26%20B%20%231%3F.md"
+        );
+        assert_eq!(
+            obsidian_uri("C:\\v\\é.md"),
+            "obsidian://open?path=C%3A%5Cv%5C%C3%A9.md"
+        );
+        assert_eq!(obsidian_uri("a-b_c.d~e"), "obsidian://open?path=a-b_c.d~e");
+    }
+}

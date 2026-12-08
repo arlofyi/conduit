@@ -4335,6 +4335,8 @@ pub fn run() {
             vault_commands::vault_asset,
             vault_commands::vault_download,
             vault_commands::vault_absolute_path,
+            vault_commands::vault_open_in_obsidian,
+            vault_commands::vault_open_privacy_settings,
             notify_user,
             open_in_vscode,
             open_external,

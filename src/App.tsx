@@ -46,6 +46,7 @@ import { Sidebar } from "./components/Sidebar";
 import { RootChatView } from "./components/RootChatView";
 import { NowView } from "./components/NowView";
 import { StubView } from "./components/StubView";
+import { DocsView } from "./docs/DocsView";
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
 import { RightColumn } from "./components/RightColumn";
 import { Onboarding } from "./components/Onboarding";
@@ -1295,8 +1296,10 @@ export default function App() {
           <ErrorBoundary name="global-view">
             {globalView === "now" ? (
               <NowView />
+            ) : globalView === "docs" ? (
+              <DocsView />
             ) : (
-              <StubView name={globalView === "work" ? "Work" : "Docs"} />
+              <StubView name="Work" />
             )}
           </ErrorBoundary>
         )}

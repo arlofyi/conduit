@@ -10,6 +10,7 @@ import { UsagePrefsPanel } from "./UsagePrefsPanel";
 import { FormatPrefsPanel } from "./FormatPrefsPanel";
 import { GeneralSettings } from "./GeneralSettings";
 import { SessionSettings } from "./SessionSettings";
+import { DocsSettings } from "./DocsSettings";
 import { TerminalSettings } from "./TerminalSettings";
 import { TrustPanel } from "./TrustPanel";
 import { OpenCodePanel } from "./OpenCodePanel";
@@ -36,6 +37,7 @@ export type SettingsTab =
   | "routing"
   | "orchestration"
   | "formatting"
+  | "docs"
   | "security"
   | "privacy"
   | "plugins"
@@ -72,7 +74,13 @@ const NAV: Array<{ group: string; items: Array<{ id: SettingsTab; label: string 
       { id: "usage", label: "Usage display" },
     ],
   },
-  { group: "Editor", items: [{ id: "formatting", label: "Formatting" }] },
+  {
+    group: "Editor",
+    items: [
+      { id: "formatting", label: "Formatting" },
+      { id: "docs", label: "Docs" },
+    ],
+  },
   {
     group: "Privacy & security",
     items: [
@@ -241,6 +249,14 @@ export function Settings({
                     Read and drive your sessions from your phone over your private Tailscale network.
                   </p>
                   <MobilePanel />
+                </>
+              )}
+              {tab === "docs" && (
+                <>
+                  <p className="settings-intro">
+                    Docs opens your Obsidian vault: a folder of plain markdown notes you own.
+                  </p>
+                  <DocsSettings />
                 </>
               )}
               {tab === "machines" && (
