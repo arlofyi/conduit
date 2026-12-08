@@ -3471,6 +3471,15 @@ fn write_file(
     fsops::write_file_checked(&path, &content, expected)
 }
 
+/// Tick or untick File → Auto Save. The operating system flips the tick by itself when
+/// the item is clicked; the window then says what the setting really is.
+#[tauri::command]
+fn set_auto_save_menu(app: tauri::AppHandle, checked: bool) {
+    if let Some(item) = app.try_state::<menu::AutoSaveItem<tauri::Wry>>() {
+        let _ = item.0.set_checked(checked);
+    }
+}
+
 #[tauri::command(async)]
 fn stat_file(path: String) -> fsops::FileStat {
     fsops::stat_file(&path)
@@ -4533,6 +4542,7 @@ pub fn run() {
             dir_exists,
             read_file,
             write_file,
+            set_auto_save_menu,
             stat_file,
             create_file,
             create_dir,

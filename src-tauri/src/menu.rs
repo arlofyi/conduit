@@ -13,10 +13,15 @@
 
 use std::sync::Arc;
 
-use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::menu::{
+    CheckMenuItem, CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder,
+};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::pty::PtyManager;
+
+/// File → Auto Save, kept so the window can set its tick.
+pub struct AutoSaveItem<R: Runtime>(pub CheckMenuItem<R>);
 use crate::DirtyGuard;
 
 /// Build the full application menu tree (Conduit · File · Edit · View · Window · Help).
@@ -68,6 +73,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         let b = b.accelerator("CmdOrCtrl+Shift+S");
         b.build(app)?
     };
+    // A tick, because this is a state and not an action. The setting itself lives in the
+    // window (per machine, like the other editor preferences), so the item starts
+    // unticked and the window sets it once it has read the setting, and again on every
+    // change (`set_auto_save_menu`). The item is kept in app state for that.
+    let auto_save = CheckMenuItemBuilder::with_id("toggle-auto-save", "Auto Save")
+        .checked(false)
+        .build(app)?;
+    app.manage(AutoSaveItem(auto_save.clone()));
     let close_tab = MenuItemBuilder::with_id("close-tab", "Close Tab")
         .accelerator("CmdOrCtrl+W")
         .build(app)?;
@@ -96,6 +109,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .item(&save)
         .item(&save_all)
+        .item(&auto_save)
         .item(&close_tab)
         .item(&reopen_tab)
         .separator()

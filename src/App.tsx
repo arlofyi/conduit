@@ -750,6 +750,11 @@ export default function App() {
         case "toggle-word-wrap":
           st.toggleWordWrap();
           break;
+        case "toggle-auto-save":
+          // Off <-> after a pause. The third mode (on focus change) is chosen in Settings
+          // and also counts as on, so the item turns it off.
+          st.setAutoSave(st.autoSave === "off" ? "afterDelay" : "off");
+          break;
         case "toggle-trim-on-save":
           st.toggleTrimOnSave();
           break;

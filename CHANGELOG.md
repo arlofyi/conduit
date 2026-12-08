@@ -7,7 +7,7 @@ All notable changes to Conduit are documented here. This project uses
 
 - **Added — save automatically.** Settings → Formatting → "Save automatically": off, after
   a pause in typing, or when the editor loses focus. An automatic save skips formatting and
-  whitespace cleanup.
+  whitespace cleanup. File → Auto Save turns it on and off, with a tick while it is on.
 - **Added — compare before choosing.** When a file you are editing changes on disk, the
   banner offers Compare (the file on disk beside your unsaved text), Take theirs and Keep
   mine.

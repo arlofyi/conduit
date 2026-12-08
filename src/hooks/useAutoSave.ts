@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import * as registry from "../monaco/registry";
 import { AUTOSAVE_DELAY_MS, createDebouncer, mayAutoSave } from "../autoSave";
@@ -15,6 +16,13 @@ import { AUTOSAVE_DELAY_MS, createDebouncer, mayAutoSave } from "../autoSave";
  */
 export function useAutoSave(): void {
   const mode = useStore((s) => s.autoSave);
+
+  // File → Auto Save shows a tick. Sent on mount and on every change, including the one
+  // the menu itself caused: the system flipped the tick already, and this says what the
+  // setting really is.
+  useEffect(() => {
+    void invoke("set_auto_save_menu", { checked: mode !== "off" }).catch(() => {});
+  }, [mode]);
 
   useEffect(() => {
     if (mode === "off") return;
