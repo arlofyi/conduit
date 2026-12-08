@@ -1,5 +1,4 @@
-import { useId, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { InfoIcon } from "./Icons";
+import { useId, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 /**
  * The settings vocabulary. Every Settings page draws its controls from here so a button,
@@ -58,11 +57,14 @@ export function Switch({
   disabled,
   id,
   label,
+  describedBy,
 }: {
   checked: boolean;
   onChange: (on: boolean) => void;
   disabled?: boolean;
   id?: string;
+  /** Id of the text that explains the switch, read after its name. */
+  describedBy?: string;
   /** Accessible name when no visible `<label htmlFor>` points at the switch. */
   label?: string;
 }) {
@@ -73,6 +75,7 @@ export function Switch({
       id={id}
       aria-checked={checked}
       aria-label={label}
+      aria-describedby={describedBy}
       disabled={disabled}
       className={`ui-switch${checked ? " on" : ""}`}
       onClick={() => onChange(!checked)}
@@ -186,18 +189,23 @@ export function Notice({
   );
 }
 
+/** Inline `code` in a row's copy: mono, a touch smaller, on a faint chip. */
+const ROW_CODE =
+  "tw:[&_code]:rounded-[3px] tw:[&_code]:bg-hover tw:[&_code]:px-[3px] tw:[&_code]:font-mono tw:[&_code]:text-label";
+
 /**
- * One settings row: a short scannable title on the control line, the full explanation
- * behind the (i) disclosure. `status` renders ALWAYS-visible follow-on lines (a restart
- * note, a missing dependency, an install path) — state the user must see without
- * clicking; the detail copy is background reading.
+ * One settings row: what it is called, what it does, and the control that changes it.
+ * The explanation is always on show (it used to sit behind an (i) disclosure): a setting
+ * nobody understands is not a choice. `status` is a fact about right now (a restart note,
+ * a missing dependency, an install path). Rows stack with a hairline between them and no
+ * boxes, so a page reads as a list.
  *
  * Controls: `checked`/`onChange` draws a Switch at the row's right edge; `trailing` puts
  * any other compact control there (a number, a dropdown, a Reset); `control` renders
- * full-width under the title for controls too wide for the line (a path picker).
+ * full-width under the text for controls too wide for the line (a path picker).
  *
- * The (i) button sits outside the title's <label> on purpose: inside it, expanding the
- * explanation would also flip the switch.
+ * Written in Tailwind (`tw:` prefix, see tailwind.css). `setting-row` itself carries no
+ * style: theme.css uses it to pad a row that sits inside a boxed section.
  */
 export function SettingRow({
   id,
@@ -224,37 +232,44 @@ export function SettingRow({
 }) {
   const auto = useId();
   const base = id ?? auto;
-  const [openInfo, setOpenInfo] = useState(false);
   const detailId = `setting-detail-${base}`;
   const switchId = `setting-switch-${base}`;
+  const titleClass = `tw:text-name tw:font-medium tw:leading-snug tw:text-bright ${ROW_CODE}`;
   return (
-    <div className={"setting-row" + (disabled ? " disabled" : "")}>
-      <div className="setting-row-head">
-        <div className="setting-row-label">
-          {onChange ? (
-            <label className="setting-row-title" htmlFor={switchId}>
-              {title}
-            </label>
-          ) : (
-            <span className="setting-row-title">{title}</span>
-          )}
-          {badge}
+    <div className="setting-row tw:border-line/70 tw:py-3 tw:not-first:border-t">
+      <div className="tw:flex tw:items-start tw:gap-4">
+        <div className={"tw:min-w-0 tw:flex-1 tw:transition-opacity tw:duration-150" + (disabled ? " tw:opacity-50" : "")}>
+          <div className="tw:flex tw:min-h-[18px] tw:items-center tw:gap-1.5">
+            {onChange ? (
+              <label
+                className={`${titleClass} ${disabled ? "tw:cursor-not-allowed" : "tw:cursor-pointer"}`}
+                htmlFor={switchId}
+              >
+                {title}
+              </label>
+            ) : (
+              <span className={titleClass}>{title}</span>
+            )}
+            {badge}
+          </div>
           {detail && (
-            <button
-              type="button"
-              className={"setting-info" + (openInfo ? " on" : "")}
-              title={openInfo ? "Hide explanation" : "What does this do?"}
-              aria-label={openInfo ? "Hide explanation" : "Show explanation"}
-              aria-expanded={openInfo}
-              aria-controls={detailId}
-              onClick={() => setOpenInfo((v) => !v)}
+            <p
+              id={detailId}
+              className={`tw:mt-0.5 tw:max-w-[62ch] tw:select-text tw:text-note tw:leading-relaxed tw:text-mid ${ROW_CODE}`}
             >
-              <InfoIcon size={13} />
-            </button>
+              {detail}
+            </p>
+          )}
+          {status && (
+            <div
+              className={`tw:mt-1 tw:max-w-[62ch] tw:select-text tw:text-note tw:leading-relaxed tw:text-mid ${ROW_CODE}`}
+            >
+              {status}
+            </div>
           )}
         </div>
         {(trailing || onChange) && (
-          <div className="setting-row-trailing">
+          <div className="tw:flex tw:shrink-0 tw:items-center tw:gap-2 tw:pt-px">
             {trailing}
             {onChange && (
               <Switch
@@ -262,18 +277,13 @@ export function SettingRow({
                 checked={Boolean(checked)}
                 disabled={disabled}
                 onChange={onChange}
+                describedBy={detail ? detailId : undefined}
               />
             )}
           </div>
         )}
       </div>
-      {status && <div className="setting-status">{status}</div>}
-      {control && <div className="setting-control">{control}</div>}
-      {detail && (
-        <div id={detailId} className="setting-detail" data-open={openInfo || undefined}>
-          <div className="setting-detail-inner">{detail}</div>
-        </div>
-      )}
+      {control && <div className="tw:mt-2.5">{control}</div>}
     </div>
   );
 }

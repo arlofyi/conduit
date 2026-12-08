@@ -1,0 +1,187 @@
+/**
+ * The pages of Settings, how the nav groups them, and what the search box matches.
+ * Pure and standalone so it runs under the node-env vitest (see settingsNav.test.ts).
+ */
+
+// Exported for the native menu integration (menu → open Settings at a specific tab).
+export type SettingsTab =
+  | "general"
+  | "sessions"
+  | "terminal"
+  | "agents"
+  | "accounts"
+  | "usage"
+  | "mcp"
+  | "localmodels"
+  | "endpoints"
+  | "commandcode"
+  | "routing"
+  | "orchestration"
+  | "formatting"
+  | "security"
+  | "privacy"
+  | "plugins"
+  | "mobile"
+  | "machines"
+  | "about";
+
+export interface SettingsSection {
+  id: SettingsTab;
+  label: string;
+  /** The heading it is listed under. Null comes under no heading. */
+  group: string | null;
+  /** Words someone might search for that are not in the label: what the page holds. */
+  keywords: string;
+}
+
+export const SECTIONS: readonly SettingsSection[] = [
+  {
+    id: "general",
+    label: "General",
+    group: null,
+    keywords:
+      "startup launch reopen last project ide diagnostics typescript cargo tmux persist rich session view chat continuity canvas board project colors profile windows workspace folder cli command conduit shim",
+  },
+  {
+    id: "sessions",
+    label: "Sessions",
+    group: null,
+    keywords: "start stop resume idle auto-stop hibernate keep running restore park",
+  },
+  {
+    id: "terminal",
+    label: "Terminal",
+    group: null,
+    keywords: "renderer webgl canvas gpu font draw",
+  },
+  {
+    id: "agents",
+    label: "Agents",
+    group: "Coding agents",
+    keywords:
+      "default agent claude codex gemini opencode antigravity agy command code hermes conduit code install path rescan",
+  },
+  {
+    id: "localmodels",
+    label: "Local models",
+    group: "Coding agents",
+    keywords: "ollama lm studio vllm llama.cpp openwebui gpu opencode detect",
+  },
+  {
+    id: "endpoints",
+    label: "Model endpoints",
+    group: "Coding agents",
+    keywords: "openrouter api key base url provider openai-compatible model pool hermes opencode",
+  },
+  {
+    id: "commandcode",
+    label: "Command Code",
+    group: "Coding agents",
+    keywords: "cmd cmdc config feature models",
+  },
+  {
+    id: "routing",
+    label: "Routing",
+    group: "Coding agents",
+    keywords: "task kind planning implementation review research bulk fallback chain quota",
+  },
+  {
+    id: "orchestration",
+    label: "Orchestration",
+    group: "Coding agents",
+    keywords: "conductor fleet workers cap limits",
+  },
+  {
+    id: "mcp",
+    label: "MCP servers",
+    group: "Coding agents",
+    keywords: "model context protocol tools servers matrix",
+  },
+  {
+    id: "accounts",
+    label: "Agent accounts",
+    group: "Accounts",
+    keywords: "login profile config dir default account subscription",
+  },
+  {
+    id: "usage",
+    label: "Usage display",
+    group: "Accounts",
+    keywords: "meter quota limits used remaining percent windows weekly session bar",
+  },
+  {
+    id: "formatting",
+    label: "Formatting",
+    group: "Editor",
+    keywords: "format on save prettier editor indent",
+  },
+  {
+    id: "security",
+    label: "Security",
+    group: "Privacy & security",
+    keywords: "private mode silo local only trust clearance",
+  },
+  {
+    id: "privacy",
+    label: "Privacy",
+    group: "Privacy & security",
+    keywords: "telemetry anonymous usage statistics opt out do not track",
+  },
+  { id: "plugins", label: "Plugins", group: "Extensions", keywords: "community extensions install" },
+  {
+    id: "mobile",
+    label: "Mobile",
+    group: "Devices",
+    keywords: "phone tailscale pair qr android iphone port mirroring devices",
+  },
+  {
+    id: "machines",
+    label: "Machines",
+    group: "Devices",
+    keywords: "ssh remote computers hosts password key ask first",
+  },
+  {
+    id: "about",
+    label: "About",
+    group: null,
+    keywords: "version update diagnostics logs changelog license",
+  },
+];
+
+export const sectionLabel = (id: SettingsTab): string =>
+  SECTIONS.find((s) => s.id === id)?.label ?? "Settings";
+
+/**
+ * The sections a search leaves in the nav. Every typed word must appear somewhere in
+ * the section's label, heading or keywords, so "model key" finds Model endpoints.
+ * Label matches come first: typing "agents" should not put Routing above Agents.
+ */
+export function matchSections(
+  typed: string,
+  sections: readonly SettingsSection[] = SECTIONS,
+): readonly SettingsSection[] {
+  const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return sections;
+  const inLabel: SettingsSection[] = [];
+  const elsewhere: SettingsSection[] = [];
+  for (const s of sections) {
+    const label = s.label.toLowerCase();
+    const all = `${label} ${(s.group ?? "").toLowerCase()} ${s.keywords}`;
+    if (!words.every((w) => all.includes(w))) continue;
+    (words.every((w) => label.includes(w)) ? inLabel : elsewhere).push(s);
+  }
+  return [...inLabel, ...elsewhere];
+}
+
+/** Sections under their headings, in the order given. Neighbours with one heading share it. */
+export function groupSections(
+  sections: readonly SettingsSection[],
+): Array<{ title: string | null; items: SettingsSection[] }> {
+  const groups: Array<{ title: string | null; items: SettingsSection[] }> = [];
+  for (const s of sections) {
+    const last = groups[groups.length - 1];
+    if (last && last.title === s.group) last.items.push(s);
+    else groups.push({ title: s.group, items: [s] });
+  }
+  return groups;
+}
