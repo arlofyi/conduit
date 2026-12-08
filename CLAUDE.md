@@ -2099,6 +2099,13 @@ left, right, up or down to any depth. `layout.ts` and the store only call it.
   left, right, top, bottom or center from where the pointer is; `zonePreview` is the box
   drawn, and it must agree with `splitLeaf`'s even halves. Headers sit above the stack, so
   a pointer over a tab row reaches the tab row (insert at the caret), not the drop layer.
+- **The drop layer covers a pane's BODY, never its header** (`bodyStyle`). The stack starts
+  at the top of the workspace now and the layer's z-index is above the headers'. Covering
+  them put a new element under the pointer the instant a tab drag began, which cancels the
+  drag, and hid the tab rows from reordering. A tab drag whose `dragend` never arrives is
+  cleared by the next mouse press (`usePaneDrag`), or the layer would sit over every pane.
+- **A split is undone by `joinGroup`** (layout.ts): the pane's tabs move to the pane beside
+  it and the repair prunes the empty group. There is no stored "previous layout".
 - **Under the board or the Continuity view only the top headers are drawn** and the
   dividers are hidden: both sit above the view in z-order and a lower pane's would paint
   through it.

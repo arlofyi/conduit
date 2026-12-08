@@ -18,6 +18,7 @@ import {
   splitTab,
   tabProjectId,
   type LayoutProject,
+  joinGroup,
 } from "./layout";
 import type { ProjectLayout } from "./store";
 
@@ -399,5 +400,33 @@ describe("the pane grid in layout operations", () => {
   it("is stable: repairing a repaired grid layout changes nothing", () => {
     const once = repairLayout(splitTab(two, "b", "g1", "bottom", "n"), "p", all, "e");
     expect(repairLayout(once, "p", all, "e")).toEqual(once);
+  });
+});
+
+describe("joinGroup", () => {
+  const f = (ref: string) => ({ kind: "file" as const, ref });
+  const two: ProjectLayout = {
+    groups: [
+      { id: "g1", tabs: [f("a")], activeRef: "a" },
+      { id: "g2", tabs: [f("b"), f("c")], activeRef: "c" },
+    ],
+    activeGroupId: "g2",
+    weights: [0.5, 0.5],
+  };
+  it("moves every tab across, shows the one that was in front, and the repair drops the pane", () => {
+    const joined = repairLayout(joinGroup(two, "g2", "g1"), "p", [{ id: "p", sessions: [] }], "e");
+    expect(joined.groups).toEqual([{ id: "g1", tabs: [f("a"), f("b"), f("c")], activeRef: "c" }]);
+    expect(joined.activeGroupId).toBe("g1");
+    expect(joined.weights).toEqual([1]);
+  });
+  it("undoes a split down, leaving no grid behind", () => {
+    const split = splitTab(two, "c", "g2", "bottom", "n");
+    const back = repairLayout(joinGroup(split, "n", "g2"), "p", [{ id: "p", sessions: [] }], "e");
+    expect(back.groups.map((g) => g.id)).toEqual(["g1", "g2"]);
+    expect("grid" in back).toBe(false);
+  });
+  it("changes nothing for an unknown pane or the same pane", () => {
+    expect(joinGroup(two, "zz", "g1")).toBe(two);
+    expect(joinGroup(two, "g1", "g1")).toBe(two);
   });
 });

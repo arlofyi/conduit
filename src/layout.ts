@@ -218,6 +218,27 @@ export function splitTab(
   return withTree(l, splitLeaf(tree, targetGroupId, side, newGroupId));
 }
 
+/**
+ * Undo a split: every tab of `groupId` moves to the end of `intoGroupId`, which becomes the
+ * active pane showing the tab that was active in the pane that went. The emptied group is
+ * pruned by the repair, which collapses its split. Unknown ids, or the same id twice,
+ * change nothing.
+ */
+export function joinGroup(layout: ProjectLayout, groupId: string, intoGroupId: string): ProjectLayout {
+  if (groupId === intoGroupId) return layout;
+  const l = clone(layout);
+  const from = l.groups.find((g) => g.id === groupId);
+  const into = l.groups.find((g) => g.id === intoGroupId);
+  if (!from || !into) return layout;
+  const have = new Set(into.tabs.map((t) => t.ref));
+  into.tabs.push(...from.tabs.filter((t) => !have.has(t.ref)));
+  if (from.activeRef) into.activeRef = from.activeRef;
+  from.tabs = [];
+  from.activeRef = null;
+  l.activeGroupId = into.id;
+  return l;
+}
+
 /** Just enough of a Project for the repair: its id and which sessions it holds. */
 export interface LayoutProject {
   id: string;

@@ -155,6 +155,9 @@ function buildCommands(close: () => void): Command[] {
       });
     }
     if ((st.layouts[project.id]?.groups.length ?? 0) > 1) {
+      act("pane-join", "Join pane with the one beside it", () => st.joinPane(project.id), {
+        section: "View",
+      });
       act("pane-even", "Even out all panes", () => st.evenPanes(project.id), { section: "View" });
     }
   }

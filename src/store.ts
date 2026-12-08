@@ -37,7 +37,7 @@ import {
   sameMirror,
   type Mirror,
 } from "./routeMirror";
-import { insertTabAt, repairLayout } from "./layout";
+import { insertTabAt, joinGroup, repairLayout } from "./layout";
 import {
   evened,
   neighbour,
@@ -2052,6 +2052,9 @@ interface AppState {
   focusPaneToward: (projectId: string, side: Side) => void;
   /** Every split with equal shares. */
   evenPanes: (projectId: string) => void;
+  /** Undo a split: the pane's tabs join the pane beside it (left, above, right, below, in
+   *  that order of preference). `groupId` defaults to the active pane. */
+  joinPane: (projectId: string, groupId?: string) => void;
   /** Drop a session (possibly from ANOTHER project) onto a pane: into the group, or split
    *  beside it. The one entry point for the sidebar-to-pane drag. */
   dropSessionIntoPane: (
@@ -4135,49 +4138,53 @@ export const useStore = create<AppState>((set, get) => {
       // watcher and the pane's dirty dispatch for these transitional events — the
       // store is settled explicitly in the finally below.
       registry.saving.add(path);
-      if (get().trimOnSave) {
-        applyWhitespaceCleanup(entry.model as unknown as Monaco.editor.ITextModel);
-      }
-      // Format-on-save (opt-in, off by default). Runs INSIDE the saving window so its
-      // model edit is covered by the same watcher/dirty suppression. Skips instantly for
-      // non-formattable files. Must NOT block the save: on error we toast and write the
-      // un-formatted buffer. `writtenVersion` below is snapshotted AFTER this edit.
-      if (get().formatOnSave && !entry.readOnly && hasFormatter(path)) {
-        const dir = path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/";
-        try {
-          const outcome = await formatBuffer(
-            path,
-            dir,
-            entry.model as unknown as Monaco.editor.ITextModel,
-            get().formatConfig,
-          );
-          if (outcome.kind === "error") {
-            get().pushToast(`Format on save skipped: ${outcome.message}`, "error");
-          }
-        } catch (e) {
-          get().pushToast(`Format on save skipped: ${String(e)}`, "error");
-        }
-      }
-      // The tab may have been closed (model disposed → entries.delete) while the async
-      // formatter ran. Touching entry.model then throws 'Model is disposed!' below —
-      // outside the write's try/finally — leaking this path in registry.saving forever.
-      if (!registry.model(path)?.model) {
-        registry.saving.delete(path);
-        return;
-      }
-      const value = entry.model.getValue();
-      // The version whose content is being written — snapshotted NEXT TO getValue().
-      // setSaved must record this, not the post-write current id: a keystroke landing
-      // during the awaited write would otherwise be absorbed into the saved point and
-      // the buffer would read clean while differing from disk.
-      const writtenVersion = entry.model.getAlternativeVersionId();
+      // EVERYTHING after this line is inside one try/finally. The cleanup and the
+      // formatter run before the write, and one that threw used to leave the path in
+      // `saving` for good: every later save of that file then returned at the guard above
+      // without a word, and the buffer could never be written again.
       try {
+        if (get().trimOnSave) {
+          applyWhitespaceCleanup(entry.model as unknown as Monaco.editor.ITextModel);
+        }
+        // Format-on-save (opt-in, off by default). Runs INSIDE the saving window so its
+        // model edit is covered by the same watcher/dirty suppression. Skips instantly for
+        // non-formattable files. Must NOT block the save: on error we toast and write the
+        // un-formatted buffer. `writtenVersion` below is snapshotted AFTER this edit.
+        if (get().formatOnSave && !entry.readOnly && hasFormatter(path)) {
+          const dir = path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/";
+          try {
+            const outcome = await formatBuffer(
+              path,
+              dir,
+              entry.model as unknown as Monaco.editor.ITextModel,
+              get().formatConfig,
+            );
+            if (outcome.kind === "error") {
+              get().pushToast(`Format on save skipped: ${outcome.message}`, "error");
+            }
+          } catch (e) {
+            get().pushToast(`Format on save skipped: ${String(e)}`, "error");
+          }
+        }
+        // The tab may have been closed (model disposed → entries.delete) while the async
+        // formatter ran; touching the model then throws 'Model is disposed!'.
+        const live = registry.model(path)?.model;
+        if (!live) return;
+        const value = live.getValue();
+        // The version whose content is being written — snapshotted NEXT TO getValue().
+        // setSaved must record this, not the post-write current id: a keystroke landing
+        // during the awaited write would otherwise be absorbed into the saved point and
+        // the buffer would read clean while differing from disk.
+        const writtenVersion = live.getAlternativeVersionId();
         const stat = await invoke<FileStat>("write_file", { path, content: value });
         registry.setSaved(path, { mtimeMs: stat.mtimeMs, size: stat.size }, writtenVersion);
         get().clearConflict(path);
         // A hand edit changes what the diagnostics checkers would say; re-check.
         void invoke("ide_file_saved", { path }).catch(() => {});
       } catch (e) {
+        // In the window as well as a system notification: the notification is not shown
+        // when the app has no permission for them, and a save that failed must be seen.
+        get().pushToast(`Could not save ${baseName(path)}: ${String(e)}`, "error");
         void invoke("notify_user", { title: "Conduit", body: `Save failed: ${String(e)}` }).catch(
           () => {},
         );
@@ -4185,7 +4192,8 @@ export const useStore = create<AppState>((set, get) => {
         registry.saving.delete(path);
         // Settle the store on BOTH outcomes: success leaves it clean unless a
         // keystroke landed mid-write; a failed write after suppressed trim edits
-        // must re-arm the dirty dot / Save All / quit guard.
+        // must re-arm the dirty dot / Save All / quit guard. A closed tab has no entry
+        // and reads clean.
         get().setDirty(path, registry.dirtyOf(path));
       }
     },
@@ -4557,6 +4565,17 @@ export const useStore = create<AppState>((set, get) => {
       if (!l || !g) return;
       const to = neighbour(rects(treeOf(l)), g.id, side);
       if (to) get().setActiveGroup(projectId, to);
+    },
+
+    joinPane: (projectId, groupId) => {
+      const l = get().layouts[projectId];
+      const from = groupId ?? activeGroup(l)?.id;
+      if (!l || !from) return;
+      const rs = rects(treeOf(l));
+      const into = (["left", "top", "right", "bottom"] as Side[])
+        .map((side) => neighbour(rs, from, side))
+        .find((id) => !!id);
+      if (into) applyLayout(projectId, (cur) => joinGroup(cur, from, into));
     },
 
     evenPanes: (projectId) =>

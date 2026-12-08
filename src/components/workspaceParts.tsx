@@ -125,19 +125,27 @@ export function usePaneDrag() {
   // A drag cancelled with Esc while still over the workspace fires no `dragleave`, and the
   // overlay sits at z-index 30 across the terminals — a stuck one would swallow every click
   // and read as a frozen app. `dragend` always fires on the source, so listen globally.
+  // The same goes for a TAB drag whose `dragend` never reaches the tab (its element went
+  // away mid-drag, or the drag was cancelled as it began): `dragging` would stay set and
+  // the layer would sit over every pane. A mouse press can only happen once no drag is in
+  // progress, so one is proof the drag is over.
   useEffect(() => {
-    if (!sidebarDragging) return;
+    if (!sidebarDragging && !dragging) return;
     const clear = () => {
+      dragData.current = null;
+      setDragging(false);
       setSidebarDragging(false);
       setDropZone(null);
     };
     window.addEventListener("dragend", clear);
     window.addEventListener("drop", clear);
+    window.addEventListener("mousedown", clear, true);
     return () => {
       window.removeEventListener("dragend", clear);
       window.removeEventListener("drop", clear);
+      window.removeEventListener("mousedown", clear, true);
     };
-  }, [sidebarDragging]);
+  }, [sidebarDragging, dragging]);
 
   /** Handlers for the `.workspace` element. Watch for a sidebar session ENTERING the
    *  workspace so the pane overlay can show. `dragenter` alone is not enough: it fires
@@ -459,12 +467,11 @@ export function PaneStackLayers({
             <div
               className="pane-drop"
               key={"pdz-" + g.id}
-              style={{
-                left: `${geom[gi].left}%`,
-                top: `${geom[gi].top}%`,
-                width: `${geom[gi].width}%`,
-                height: `${geom[gi].height}%`,
-              }}
+              // The BODY only, never the header. The stack now starts at the top of the
+              // workspace, and this layer's z-index is above the headers': covering a
+              // header put a new element under the pointer the instant a tab drag
+              // began, which cancels the drag, and it hid the tab row from reordering.
+              style={bodyStyle(geom[gi])}
               onDragOver={(e) => {
                 if (!dragData.current && !hasSessionDrag(e.dataTransfer)) return;
                 e.preventDefault();
@@ -1029,6 +1036,7 @@ export function TabContextMenu({
   const ref = useRef<HTMLDivElement>(null);
   const requestCloseTab = useStore((s) => s.requestCloseTab);
   const splitTab = useStore((s) => s.splitTab);
+  const joinPane = useStore((s) => s.joinPane);
   const revealInTree = useStore((s) => s.revealInTree);
   const layout = useStore((s) => s.layouts[projectId]);
   const group = layout?.groups.find((g) => g.id === menu.groupId);
@@ -1106,6 +1114,16 @@ export function TabContextMenu({
         }}
       >
         Split Down
+      </button>
+      {/* Undo a split: this pane's tabs go back into the pane beside it. */}
+      <button
+        disabled={(layout?.groups.length ?? 0) < 2}
+        onClick={() => {
+          onClose();
+          joinPane(projectId, menu.groupId);
+        }}
+      >
+        Join With Neighbouring Pane
       </button>
       {isFile && (
         <>

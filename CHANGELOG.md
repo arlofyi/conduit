@@ -5,6 +5,12 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — join a pane back.** "Join With Neighbouring Pane" on a tab's right-click menu
+  (and "Join pane with the one beside it" in the command palette) moves a pane's tabs into
+  the pane beside it, undoing a split.
+- **Fixed — a save that could never happen again.** If cleaning up or formatting a file
+  failed during a save, every later save of that file did nothing and said nothing. A save
+  can no longer block itself, and one that fails says so in the window.
 - **Added — panes split up and down, not only sideways.** Drag a tab or a session to any
   edge of a pane to split it that way, as deep as you like; drop in the middle to add it
   as a tab. A box shows exactly where it will land before you let go. Each pane has its own
