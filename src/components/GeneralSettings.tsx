@@ -40,6 +40,8 @@ export function GeneralSettings() {
   const setCanvasEnabled = useStore((s) => s.setCanvasEnabled);
   const boardEnabled = useStore((s) => s.boardEnabled);
   const setBoardEnabled = useStore((s) => s.setBoardEnabled);
+  const agentsEnabled = useStore((s) => s.agentsEnabled);
+  const setAgentsEnabled = useStore((s) => s.setAgentsEnabled);
   const autoProjectColors = useStore((s) => s.autoProjectColors);
   const setAutoProjectColors = useStore((s) => s.setAutoProjectColors);
   const profileWindowMode = useStore((s) => s.profileWindowMode);
@@ -159,6 +161,14 @@ export function GeneralSettings() {
         checked={ideDiagnostics.rust}
         onChange={(on) => setIdeDiagnostics({ ...ideDiagnostics, rust: on })}
         detail="The same for Rust projects, with cargo check. Off by default: cargo check shares the build directory's lock with the agent's own builds, so an agent running cargo test can be made to wait for it."
+      />
+
+      <SettingRow
+        id="agents"
+        title="Agents and services"
+        checked={agentsEnabled}
+        onChange={setAgentsEnabled}
+        detail="Agents you hire, their schedules, and the services you connect all run on Conduit's agents engine. Off = the engine is stopped and never started: the Agents and Services sections leave the sidebar, schedules stop, and a service switched on for a coding agent stops answering until this is back on. Nothing is deleted."
       />
 
       <SettingRow

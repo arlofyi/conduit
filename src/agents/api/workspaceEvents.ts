@@ -33,11 +33,14 @@ import { replyArrived } from "./unread";
 export type Connection = "connecting" | "live" | "reconnecting";
 
 /** Mount once, near the root. Returns the state of the connection to the sidecar. */
-export function useWorkspaceEvents(): Connection {
+export function useWorkspaceEvents(enabled = true): Connection {
   const { mutate, cache } = useSWRConfig();
   const [connection, setConnection] = useState<Connection>("connecting");
 
   useEffect(() => {
+    // Conduit can switch agents off: then there is no engine to listen to, and a stream
+    // that keeps trying to open would only start it again.
+    if (!enabled) return;
     return openEventStream(routes.events(), {
       onEvent: (data) => foldEvent(JSON.parse(data) as StreamEvent, mutate, cache),
       onOpen: (again) => {
@@ -47,7 +50,7 @@ export function useWorkspaceEvents(): Connection {
       },
       onDrop: () => setConnection("reconnecting"),
     });
-  }, [mutate, cache]);
+  }, [mutate, cache, enabled]);
 
   return connection;
 }

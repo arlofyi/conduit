@@ -5,6 +5,12 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — a switch for agents and services.** Settings → General → "Agents and services".
+  Off stops Conduit's agents engine and keeps it from starting: the Agents and Services
+  sections leave the sidebar and schedules stop, and nothing is deleted. A service you had
+  switched on for a coding agent stops answering until the switch is back on.
+- **Fixed — the letter in an agent's badge sits in the middle.** It was drawn small in the
+  bottom-left corner of its square.
 - **Added — talk to a connected service (macOS).** A service you connected appears under
   Services in the sidebar and has a chat of its own: ask it what is going on there, or to
   do something, and it answers through the service's own tools. The "+" beside Services

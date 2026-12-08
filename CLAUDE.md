@@ -469,7 +469,10 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
 - **Started by the window, not by Rust at launch**: the Agents section's first read calls
   `agents_endpoint`. The sidebar shows that section, so in practice the engine starts with
   the first window on macOS when the binary exists; it has to be up for schedules to fire.
-  There is no switch to turn it off yet (the design calls for one). **Stopped by two
+  `agentsEnabled` (Settings → General, default on) is the switch: off, `setEngineEnabled`
+  makes every read fail at once with `AGENTS_OFF` WITHOUT calling `agents_endpoint`, the
+  event stream is not opened, the two sidebar sections are not drawn, and `agents_stop`
+  is called. `AgentsProvider` stays mounted either way (keep-alive rule). **Stopped by two
   independent paths**: `AgentsHost::stop` (quit, `prepare_for_update`, `agents_stop`) and
   the engine watching `CONDUIT_PARENT_PID`. A scheduled agent spends the user's Claude
   plan; it must not keep running behind an app that is gone.

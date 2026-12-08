@@ -1,6 +1,7 @@
 import type { DirectChat, Project } from "@rooms/shared";
 import { createContext, use, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { SWRConfig } from "swr";
+import { SWRConfig, useSWRConfig } from "swr";
+import { setEngineEnabled } from "@agents/api/client";
 import { useDirectChats, useProjects } from "@agents/api/queries";
 import { conversationOpened } from "@agents/api/unread";
 import { useWorkspaceEvents } from "@agents/api/workspaceEvents";
@@ -52,11 +53,19 @@ interface AgentsProviderProps {
   selectedAgentId: string | null;
   /** A row was clicked, or an agent was just hired. */
   onOpenAgent: (agentId: string) => void;
+  /**
+   * Conduit's switch for all of this (Settings, General). Off, nothing asks for the engine,
+   * so nothing starts it. The provider itself STAYS mounted either way: it sits above the
+   * terminal workspace, and taking it out would remount every terminal under it.
+   */
+  enabled: boolean;
   children: ReactNode;
 }
 
 /** Mount once, near the root. One cache and one live connection for everything agents. */
 export function AgentsProvider(props: AgentsProviderProps) {
+  // During render, before any hook below reads: the first fetch must already know.
+  setEngineEnabled(props.enabled);
   return (
     // As Rooms sets it: a failed read is shown, not retried in a loop behind the user's back.
     <SWRConfig value={{ shouldRetryOnError: false }}>
@@ -65,10 +74,19 @@ export function AgentsProvider(props: AgentsProviderProps) {
   );
 }
 
-function Loaded({ selectedAgentId, onOpenAgent, children }: AgentsProviderProps) {
+function Loaded({ selectedAgentId, onOpenAgent, enabled, children }: AgentsProviderProps) {
   const projects = useProjects();
   const directChats = useDirectChats();
-  const connection = useWorkspaceEvents();
+  const connection = useWorkspaceEvents(enabled);
+
+  // Switched on (or off) while running: everything read so far is for the other state.
+  const { mutate: refetch } = useSWRConfig();
+  const [was, setWas] = useState(enabled);
+  useEffect(() => {
+    if (was === enabled) return;
+    setWas(enabled);
+    void refetch(() => true);
+  }, [enabled, was, refetch]);
   const [hiring, setHiring] = useState(false);
 
   const contacts = useMemo(

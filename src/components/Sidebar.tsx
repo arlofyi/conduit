@@ -227,6 +227,7 @@ export function Sidebar() {
   );
   const openStart = useMemo(() => openReposStart(entries), [entries]);
   const hireAgent = useHireAgent();
+  const agentsEnabled = useStore((s) => s.agentsEnabled);
   const [connecting, setConnecting] = useState(false);
   const openProductDialog = useStore((s) => s.openProductDialog);
   // The Projects "+" asks which: a project or a product.
@@ -332,8 +333,10 @@ export function Sidebar() {
           ))}
         </div>
         {/* Hired agents: their own chats, with schedules (src/agents, Rooms' screens on
-            Rooms' engine). Services lists the MCP servers in Conduit's registry and opens
-            the Settings page that manages them. */}
+            Rooms' engine). Both sections go when agents are switched off (Settings,
+            General): nothing here then asks for the engine, so nothing starts it. */}
+        {agentsEnabled && (
+          <>
         <SectionLabel addTitle="Hire an agent" onAdd={hireAgent}>
           Agents
         </SectionLabel>
@@ -345,6 +348,8 @@ export function Sidebar() {
           Services
         </SectionLabel>
         <ServicesSection />
+          </>
+        )}
         <SectionLabel
           addTitle="Add a project or a product"
           onAdd={(e) => {

@@ -128,6 +128,7 @@ export function McpMatrix() {
   // ---- Services: connected in the agents engine, listed here as servers (serviceSync.ts) ----
   const readdressMcpServer = useStore((s) => s.readdressMcpServer);
   const pushToast = useStore((s) => s.pushToast);
+  const agentsEnabled = useStore((s) => s.agentsEnabled);
   const { services, awayFromHome, error: servicesError } = useConnectedServices();
   const [connecting, setConnecting] = useState(false);
   const serviceById = useMemo(
@@ -173,6 +174,8 @@ export function McpMatrix() {
         </p>
       )}
 
+      {/* With agents switched off the reads answer "switched off": said once, plainly,
+          since services already on for an agent stop answering until it is back on. */}
       {servicesError && <p className="mcp-scope-note">Services: {servicesError}</p>}
       {awayFromHome && (
         <p className="mcp-scope-note">
@@ -306,10 +309,12 @@ export function McpMatrix() {
       {/* Add-server form */}
       {!formOpen ? (
         <ButtonRow>
-          <Button variant="secondary" onClick={() => setConnecting(true)}>
-            <PlusIcon size={11} />
-            Connect a service
-          </Button>
+          {agentsEnabled && (
+            <Button variant="secondary" onClick={() => setConnecting(true)}>
+              <PlusIcon size={11} />
+              Connect a service
+            </Button>
+          )}
           <Button variant="secondary" onClick={() => setFormOpen(true)}>
             <PlusIcon size={11} />
             Add a local server
