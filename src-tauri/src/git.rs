@@ -235,14 +235,22 @@ pub struct Hunk {
     pub start: u32,
     /// Affected line count in the new file (0 for pure deletions).
     pub count: u32,
+    /// The lines HEAD had here, without their line endings: what "revert this change"
+    /// puts back, and what the editor shows as "before". Empty for an added hunk.
+    pub removed: Vec<String>,
 }
 
 /// Parse `@@ -a[,b] +c[,d] @@` headers out of `git diff -U0` output. Pure so it's
 /// unit-testable; everything that isn't a hunk header is ignored.
 pub fn parse_hunks(diff: &str) -> Vec<Hunk> {
-    let mut out = Vec::new();
+    let mut out: Vec<Hunk> = Vec::new();
     for line in diff.lines() {
         let Some(rest) = line.strip_prefix("@@ -") else {
+            // Inside a hunk a `-` line is one HEAD had. Before the first hunk the same
+            // prefix is the `--- a/file` header, which `out` being empty rules out.
+            if let (Some(old), Some(hunk)) = (line.strip_prefix('-'), out.last_mut()) {
+                hunk.removed.push(old.to_string());
+            }
             continue;
         };
         let Some((ranges, _)) = rest.split_once(" @@") else {
@@ -273,6 +281,7 @@ pub fn parse_hunks(diff: &str) -> Vec<Hunk> {
             kind: kind.into(),
             start: new_start,
             count: new_count,
+            removed: Vec::new(),
         });
     }
     out
@@ -285,6 +294,58 @@ pub fn diff_hunks(dir: &str, path: &str) -> Result<Vec<Hunk>, String> {
     let rel = repo_relative(dir, path)?;
     let out = run_checked(&["diff", "-U0", "HEAD", "--", &rel], dir)?;
     Ok(parse_hunks(&out))
+}
+
+/// Who last changed one line, for the editor's "blame this line".
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Blame {
+    /// Short commit id; empty when the line is not committed yet.
+    pub sha: String,
+    pub author: String,
+    /// Seconds since the epoch.
+    pub time: i64,
+    pub summary: String,
+    pub uncommitted: bool,
+}
+
+/// Parse `git blame --porcelain` for ONE line. Pure.
+pub fn parse_blame(out: &str) -> Option<Blame> {
+    let mut lines = out.lines();
+    let sha = lines.next()?.split_whitespace().next()?.to_string();
+    if sha.len() < 7 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut blame = Blame {
+        uncommitted: sha.chars().all(|c| c == '0'),
+        sha: sha[..7].to_string(),
+        author: String::new(),
+        time: 0,
+        summary: String::new(),
+    };
+    for line in lines {
+        if let Some(v) = line.strip_prefix("author ") {
+            blame.author = v.to_string();
+        } else if let Some(v) = line.strip_prefix("author-time ") {
+            blame.time = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("summary ") {
+            blame.summary = v.to_string();
+        } else if line.starts_with('\t') {
+            break; // the line's own text: the header is over
+        }
+    }
+    if blame.uncommitted {
+        blame.sha.clear();
+    }
+    Some(blame)
+}
+
+/// Blame one line of the file as it is on disk. Asked for by the person, never polled.
+pub fn blame_line(dir: &str, path: &str, line: u32) -> Result<Blame, String> {
+    let rel = repo_relative(dir, path)?;
+    let range = format!("{line},{line}");
+    let out = run_checked(&["blame", "--porcelain", "-L", &range, "--", &rel], dir)?;
+    parse_blame(&out).ok_or_else(|| "no blame for this line".to_string())
 }
 
 /// Everything Quick Open can offer in a repo: tracked + untracked, gitignore-aware.
@@ -522,7 +583,41 @@ mod tests {
             kind: kind.into(),
             start,
             count,
+            removed: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_hunk_keeps_the_lines_head_had() {
+        let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -2,2 +2 @@\n-old two\n--- not a header\n+new two\n@@ -9 +7,0 @@\n-gone\n\\ No newline at end of file\n@@ -0,0 +20 @@\n+added\n";
+        let hunks = parse_hunks(diff);
+        assert_eq!(hunks.len(), 3);
+        assert_eq!(hunks[0].removed, vec!["old two", "-- not a header"]);
+        assert_eq!(
+            (hunks[1].kind.as_str(), &hunks[1].removed),
+            ("deleted", &vec!["gone".to_string()])
+        );
+        assert!(hunks[2].removed.is_empty());
+    }
+
+    #[test]
+    fn blame_reads_one_porcelain_entry() {
+        let out = "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39 12 12 1\nauthor Ada Lovelace\nauthor-mail <ada@example.com>\nauthor-time 1700000000\nauthor-tz +0000\ncommitter X\nsummary Fix the loop\nfilename src/a.rs\n\tlet x = 1;\n";
+        let b = parse_blame(out).unwrap();
+        assert_eq!(
+            (b.sha.as_str(), b.author.as_str(), b.time),
+            ("3f2a9c1", "Ada Lovelace", 1_700_000_000)
+        );
+        assert_eq!(b.summary, "Fix the loop");
+        assert!(!b.uncommitted);
+        let zero = format!(
+            "{} 3 3 1\nauthor Not Committed Yet\nauthor-time 1\nsummary x\n\tline\n",
+            "0".repeat(40)
+        );
+        let b = parse_blame(&zero).unwrap();
+        assert!(b.uncommitted && b.sha.is_empty());
+        assert!(parse_blame("").is_none());
+        assert!(parse_blame("fatal: no such path").is_none());
     }
 
     #[test]
@@ -531,9 +626,20 @@ mod tests {
                     @@ -0,0 +1,3 @@\n+a\n+b\n+c\n\
                     @@ -10,2 +13,2 @@ fn ctx() {\n-x\n-y\n+x2\n+y2\n\
                     @@ -20,4 +23,0 @@\n-gone\n";
+        let lines = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(
             parse_hunks(diff),
-            vec![h("added", 1, 3), h("modified", 13, 2), h("deleted", 23, 0)]
+            vec![
+                h("added", 1, 3),
+                Hunk {
+                    removed: lines(&["x", "y"]),
+                    ..h("modified", 13, 2)
+                },
+                Hunk {
+                    removed: lines(&["gone"]),
+                    ..h("deleted", 23, 0)
+                },
+            ]
         );
     }
 

@@ -442,7 +442,7 @@ newer than it exists.
 | Port mirroring (local web apps on the phone)                  | `src-tauri/src/local_ports.rs`, `src-tauri/src/port_tunnel.rs` |
 | Phone app (Android + iOS)                                     | `mobile/` (see `mobile/README.md`)                  |
 | Git metadata + branch graph data                              | `src-tauri/src/git.rs`                              |
-| Read/write filesystem (tree, editor, search)                  | `src-tauri/src/fsops.rs`, `src-tauri/src/search.rs` |
+| Read/write filesystem (tree, editor, search)                  | `src-tauri/src/fsops.rs`, `src-tauri/src/text_search.rs` |
 | Notifications                                                 | `src-tauri/src/notify.rs`                           |
 | App entry, commands, window/bundle config                     | `src-tauri/src/lib.rs`, `src-tauri/tauri.conf.json` |
 | Workspace state + Tauri command bridge                        | `src/store.ts`                                      |

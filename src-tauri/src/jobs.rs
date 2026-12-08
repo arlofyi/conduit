@@ -548,7 +548,7 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 
 /// Ends a process and its descendants. Best effort: a process already gone is fine.
 #[cfg(unix)]
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     // The job is its own process group (see `shell_command`), so the group id is the pid.
     // `kill` the program rather than a libc call: no new dependency for one signal.
     let _ = Command::new("/bin/kill")
@@ -569,7 +569,7 @@ fn kill_tree(pid: u32) {
 }
 
 #[cfg(windows)]
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = Command::new("taskkill")

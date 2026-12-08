@@ -67,7 +67,6 @@ import { NewProjectDialog } from "./components/NewProjectDialog";
 import { PendingDecisions } from "./components/PendingDecisions";
 import { Settings } from "./components/Settings";
 import { QuickOpen } from "./components/QuickOpen";
-import { SearchPalette } from "./components/SearchPalette";
 import { CommandPalette } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useTelemetry } from "./hooks/useTelemetry";
@@ -787,7 +786,7 @@ export default function App() {
           setPalette("quickopen");
           break;
         case "find-in-files":
-          setPalette("search");
+          st.openSearch();
           break;
         case "format-document":
           void st.formatActiveDocument();
@@ -1360,16 +1359,12 @@ export default function App() {
         </ErrorBoundary>
       )}
       {(() => {
-        if (palette !== "quickopen" && palette !== "search") return null;
+        if (palette !== "quickopen") return null;
         const p = projects.find((x) => x.id === selectedProjectId);
         if (!p) return null;
         return (
           <ErrorBoundary name={palette} overlay onClose={() => setPalette(null)}>
-            {palette === "quickopen" ? (
-              <QuickOpen projectId={p.id} dir={p.path} onClose={() => setPalette(null)} />
-            ) : (
-              <SearchPalette projectId={p.id} dir={p.path} onClose={() => setPalette(null)} />
-            )}
+            <QuickOpen projectId={p.id} dir={p.path} onClose={() => setPalette(null)} />
           </ErrorBoundary>
         );
       })()}

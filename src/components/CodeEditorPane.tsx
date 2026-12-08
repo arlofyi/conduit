@@ -3,7 +3,21 @@ import { desktopOs, shiftShortcut } from "../platform";
 import { invoke } from "@tauri-apps/api/core";
 import type * as Monaco from "monaco-editor";
 import { monaco, languageFor, setLastFocusedEditor } from "../monaco/setup";
-import { isLargeFile } from "../autoSave";
+import { LARGE_FILE_LINES, isLargeFile } from "../autoSave";
+import { enclosing, symbolsOf, type Sym } from "../symbols";
+import { attach as attachLsp } from "../lsp/lspClient";
+import { chipFor, hasServerFor, lspDecision, type LspStatus } from "../lsp/lspModel";
+import { confirmDialog } from "../confirmDialog";
+import {
+  anchorOf,
+  blameText,
+  hunkAt,
+  revertEdit,
+  stepChange,
+  titleOf,
+  type Blame,
+  type Hunk,
+} from "../editorChanges";
 import * as registry from "../monaco/registry";
 import { useStore, activeGroup, baseName, type FileContent } from "../store";
 import { buildEditorContext, ideTargetSession, type IdeSelection } from "../ideBridge";
@@ -115,6 +129,15 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
   const diffOriginalRef = useRef<monaco.editor.ITextModel | null>(null);
   // Gutter change stripes (working tree vs HEAD), swapped per model.
   const gutterRef = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+  // The same hunks, for the change tools (next/previous, show, revert). They describe the
+  // SAVED file, so the tools act only on a clean buffer.
+  const hunksRef = useRef<Hunk[]>([]);
+  const [change, setChange] = useState<Hunk | null>(null);
+  const [blame, setBlame] = useState<{ line: number; text: string } | null>(null);
+  // The file's outline (symbols.ts) and the symbols around the cursor.
+  const symsRef = useRef<Sym[]>([]);
+  const [crumbs, setCrumbs] = useState<Sym[]>([]);
+  const [hasOutline, setHasOutline] = useState(false);
 
   const setDirty = useStore((s) => s.setDirty);
   const saveFile = useStore((s) => s.saveFile);
@@ -300,6 +323,9 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
       fontSize: initialFont,
       lineHeight: editorLineHeight(initialFont),
       wordWrap: prefs.wordWrap ? "on" : "off",
+      // The completion list is a language server's. Words from the file are not offered:
+      // a file with no server behaves as it did before the list existed.
+      wordBasedSuggestions: "off",
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       // Whitespace stays invisible except inside a selection — enough to spot stray
@@ -347,13 +373,92 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
 
     // Status-chip feeds. Editor-scoped events fire across model swaps; the callbacks
     // only touch refs + setState, so wiring them in the create-once closure is safe.
-    editor.onDidChangeCursorPosition((e) =>
-      setCursor({ ln: e.position.lineNumber, col: e.position.column }),
-    );
+    editor.onDidChangeCursorPosition((e) => {
+      setCursor({ ln: e.position.lineNumber, col: e.position.column });
+      setBlame((b) => (b && b.line !== e.position.lineNumber ? null : b));
+      setCrumbs((cur) => {
+        const next = enclosing(symsRef.current, e.position.lineNumber);
+        const same = next.length === cur.length && next.every((s, i) => s === cur[i]);
+        return same ? cur : next;
+      });
+    });
     editor.onDidChangeModelOptions(() => refreshModelStatus());
+    let symTimer: number | undefined;
+    const readSymbols = () => {
+      const m = editor.getModel();
+      symsRef.current =
+        m && m.getLineCount() <= LARGE_FILE_LINES ? symbolsOf(m.getValue(), m.getLanguageId()) : [];
+      setHasOutline(symsRef.current.length > 0);
+      setCrumbs(enclosing(symsRef.current, editor.getPosition()?.lineNumber ?? 1));
+    };
+    editor.onDidChangeModel(readSymbols);
+    editor.onDidChangeModelLanguage(readSymbols);
     editor.onDidChangeModelContent(() => {
       const m = editor.getModel();
       if (m) setEol(m.getEOL() === "\r\n" ? "CRLF" : "LF");
+      // Not per keystroke: the outline is a scan of the whole file.
+      window.clearTimeout(symTimer);
+      symTimer = window.setTimeout(readSymbols, 400);
+    });
+
+    // Git in the editor. A click on a change stripe shows that change; the two actions
+    // step through them. All of it reads `hunksRef`, which the stripe effect fills.
+    const goChange = (delta: 1 | -1) => {
+      const h = stepChange(hunksRef.current, editor.getPosition()?.lineNumber ?? 1, delta);
+      if (!h) {
+        useStore.getState().pushToast("No changes in this file since the last commit.");
+        return;
+      }
+      const line = Math.min(anchorOf(h), editor.getModel()?.getLineCount() ?? 1);
+      editor.setPosition({ lineNumber: line, column: 1 });
+      editor.revealLineInCenter(line);
+      setChange(h);
+    };
+    editor.addAction({
+      id: "conduit.nextChange",
+      label: "Go to Next Change",
+      keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.F3],
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 2,
+      run: () => goChange(1),
+    });
+    editor.addAction({
+      id: "conduit.prevChange",
+      label: "Go to Previous Change",
+      keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.F3],
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 2.1,
+      run: () => goChange(-1),
+    });
+    editor.onMouseDown((e) => {
+      if (e.target.type !== monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS) return;
+      const line = e.target.position?.lineNumber;
+      const h = line ? hunkAt(hunksRef.current, line) : null;
+      if (h) setChange((cur) => (cur === h ? null : h));
+    });
+    // Blame is asked for, one line at a time; nothing blames on a timer.
+    editor.addAction({
+      id: "conduit.blameLine",
+      label: "Blame This Line",
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 2.2,
+      run: () => {
+        const path = currentPathRef.current;
+        const line = editor.getPosition()?.lineNumber;
+        if (!path || !line) return;
+        if (registry.dirtyOf(path)) {
+          setBlame({ line, text: "Save the file to blame it" });
+          return;
+        }
+        const dir = path.slice(0, path.lastIndexOf("/")) || "/";
+        void invoke<Blame>("git_blame_line", { dir, path, line })
+          .then((b) => {
+            if (currentPathRef.current === path) setBlame({ line, text: blameText(b, Date.now()) });
+          })
+          .catch(() => {
+            if (currentPathRef.current === path) setBlame({ line, text: "No blame for this line" });
+          });
+      },
     });
 
     // Conduit-as-IDE (2026-09-23 spec): push editor context down to the per-session
@@ -767,13 +872,15 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
     const ed = editorRef.current;
     if (!ed || !activePath || load.kind !== "ready" || !hasModel) {
       gutterRef.current?.clear();
+      hunksRef.current = [];
+      setChange(null);
       return;
     }
     if (isDirtyNow) return; // keep the last stripes while typing
     let alive = true;
     const path = activePath;
     const dir = path.slice(0, path.lastIndexOf("/")) || "/";
-    void invoke<{ kind: string; start: number; count: number }[]>("git_diff_hunks", {
+    void invoke<Hunk[]>("git_diff_hunks", {
       dir,
       path,
     })
@@ -781,6 +888,8 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
         if (!alive || currentPathRef.current !== path) return;
         const model = ed.getModel();
         if (!model) return;
+        hunksRef.current = hunks;
+        setChange(null);
         const decos = hunks.map((h) => {
           const line = Math.min(Math.max(h.start, 1), model.getLineCount());
           const endLine = Math.min(
@@ -799,13 +908,101 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
         gutterRef.current.set(decos);
       })
       .catch(() => {
-        if (alive) gutterRef.current?.clear(); // not a repo / outside it — no stripes
+        if (!alive) return;
+        gutterRef.current?.clear(); // not a repo / outside it — no stripes
+        hunksRef.current = [];
+        setChange(null);
       });
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePath, load, isDirtyNow, hasModel]);
+
+  // The shown change's BEFORE text, drawn above it in the editor. Display only: a view
+  // zone sits under the text layer and takes no clicks, so the buttons are in the bar.
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed || !change || change.removed.length === 0) return;
+    const font = ed.getOption(monaco.editor.EditorOption.fontInfo);
+    const node = document.createElement("div");
+    node.className = "change-zone";
+    node.style.fontFamily = font.fontFamily;
+    node.style.fontSize = `${font.fontSize}px`;
+    node.style.lineHeight = `${font.lineHeight}px`;
+    node.textContent = change.removed.slice(0, 12).join("\n");
+    let id = "";
+    const after = change.count === 0 ? change.start : change.start - 1;
+    ed.changeViewZones((acc) => {
+      id = acc.addZone({
+        afterLineNumber: Math.max(after, 0),
+        heightInLines: Math.min(change.removed.length, 12),
+        domNode: node,
+      });
+    });
+    return () => ed.changeViewZones((acc) => acc.removeZone(id));
+  }, [change]);
+
+  // Put HEAD's text back for the shown change: an edit of the buffer (undo takes it
+  // back), then a plain save so the stripes are read again.
+  const onRevertChange = async () => {
+    const ed = editorRef.current;
+    const m = ed?.getModel();
+    const path = activePath;
+    if (!ed || !m || !change || !path) return;
+    if (registry.dirtyOf(path)) {
+      useStore
+        .getState()
+        .pushToast("Save the file first: the change markers describe the saved file.", "error");
+      return;
+    }
+    const e = revertEdit(change, m.getLineCount(), (n) => m.getLineMaxColumn(n));
+    m.pushStackElement();
+    m.pushEditOperations(
+      [],
+      [{ range: new monaco.Range(e.startLine, e.startCol, e.endLine, e.endCol), text: e.text }],
+      () => null,
+    );
+    m.pushStackElement();
+    setChange(null);
+    await saveFile(path, { auto: true });
+  };
+  const runAction = (id: string) => {
+    const ed = editorRef.current;
+    ed?.focus();
+    void ed?.getAction(id)?.run();
+  };
+
+  // Language server: started only when the person allowed it (lspDecision), for the
+  // languages one exists for. Reading a file never starts one.
+  const lspPref = useStore((s) => s.lspPref);
+  const lspChoice = useStore((s) => s.lspChoices[projectId]);
+  const projectPath = useStore((s) => s.projects.find((p) => p.id === projectId)?.path);
+  const [lsp, setLsp] = useState<{ path: string; status: LspStatus } | null>(null);
+  const lspWanted = !!activePath && hasModel && hasServerFor(langId);
+  const decision = lspWanted ? lspDecision(lspPref, lspChoice) : "no";
+  useEffect(() => {
+    const ed = editorRef.current;
+    const model = ed?.getModel();
+    if (decision !== "start" || !activePath || !model || !projectPath || load.kind !== "ready") return;
+    let alive = true;
+    const path = activePath;
+    void attachLsp({ id: projectId, path: projectPath }, path, model).then((status) => {
+      if (alive) setLsp({ path, status });
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decision, activePath, projectPath, projectId, load.kind, hasModel, langId]);
+  const lspChip = chipFor(decision, lsp && lsp.path === activePath ? lsp.status : null);
+  const onStartLsp = async () => {
+    const ok = await confirmDialog(
+      "Start a language server for this project?\n\nIt gives completion, hover, go to definition and errors as you type. It is a program from this project or your computer, and it runs code the project names (TypeScript plugins, Rust build scripts), the same as opening the folder in another editor.",
+    );
+    // A cancel is "not now", not "never": a stored no would hide the only way back.
+    if (ok) useStore.getState().setLspChoice(projectId, "yes");
+  };
 
   const fc = load.kind === "ready" ? load.fc : null;
   // Binary raster images skip the banner: the ImagePreview overlay renders instead.
@@ -854,7 +1051,43 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
     <div className={`code-pane ${visible ? "visible" : "hidden"}`} style={style}>
       <div className="code-breadcrumb">
         <span className="code-crumb-name">{activePath ? baseName(activePath) : ""}</span>
+        {crumbs.map((s) => (
+          <button
+            key={`${s.line}:${s.name}`}
+            className="code-crumb-sym"
+            title="Go to symbol in this file"
+            onClick={() => runAction("editor.action.quickOutline")}
+          >
+            <span className="code-crumb-sep">›</span>
+            {s.name}
+          </button>
+        ))}
+        {hasOutline && crumbs.length === 0 && (
+          <button
+            className="code-crumb-sym"
+            title="Go to symbol in this file"
+            onClick={() => runAction("editor.action.quickOutline")}
+          >
+            <span className="code-crumb-sep">›</span>
+            outline
+          </button>
+        )}
         <span className="code-crumb-spacer" />
+        {lspChip &&
+          (lspChip.action === "start" ? (
+            <button className="md-toggle-btn" title={lspChip.title} onClick={() => void onStartLsp()}>
+              {lspChip.label}
+            </button>
+          ) : (
+            <span className="status-chip" title={lspChip.title}>
+              {lspChip.label}
+            </span>
+          ))}
+        {blame && (
+          <span className="status-chip blame-chip" title={blame.text}>
+            {blame.text}
+          </span>
+        )}
         {!!activePath && !!fc && !noModel && (
           <>
             {cursor && (
@@ -931,6 +1164,20 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
         <LanguageSelector value={langId} onChange={onLangChange} disabled={noModel || !activePath} />
       </div>
       {banner && <div className={`code-banner ${banner.error ? "error" : ""}`}>{banner.text}</div>}
+      {change && visible && (
+        <div className="change-bar" role="status">
+          <span className="change-bar-title">
+            {titleOf(change)}
+            {change.removed.length > 12 ? ". Showing the first 12 lines of what was there." : ""}
+          </span>
+          <button onClick={() => runAction("conduit.prevChange")}>Previous</button>
+          <button onClick={() => runAction("conduit.nextChange")}>Next</button>
+          <button disabled={!!fc?.readOnly} onClick={() => void onRevertChange()}>
+            Revert this change
+          </button>
+          <button onClick={() => setChange(null)}>Close</button>
+        </div>
+      )}
       <div style={hostWrapStyle}>
         {visible && activePath && conflict === "deleted" ? (
           <div style={bannerStyle} role="status">

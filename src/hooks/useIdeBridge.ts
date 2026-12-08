@@ -16,6 +16,8 @@ import { monaco } from "../monaco/setup";
 import { useStore } from "../store";
 import { ideTargetSession, toMarkers, type WireDiagnostic } from "../ideBridge";
 
+import { lspOwns } from "../lsp/lspClient";
+
 const OWNER = "conduit-diagnostics";
 
 type DiagFile = { path: string; diagnostics: WireDiagnostic[] };
@@ -27,6 +29,12 @@ const latest = new Map<string, WireDiagnostic[]>();
 function apply(path: string) {
   const model = monaco.editor.getModel(monaco.Uri.file(path));
   if (!model) return;
+  // One source of errors per file: where a language server runs it supplies them, and
+  // these would draw the same error twice. Claude still reads the checker cache.
+  if (lspOwns(path)) {
+    monaco.editor.setModelMarkers(model, OWNER, []);
+    return;
+  }
   monaco.editor.setModelMarkers(model, OWNER, toMarkers(latest.get(path) ?? []));
 }
 
