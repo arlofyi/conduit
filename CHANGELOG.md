@@ -5,6 +5,12 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — a root chat no longer loses its conversation after a month.** Claude Code deletes
+  a conversation's transcript after 30 days by default, and an older chat then opened empty
+  and started over on its next message. Conduit now keeps its own copy of each Claude chat's
+  conversation: the history stays visible, and the next message continues where the chat
+  left off. Existing chats are copied on launch. A chat whose transcript was already deleted
+  before this version cannot be recovered. Antigravity chats are unchanged.
 - **Added — Claude sees the type errors its edits introduce.** After a Claude session edits a
   file, Conduit runs the project's own TypeScript checker in the background and tells Claude
   about the errors that edit caused, the way VS Code does, so it can fix them in the same turn.

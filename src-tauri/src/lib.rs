@@ -75,6 +75,7 @@ mod project_new;
 mod proposals;
 mod pty;
 mod report;
+mod room_transcripts;
 mod root_chat;
 mod root_chat_agy;
 mod root_chat_options;
@@ -1354,6 +1355,8 @@ fn remove_root_chat(id: String, store: State<Arc<Store>>) {
         // Claude transcript deliberately stays (palette search still finds it), and
         // the shared memory belongs to every chat, so neither is touched.
         let _ = std::fs::remove_dir_all(root_chat::dirs_for(&id).scratch);
+        // Conduit's own copy of the conversation goes with the room.
+        room_transcripts::remove(&room_transcripts::mirror_dir(), &id);
         // Any per-turn MCP config left behind (a crash mid-turn) carries user tokens.
         root_chat::remove_mcp_configs(&id);
     }
@@ -3888,6 +3891,12 @@ pub fn run() {
             // No root-chat turn is running yet: any per-turn MCP config on disk is a
             // crash leftover holding user MCP tokens.
             std::thread::spawn(root_chat::remove_all_mcp_configs);
+            // Rooms made before Conduit kept its own copy of a conversation get one now,
+            // while Claude still has the transcript (it deletes them after 30 days).
+            {
+                let store = app.state::<Arc<Store>>().inner().clone();
+                std::thread::spawn(move || root_chat::backfill_room_transcripts(&store));
+            }
 
             // IDE announce: hand the host to the PTY manager (teardown needs it) and
             // sweep OUR stale lock files — every lock dir Conduit could have written

@@ -169,6 +169,27 @@ pub fn send_turn(
         Some(cfg) if !cfg.is_empty() => Some(PathBuf::from(cfg).join("projects")),
         _ => crate::pty::claude_projects_dir(),
     };
+    // Claude deletes a transcript after 30 days by default. If this room's is gone and
+    // Conduit kept a copy, put it back first, so the turn resumes the same conversation
+    // instead of quietly starting a new one. Claude rooms only: agy keeps its own database.
+    let claude_room = chat.agent != crate::agent::AgentId::Antigravity;
+    let mirror_dir = crate::room_transcripts::mirror_dir();
+    if let (true, Some(projects)) = (claude_room, projects_dir.as_deref()) {
+        match crate::room_transcripts::restore(&mirror_dir, &chat_id, projects, &cwd) {
+            Ok(true) => crate::diag::info(
+                "root-chat",
+                format!("restored the transcript of room {chat_id} from Conduit's copy"),
+            ),
+            Ok(false) => {}
+            Err(e) => crate::diag::warn(
+                "root-chat",
+                format!(
+                    "could not restore the transcript of room {chat_id}: {}",
+                    e.kind()
+                ),
+            ),
+        }
+    }
     let resume = projects_dir
         .as_deref()
         .is_some_and(|d| crate::pty::transcript_exists(&chat_id, d));
@@ -203,6 +224,9 @@ pub fn send_turn(
         &inside,
     );
     denied_paths.extend(private.dirs);
+    // Conduit's copies of every room's transcript. A room may have read a private session,
+    // and these file tools have no path limit, so no room may read the copies.
+    denied_paths.push(mirror_dir.to_string_lossy().into_owned());
     let denied_files = private.files;
     // Scratch + shared memory exist before the child looks for them; the memory index
     // is injected fresh each spawn, so a write from any chat is visible to all on
@@ -430,6 +454,12 @@ pub fn send_turn(
         })
     };
 
+    // Where this turn's transcript will be, for the copy taken once the child has exited.
+    let mirror_from = if claude_room {
+        projects_dir.clone()
+    } else {
+        None
+    };
     std::thread::spawn(move || {
         let mut saw_done = false;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -489,6 +519,20 @@ pub fn send_turn(
         // no reader left, so it does not outlive the turn. Per-turn file name, so this
         // never deletes the config of a turn that started after ours ended.
         remove_file_opt(mcp_file.as_deref());
+        // The turn is on disk now: keep Conduit's own copy of it (see room_transcripts.rs).
+        if let Some(projects) = mirror_from.as_deref() {
+            if let Some(source) = crate::pty::transcript_path(&chat_id, projects) {
+                if let Err(e) = crate::room_transcripts::save(&mirror_dir, &chat_id, &source) {
+                    crate::diag::warn(
+                        "root-chat",
+                        format!(
+                            "could not copy the transcript of room {chat_id}: {}",
+                            e.kind()
+                        ),
+                    );
+                }
+            }
+        }
         if !saw_done {
             // Joined only when the message needs it: a grandchild still holding stderr
             // open would otherwise park this thread after a turn that went fine. Left
@@ -645,6 +689,26 @@ pub fn root_chat_stop(chat_id: String, state: State<Arc<RootChatState>>) {
 
 /// Parse a chat's transcript into renderable items. Shared by the `root_chat_history`
 /// command and root_mcp's `chat_read`, so the two can never drift.
+/// Copy every Claude room's transcript into Conduit's mirror. Startup, off the main thread.
+pub fn backfill_room_transcripts(store: &crate::store::Store) {
+    let rooms: Vec<(String, PathBuf)> = store
+        .list_root_chats()
+        .into_iter()
+        .filter(|c| c.agent != crate::agent::AgentId::Antigravity)
+        .filter_map(|c| {
+            let projects = match store.root_chat_config_dir(&c.id) {
+                Some(cfg) if !cfg.is_empty() => PathBuf::from(cfg).join("projects"),
+                _ => crate::pty::claude_projects_dir()?,
+            };
+            Some((c.id, projects))
+        })
+        .collect();
+    let copied = crate::room_transcripts::backfill(&crate::room_transcripts::mirror_dir(), &rooms);
+    if copied > 0 {
+        crate::diag::info("root-chat", format!("copied {copied} room transcript(s)"));
+    }
+}
+
 pub fn history_items(store: &crate::store::Store, chat_id: &str) -> Vec<Value> {
     // An Antigravity chat's history is agy's own conversation database, read by the same
     // decoder a phone uses for an agy session.
@@ -670,7 +734,12 @@ pub fn history_items(store: &crate::store::Store, chat_id: &str) -> Vec<Value> {
             None => return Vec::new(),
         },
     };
-    let Some(path) = crate::pty::transcript_path(chat_id, &projects) else {
+    // Claude's transcript, or Conduit's copy of it once Claude has deleted its own.
+    let Some(path) = crate::room_transcripts::readable(
+        &crate::room_transcripts::mirror_dir(),
+        chat_id,
+        &projects,
+    ) else {
         return Vec::new();
     };
     let Ok(f) = std::fs::File::open(&path) else {
