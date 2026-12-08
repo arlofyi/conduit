@@ -2,11 +2,76 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { desktopOs, revealLabel } from "../platform";
+import { useStore } from "../store";
+import { accessSummary, NO_ACCESS, projectAllowed, pruned, readAccess, withAllProjects, withProject, type AccessLevel, type AgentAccess } from "../docs/agentAccess";
 import { useDocsStore } from "../docs/docsStore";
+import { Notice, Segmented, SettingRow, SettingsSection } from "./ui";
 import type { RegisteredVault } from "../docs/types";
 // The page borrows the Docs view's button and vault-row styles; without this import they
 // exist only after Docs has been opened once.
 import "../docs/docs.css";
+
+const LEVELS: { value: AccessLevel; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "read", label: "Read" },
+  { value: "write", label: "Read and write" },
+];
+
+/** Settings -> Docs -> Agents: which agents may use the vault. Everything starts off. */
+function AgentAccessSection() {
+  const projects = useStore((s) => s.projects);
+  const [access, setAccess] = useState<AgentAccess>(NO_ACCESS);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    invoke("vault_agent_access")
+      .then((a) => setAccess(readAccess(a)))
+      .catch((e) => setError(String(e)));
+  }, []);
+
+  const ids = projects.map((p) => p.id);
+  const save = (next: AgentAccess) => {
+    const clean = pruned(next, ids);
+    setAccess(clean);
+    setError(null);
+    invoke("vault_set_agent_access", { access: clean }).catch((e) => setError(String(e)));
+  };
+
+  return (
+    <SettingsSection
+      title="Agents"
+      description={`${accessSummary(access, projects.length)} Agents search and read your notes through the same index Docs uses. This is not a wall around the folder: a coding session has a shell and can read any file you can.`}
+    >
+      <SettingRow
+        title="Sessions in every project"
+        detail="Coding sessions (Claude and Command Code) may use your notes, in every project, including ones you add later. Each call still asks you in that session until you allow it there. Private sessions never can. Takes effect when a session next starts."
+        checked={access.allProjects}
+        onChange={(on) => save(withAllProjects(access, on, ids))}
+      />
+      {!access.allProjects &&
+        projects.map((p) => (
+          <SettingRow
+            key={p.id}
+            title={p.name}
+            detail="Sessions in this project may use your notes."
+            checked={projectAllowed(access, p.id)}
+            onChange={(on) => save(withProject(access, p.id, on))}
+          />
+        ))}
+      <SettingRow
+        title="Root chats"
+        detail="A root chat cannot ask you before each call, so this switch is the permission. A chat you can reach from your phone only ever reads."
+        trailing={<Segmented value={access.rootChat === "write" ? "read" : access.rootChat} options={LEVELS.slice(0, 2)} onChange={(rootChat) => save({ ...access, rootChat })} label="Root chats and your notes" />}
+      />
+      <SettingRow
+        title="Hired agents"
+        detail="Not connected yet: hired agents get your notes in a later step."
+        trailing={<Segmented value="off" options={[{ ...LEVELS[0] }, { ...LEVELS[1], disabled: true }]} onChange={() => undefined} label="Hired agents and your notes" />}
+      />
+      {error && <Notice tone="error">{error}</Notice>}
+    </SettingsSection>
+  );
+}
 
 /** Settings -> Docs: which vault the Docs view opens. */
 export function DocsSettings() {
@@ -80,6 +145,7 @@ export function DocsSettings() {
         Any folder of markdown files can be a vault. Conduit reads Obsidian’s settings for the vault and never changes
         them.
       </p>
+      {current && <AgentAccessSection />}
     </div>
   );
 }

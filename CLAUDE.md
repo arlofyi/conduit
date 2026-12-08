@@ -490,6 +490,37 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   creation time it is the modified time.
 - Design: `docs/superpowers/specs/2026-12-08-docs-obsidian-vault-design.md`.
 
+### Agents and the vault
+
+`docs_mcp.rs` (the `conduit-docs` MCP server) + `docs_access.rs` (who is let in, pure) +
+`src/docs/agentAccess.ts` and the Agents section of `DocsSettings.tsx`.
+
+- **A FIFTH server (`8444..=8454`, the last free range inside `CONDUIT_RESERVED`),
+  sharing no `authorize()` with the other four.** Three kinds of caller, each with its own
+  `url_key` scope so one's key is never another's: `docs` (`?session=`), `docs-chat`
+  (`?chat=`), `docs-engine` (`?engine=`). `Origin` is refused first.
+- **The address delivers; `docs_access` decides, on every call.** A session must exist,
+  not be private, and its project be switched on. `docs.json` holds the switches
+  (`agents`), everything off by default, and every `DocsConfig` write must carry them over
+  (`..config.clone()`): three call sites once rebuilt the struct from two fields.
+- **Refused and "no vault" are ONE sentence (`NO_VAULT`).** A caller that was not let in
+  must not learn that a vault exists.
+- **Never add it to a coding session's `--allowedTools`**: that session's own permission
+  prompt is the review. **A root chat is the opposite** (`-p` refuses what is not
+  allowed), so `root_chat.rs` allows the tools BY NAME at the chat's level
+  (`docs_mcp::allowed_tool_names`), never `mcp__conduit-docs` as a whole, which would
+  hand a read-only chat the write tools. A chat a phone can reach never gets above read.
+- **An agent may not name a path with a dot segment** (`agent_path`): `.obsidian`,
+  `.trash`. Every path still goes through `vault_paths` like any other vault command.
+- **There is no delete and no rename tool, and a test says so.**
+- Every answer carrying note text ends with `NOTE_TEXT_NOTICE`; tool text takes its
+  numbers from the constants and a test pins them.
+- The first call loads the saved vault (`root_or_load`), so an agent can use the vault in
+  a run where Docs was never opened.
+- Design: `docs/superpowers/specs/2026-12-09-docs-for-agents-design.md`. Built so far:
+  read tools for sessions and root chats. Not yet: write tools with history and restore,
+  and the hired agents' document tools.
+
 ## Where the agents engine lives
 
 Hired agents (their own chats, with schedules) run on **Conduit Rooms' sidecar**, copied

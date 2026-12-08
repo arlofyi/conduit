@@ -5,6 +5,15 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — agents can search and read your notes.** Settings → Docs → Agents lets
+  coding sessions (Claude and Command Code, per project or every project) and root chats
+  use the vault through the same index Docs keeps: search, list a folder, read a note,
+  see what a note links to and what links to it, and list tags. Everything is off until
+  you switch it on. A session still asks you before each call until you allow it there;
+  private sessions never can; `.obsidian` and the vault's trash are out of reach. This
+  is not a wall around the folder: a session with a shell can read any file you can.
+  Changing notes, and hired agents, come next.
+
 - **Added — the graph in Docs.** The button beside the vault's name opens the whole vault
   as a graph in a tab: every note, the notes that are linked to but not written yet, and
   (when switched on) tags and attachments. Drag to move around, scroll or pinch to zoom,
