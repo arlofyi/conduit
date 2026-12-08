@@ -407,7 +407,10 @@ export function TerminalView({
       // otherwise miss every file the agent created in the worktree.
       const own = sessionBases(sessionId)?.bases ?? [];
       const bases = [...own, wdRef.current].filter((b, i, a) => b && a.indexOf(b) === i);
-      await openFileToken(projectId, raw, bases, { quiet: true });
+      // Beside this terminal, not over it: the file and the agent that named it stay
+      // on screen together. A companion shell's id is no tab, so it falls back to the
+      // active pane.
+      await openFileToken(projectId, raw, bases, { quiet: true, beside: sessionId });
     };
 
     // Absolute (/…), home (~/…), explicit-relative (./,../) or workspace-relative

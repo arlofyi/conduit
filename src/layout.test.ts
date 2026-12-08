@@ -5,6 +5,7 @@ import {
   isMixedLayout,
   layoutProjectIds,
   moveTab,
+  openBeside,
   projectAccent,
   projectHue,
   PROJECT_PALETTE,
@@ -72,6 +73,67 @@ describe("splitTab", () => {
   it("is a no-op for an unknown target group", () => {
     const base = L();
     expect(splitTab(base, "/a", "gX", "right", "gNew")).toBe(base);
+  });
+});
+
+describe("openBeside", () => {
+  const file = (ref: string) => ({ kind: "file" as const, ref });
+  const one = (): ProjectLayout => ({
+    groups: [{ id: "g1", tabs: [{ kind: "session", ref: "s1" }], activeRef: "s1" }],
+    activeGroupId: "g1",
+    weights: [1],
+  });
+  it("opens a new column to the right of the terminal, half its width", () => {
+    const r = openBeside(one(), file("/a"), "s1", "gNew");
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "gNew"]);
+    expect(r.groups[0].tabs.map((t) => t.ref)).toEqual(["s1"]);
+    expect(r.groups[0].activeRef).toBe("s1"); // the terminal stays showing
+    expect(r.groups[1].tabs.map((t) => t.ref)).toEqual(["/a"]);
+    expect(r.weights).toEqual([0.5, 0.5]);
+    expect(r.activeGroupId).toBe("gNew");
+  });
+  it("reuses the file column already on the right instead of adding another", () => {
+    const first = openBeside(one(), file("/a"), "s1", "gNew");
+    const r = openBeside(first, file("/b"), "s1", "gOther");
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "gNew"]);
+    expect(r.groups[1].tabs.map((t) => t.ref)).toEqual(["/a", "/b"]);
+    expect(r.groups[1].activeRef).toBe("/b");
+    expect(r.weights).toEqual([0.5, 0.5]);
+  });
+  it("never lands on a neighbouring agent's terminal", () => {
+    const two: ProjectLayout = {
+      groups: [
+        { id: "g1", tabs: [{ kind: "session", ref: "s1" }], activeRef: "s1" },
+        { id: "g2", tabs: [{ kind: "session", ref: "s2" }], activeRef: "s2" },
+      ],
+      activeGroupId: "g1",
+      weights: [0.5, 0.5],
+    };
+    const r = openBeside(two, file("/a"), "s1", "gNew");
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "gNew", "g2"]);
+    expect(r.groups[2].tabs.map((t) => t.ref)).toEqual(["s2"]);
+    expect(r.weights).toEqual([0.25, 0.25, 0.5]);
+  });
+  it("does not use a file column on the LEFT of the terminal", () => {
+    const r = openBeside(L(), file("/c"), "s1", "gNew"); // g1 files, g2 holds s1
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "g2", "gNew"]);
+    expect(r.groups[0].tabs.map((t) => t.ref)).toEqual(["/a", "/b"]);
+  });
+  it("focuses a file that is already open, wherever it is", () => {
+    const r = openBeside(L(), file("/b"), "s1", "gNew");
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "g2"]);
+    expect(r.groups[0].activeRef).toBe("/b");
+    expect(r.activeGroupId).toBe("g1");
+  });
+  it("falls back to the active group for a ref that is no tab (a companion shell)", () => {
+    const r = openBeside(one(), file("/a"), "s1::term", "gNew");
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "gNew"]);
+  });
+  it("does not change the layout it was given", () => {
+    const base = one();
+    openBeside(base, file("/a"), "s1", "gNew");
+    expect(base.groups).toHaveLength(1);
+    expect(base.weights).toEqual([1]);
   });
 });
 

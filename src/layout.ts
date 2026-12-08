@@ -210,6 +210,55 @@ export function splitTab(
   return l;
 }
 
+/**
+ * Open `tab` beside the pane showing `fromRef` (a terminal whose link was clicked), so the
+ * file and the terminal that named it are both on screen.
+ *
+ * - Already open somewhere: that tab is focused, nothing moves.
+ * - Else the nearest column to the RIGHT that already holds a file takes it. Without this
+ *   every click would add a column; and a column of sessions only is skipped, because the
+ *   file would land as a tab over another agent's terminal.
+ * - Else a new column directly right of the source, taking half its width.
+ *
+ * An unknown `fromRef` (a companion shell is not a tab) falls back to the active group.
+ */
+export function openBeside(
+  layout: ProjectLayout,
+  tab: WsTab,
+  fromRef: string,
+  newGroupId: string,
+): ProjectLayout {
+  const l = clone(layout);
+  const holder = l.groups.find((g) => g.tabs.some((t) => t.ref === tab.ref));
+  if (holder) {
+    holder.activeRef = tab.ref;
+    l.activeGroupId = holder.id;
+    return l;
+  }
+  let from = l.groups.findIndex((g) => g.tabs.some((t) => t.ref === fromRef));
+  if (from === -1) from = l.groups.findIndex((g) => g.id === l.activeGroupId);
+  if (from === -1) from = l.groups.length - 1;
+  if (from === -1) {
+    l.groups.push({ id: newGroupId, tabs: [tab], activeRef: tab.ref });
+    l.weights.push(1);
+    l.activeGroupId = newGroupId;
+    return l;
+  }
+  const right = l.groups.slice(from + 1).find((g) => g.tabs.some((t) => t.kind === "file"));
+  if (right) {
+    right.tabs.push(tab);
+    right.activeRef = tab.ref;
+    l.activeGroupId = right.id;
+    return l;
+  }
+  const half = l.weights[from] / 2;
+  l.weights[from] = half;
+  l.weights.splice(from + 1, 0, half);
+  l.groups.splice(from + 1, 0, { id: newGroupId, tabs: [tab], activeRef: tab.ref });
+  l.activeGroupId = newGroupId;
+  return l;
+}
+
 /** Just enough of a Project for the repair: its id and which sessions it holds. */
 export interface LayoutProject {
   id: string;

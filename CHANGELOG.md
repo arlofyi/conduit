@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Changed — a file clicked in the terminal opens beside it.** Ctrl/Cmd-clicking a file
+  path in a terminal now opens the file in a pane to the right of that terminal instead of
+  as a tab over it, so the agent and the file are on screen together. Further files join
+  that pane as tabs; a file that is already open is brought to the front where it is.
 - **Added — tables in Live Preview.** A markdown table in a note is drawn as a table,
   with bold, links and tags inside its cells, instead of rows of pipes. Click a cell to
   edit: the table's source appears with the cursor on that row, and it is drawn again
