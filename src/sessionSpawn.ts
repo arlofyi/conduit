@@ -1,8 +1,12 @@
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import { useStore, workingDirOf, effectiveDirOf, baseName } from "./store";
 import { markEnded, markSpawned, runtimeOf } from "./sessionRuntime";
+import { runAfterInflight } from "./spawnSequence";
 
 const SHELL_SUFFIX = "::term";
+
+/** The tail of each session's queue of `pty_spawn` calls (see `runAfterInflight`). */
+const inflight = new Map<string, Promise<void>>();
 
 export type SpawnOpts = {
   cols: number;
@@ -16,9 +20,23 @@ export type SpawnOpts = {
 /**
  * The ONLY caller of `pty_spawn`. Builds the arguments for an agent session id or a
  * `<id>::term` companion shell id. Without a channel it is a no-op for a session already
- * spawned (Rust would treat it as a re-attach with nothing to attach).
+ * spawned (Rust would treat it as a re-attach with nothing to attach) -- including one whose
+ * spawn is still in flight, since a real spawn marks the runtime before it awaits.
+ *
+ * Calls for one id never overlap in Rust: each waits for the previous one to settle
+ * (`runAfterInflight`), and only THEN reads whether the session is spawned. So an attach
+ * that arrives while the headless start is in flight re-attaches after it (no prompt); if
+ * that start failed (un-marked, prompt restored), the attach becomes the real spawn and
+ * carries the prompt itself. Rust's `SPAWN_GATE` gives no FIFO order, so this cannot be
+ * left to it.
  */
-export async function ensureSpawned(sessionId: string, opts: SpawnOpts): Promise<void> {
+export function ensureSpawned(sessionId: string, opts: SpawnOpts): Promise<void> {
+  if (runtimeOf(sessionId).spawned && !opts.channel) return Promise.resolve();
+  return runAfterInflight(inflight, sessionId, () => spawnNow(sessionId, opts));
+}
+
+async function spawnNow(sessionId: string, opts: SpawnOpts): Promise<void> {
+  // Re-read AFTER any earlier call settled: that re-read is the whole ordering fix.
   const already = runtimeOf(sessionId).spawned;
   if (already && !opts.channel) return;
 
@@ -35,6 +53,10 @@ export async function ensureSpawned(sessionId: string, opts: SpawnOpts): Promise
   }
   if (!found) throw new Error(`no such session: ${sessionId}`);
   const { project, session } = found;
+  // A call that waited behind an in-flight one can find the agent stopped meanwhile (the
+  // stop ended the runtime). It must not become a cold spawn that undoes the stop; nobody
+  // asks to START a stopped agent, since a resume clears the flag first.
+  if (!already && !shellOnly && session.stopped) return;
 
   let workingDirectory: string;
   let worktreeName: string | null = null;
