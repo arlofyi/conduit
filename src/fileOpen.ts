@@ -34,12 +34,13 @@ export async function resolveFileToken(token: string, bases: string[]): Promise<
 }
 
 /** Resolve and open as an editor tab, at the line when one was given. `quiet` skips the
- *  "not found" toast (the terminal, where a dead underline is its own answer). */
+ *  "not found" toast (the terminal, where a dead underline is its own answer). `beside`
+ *  names the tab the click came from, so the file opens in a column to its right. */
 export async function openFileToken(
   projectId: string,
   token: string,
   bases: string[],
-  opts: { quiet?: boolean } = {},
+  opts: { quiet?: boolean; beside?: string } = {},
 ): Promise<boolean> {
   const r = await resolveFileToken(token, bases);
   const st = useStore.getState();
@@ -47,7 +48,10 @@ export async function openFileToken(
     if (!opts.quiet) st.pushToast(`Couldn't find ${token} in this session's folder.`, "error");
     return false;
   }
-  st.openFile(projectId, r.absPath, r.line != null ? { reveal: { line: r.line, col: r.col ?? 1 } } : undefined);
+  st.openFile(projectId, r.absPath, {
+    ...(r.line != null ? { reveal: { line: r.line, col: r.col ?? 1 } } : {}),
+    ...(opts.beside ? { beside: opts.beside } : {}),
+  });
   return true;
 }
 

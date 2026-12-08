@@ -37,7 +37,7 @@ import {
   sameMirror,
   type Mirror,
 } from "./routeMirror";
-import { insertTabAt, repairLayout } from "./layout";
+import { insertTabAt, openBeside, repairLayout } from "./layout";
 import { nearestOnRef } from "./sessionHeader";
 import { pushDiff, popDiff, closeDiffs, diffQueueState, type PendingDiff } from "./ideBridge";
 import { chatDrafts, diffDrafts } from "./drafts";
@@ -2053,11 +2053,13 @@ interface AppState {
   setGroupWeights: (projectId: string, weights: number[]) => void;
   /** Open a file tab. `preview: true` opens transiently: it replaces the active
    *  group's current preview tab; a later explicit open (or an edit) pins it.
-   *  `reveal` is a one-shot scroll target (terminal path-click's :line:col). */
+   *  `reveal` is a one-shot scroll target (terminal path-click's :line:col).
+   *  `beside` is the ref of the tab the open came from (a terminal's session id): a file
+   *  not yet open goes in a column to its right (`openBeside`), not over it. */
   openFile: (
     projectId: string,
     path: string,
-    opts?: { preview?: boolean; reveal?: { line: number; col?: number } },
+    opts?: { preview?: boolean; reveal?: { line: number; col?: number }; beside?: string },
   ) => void;
   /** Clear the preview flag on any tab holding `ref` (pin). */
   pinTab: (projectId: string, ref: string) => void;
@@ -3983,7 +3985,7 @@ export const useStore = create<AppState>((set, get) => {
             return l2;
           }
         }
-        return rOpenTab(l2, tab);
+        return opts?.beside ? openBeside(l2, tab, opts.beside, uid()) : rOpenTab(l2, tab);
       });
       if (!already) registry.acquire(path);
       if (replaced) {
