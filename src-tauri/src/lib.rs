@@ -1502,6 +1502,56 @@ fn set_project_color(id: String, color: Option<String>, store: State<Arc<Store>>
     store.set_project_color(&id, color)
 }
 
+// ---- Product commands (sidebar groups of projects; see store.rs) ----------------
+
+#[tauri::command]
+fn list_products(store: State<Arc<Store>>) -> Vec<store::Product> {
+    store.list_products()
+}
+
+#[tauri::command]
+fn add_product(
+    name: String,
+    profile_id: Option<String>,
+    store: State<Arc<Store>>,
+) -> store::Product {
+    store.add_product(&name, profile_id)
+}
+
+#[tauri::command]
+fn rename_product(id: String, name: String, store: State<Arc<Store>>) -> bool {
+    store.rename_product(&id, &name)
+}
+
+#[tauri::command]
+fn set_product_color(id: String, color: Option<String>, store: State<Arc<Store>>) -> bool {
+    store.set_product_color(&id, color)
+}
+
+#[tauri::command]
+fn remove_product(id: String, store: State<Arc<Store>>) -> bool {
+    store.remove_product(&id)
+}
+
+#[tauri::command]
+fn set_project_product(
+    project_id: String,
+    product_id: Option<String>,
+    store: State<Arc<Store>>,
+) -> bool {
+    store.set_project_product(&project_id, product_id)
+}
+
+#[tauri::command]
+fn move_projects_block(
+    ids: Vec<String>,
+    anchor: Option<String>,
+    after: bool,
+    store: State<Arc<Store>>,
+) -> bool {
+    store.move_projects_block(&ids, anchor.as_ref(), after)
+}
+
 // ---- Profile commands ---------------------------------------------------------
 
 #[tauri::command]
@@ -4135,6 +4185,13 @@ pub fn run() {
             take_pending_opens,
             close_window,
             set_project_color,
+            list_products,
+            add_product,
+            rename_product,
+            set_product_color,
+            remove_product,
+            set_project_product,
+            move_projects_block,
             root_chat::root_chat_send,
             root_chat::root_chat_stop,
             root_chat::root_chat_history,

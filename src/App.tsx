@@ -44,6 +44,8 @@ import { useSessionContext } from "./hooks/useSessionContext";
 import { getLastFocusedEditor } from "./monaco/setup";
 import { Sidebar } from "./components/Sidebar";
 import { RootChatView } from "./components/RootChatView";
+import { NowView } from "./components/NowView";
+import { StubView } from "./components/StubView";
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
 import { RightColumn } from "./components/RightColumn";
 import { Onboarding } from "./components/Onboarding";
@@ -142,6 +144,9 @@ export default function App() {
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
   const rightCollapsed = useStore((s) => s.rightCollapsed);
   const rootChatActive = useStore((s) => s.selectedRootChatId !== null);
+  const globalView = useStore((s) => s.globalView);
+  // A root chat and a global view (Now / Work / Docs) cover the workspace the same way.
+  const coverActive = rootChatActive || globalView !== null;
   const showSettings = useStore((s) => s.showSettings);
   const settingsTab = useStore((s) => s.settingsTab);
   const setShowSettings = useStore((s) => s.setShowSettings);
@@ -177,7 +182,8 @@ export default function App() {
   }, []);
 
   // ⌘P / ⌘⇧F palettes (menu-dispatched; rendered at the app root like Settings).
-  const [palette, setPalette] = useState<"quickopen" | "search" | "commands" | null>(null);
+  const palette = useStore((s) => s.palette);
+  const setPalette = useStore((s) => s.setPalette);
 
   useEffect(() => {
     // Discover + start enabled plugins, but only on the main window. `windowProfile`
@@ -1273,7 +1279,7 @@ export default function App() {
         {/* Root chat swap is CSS-only: the terminal workspace (and the keep-alive
             shell in RightColumn below) stays mounted under display:none while the
             chat layer shows — unmounting either would kill live PTYs. */}
-        <div style={rootChatActive ? { display: "none" } : { display: "contents" }}>
+        <div style={coverActive ? { display: "none" } : { display: "contents" }}>
           <WorkspaceCenter
             projects={projects}
             projectId={selectedProjectId}
@@ -1285,7 +1291,16 @@ export default function App() {
             <RootChatView />
           </ErrorBoundary>
         )}
-        {!rightCollapsed && !rootChatActive && (
+        {!rootChatActive && globalView !== null && (
+          <ErrorBoundary name="global-view">
+            {globalView === "now" ? (
+              <NowView />
+            ) : (
+              <StubView name={globalView === "work" ? "Work" : "Docs"} />
+            )}
+          </ErrorBoundary>
+        )}
+        {!rightCollapsed && !coverActive && (
           <div
             className={`resizer ${dragging ? "dragging" : ""}`}
             onMouseDown={startResize}
@@ -1297,7 +1312,7 @@ export default function App() {
             mounted) when collapsed or while a root chat is showing. */}
         <div
           style={
-            rightCollapsed || rootChatActive
+            rightCollapsed || coverActive
               ? { display: "none" }
               : { display: "contents" }
           }

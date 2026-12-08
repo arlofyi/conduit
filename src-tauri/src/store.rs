@@ -426,6 +426,28 @@ pub struct Project {
     /// picked becomes state — the derived accent stays derived (see layout.ts).
     #[serde(default)]
     pub color: Option<String>,
+    /// The product (a sidebar group of projects) this project is under. `None` = loose,
+    /// and then the key is not written at all, so a state.json with no products in use is
+    /// byte-for-byte what an older build writes. An id naming no record in `products` is
+    /// drawn as loose (the frontend's rule), never hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+}
+
+/// A product: a named, coloured group of projects in the sidebar. Grouping only — it has
+/// no sessions, no chat and no folder of its own. It has no position either: it is drawn
+/// where its first member sits in `projects`, so there is one order, not two.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Product {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    /// The profile it was made in. Only decides where an EMPTY product shows; one with
+    /// members shows wherever a member does.
+    #[serde(default)]
+    pub profile_id: Option<String>,
 }
 
 /// A named sidebar workspace (profiles MVP, 2026-08-27): the sidebar shows only the
@@ -703,6 +725,9 @@ pub struct PersistState {
     pub orchestration_policy: crate::orchestration_policy::PolicyDocument,
     #[serde(default)]
     pub profiles: Vec<Profile>,
+    /// Sidebar groups of projects. `#[serde(default)]`: absent in every older state.json.
+    #[serde(default)]
+    pub products: Vec<Product>,
     /// The profile the sidebar was last filtered to; restored on launch. None = Default.
     #[serde(default)]
     pub active_profile_id: Option<String>,
@@ -723,6 +748,7 @@ pub struct Store {
     orchestration_policy: Mutex<crate::orchestration_policy::PolicyDocument>,
     policy_write: Mutex<()>,
     profiles: Mutex<Vec<Profile>>,
+    products: Mutex<Vec<Product>>,
     active_profile_id: Mutex<Option<String>>,
     /// The local-endpoint API key, held in memory for the app's lifetime only. Never part
     /// of `PersistState`/`save()`, never logged; injected into the child's env at spawn.
@@ -1029,6 +1055,7 @@ impl Store {
             orchestration_policy: Mutex::new(state.orchestration_policy),
             policy_write: Mutex::new(()),
             profiles: Mutex::new(state.profiles),
+            products: Mutex::new(state.products),
             active_profile_id: Mutex::new(state.active_profile_id),
             provider_keys: Mutex::new(HashMap::new()),
             save_path,
@@ -1115,6 +1142,11 @@ impl Store {
                 .clone(),
             profiles: self
                 .profiles
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            products: self
+                .products
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
@@ -1209,6 +1241,7 @@ impl Store {
             // if another window has since changed the global active profile.
             profile_id,
             color: None,
+            product_id: None,
         };
         let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
         projects.push(project.clone());
@@ -1566,6 +1599,154 @@ impl Store {
             }
         }
         self.save(&projects);
+        true
+    }
+
+    // ---- Products: sidebar groups of projects --------------------------------------
+    // Lock order: `projects` before `products`, never the reverse. `save` reads `products`
+    // while its caller holds `projects`, so a method that held `products` and then waited
+    // for `projects` would deadlock against any concurrent save. A method that only needs
+    // `products` takes it and DROPS it before touching `projects`.
+
+    pub fn list_products(&self) -> Vec<Product> {
+        self.products
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn add_product(&self, name: &str, profile_id: Option<String>) -> Product {
+        let product = Product {
+            id: Uuid::new_v4().to_string(),
+            name: name.trim().to_string(),
+            color: None,
+            profile_id,
+        };
+        self.products
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(product.clone());
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        self.save(&projects);
+        product
+    }
+
+    /// Change one product in place. False when it does not exist or `change` declines.
+    fn update_product(&self, id: &str, change: impl FnOnce(&mut Product) -> bool) -> bool {
+        let changed = {
+            let mut products = self.products.lock().unwrap_or_else(|e| e.into_inner());
+            products.iter_mut().find(|p| p.id == id).is_some_and(change)
+        };
+        if changed {
+            let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+            self.save(&projects);
+        }
+        changed
+    }
+
+    /// An empty name is refused: a product is found by its name and nothing else.
+    pub fn rename_product(&self, id: &str, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        self.update_product(id, |p| {
+            p.name = name.to_string();
+            true
+        })
+    }
+
+    pub fn set_product_color(&self, id: &str, color: Option<String>) -> bool {
+        self.update_product(id, |p| {
+            p.color = color;
+            true
+        })
+    }
+
+    /// Remove the GROUP. Its projects and their sessions stay, as loose projects.
+    pub fn remove_product(&self, id: &str) -> bool {
+        let removed = {
+            let mut products = self.products.lock().unwrap_or_else(|e| e.into_inner());
+            let before = products.len();
+            products.retain(|p| p.id != id);
+            products.len() != before
+        };
+        if !removed {
+            return false;
+        }
+        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        for p in projects.iter_mut() {
+            if p.product_id.as_deref() == Some(id) {
+                p.product_id = None;
+            }
+        }
+        self.save(&projects);
+        true
+    }
+
+    /// Put a project under a product (`Some`) or make it loose (`None`). A product that
+    /// does not exist is refused, so a stale window cannot file a project under nothing.
+    pub fn set_project_product(&self, project_id: &str, product_id: Option<String>) -> bool {
+        // `projects` first, THEN `products`: the order `save` takes them in, and the one
+        // that makes the check and the write a single step. Checked before taking
+        // `projects`, a product removed in between would be assigned anyway, and
+        // `remove_product` (which clears members under `projects`) would already be past it.
+        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref id) = product_id {
+            let known = self
+                .products
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|p| &p.id == id);
+            if !known {
+                return false;
+            }
+        }
+        let Some(project) = projects.iter_mut().find(|p| p.id == project_id) else {
+            return false;
+        };
+        project.product_id = product_id;
+        self.save(&projects);
+        true
+    }
+
+    /// Move several projects as ONE block to just before (or `after`) the project
+    /// `anchor`; `None` moves them to the end. The block keeps the order its projects
+    /// already have in the list, whatever order `ids` names them in. This is how a
+    /// product is dragged: a product has no position of its own, its members do.
+    /// False, and nothing moves, when no id is known, or the anchor is unknown or is
+    /// itself in the block.
+    pub fn move_projects_block(
+        &self,
+        ids: &[String],
+        anchor: Option<&String>,
+        after: bool,
+    ) -> bool {
+        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        if anchor.is_some_and(|a| ids.contains(a) || !projects.iter().any(|p| &p.id == a)) {
+            return false;
+        }
+        let before: Vec<String> = projects.iter().map(|p| p.id.clone()).collect();
+        let (block, mut rest): (Vec<Project>, Vec<Project>) =
+            projects.drain(..).partition(|p| ids.contains(&p.id));
+        if block.is_empty() {
+            *projects = rest;
+            return false;
+        }
+        let at = match anchor {
+            // Present: checked above, and it is not in the block.
+            Some(a) => {
+                rest.iter().position(|p| &p.id == a).unwrap_or(rest.len()) + usize::from(after)
+            }
+            None => rest.len(),
+        };
+        rest.splice(at..at, block);
+        *projects = rest;
+        // Dropped back where it was: no disk write.
+        if projects.iter().map(|p| &p.id).ne(before.iter()) {
+            self.save(&projects);
+        }
         true
     }
 
@@ -3033,6 +3214,7 @@ mod tests {
                 orchestration_policy: Mutex::new(Default::default()),
                 policy_write: Mutex::new(()),
                 profiles: Mutex::new(Vec::new()),
+                products: Mutex::new(Vec::new()),
                 active_profile_id: Mutex::new(None),
                 provider_keys: Mutex::new(HashMap::new()),
                 save_path: dir.join("state.json"),
@@ -4677,6 +4859,123 @@ mod tests {
             "clearing returns to derived"
         );
         assert!(!store.set_project_color("nope", None));
+    }
+
+    #[test]
+    fn a_state_from_before_products_loads_with_none() {
+        let old = r#"{"projects":[{"id":"p1","name":"a","path":"/a"}]}"#;
+        let state: PersistState = serde_json::from_str(old).unwrap();
+        assert!(state.products.is_empty());
+        assert_eq!(state.projects[0].product_id, None);
+    }
+
+    #[test]
+    fn products_round_trip_and_a_loose_project_writes_no_product_key() {
+        let dir = temp_dir("products_rt");
+        let store = Store::for_test(&dir);
+        let a = store.add_project("/a".into(), None);
+        let b = store.add_project("/b".into(), None);
+        let arlo = store.add_product("  Arlo ", Some("work".into()));
+        assert_eq!(arlo.name, "Arlo");
+        assert!(store.set_project_product(&a.id, Some(arlo.id.clone())));
+        assert!(store.set_product_color(&arlo.id, Some("#abc".into())));
+        assert!(store.rename_product(&arlo.id, " Arlo 2 "));
+
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
+        let by_id = |id: &str| {
+            raw["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(by_id(&a.id)["productId"], arlo.id.as_str());
+        assert!(by_id(&b.id).get("productId").is_none());
+        assert_eq!(
+            raw["products"],
+            serde_json::json!([{"id": arlo.id, "name": "Arlo 2", "color": "#abc", "profileId": "work"}])
+        );
+        let reloaded: PersistState = serde_json::from_value(raw).unwrap();
+        assert_eq!(reloaded.products.len(), 1);
+        assert_eq!(
+            reloaded.projects[0].product_id.as_deref(),
+            Some(arlo.id.as_str())
+        );
+    }
+
+    #[test]
+    fn a_project_can_only_join_a_product_that_exists() {
+        let dir = temp_dir("products_join");
+        let store = Store::for_test(&dir);
+        let a = store.add_project("/a".into(), None);
+        assert!(!store.set_project_product(&a.id, Some("nope".into())));
+        assert!(!store.set_project_product("no-project", None));
+        assert_eq!(store.list()[0].product_id, None);
+        let arlo = store.add_product("Arlo", None);
+        assert!(store.set_project_product(&a.id, Some(arlo.id.clone())));
+        assert!(store.set_project_product(&a.id, None));
+        assert_eq!(store.list()[0].product_id, None);
+        assert!(!store.rename_product("nope", "x"));
+        assert!(!store.rename_product(&arlo.id, "   "));
+        assert!(!store.set_product_color("nope", None));
+    }
+
+    #[test]
+    fn removing_a_product_ungroups_its_projects_and_keeps_them() {
+        let dir = temp_dir("products_rm");
+        let store = Store::for_test(&dir);
+        let a = store.add_project("/a".into(), None);
+        let b = store.add_project("/b".into(), None);
+        let arlo = store.add_product("Arlo", None);
+        let other = store.add_product("Other", None);
+        store.set_project_product(&a.id, Some(arlo.id.clone()));
+        store.set_project_product(&b.id, Some(other.id.clone()));
+        assert!(store.remove_product(&arlo.id));
+        assert!(!store.remove_product(&arlo.id));
+        let projects = store.list();
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0].product_id, None);
+        assert_eq!(projects[1].product_id.as_deref(), Some(other.id.as_str()));
+        assert_eq!(store.list_products().len(), 1);
+    }
+
+    #[test]
+    fn a_block_of_projects_moves_together_keeping_its_own_order() {
+        let dir = temp_dir("products_block");
+        let store = Store::for_test(&dir);
+        let ids: Vec<String> = ["/a", "/b", "/c", "/d", "/e"]
+            .iter()
+            .map(|p| store.add_project((*p).into(), None).id)
+            .collect();
+        let order = |s: &Store| -> String {
+            s.list()
+                .iter()
+                .map(|p| p.path.trim_start_matches('/').to_string())
+                .collect()
+        };
+        let (a, b, c, d, e) = (&ids[0], &ids[1], &ids[2], &ids[3], &ids[4]);
+        // The block is given out of order and keeps the list's order, not the argument's.
+        assert!(store.move_projects_block(&[d.clone(), b.clone()], Some(a), false));
+        assert_eq!(order(&store), "bdace");
+        assert!(store.move_projects_block(&[b.clone(), d.clone()], Some(c), true));
+        assert_eq!(order(&store), "acbde");
+        assert!(store.move_projects_block(std::slice::from_ref(a), None, false));
+        assert_eq!(order(&store), "cbdea");
+        // Unknown ids are ignored; nothing known to move is a refusal.
+        assert!(store.move_projects_block(&["nope".into(), e.clone()], Some(c), false));
+        assert_eq!(order(&store), "ecbda");
+        assert!(!store.move_projects_block(&["nope".into()], Some(c), false));
+        // An anchor inside the block, or one that does not exist, changes nothing.
+        assert!(!store.move_projects_block(&[c.clone(), b.clone()], Some(b), true));
+        assert!(!store.move_projects_block(
+            std::slice::from_ref(c),
+            Some(&"nope".to_string()),
+            true
+        ));
+        assert_eq!(order(&store), "ecbda");
     }
 
     #[test]

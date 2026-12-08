@@ -344,6 +344,19 @@ export interface Project {
   /** User-CHOSEN accent colour; absent/null = derive (or no colour when auto is off).
    *  Resolved everywhere through resolveProjectColor (layout.ts). */
   color?: string | null;
+  /** The product (a sidebar group of projects) this project is under; absent/null = loose.
+   *  An id naming no known product is drawn as loose (sidebarArrange.ts). */
+  productId?: string | null;
+}
+
+/** A product: a named, coloured group of projects in the sidebar. Grouping only. It has no
+ *  position of its own: it is drawn where its first member sits in `projects`. */
+export interface Product {
+  id: string;
+  name: string;
+  color?: string | null;
+  /** The profile it was made in; only decides where an EMPTY product shows. */
+  profileId?: string | null;
 }
 
 // ---- Task board (Conductor board) ----
@@ -388,6 +401,8 @@ export type { ContinuityFeed, FeedDecision, FeedMessage } from "./continuityFeed
  *  still-mounted terminals — none of them may unmount or reparent a TerminalView. */
 export type { CenterMode } from "./centerViews";
 
+export type GlobalView = "now" | "work" | "docs";
+export type PaletteKind = "quickopen" | "search" | "commands";
 export type SessionStatus = "idle" | "running" | "needsInput" | "done";
 export type TodoStatus = "pending" | "in_progress" | "completed";
 
@@ -447,11 +462,13 @@ const EMPTY_LIVE: LiveState = { status: "idle", todos: [] };
 export interface ContextMenuState {
   x: number;
   y: number;
-  kind: "session" | "project" | "rootchat";
+  kind: "session" | "project" | "rootchat" | "product";
   /** Empty string for kind "rootchat" — root chats live above all projects. */
   projectId: string;
   sessionId?: string;
   rootChatId?: string;
+  /** For kind "product". */
+  productId?: string;
 }
 
 export type TopTab = "files" | "changes" | "todos" | "subagents";
@@ -1461,6 +1478,14 @@ interface AppState {
   rootChats: RootChat[];
   /** Non-null while the chat view overlays the (still-mounted) terminal workspace. */
   selectedRootChatId: string | null;
+  /** Now / Work / Docs: a global view covering the workspace exactly as a root chat does
+   *  (CSS only; every terminal stays mounted). Runtime only, never persisted, and
+   *  mutually exclusive with `selectedRootChatId`. */
+  globalView: GlobalView | null;
+  openGlobalView: (view: GlobalView) => void;
+  /** Which palette overlay is open. Lives here so the sidebar's "Find or jump" can open it. */
+  palette: PaletteKind | null;
+  setPalette: (palette: PaletteKind | null) => void;
   /** Chat id → rendered items. History replaces; live stream appends. Runtime-only —
    *  the transcript on disk is the source of truth, never persisted here. */
   rootChatItems: Record<string, ChatItem[]>;
@@ -1917,6 +1942,23 @@ interface AppState {
 
   setTopTab: (t: TopTab) => void;
   setBottomTab: (t: BottomTab) => void;
+  // ---- products: sidebar groups of projects (stored in Rust; see store.rs) ----
+  products: Product[];
+  loadProducts: () => Promise<void>;
+  /** Make a product, optionally with these projects under it. Resolves with it, or null. */
+  addProduct: (name: string, projectIds?: string[]) => Promise<Product | null>;
+  renameProduct: (id: string, name: string) => Promise<void>;
+  setProductColor: (id: string, color: string | null) => Promise<void>;
+  /** Removes the GROUP only; its projects become loose. */
+  removeProduct: (id: string) => Promise<void>;
+  setProjectProduct: (projectId: string, productId: string | null) => Promise<void>;
+  /** Move projects as one block before/after `anchorId` (null = to the end), keeping the
+   *  order they already have. How a product is dragged. */
+  moveProjectsBlock: (ids: string[], anchorId: string | null, after: boolean) => Promise<void>;
+  /** The "New product" / "Name and projects" dialog: `productId: null` makes a new one. */
+  productDialog: { productId: string | null } | null;
+  openProductDialog: (productId: string | null) => void;
+  closeProductDialog: () => void;
   openMenu: (menu: ContextMenuState) => void;
   closeMenu: () => void;
   startRename: (sessionId: string) => void;
@@ -2111,6 +2153,10 @@ export const useStore = create<AppState>((set, get) => {
     profileWindowMode: readProfileWindowMode(),
     rootChats: [],
     selectedRootChatId: null,
+    globalView: null,
+    openGlobalView: (view) => set({ globalView: view, selectedRootChatId: null }),
+    palette: null,
+    setPalette: (palette) => set({ palette }),
     rootChatItems: {},
     rootChatRunning: {},
     workspaceRoot: readWorkspaceRoot(),
@@ -2192,6 +2238,7 @@ export const useStore = create<AppState>((set, get) => {
     toasts: [],
 
     load: async () => {
+      void get().loadProducts();
       const [
         projects,
         home,
@@ -2316,6 +2363,7 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     mergeSyncedSlices: async () => {
+      void get().loadProducts();
       const [projects, profiles, accounts, defaultAccounts] = await Promise.all([
         invoke<Project[]>("load_projects").catch(() => null),
         invoke<Profile[]>("list_profiles").catch(() => null),
@@ -3198,7 +3246,7 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     selectProject: (projectId) =>
-      set({ selectedProjectId: projectId, selectedRootChatId: null }),
+      set({ selectedProjectId: projectId, selectedRootChatId: null, globalView: null }),
 
     // ---- root chat (HQ) ----
 
@@ -3215,6 +3263,7 @@ export const useStore = create<AppState>((set, get) => {
       set((st) => ({
         rootChats: [...st.rootChats, chat],
         selectedRootChatId: chat.id,
+        globalView: null,
         rootChatItems: { ...st.rootChatItems, [chat.id]: [] },
       }));
     },
@@ -3247,7 +3296,7 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     openRootChat: async (id) => {
-      set({ selectedRootChatId: id });
+      set({ selectedRootChatId: id, globalView: null });
       const items = await invoke<ChatItem[]>("root_chat_history", { chatId: id }).catch(
         () => [] as ChatItem[],
       );
@@ -3256,7 +3305,7 @@ export const useStore = create<AppState>((set, get) => {
       set((st) => ({ rootChatItems: { ...st.rootChatItems, [id]: items } }));
     },
 
-    closeRootChat: () => set({ selectedRootChatId: null }),
+    closeRootChat: () => set({ selectedRootChatId: null, globalView: null }),
 
     sendRootChat: async (id, text) => {
       if (get().rootChatRunning[id]) return;
@@ -3365,7 +3414,7 @@ export const useStore = create<AppState>((set, get) => {
         // session is not in the store yet.
         if (before) {
           const focus = approvalFocus(before);
-          set({ selectedProjectId: focus.projectId, selectedRootChatId: null });
+          set({ selectedProjectId: focus.projectId, selectedRootChatId: null, globalView: null });
           get().pushToast(focus.toast);
         }
       } catch (e) {
@@ -3393,13 +3442,13 @@ export const useStore = create<AppState>((set, get) => {
         const hosted = get().layouts[host];
         const g = hosted?.groups.find((x) => x.tabs.some((t) => t.ref === sessionId));
         if (g) {
-          set({ selectedRootChatId: null });
+          set({ selectedRootChatId: null, globalView: null });
           get().setActiveTab(host, g.id, sessionId);
           clearNeeds(sessionId);
           return;
         }
       }
-      set({ selectedProjectId: projectId, selectedRootChatId: null });
+      set({ selectedProjectId: projectId, selectedRootChatId: null, globalView: null });
       applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: sessionId }));
       clearNeeds(sessionId);
       // Opening a hibernated session is what un-hibernates it — that's the promise the
@@ -3411,12 +3460,12 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     openTab: (projectId, tab) => {
-      set({ selectedRootChatId: null });
+      set({ selectedRootChatId: null, globalView: null });
       if (tab.kind === "session") get().unparkSession(tab.ref);
       applyLayout(projectId, (l) => rOpenTab(l, tab));
     },
     openToSide: (projectId, tab) => {
-      set({ selectedProjectId: projectId, selectedRootChatId: null });
+      set({ selectedProjectId: projectId, selectedRootChatId: null, globalView: null });
       applyLayout(projectId, (l) => rOpenToSide(l, tab));
       if (tab.kind === "session") {
         clearNeeds(tab.ref);
@@ -3427,7 +3476,7 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
     openFile: (projectId, path, opts) => {
-      set({ selectedRootChatId: null });
+      set({ selectedRootChatId: null, globalView: null });
       const l = get().layouts[projectId];
       // Only a genuinely new tab bumps the ref (rOpenTab just re-activates an existing one).
       const already = !!l && l.groups.some((g) => g.tabs.some((t) => t.ref === path));
@@ -4192,6 +4241,77 @@ export const useStore = create<AppState>((set, get) => {
     setNewProjectDialog: (v) => set({ newProjectDialog: v }),
     setSettingsTab: (t) => set({ settingsTab: t }),
 
+    products: [],
+    loadProducts: async () => {
+      const products = await invoke<Product[]>("list_products").catch(() => null);
+      if (products) set({ products });
+    },
+    addProduct: async (name, projectIds = []) => {
+      const clean = name.trim();
+      if (!clean) return null;
+      const product = await invoke<Product>("add_product", {
+        name: clean,
+        profileId: stampProfileId(),
+      }).catch(() => null);
+      if (!product) return null;
+      set((s) => ({ products: [...s.products, product] }));
+      for (const id of projectIds) await get().setProjectProduct(id, product.id);
+      return product;
+    },
+    renameProduct: async (id, name) => {
+      const clean = name.trim();
+      if (!clean) return;
+      const ok = await invoke<boolean>("rename_product", { id, name: clean }).catch(() => false);
+      if (ok) {
+        set((s) => ({ products: s.products.map((g) => (g.id === id ? { ...g, name: clean } : g)) }));
+      }
+    },
+    setProductColor: async (id, color) => {
+      const ok = await invoke<boolean>("set_product_color", { id, color }).catch(() => false);
+      if (ok) {
+        set((s) => ({ products: s.products.map((g) => (g.id === id ? { ...g, color } : g)) }));
+      }
+    },
+    removeProduct: async (id) => {
+      const ok = await invoke<boolean>("remove_product", { id }).catch(() => false);
+      if (!ok) return;
+      set((s) => ({
+        products: s.products.filter((g) => g.id !== id),
+        projects: s.projects.map((p) => (p.productId === id ? { ...p, productId: null } : p)),
+      }));
+    },
+    setProjectProduct: async (projectId, productId) => {
+      const ok = await invoke<boolean>("set_project_product", { projectId, productId }).catch(
+        () => false,
+      );
+      if (ok) {
+        set((s) => ({
+          projects: s.projects.map((p) => (p.id === projectId ? { ...p, productId } : p)),
+        }));
+      }
+    },
+    moveProjectsBlock: async (ids, anchorId, after) => {
+      // Mirrored first, like reorderProject: the move is local-first, and a persist
+      // failure costs only the order on next launch. Same rules as the Rust side.
+      set((s) => {
+        if (anchorId !== null && (ids.includes(anchorId) || !s.projects.some((p) => p.id === anchorId))) {
+          return {};
+        }
+        const block = s.projects.filter((p) => ids.includes(p.id));
+        if (block.length === 0) return {};
+        const rest = s.projects.filter((p) => !ids.includes(p.id));
+        const at =
+          anchorId === null
+            ? rest.length
+            : rest.findIndex((p) => p.id === anchorId) + (after ? 1 : 0);
+        rest.splice(at, 0, ...block);
+        return { projects: rest };
+      });
+      await invoke("move_projects_block", { ids, anchor: anchorId, after }).catch(() => {});
+    },
+    productDialog: null,
+    openProductDialog: (productId) => set({ productDialog: { productId }, menu: null }),
+    closeProductDialog: () => set({ productDialog: null }),
     openMenu: (menu) => set({ menu }),
     closeMenu: () => set({ menu: null }),
     startRename: (sessionId) => set({ editingSessionId: sessionId, menu: null }),

@@ -7325,3 +7325,428 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
 /* "sudo for sessions" card (SudoDock.tsx): the password field and a refusal under it. */
 .sudo-card-pw { display: block; width: 100%; box-sizing: border-box; margin: 8px 0 0; }
 .sudo-card-error { color: var(--red); }
+
+/* ---- Sidebar: top block, section "+", project status, Quiet fold, global views ----
+   The shape is Conduit Rooms' sidebar: what needs you is readable without opening
+   anything. Every colour below is an existing token, so both themes follow. */
+.sidebar-find {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  /* The same breathing room a section heading gets above it (8px of its own padding
+     over the row before it), so the bar reads as its own block, not as the first row. */
+  margin: 0 0 12px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+  text-align: left;
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+.sidebar-find:hover {
+  color: var(--text-mid);
+  border-color: var(--accent);
+}
+.sidebar-find kbd {
+  margin-left: auto;
+  font: inherit;
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.nav-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 7px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  color: var(--text-bright);
+  text-align: left;
+}
+.nav-row:hover {
+  background: var(--hover);
+}
+.nav-row.selected {
+  background: var(--selection-bg);
+}
+.nav-row .name {
+  flex: 1;
+}
+.nav-row .nav-icon {
+  display: flex;
+  color: var(--text-mid);
+}
+.nav-row.selected .nav-icon {
+  color: var(--accent);
+}
+.nav-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-mid);
+}
+.nav-count.needs {
+  color: var(--pill-needs-text);
+}
+
+.section-label {
+  justify-content: space-between;
+}
+.section-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--text-dim);
+}
+.section-add:hover {
+  color: var(--accent);
+  background: var(--hover);
+}
+
+/* The project's rolled-up status, at the right of its name. It never squeezes the name
+   out: the name keeps flex: 1 and ellipsizes, this keeps its own width. */
+.project-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.project-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.project-status.needs_you { color: var(--pill-needs-text); }
+.project-status.done { color: var(--green); }
+.project-status.working { color: var(--accent); }
+.project-status-dot.needs_you { background: var(--pill-needs-text); }
+.project-status-dot.done { background: var(--green); }
+.project-status-dot.working { background: var(--accent); }
+
+.quiet-fold {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+/* With no project above it there is nothing for the divider to divide. */
+.quiet-fold.alone {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.quiet-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--text-mid);
+  text-align: left;
+}
+.quiet-toggle:hover {
+  background: var(--hover);
+}
+.quiet-toggle > span:first-child {
+  flex: 1;
+}
+.quiet-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+.quiet-fold .project-block:first-of-type {
+  margin-top: 4px;
+}
+
+/* The project menu: colours in the menu itself, as swatches. */
+.context-menu.project-menu {
+  min-width: 190px;
+  padding: 6px;
+}
+.context-menu-heading {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.context-swatches {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+  justify-items: center;
+  padding: 0 8px 8px;
+}
+.context-menu .context-swatches button.context-swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  transition: transform 0.12s ease;
+}
+.context-menu .context-swatches button.context-swatch:hover {
+  transform: scale(1.12);
+}
+.context-menu .context-swatches button.context-swatch.sel {
+  box-shadow: 0 0 0 2px var(--sidebar-bg), 0 0 0 3.5px var(--text-bright);
+}
+.context-menu.project-menu > button {
+  font-size: 12.5px;
+  padding: 6px 8px;
+}
+
+/* A global view (Now, Work, Docs) fills the place a root chat fills. */
+.global-view {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  padding: 44px 40px 40px;
+  background: var(--panel-bg);
+  color: var(--text-bright);
+}
+.global-view h2 {
+  margin: 0 0 18px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+.stub-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.stub-view h2 {
+  margin-bottom: 6px;
+}
+.stub-view p,
+.now-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.now-view {
+  max-width: 760px;
+}
+.now-group {
+  margin-bottom: 22px;
+}
+.now-group h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-mid);
+}
+.now-count {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.now-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--text-bright);
+  text-align: left;
+}
+.now-row:hover {
+  background: var(--hover);
+}
+.now-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  background: var(--text-dim);
+}
+.now-project {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+.now-session {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-mid);
+}
+.now-detail {
+  flex-shrink: 1;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+/* ---- Products: a group of projects under one name ---- */
+.product-block {
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.product-block.dragging {
+  opacity: 0.45;
+}
+.product-block.drop-before {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+.product-block.drop-after {
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+/* A project held over the middle of the head: it will go INTO the product. */
+.product-block.drop-into > .product-head {
+  background: var(--selection-bg);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.product-children {
+  margin-left: 13px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+}
+/* Inside a product the rows are one list: no rule or gap between sibling projects. */
+.product-children .project-block,
+.product-children .project-block:not(:last-child) {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.product-children .project-head .name {
+  font-weight: 500;
+}
+.product-empty {
+  padding: 4px 7px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.quiet-toggle.product-quiet {
+  color: var(--text-dim);
+}
+
+.product-dialog {
+  width: 360px;
+  max-width: calc(100vw - 48px);
+}
+.product-dialog-list-label {
+  margin-top: 14px;
+}
+.product-dialog-list {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px;
+}
+.product-dialog-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  color: var(--text-bright);
+  cursor: pointer;
+}
+.product-dialog-row:hover {
+  background: var(--hover);
+}
+.product-dialog-row .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.product-dialog-other,
+.product-dialog-empty {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.product-block:hover > .product-head .menu-btn {
+  opacity: 1;
+}
+
+/* ---- Sidebar pass 3: no rules between rows, a line before the open repos ---- */
+.project-block,
+.project-block:not(:last-child),
+.product-block {
+  margin-bottom: 2px;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+/* Products above, the loose projects that are merely open below. */
+.open-repos-start {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.section-hint {
+  padding: 2px 7px 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-dim);
+}
+.letter-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-size: 8.5px;
+  font-weight: 600;
+  color: var(--text-mid);
+}
+.badge-row .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The footer bar: every control a square cell with a rule at its left, the status
+   control included (it used to be a floating pill with a round hover). */
+.add-bar .claude-pill-wrap {
+  display: flex;
+  border-left: 1px solid var(--border);
+}
+.add-bar .claude-pill {
+  width: auto;
+  min-width: 36px;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  justify-content: center;
+}
+.add-bar .claude-pill:hover {
+  background: var(--hover);
+}
+/* The profile row is the same height as the row above it. */
+.add-bar,
+.profile-bar {
+  min-height: 33px;
+}
+.profile-bar .dd-trigger {
+  padding: 8px 10px;
+  font-size: 12px;
+}

@@ -435,6 +435,7 @@ mod tests {
             routes: Default::default(),
             profile_id: None,
             color: None,
+            product_id: None,
         }
     }
 
