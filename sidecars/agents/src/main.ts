@@ -8,6 +8,7 @@ import { loadConfig } from "./config";
 import { openInBrowser } from "./openInBrowser";
 import { createInAppBrowser } from "./browser/browser";
 import { createConnectors } from "./connectors/connectors";
+import { loadPassThroughSecret } from "./connectors/passThrough";
 import { createSecrets } from "./connectors/secrets";
 import { readTools } from "./connectors/service";
 import { createSignIns } from "./connectors/signIn";
@@ -180,7 +181,7 @@ async function main(): Promise<void> {
   if (!config.embedded) void warmGate(gate, gateName);
 
   const token = newToken();
-  const app = createApp({ config, db, ledger, runtime, bus, directChats, channels, personas, connectors, work, docs, scheduler, memory, browser, settings, sessions, hosted, live, terminalStreams: createTerminalStreams(live), token, toolsToken: hostFiles.toolsToken });
+  const app = createApp({ passThroughSecret: loadPassThroughSecret(config.dataDir), config, db, ledger, runtime, bus, directChats, channels, personas, connectors, work, docs, scheduler, memory, browser, settings, sessions, hosted, live, terminalStreams: createTerminalStreams(live), token, toolsToken: hostFiles.toolsToken });
   const server = await listen(app, config.port);
 
   writeRuntimeFile(config.dataDir, { port: config.port, token, pid: process.pid });

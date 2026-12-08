@@ -13,6 +13,7 @@ import { getConnector } from "../../store/connectors";
 import { getProject } from "../../store/projects";
 import type { AppContext } from "../context";
 import { HttpError, invalid, notFound } from "../errors";
+import { passThroughPath } from "../../connectors/passThrough";
 
 const token = z.string().trim().min(8, "That token is too short.").max(4_000).optional();
 
@@ -49,6 +50,13 @@ export function connectorRoutes(ctx: AppContext): Hono {
     if (!agent || !connector || agent.kind !== "connector") throw notFound("That service");
     return { agent, connector };
   }
+
+  // The address Conduit registers with a coding agent for this service: a path on this
+  // sidecar, with its key. Asked for with the sidecar's token like every route here.
+  app.get(`${API_PREFIX}/connectors/:connectorId/mcp-address`, (c) => {
+    const { connector } = respond(c.req.param("connectorId"));
+    return c.json({ path: passThroughPath(ctx.passThroughSecret, connector.projectId) });
+  });
 
   app.get(routes.connectorCatalog(), (c) => c.json<CatalogResponse>({ entries: [...ctx.connectors.catalog()] }));
 

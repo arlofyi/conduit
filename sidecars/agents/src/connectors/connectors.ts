@@ -46,6 +46,13 @@ export interface Connectors {
    * Asked to "read", it gets only the tools the service says change nothing.
    */
   access(project: Project, maxCalls: number, may: "change" | "read"): Promise<WakeAccess>;
+  /**
+   * Where a call to this service goes and the sign-in to send with it, for the
+   * pass-through (passThrough.ts). The whole service, as you would reach it yourself:
+   * what an agent may then do with it is that agent's own permissions to decide.
+   * Throws ConnectorNotReady when it is gone or needs signing in again.
+   */
+  target(connectorId: string): Promise<{ url: string; headers: Record<string, string> }>;
 }
 
 export interface Connected {
@@ -194,6 +201,18 @@ export function createConnectors({ db, ledger, secrets, signIns, readTools, open
       const removed = removeConnector(db, connectorId);
       if (removed) secrets.forget(connectorId);
       return removed;
+    },
+
+    async target(connectorId) {
+      const connector = getConnector(db, connectorId);
+      if (!connector) throw new ConnectorNotReady("That service is no longer connected.");
+
+      try {
+        return { url: connector.url, headers: await signIns.headersFor(connector) };
+      } catch {
+        saveConnectorState(db, connectorId, { status: "needs_sign_in", problem: null });
+        throw new ConnectorNotReady("That service needs you to sign in again.");
+      }
     },
 
     async access(project, maxCalls, may) {

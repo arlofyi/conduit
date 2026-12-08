@@ -24,6 +24,7 @@ import { scheduleRoutes } from "./routes/schedules";
 import { sessionRoutes } from "./routes/sessions";
 import { sessionToolRoutes } from "./routes/sessionTools";
 import { isBlockedWhenEmbedded } from "../config";
+import { passThroughRoutes } from "../connectors/passThrough";
 import { settingRoutes } from "./routes/settings";
 import { taskRoutes } from "./routes/tasks";
 
@@ -55,6 +56,11 @@ export function createApp(ctx: AppContext): Hono {
       await next();
     });
   }
+
+  // A connected service, served again for Conduit's own sessions. Mounted BEFORE the
+  // token check on purpose: an agent cannot send the sidecar's token, so this route has
+  // its own door (a key in the address, any Origin refused; see passThrough.ts).
+  app.route("/", passThroughRoutes({ secret: ctx.passThroughSecret, target: (id) => ctx.connectors.target(id) }));
 
   app.use(async (c, next) => {
     const origin = c.req.header("origin");

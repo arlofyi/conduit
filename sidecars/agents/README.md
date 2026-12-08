@@ -29,6 +29,7 @@ Kept small and in few places on purpose, so a later copy from Rooms is a readabl
 | `src/leads/agentSdkRuntime.ts` | `pathToClaudeCodeExecutable` when a path is given | The Agent SDK's own Claude runtime lives in its package folder, which a single binary does not have |
 | `src/leads/appTools.ts` | `embedded`: no tool that reaches a session or a repo | Conduit decides who may read or type into a session; these tools do not go through its rules |
 | `src/http/server.ts` | `/api/sessions`, `/api/session-tools`, `/api/browser` answer 404 when embedded | The same, for the routes |
+| `src/connectors/passThrough.ts`, mounted in `src/http/server.ts` before the token check; `target` on `Connectors`; `GET /api/connectors/:id/mcp-address` | A connected service is served again at `/api/mcp/<connector id>?key=…` for Conduit's own coding sessions, with the sign-in added on the way through | An agent cannot hold a sign-in that expires hourly, and a token must not sit in an agent's config. The key is derived per connector; any `Origin` is refused first |
 | `src/main.ts` | When embedded: no session watcher, no idle check, no gate warm-up; exits when Conduit's process is gone | Nothing to watch; no call to Ollama at boot; never outlive the app |
 
 Everything else is Rooms' code unchanged, including what Conduit does not show (rooms,
