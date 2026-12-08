@@ -2,7 +2,7 @@
 // Tauri imports, so the node-env vitest runs it. The list model itself is shells.ts.
 
 import { norm, sameDir } from "./sessionDirRule";
-import { parseShells, type ShellMap } from "./shells";
+import { parseShells, shellsOf, type ShellMap } from "./shells";
 
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 export const SHELL_TOKEN_LEN = 6;
@@ -57,6 +57,29 @@ export function isExpanded(
  *  `<id>#<generation>`, so a re-created `::term` mounts a fresh terminal. */
 export function shellRowKey(shellId: string, generation: number | undefined): string {
   return generation ? `${shellId}#${generation}` : shellId;
+}
+
+/**
+ * Which shell rows to remount because their session was just started again.
+ *
+ * Stopping a session retires every one of its shells, and Terminal.tsx never respawns a
+ * shell pane by itself, so a row left mounted after a restart would show a dead terminal.
+ * Only a session whose `stopped` flag went from true to false counts: one seen for the first
+ * time (absent from `prev`), one never stopped, and one being stopped are left alone, because
+ * remounting a live shell kills it (the keep-alive rule).
+ */
+export function shellsToRemount(
+  prev: Record<string, boolean>,
+  next: Record<string, boolean>,
+  map: ShellMap,
+): string[] {
+  const ids: string[] = [];
+  for (const [sessionId, stopped] of Object.entries(next)) {
+    if (prev[sessionId] === true && stopped === false) {
+      for (const s of shellsOf(map, sessionId)) ids.push(s.id);
+    }
+  }
+  return ids;
 }
 
 /**

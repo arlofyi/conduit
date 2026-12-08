@@ -3,7 +3,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useStore, type Project, type Session } from "../store";
 import { allShells, firstShellId, shellsOf, type Shell } from "../shells";
-import { closeNeedsConfirm, driftTarget, isExpanded, lastSegment, shellRowKey } from "../shellRows";
+import {
+  closeNeedsConfirm,
+  driftTarget,
+  isExpanded,
+  lastSegment,
+  shellRowKey,
+  shellsToRemount,
+} from "../shellRows";
 import { useShells } from "../hooks/useShells";
 import { TerminalView } from "./Terminal";
 import { ChevronRightIcon, CloseIcon } from "./Icons";
@@ -48,7 +55,8 @@ export function TerminalsTab({
   /** "New shell there" directories. Fixed for the shell's life, so Terminal.tsx never
    *  respawns it because the agent moved again. Runtime only. */
   const [overrides, setOverrides] = useState<Record<string, string>>({});
-  /** Bumped when a shell is closed, so an id that comes back (`::term`) mounts fresh. */
+  /** Bumped when a shell is closed, so an id that comes back (`::term`) mounts fresh, and
+   *  for every shell of a session started again after a stop. */
   const [gens, setGens] = useState<Record<string, number>>({});
   /** The row that should take focus as it is revealed on this render (expand / add). */
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -72,6 +80,28 @@ export function TerminalsTab({
     return m;
   }, [projects]);
   const sessionIds = useMemo(() => [...bySession.keys()], [bySession]);
+
+  // A session started again after a stop gets fresh shell rows. The stop retired every one
+  // of its shells, and Terminal.tsx does not respawn a shell pane it has already spawned, so
+  // the old rows would show a dead terminal. Remounting them (a new generation key) lets each
+  // spawn or re-attach on its next reveal. Fires only on a stopped -> started TRANSITION
+  // (`shellsToRemount`), never on first sight of a session and never for another session's
+  // rows: a remount of a live shell kills it.
+  const prevStopped = useRef<Record<string, boolean> | null>(null);
+  useEffect(() => {
+    const next: Record<string, boolean> = {};
+    for (const [id, { session }] of bySession) next[id] = session.stopped === true;
+    const prev = prevStopped.current;
+    prevStopped.current = next;
+    if (prev === null) return;
+    const ids = shellsToRemount(prev, next, shells.map);
+    if (ids.length === 0) return;
+    setGens((g) => {
+      const out = { ...g };
+      for (const id of ids) out[id] = (out[id] ?? 0) + 1;
+      return out;
+    });
+  }, [bySession, shells.map]);
   // Stable DOM order: sorted by shell id, independent of everything on screen.
   const rows = useMemo(() => allShells(shells.map, sessionIds), [shells.map, sessionIds]);
 

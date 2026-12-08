@@ -6,6 +6,7 @@ import {
   isExpanded,
   lastSegment,
   shellRowKey,
+  shellsToRemount,
   shellToken,
 } from "./shellRows";
 import { addShell, closeShell, type ShellMap } from "./shells";
@@ -81,6 +82,30 @@ describe("closeNeedsConfirm", () => {
   });
   it("asks for a shell from a previous run even when no PTY is attached", () => {
     expect(closeNeedsConfirm(false, false)).toBe(true);
+  });
+});
+
+describe("shellsToRemount", () => {
+  const map: ShellMap = {
+    a: [{ id: "a::term", name: "shell 1" }, { id: "a::term-x1", name: "shell 2" }],
+  };
+  it("names every shell of a session that went from stopped to started", () => {
+    expect(shellsToRemount({ a: true, b: false }, { a: false, b: false }, map)).toEqual([
+      "a::term",
+      "a::term-x1",
+    ]);
+  });
+  it("uses the default first shell for a session with no stored list", () => {
+    expect(shellsToRemount({ b: true }, { b: false }, map)).toEqual(["b::term"]);
+  });
+  it("ignores sessions that were not stopped, are being stopped, or stay stopped", () => {
+    expect(shellsToRemount({ a: false }, { a: false }, map)).toEqual([]);
+    expect(shellsToRemount({ a: false }, { a: true }, map)).toEqual([]);
+    expect(shellsToRemount({ a: true }, { a: true }, map)).toEqual([]);
+  });
+  it("does nothing on first sight of a session or after it is gone", () => {
+    expect(shellsToRemount({}, { a: false }, map)).toEqual([]);
+    expect(shellsToRemount({ a: true }, {}, map)).toEqual([]);
   });
 });
 
