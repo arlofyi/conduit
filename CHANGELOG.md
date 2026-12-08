@@ -5,6 +5,7 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — a question no longer goes unseen while you are in a room or on Now, Work or Docs.** If you had left a project in the Continuity view, a question a session asked while you were elsewhere could stay hidden for up to ten minutes, with no card anywhere and no menu in the session's terminal. It now shows as a card wherever you are.
 - **Fixed — a session you cannot see no longer counts as the one in front of you.** On Now, Work, Docs or in a room, the last session's sidebar row stayed highlighted, its questions were sent to a terminal that was not on screen, and returning to the window cleared its "needs you".
 - **Changed — pages are real pages.** Going to another project, a room, Now, or the canvas shows only that page, and your sessions keep running underneath. Coming back shows the session's current screen.
 - **Changed — leaving a room or Now, Work or Docs returns to the page it covered.** That is the canvas, or the project in the view you left it in.

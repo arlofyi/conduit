@@ -32,3 +32,16 @@ export function sessionInFront(
   const tab = g.tabs.find((t) => t.ref === g.activeRef);
   return tab?.kind === "session" ? tab.ref : null;
 }
+
+/**
+ * Whether the Continuity view is on screen: it is mounted exactly on a project page in
+ * Continuity mode. Decided from the ROUTE, never from `centerMode[selectedProjectId]`: on a
+ * room, Now/Work/Docs, the canvas or home that mirror is only "the last project", and a
+ * project left in Continuity mode would keep the question gate open and the ask dock
+ * filtered while no graph is drawn anywhere.
+ *
+ * Read by the question gate (`set_ask_gate`) and the ask dock.
+ */
+export function continuityViewOpen(route: Route): boolean {
+  return route.name === "project" && route.mode === "continuity";
+}

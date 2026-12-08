@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectLayout } from "./store";
 import type { Route } from "./router/routes";
-import { sessionInFront } from "./inFront";
+import { continuityViewOpen, sessionInFront } from "./inFront";
 
 // Two groups; the active one (g2) shows session s2, the other shows s1.
 const layout: ProjectLayout = {
@@ -76,5 +76,28 @@ describe("sessionInFront", () => {
 
   it("is null with no layout", () => {
     expect(sessionInFront(panes, undefined, true)).toBeNull();
+  });
+});
+
+describe("continuityViewOpen", () => {
+  it("is true only on a project page in Continuity mode", () => {
+    expect(continuityViewOpen({ name: "project", projectId: "p", mode: "continuity" })).toBe(true);
+  });
+
+  it("is false in the project's other modes", () => {
+    expect(continuityViewOpen(panes)).toBe(false);
+    expect(continuityViewOpen({ name: "project", projectId: "p", mode: "board" })).toBe(false);
+  });
+
+  it("is false on every page that is not a project, whatever mode a project was left in", () => {
+    const others: Route[] = [
+      { name: "home" },
+      { name: "canvas" },
+      { name: "room", chatId: "c" },
+      { name: "now" },
+      { name: "work" },
+      { name: "docs" },
+    ];
+    for (const r of others) expect(continuityViewOpen(r)).toBe(false);
   });
 });

@@ -22,7 +22,7 @@ import { applyCliOpenPayload, inThisWindow, type CliOpenPayload } from "./cliOpe
 import { askGateOpen, askResolvedPlan, askShouldHandOff, type PendingAsk } from "./asks";
 import { parseBy, resolutionHold, type PendingPermission } from "./permissionView";
 import { handedOff, handOffView } from "./askHandoff";
-import { effectiveCenterMode } from "./centerViews";
+import { continuityViewOpen } from "./inFront";
 import { type PendingDiff } from "./ideBridge";
 import {
   isEditableTarget,
@@ -1197,12 +1197,13 @@ export default function App() {
   // Keep Rust's gate in step: capture questions only when a card could be seen. With
   // profile windows every window writes the gate; the last writer wins, which is the
   // focused window -- the one whose card could actually be seen.
+  // "The view is open" comes from the route: on any other page the mirrored project's
+  // stored mode is stale, and a gate held open with no graph drawn hides the question.
+  const viewOpen = continuityViewOpen(route);
   const askGate = useStore((s) =>
     askGateOpen({
       enabled: s.continuityViewEnabled,
-      viewOpen:
-        !!s.selectedProjectId &&
-        effectiveCenterMode(s.centerMode[s.selectedProjectId], s) === "continuity",
+      viewOpen,
       windowFocused: s.windowFocused,
     }),
   );
