@@ -93,6 +93,7 @@ mod session_budget;
 mod session_files;
 mod session_options;
 mod shell_ids;
+mod shell_prompt;
 mod status_rules;
 mod store;
 mod subagents;
@@ -1137,6 +1138,13 @@ fn remove_stray_nul_files(store: State<Arc<Store>>) -> usize {
 #[tauri::command]
 fn set_keep_agents_in_project(enabled: bool, pty: State<Arc<PtyManager>>) {
     pty.set_keep_in_project(enabled);
+}
+
+/// Push Settings -> Terminal "Short prompt in shells" down to the PTY manager. Called at
+/// boot and on toggle; applies to shells started afterwards.
+#[tauri::command]
+fn set_shell_short_prompt(enabled: bool, pty: State<Arc<PtyManager>>) {
+    pty.set_short_prompt(enabled);
 }
 
 /// Push the frontend's `persistSessions` setting down to the PTY manager. Called at boot
@@ -4191,6 +4199,7 @@ pub fn run() {
             adopt_claude_conversation,
             set_session_persistence,
             set_keep_agents_in_project,
+            set_shell_short_prompt,
             remove_stray_nul_files,
             busy_sessions,
             jobs_list,

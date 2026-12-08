@@ -1551,6 +1551,16 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   the sync would then unmount that session's live shells in the window that owns them.
 - **Shells never follow worktree drift.** A row running in the base directory says "agent
   moved to X" and offers "New shell there"; that shell's directory is runtime only.
+- **The short prompt** (`shell_prompt.rs`, Settings -> Terminal, default on) shortens only
+  the operating system's STOCK prompt (`%n@%m %1~ %# ` from macOS's `/etc/zshrc`, bash's two
+  defaults), compared exactly; anything else is someone's own and is left alone. An
+  environment variable cannot do it: `/etc/zshrc` assigns the prompt after the environment
+  is read. So zsh starts with `ZDOTDIR` at `<dataDir>/shell-init/zsh`, whose files source the
+  person's own and whose `.zshrc` restores `ZDOTDIR` and repairs `HISTFILE` (which
+  `/etc/zshrc` derived from the redirect) BEFORE running theirs; bash gets a one-shot
+  `PROMPT_COMMAND`. The assignments sit directly before the `exec` so the wrapper reads the
+  person's `ZDOTDIR` at the last moment. Companion shells only, never an agent's spawn. A
+  `.zshenv` that sets its own `ZDOTDIR` bypasses it; the prompt then just stays long.
 - **`shell_type`/`shell_read` address the first shell only.** Widening them is a decision
   about what an agent may type into, not a naming change.
 - **There is no To-dos panel, and `CLAUDE_CODE_ENABLE_TASKS=0` must not come back.** The

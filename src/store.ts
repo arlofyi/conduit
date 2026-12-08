@@ -891,6 +891,25 @@ function writeTerminalRenderer(v: TerminalRenderer): void {
   }
 }
 
+// Settings -> Terminal "Short prompt in shells". Default on: absent reads as true, so the
+// switch exists for people who want the system's long prompt back. Rust reads it when a
+// shell spawns (`set_shell_short_prompt`), so a change applies to shells opened afterwards.
+const SHELL_SHORT_PROMPT_KEY = "conduit.shellShortPrompt";
+function readShellShortPrompt(): boolean {
+  try {
+    return localStorage.getItem(SHELL_SHORT_PROMPT_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+function writeShellShortPrompt(v: boolean): void {
+  try {
+    localStorage.setItem(SHELL_SHORT_PROMPT_KEY, v ? "1" : "0");
+  } catch {
+    /* quota — non-fatal */
+  }
+}
+
 // Canvas view: card positions / pan / zoom, now ONE global board rather than per project
 // (see CenterMode above). Same persisted-pref pattern as the toggles above. A corrupt or
 // hand-edited value falls back to an empty canvas rather than throwing on load. Membership
@@ -1579,6 +1598,8 @@ interface AppState {
    *  only — a pane that can't hold a WebGL context degrades without rewriting this. */
   terminalRenderer: TerminalRenderer;
   setTerminalRenderer: (v: TerminalRenderer) => void;
+  shellShortPrompt: boolean;
+  setShellShortPrompt: (v: boolean) => void;
   /** Persisted. When true (default), sessions run inside tmux and survive quitting the
    *  app — the next launch attaches to the live agent rather than resuming a transcript.
    *  Ignored on a machine without tmux; see `tmuxAvailable`. */
@@ -2174,6 +2195,7 @@ export const useStore = create<AppState>((set, get) => {
     pendingDiffs: [],
     openBehavior: readOpenBehavior(),
     terminalRenderer: readTerminalRenderer(),
+    shellShortPrompt: readShellShortPrompt(),
     persistSessions: readPersistSessions(),
     tmuxAvailable: null,
     tmuxSupported: null,
@@ -2315,6 +2337,9 @@ export const useStore = create<AppState>((set, get) => {
         }
         Object.assign(launchPatch, { launchResume, parkedSessions, launchSessionIds });
         void invoke("set_keep_agents_in_project", { enabled: prefs.keepAgentsInProject }).catch(
+          () => {},
+        );
+        void invoke("set_shell_short_prompt", { enabled: readShellShortPrompt() }).catch(
           () => {},
         );
       }
@@ -4157,6 +4182,12 @@ export const useStore = create<AppState>((set, get) => {
     setTerminalRenderer: (v) => {
       writeTerminalRenderer(v);
       set({ terminalRenderer: v });
+    },
+
+    setShellShortPrompt: (v) => {
+      writeShellShortPrompt(v);
+      set({ shellShortPrompt: v });
+      void invoke("set_shell_short_prompt", { enabled: v }).catch(() => {});
     },
 
     setPersistSessions: (v) => {

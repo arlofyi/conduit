@@ -261,6 +261,9 @@ pub struct PtyManager {
     /// `set_keep_agents_in_project` like `persist`; read at spawn, so it applies to the
     /// next session started rather than to one already running.
     keep_in_project: AtomicBool,
+    /// Settings -> Terminal "Short prompt in shells" (`shell_prompt.rs`). Read when a shell
+    /// spawns, so it applies to the next shell started.
+    short_prompt: AtomicBool,
     /// What the person has typed into each session and not yet sent, so a machine write
     /// (`write_machine`) can stay out of a half-written message. See `input_gate`.
     gates: DashMap<String, Mutex<crate::input_gate::Gate>>,
@@ -312,8 +315,25 @@ impl PtyManager {
             lifecycle: Mutex::new(()),
             ide_host: std::sync::OnceLock::new(),
             keep_in_project: AtomicBool::new(true),
+            short_prompt: AtomicBool::new(true),
             gates: DashMap::new(),
         }
+    }
+
+    /// Mirror the frontend's "Short prompt in shells" setting.
+    pub fn set_short_prompt(&self, on: bool) {
+        self.short_prompt.store(on, Ordering::SeqCst);
+    }
+
+    /// What goes directly before `exec <shell> -i -l` for a companion shell: the short
+    /// prompt's environment, or "" when the setting is off or nothing could be prepared.
+    #[cfg(not(windows))]
+    fn shell_prompt_prefix(&self, shell: &str) -> String {
+        if !self.short_prompt.load(Ordering::SeqCst) {
+            return String::new();
+        }
+        let zsh_dir = crate::shell_prompt::write_zsh_dir(&crate::store::data_dir()).ok();
+        crate::shell_prompt::exec_prefix(shell, zsh_dir.as_deref())
     }
 
     /// Mirror the frontend's "Keep Claude in the project folder" setting.
@@ -519,9 +539,10 @@ impl PtyManager {
             let shell = login_shell();
             let inner = if shell_only {
                 format!(
-                    "{sudo}cd {dir} 2>/dev/null; exec {shell} -i -l",
+                    "{sudo}cd {dir} 2>/dev/null; {prompt}exec {shell} -i -l",
                     sudo = companion_sudo_env(&session_id),
                     dir = shell_quote(&working_directory),
+                    prompt = self.shell_prompt_prefix(&shell),
                     shell = shell,
                 )
             } else {

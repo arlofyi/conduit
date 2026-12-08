@@ -21,6 +21,11 @@ All notable changes to Conduit are documented here. This project uses
   unless you just made it and nothing is running in it). Shells are cleaned up with their
   session. On macOS and Linux, with tmux, they and what runs in them survive an app restart;
   on Windows the list survives and the processes do not.
+- **Added — a short prompt in shells.** The shells beside a session show just the folder
+  (`conduit %`) instead of your user and computer name as well. Only the system's standard
+  prompt is shortened; one you set up yourself is left alone. zsh and bash on macOS; a
+  distribution's own prompt on Linux is not changed. Switch it off under Settings →
+  Terminal.
 - **Fixed — a command running in a session's shell keeps the session alive.** Idle
   auto-stop only looked at the agent, so a dev server left running in the shell was stopped
   a few minutes after the agent finished its turn. A shell with something running in it now
