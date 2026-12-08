@@ -150,6 +150,221 @@ pub fn create_note(
     Err(PathError::Io("Too many untitled notes here.".into()))
 }
 
+/// What a save did.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WriteOutcome {
+    #[serde(rename_all = "camelCase")]
+    Saved { mtime_ms: f64, size: u64 },
+    /// The file on disk is not the one that was read. Nothing was written.
+    #[serde(rename_all = "camelCase")]
+    Conflict { mtime_ms: f64, size: u64 },
+    /// The note is gone (deleted or moved by another app). Nothing was written.
+    Missing,
+}
+
+/// The stat a note was read at, which a save must still find on disk.
+pub struct Expect {
+    pub mtime_ms: f64,
+    pub size: u64,
+}
+
+/// Save a note's text, exactly as given, over the file that is there.
+///
+/// With `expect`, the save happens only if the file is still the one that was read; a
+/// change by Obsidian or anything else is a `Conflict` and is left alone. `None` is the
+/// user's own "keep mine". A note that no longer exists is `Missing`, never re-created
+/// here: bringing a deleted note back is a decision, not a side effect of autosave.
+pub fn write_note(
+    root: &Path,
+    rel: &str,
+    content: &str,
+    expect: Option<&Expect>,
+) -> Result<WriteOutcome, PathError> {
+    if check_rel(rel)?.is_empty() {
+        return Err(PathError::Invalid);
+    }
+    let path = match resolve_existing(root, rel) {
+        Ok(p) => p,
+        Err(PathError::NotFound) => return Ok(WriteOutcome::Missing),
+        Err(e) => return Err(e),
+    };
+    let meta = fs::metadata(&path)?;
+    if !meta.is_file() {
+        return Err(PathError::Invalid);
+    }
+    if let Some(expect) = expect {
+        let mtime_ms = mtime_ms_of(&meta);
+        if meta.len() != expect.size || (mtime_ms - expect.mtime_ms).abs() >= 1.0 {
+            return Ok(WriteOutcome::Conflict {
+                mtime_ms,
+                size: meta.len(),
+            });
+        }
+    }
+    let stat = crate::fsops::write_file(&path.to_string_lossy(), content).map_err(PathError::Io)?;
+    Ok(WriteOutcome::Saved {
+        mtime_ms: stat.mtime_ms,
+        size: stat.size,
+    })
+}
+
+/// Create the note a link names (`[[New idea]]`, `[[Inbox/Thing]]`) and return its path.
+/// A note of that name already there, in any case, is returned untouched.
+pub fn create_named_note(
+    root: &Path,
+    name: &str,
+    settings: &ObsidianSettings,
+    active_note: Option<&str>,
+) -> Result<String, PathError> {
+    let name = name.trim().trim_matches('/');
+    let (folder, base) = match name.rsplit_once('/') {
+        Some((folder, base)) => (folder.to_string(), base),
+        None => (default_note_folder(root, settings, active_note), name),
+    };
+    let base = base.trim();
+    let stem = if base.len() > 3 && base.to_ascii_lowercase().ends_with(".md") {
+        &base[..base.len() - 3]
+    } else {
+        base
+    };
+    let file = format!("{stem}.md");
+    if stem.trim().is_empty() || !crate::vault_paths::valid_note_name(&file) {
+        return Err(PathError::Invalid);
+    }
+    let dir = resolve_existing(root, &folder)?;
+    if !dir.is_dir() {
+        return Err(PathError::Invalid);
+    }
+    let join = |n: &str| {
+        if folder.is_empty() {
+            n.to_string()
+        } else {
+            format!("{folder}/{n}")
+        }
+    };
+    let wanted = file.to_lowercase();
+    if let Some(existing) = fs::read_dir(&dir)?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .find(|n| n.to_lowercase() == wanted)
+    {
+        return Ok(join(&existing));
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(&file))?;
+    Ok(join(&file))
+}
+
+/// A larger pasted image is refused.
+pub const ATTACHMENT_MAX_BYTES: usize = 25 * 1024 * 1024;
+const ATTACHMENT_EXTS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
+
+/// Where the vault wants attachments: Obsidian's `attachmentFolderPath`. Unset or `/` is
+/// the vault root, `./` is beside the note, `./x` is a folder under the note's, and
+/// anything else is a folder in the vault.
+pub fn attachment_folder(settings: &ObsidianSettings, for_note: &str) -> String {
+    let raw = settings
+        .attachment_folder_path
+        .as_deref()
+        .unwrap_or("")
+        .trim();
+    if let Some(under) = raw.strip_prefix("./") {
+        let note_dir = parent_of(for_note);
+        let under = under.trim_matches('/');
+        return match (note_dir.is_empty(), under.is_empty()) {
+            (_, true) => note_dir.to_string(),
+            (true, false) => under.to_string(),
+            (false, false) => format!("{note_dir}/{under}"),
+        };
+    }
+    raw.trim_matches('/').to_string()
+}
+
+/// Save a pasted image as `Pasted image <stamp>.<ext>` in the vault's attachment folder
+/// and return its vault path. Never replaces a file; `stamp` is 14 digits from the clock.
+pub fn save_attachment(
+    root: &Path,
+    settings: &ObsidianSettings,
+    for_note: &str,
+    ext: &str,
+    bytes: &[u8],
+    stamp: &str,
+) -> Result<String, PathError> {
+    let ext = ext.to_ascii_lowercase();
+    if !ATTACHMENT_EXTS.contains(&ext.as_str())
+        || stamp.len() != 14
+        || !stamp.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(PathError::Invalid);
+    }
+    if bytes.len() > ATTACHMENT_MAX_BYTES {
+        return Err(PathError::Io(
+            "That image is too large to save here.".into(),
+        ));
+    }
+    let folder = attachment_folder(settings, for_note);
+    let segments = check_rel(&folder)?;
+    let dir = match resolve_existing(root, &folder) {
+        Ok(d) => d,
+        Err(PathError::NotFound) => {
+            // The vault names a folder that is not there yet. Make it, one checked
+            // segment at a time, then resolve it like any other path.
+            if !segments
+                .iter()
+                .all(|s| crate::vault_paths::valid_note_name(s))
+            {
+                return Err(PathError::Invalid);
+            }
+            let mut at = String::new();
+            for seg in &segments {
+                at = if at.is_empty() {
+                    seg.clone()
+                } else {
+                    format!("{at}/{seg}")
+                };
+                if resolve_existing(root, &at).is_err() {
+                    fs::create_dir(resolve_new(root, &at)?)?;
+                }
+            }
+            resolve_existing(root, &folder)?
+        }
+        Err(e) => return Err(e),
+    };
+    if !dir.is_dir() {
+        return Err(PathError::Invalid);
+    }
+    for n in 0..10_000 {
+        let name = if n == 0 {
+            format!("Pasted image {stamp}.{ext}")
+        } else {
+            format!("Pasted image {stamp} {n}.{ext}")
+        };
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(&name))
+        {
+            Ok(mut f) => {
+                f.write_all(bytes)?;
+                f.sync_all()?;
+                return Ok(if folder.is_empty() {
+                    name
+                } else {
+                    format!("{folder}/{name}")
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(PathError::Io(
+        "Too many pasted images with that name.".into(),
+    ))
+}
+
 pub fn create_folder(root: &Path, rel: &str) -> Result<(), PathError> {
     let path = resolve_new(root, rel)?;
     if fs::symlink_metadata(&path).is_ok() {
@@ -726,6 +941,178 @@ mod tests {
         f.set_len(MAX_ASSET_BYTES + 1).unwrap();
         assert!(asset(&root, "huge.png").is_err());
         assert_eq!(asset(&root, "img"), Err(PathError::Invalid));
+    }
+
+    fn stat_of(root: &Path, rel: &str) -> Expect {
+        let m = fs::metadata(root.join(rel)).unwrap();
+        Expect {
+            mtime_ms: mtime_ms_of(&m),
+            size: m.len(),
+        }
+    }
+
+    #[test]
+    fn write_saves_when_the_file_is_the_one_that_was_read() {
+        let root = temp_vault("write");
+        put(&root, "n.md", b"old");
+        let expect = stat_of(&root, "n.md");
+        // Bytes go out exactly as given: CRLF, a BOM, no trailing newline.
+        let body = "\u{feff}one\r\ntwo";
+        match write_note(&root, "n.md", body, Some(&expect)).unwrap() {
+            WriteOutcome::Saved { size, mtime_ms } => {
+                assert_eq!(size, body.len() as u64);
+                assert!(mtime_ms > 0.0);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fs::read(root.join("n.md")).unwrap(), body.as_bytes());
+    }
+
+    #[test]
+    fn write_refuses_a_file_that_changed_since_it_was_read() {
+        let root = temp_vault("write-conflict");
+        put(&root, "n.md", b"old");
+        let stale = stat_of(&root, "n.md");
+        // Another app saves: a different size is enough to tell, whatever the clock says.
+        put(&root, "n.md", b"theirs, and longer");
+        let out = write_note(&root, "n.md", "mine", Some(&stale)).unwrap();
+        assert!(
+            matches!(out, WriteOutcome::Conflict { size: 18, .. }),
+            "{out:?}"
+        );
+        assert_eq!(fs::read(root.join("n.md")).unwrap(), b"theirs, and longer");
+        // "Keep mine" is a write with no expectation.
+        let out = write_note(&root, "n.md", "mine", None).unwrap();
+        assert!(
+            matches!(out, WriteOutcome::Saved { size: 4, .. }),
+            "{out:?}"
+        );
+        assert_eq!(fs::read(root.join("n.md")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn write_never_creates_and_never_leaves_the_vault() {
+        let root = temp_vault("write-missing");
+        put(&root, "a.md", b"a");
+        fs::create_dir_all(root.join("dir")).unwrap();
+        put(&root, ".obsidian/app.json", b"{}");
+        assert_eq!(
+            write_note(&root, "gone.md", "x", None).unwrap(),
+            WriteOutcome::Missing
+        );
+        assert!(!root.join("gone.md").exists());
+        assert!(write_note(&root, "dir", "x", None).is_err());
+        assert!(write_note(&root, "../out.md", "x", None).is_err());
+        assert!(write_note(&root, ".obsidian/app.json", "x", None).is_err());
+        assert!(write_note(&root, "", "x", None).is_err());
+        assert_eq!(fs::read(root.join(".obsidian/app.json")).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn write_outcome_wire_shape() {
+        let v = serde_json::to_value(WriteOutcome::Saved {
+            mtime_ms: 2.0,
+            size: 3,
+        })
+        .unwrap();
+        assert_eq!(v["kind"], "saved");
+        assert_eq!(v["mtimeMs"], 2.0);
+        assert_eq!(
+            serde_json::to_value(WriteOutcome::Missing).unwrap()["kind"],
+            "missing"
+        );
+        assert_eq!(
+            serde_json::to_value(WriteOutcome::Conflict {
+                mtime_ms: 1.0,
+                size: 1
+            })
+            .unwrap()["kind"],
+            "conflict"
+        );
+    }
+
+    #[test]
+    fn create_named_note_makes_it_once() {
+        let root = temp_vault("named");
+        fs::create_dir_all(root.join("Inbox")).unwrap();
+        let s = ObsidianSettings::default();
+        assert_eq!(
+            create_named_note(&root, "New idea", &s, None).unwrap(),
+            "New idea.md"
+        );
+        assert_eq!(fs::read(root.join("New idea.md")).unwrap(), b"");
+        fs::write(root.join("New idea.md"), "kept").unwrap();
+        // Asked again, in any case: the note that is there, untouched.
+        assert_eq!(
+            create_named_note(&root, "new IDEA", &s, None).unwrap(),
+            "New idea.md"
+        );
+        assert_eq!(fs::read(root.join("New idea.md")).unwrap(), b"kept");
+        // A link like [[Folder/Name]] names its folder; only the last part is the name.
+        assert_eq!(
+            create_named_note(&root, "Inbox/Thing", &s, None).unwrap(),
+            "Inbox/Thing.md"
+        );
+        let folder = settings(Some("folder"), Some("Inbox"));
+        assert_eq!(
+            create_named_note(&root, "Filed", &folder, None).unwrap(),
+            "Inbox/Filed.md"
+        );
+        assert!(create_named_note(&root, "a#b", &s, None).is_err());
+        assert!(create_named_note(&root, "../up", &s, None).is_err());
+        assert!(create_named_note(&root, "Nope/Thing", &s, None).is_err());
+        assert!(create_named_note(&root, "  ", &s, None).is_err());
+    }
+
+    #[test]
+    fn attachment_folder_follows_the_vaults_setting() {
+        let at = |v: Option<&str>| {
+            attachment_folder(
+                &ObsidianSettings {
+                    attachment_folder_path: v.map(str::to_string),
+                    ..Default::default()
+                },
+                "notes/deep/n.md",
+            )
+        };
+        assert_eq!(at(None), "");
+        assert_eq!(at(Some("/")), "");
+        assert_eq!(at(Some("./")), "notes/deep");
+        assert_eq!(at(Some("./assets")), "notes/deep/assets");
+        assert_eq!(at(Some("Attachments")), "Attachments");
+        assert_eq!(at(Some("/Files/img/")), "Files/img");
+    }
+
+    #[test]
+    fn save_attachment_writes_beside_the_setting_and_never_replaces() {
+        let root = temp_vault("attach");
+        put(&root, "n.md", b"");
+        let s = ObsidianSettings {
+            attachment_folder_path: Some("Attachments".into()),
+            ..Default::default()
+        };
+        let stamp = "20261208173000";
+        assert_eq!(
+            save_attachment(&root, &s, "n.md", "png", b"one", stamp).unwrap(),
+            "Attachments/Pasted image 20261208173000.png"
+        );
+        assert_eq!(
+            save_attachment(&root, &s, "n.md", "PNG", b"two", stamp).unwrap(),
+            "Attachments/Pasted image 20261208173000 1.png"
+        );
+        assert_eq!(
+            fs::read(root.join("Attachments/Pasted image 20261208173000.png")).unwrap(),
+            b"one"
+        );
+        assert!(save_attachment(&root, &s, "n.md", "exe", b"x", stamp).is_err());
+        assert!(save_attachment(&root, &s, "n.md", "png", b"x", "2026/../x").is_err());
+        let big = vec![0u8; ATTACHMENT_MAX_BYTES + 1];
+        assert!(save_attachment(&root, &s, "n.md", "png", &big, stamp).is_err());
+        let hidden = ObsidianSettings {
+            attachment_folder_path: Some(".obsidian".into()),
+            ..Default::default()
+        };
+        assert!(save_attachment(&root, &hidden, "n.md", "png", b"x", stamp).is_err());
     }
 
     #[test]

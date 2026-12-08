@@ -125,6 +125,75 @@ pub fn vault_search(query: String, vault: Vault) -> Result<Vec<SearchHit>, Strin
     Ok(vault_ops::search(&root, &notes, &query))
 }
 
+/// Save a note. `expectMtimeMs` + `expectSize` are the stat the text was read at; leave
+/// both out only for the user's own "keep mine".
+#[tauri::command(async)]
+pub fn vault_write(
+    path: String,
+    content: String,
+    expect_mtime_ms: Option<f64>,
+    expect_size: Option<u64>,
+    vault: Vault,
+    app: AppHandle,
+) -> Result<vault_ops::WriteOutcome, String> {
+    let expect = match (expect_mtime_ms, expect_size) {
+        (Some(mtime_ms), Some(size)) => Some(vault_ops::Expect { mtime_ms, size }),
+        (None, None) => None,
+        _ => return Err("A save needs both halves of the stat it was read at.".into()),
+    };
+    let outcome = vault_ops::write_note(&vault.root()?, &path, &content, expect.as_ref())
+        .map_err(|e| e.message())?;
+    if matches!(outcome, vault_ops::WriteOutcome::Saved { .. }) {
+        changed(&app, &vault);
+    }
+    Ok(outcome)
+}
+
+#[tauri::command(async)]
+pub fn vault_create_named(
+    name: String,
+    active_note: Option<String>,
+    vault: Vault,
+    app: AppHandle,
+) -> Result<String, String> {
+    let created = vault_ops::create_named_note(
+        &vault.root()?,
+        &name,
+        &vault.settings(),
+        active_note.as_deref(),
+    )
+    .map_err(|e| e.message())?;
+    changed(&app, &vault);
+    Ok(created)
+}
+
+/// Save a pasted image beside the vault's other attachments. `stamp` is the paste time
+/// as 14 digits (the view has the local clock; Rust checks the shape).
+#[tauri::command(async)]
+pub fn vault_save_attachment(
+    for_note: String,
+    ext: String,
+    base64: String,
+    stamp: String,
+    vault: Vault,
+    app: AppHandle,
+) -> Result<String, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64.as_bytes())
+        .map_err(|_| "That image could not be read.".to_string())?;
+    let saved = vault_ops::save_attachment(
+        &vault.root()?,
+        &vault.settings(),
+        &for_note,
+        &ext,
+        &bytes,
+        &stamp,
+    )
+    .map_err(|e| e.message())?;
+    changed(&app, &vault);
+    Ok(saved)
+}
+
 #[derive(Serialize)]
 pub struct VaultAsset {
     base64: String,
