@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import type { SessionMoved } from "./appControl";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -45,6 +45,8 @@ import { getLastFocusedEditor } from "./monaco/setup";
 import { Sidebar } from "./components/Sidebar";
 import { RootChatView } from "./components/RootChatView";
 import { NowView } from "./components/NowView";
+// "./agents/index", not "./agents": that name is src/agents.ts, the agent CLI list.
+import { AgentsProvider, AgentView } from "./agents/index";
 import { StubView } from "./components/StubView";
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
 import { RightColumn } from "./components/RightColumn";
@@ -147,6 +149,10 @@ export default function App() {
   const globalView = useStore((s) => s.globalView);
   // A root chat and a global view (Now / Work / Docs) cover the workspace the same way.
   const coverActive = rootChatActive || globalView !== null;
+  // An agent's chat is a global view too: `agent:<id>`.
+  const openAgentId = globalView?.startsWith("agent:") ? globalView.slice("agent:".length) : null;
+  const openGlobalView = useStore((s) => s.openGlobalView);
+  const openAgent = useCallback((id: string) => openGlobalView(`agent:${id}`), [openGlobalView]);
   const showSettings = useStore((s) => s.showSettings);
   const settingsTab = useStore((s) => s.settingsTab);
   const setShowSettings = useStore((s) => s.setShowSettings);
@@ -1264,6 +1270,11 @@ export default function App() {
       className="app-root"
       style={{ ["--sidebar-w" as string]: `${sidebarWidth}px` }}
     >
+      {/* Hired agents (src/agents): one provider for the sidebar's rows and the chat.
+          Mounted ALWAYS and unconditionally. It sits above the terminal workspace, so
+          mounting or unmounting it on a condition would remount every terminal under
+          it and end their PTYs (the keep-alive rule). */}
+      <AgentsProvider selectedAgentId={openAgentId} onOpenAgent={openAgent}>
       {!sidebarCollapsed && <Sidebar />}
       {!agentSetupComplete && <Onboarding />}
       {!sidebarCollapsed && (
@@ -1293,7 +1304,9 @@ export default function App() {
         )}
         {!rootChatActive && globalView !== null && (
           <ErrorBoundary name="global-view">
-            {globalView === "now" ? (
+            {openAgentId !== null ? (
+              <AgentView agentId={openAgentId} />
+            ) : globalView === "now" ? (
               <NowView />
             ) : (
               <StubView name={globalView === "work" ? "Work" : "Docs"} />
@@ -1363,6 +1376,7 @@ export default function App() {
           </ErrorBoundary>
         );
       })()}
+      </AgentsProvider>
     </div>
   );
 }

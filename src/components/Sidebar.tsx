@@ -32,6 +32,7 @@ import {
   type ProductEntry,
 } from "../sidebarArrange";
 import { ProductDialog } from "./ProductDialog";
+import { AgentsSection, useHireAgent } from "../agents/index";
 import { needsYouCount } from "../nowList";
 import { isMacPlatform } from "../keyboardGuards";
 import {
@@ -225,7 +226,7 @@ export function Sidebar() {
     [visibleProjects, live, selectedProjectId, shownProducts],
   );
   const openStart = useMemo(() => openReposStart(entries), [entries]);
-  const pushToast = useStore((s) => s.pushToast);
+  const hireAgent = useHireAgent();
   const mcpServers = useStore((s) => s.mcpServers);
   const setSettingsTab = useStore((s) => s.setSettingsTab);
   const openSettingsAt = (tab: "mcp") => {
@@ -325,18 +326,13 @@ export function Sidebar() {
             <RootChatRow key={c.id} chat={c} />
           ))}
         </div>
-        {/* Agents is a stub: hired agents (their own chats, with schedules) are being
-            ported from Conduit Rooms. Services lists the MCP servers in Conduit's registry
-            and opens the Settings page that manages them. */}
-        <SectionLabel
-          addTitle="Hire an agent"
-          onAdd={() => pushToast("Hiring agents is not built yet.")}
-        >
+        {/* Hired agents: their own chats, with schedules (src/agents, Rooms' screens on
+            Rooms' engine). Services lists the MCP servers in Conduit's registry and opens
+            the Settings page that manages them. */}
+        <SectionLabel addTitle="Hire an agent" onAdd={hireAgent}>
           Agents
         </SectionLabel>
-        <div className="hq-list">
-          <div className="section-hint">None hired. An agent works across every project.</div>
-        </div>
+        <AgentsSection />
         <SectionLabel addTitle="Connect a service" onAdd={() => openSettingsAt("mcp")}>
           Services
         </SectionLabel>

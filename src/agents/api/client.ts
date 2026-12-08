@@ -1,4 +1,5 @@
 import type { ApiErrorBody, ApiErrorCode } from "@rooms/shared";
+import { invoke } from "@tauri-apps/api/core";
 
 /**
  * The one way the app talks to the sidecar. Every hook in this folder goes
@@ -40,12 +41,10 @@ let endpoint: Promise<Endpoint> | undefined;
  * with a sentence meant to be read, and that sentence is the error's message.
  */
 function resolveEndpoint(): Promise<Endpoint> {
-  endpoint ??= import("@tauri-apps/api/core")
-    .then(({ invoke }) => invoke<{ port: number; token: string }>("agents_endpoint"))
-    .then(({ port, token }) => ({
-      baseUrl: `http://127.0.0.1:${port}`,
-      headers: { "x-rooms-token": token },
-    }));
+  endpoint ??= invoke<{ port: number; token: string }>("agents_endpoint").then(({ port, token }) => ({
+    baseUrl: `http://127.0.0.1:${port}`,
+    headers: { "x-rooms-token": token },
+  }));
   return endpoint;
 }
 
