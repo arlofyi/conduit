@@ -1434,6 +1434,12 @@ interface AppState {
   sessionDirs: Record<string, string>;
   setSessionDir: (sessionId: string, dir: string) => void;
   pruneSessionDirs: (liveIds: Set<string>) => void;
+  /** Last cwd an agent hook reported per session (raw, unresolved). Runtime only. */
+  observedCwd: Record<string, string>;
+  noteSessionCwd: (sessionId: string, cwd: string) => void;
+  /** Today's resolution (worktree or project root); companion shells read ONLY this. */
+  shellBaseDirs: Record<string, string>;
+  setShellBaseDir: (sessionId: string, dir: string) => void;
 
   // ---- project colours ----
   /** Persisted (per-machine). When true (default), a project without a chosen colour
@@ -2137,6 +2143,8 @@ export const useStore = create<AppState>((set, get) => {
     agyUsageTracking: false,
     usagePrefs: readUsagePrefs(),
     sessionDirs: {},
+    observedCwd: {},
+    shellBaseDirs: {},
     profiles: [],
     activeProfileId: null,
     windowProfile: { label: "main", profileId: null, isMain: true },
@@ -4574,13 +4582,39 @@ export const useStore = create<AppState>((set, get) => {
           : { sessionDirs: { ...s.sessionDirs, [sessionId]: dir } },
       ),
 
+    noteSessionCwd: (sessionId, cwd) =>
+      set((s) =>
+        s.observedCwd[sessionId] === cwd
+          ? s
+          : { observedCwd: { ...s.observedCwd, [sessionId]: cwd } },
+      ),
+
+    setShellBaseDir: (sessionId, dir) =>
+      set((s) =>
+        s.shellBaseDirs[sessionId] === dir
+          ? s
+          : { shellBaseDirs: { ...s.shellBaseDirs, [sessionId]: dir } },
+      ),
+
     pruneSessionDirs: (liveIds) =>
       set((s) => {
-        const stale = Object.keys(s.sessionDirs).filter((id) => !liveIds.has(id));
-        if (!stale.length) return s;
-        const next = { ...s.sessionDirs };
-        for (const id of stale) delete next[id];
-        return { sessionDirs: next };
+        const prune = (m: Record<string, string>) => {
+          const stale = Object.keys(m).filter((id) => !liveIds.has(id));
+          if (!stale.length) return m;
+          const next = { ...m };
+          for (const id of stale) delete next[id];
+          return next;
+        };
+        const sessionDirs = prune(s.sessionDirs);
+        const observedCwd = prune(s.observedCwd);
+        const shellBaseDirs = prune(s.shellBaseDirs);
+        if (
+          sessionDirs === s.sessionDirs &&
+          observedCwd === s.observedCwd &&
+          shellBaseDirs === s.shellBaseDirs
+        )
+          return s;
+        return { sessionDirs, observedCwd, shellBaseDirs };
       }),
 
     refreshAgyUsage: async () => {

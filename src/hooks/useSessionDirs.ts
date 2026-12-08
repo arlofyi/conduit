@@ -1,28 +1,56 @@
 import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
+import { decideDirs } from "../sessionDirRule";
 
 const FAST_POLL_MS = 1000;
 /** Confirmed worktrees are re-checked only every Nth tick (the deletion sweep). */
 const SWEEP_EVERY_TICKS = 5;
 
+const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+
+/** worktree_root answers, keyed projectPath + "\n" + cwd. Failures are cached as null. */
+const rootCache = new Map<string, string | null>();
+/** The cache key each session last used, so a changed cwd drops its stale entry. */
+const keyBySession = new Map<string, string>();
+
+async function resolveObservedRoot(
+  sessionId: string,
+  projectPath: string,
+  cwd: string | undefined,
+): Promise<string | null> {
+  const old = keyBySession.get(sessionId);
+  if (!cwd) {
+    if (old) {
+      rootCache.delete(old);
+      keyBySession.delete(sessionId);
+    }
+    return null;
+  }
+  const key = projectPath + "\n" + cwd;
+  if (old && old !== key) rootCache.delete(old);
+  keyBySession.set(sessionId, key);
+  if (rootCache.has(key)) return rootCache.get(key) ?? null;
+  const root = await invoke<string | null>("worktree_root", { projectPath, cwd }).catch(() => null);
+  rootCache.set(key, root);
+  return root;
+}
+
 /**
- * The ONE resolver that fills `sessionDirs` (observed effective dir per session).
- * Rules per session:
- *  - no worktreePath           → project.path, written once, never polled
- *  - worktreePath, no entry    → PENDING: poll dir_exists(worktreePath) each tick;
- *                                write worktreePath when it appears. No entry is
- *                                written while pending — effectiveDirOf falls back to
- *                                project.path for panels, and the missing entry keeps
- *                                the companion shell's dirReady false.
- *  - entry === worktreePath    → confirmed: sweep every 5th tick; if the dir is gone,
- *                                fall back to project.path (entry stays present, so
- *                                the shell respawns there instead of going blank).
- *  - entry === project.path,   → the deleted-worktree state; the pending rule above
- *    worktreePath set            keeps polling, so a recreated worktree re-confirms.
- * Entries for sessions that no longer exist are pruned each tick. Local stat every
- * second for the handful of unconfirmed sessions is negligible; no visibility pause
- * needed (unlike the 60 s network poll in useClaudeAmbient).
+ * The ONE resolver that fills `sessionDirs` (what the panels show) and
+ * `shellBaseDirs` (what the companion shells use). Terminal.tsx kills and respawns a
+ * shell when its directory changes, so shells must never see the drift-aware map.
+ *
+ * `shellBaseDirs` follows today's rules (see `decideDirs`):
+ *  - no worktreePath           -> project.path, written once, never polled
+ *  - worktreePath, no entry    -> PENDING: poll dir_exists each tick; no entry is written
+ *                                 while pending, which keeps the shell's dirReady false.
+ *  - entry === worktreePath    -> confirmed: sweep every 5th tick; gone -> project.path
+ *                                 (entry stays so the shell respawns there, not blank).
+ * `sessionDirs` is the same, except that when the agent's hook cwd resolves (via
+ * `worktree_root`) to a different checkout of this repository that exists on disk, the
+ * panels follow it. A root equal to the base directory is no drift.
+ * IPC failure never demotes a confirmed dir. Entries for dead sessions are pruned.
  */
 export function useSessionDirs(): void {
   useEffect(() => {
@@ -34,40 +62,81 @@ export function useSessionDirs(): void {
       if (running) return; // a slow tick must not overlap the next interval fire
       running = true;
       tickCount++;
+      const sweep = tickCount % SWEEP_EVERY_TICKS === 0;
       try {
-        const { projects, setSessionDir, pruneSessionDirs } = useStore.getState();
+        const { projects, setSessionDir, setShellBaseDir, pruneSessionDirs } =
+          useStore.getState();
         const liveIds = new Set<string>();
         for (const project of projects) {
           for (const session of project.sessions) {
             liveIds.add(session.id);
             // Re-read inside the loop: earlier iterations may have written entries.
-            const entry = useStore.getState().sessionDirs[session.id];
-            const wt = session.worktreePath;
-            if (!wt) {
-              if (entry !== project.path) setSessionDir(session.id, project.path);
-              continue;
+            const st = useStore.getState();
+            const prevBase = st.shellBaseDirs[session.id];
+            const prevPanel = st.sessionDirs[session.id];
+            const wt = session.worktreePath ?? null;
+
+            let worktreeExists: boolean | null = null;
+            if (wt) {
+              const confirmed = prevBase === wt;
+              if (!confirmed || sweep) {
+                // IPC failure must not demote a confirmed worktree; only a real "gone" does.
+                const r = await invoke<boolean>("dir_exists", { path: wt }).catch(() =>
+                  confirmed ? null : false,
+                );
+                if (cancelled) return;
+                worktreeExists = r;
+              }
             }
-            if (entry === wt) {
-              if (tickCount % SWEEP_EVERY_TICKS !== 0) continue;
-              // IPC failure must not demote a confirmed worktree (shell would flap
-              // to the project root and back); only a real "gone" answer does.
-              const exists = await invoke<boolean>("dir_exists", { path: wt }).catch(
-                () => true,
-              );
-              if (cancelled) return;
-              if (!exists) setSessionDir(session.id, project.path);
-            } else {
-              const exists = await invoke<boolean>("dir_exists", { path: wt }).catch(
-                () => false,
-              );
-              if (cancelled) return;
-              if (exists) setSessionDir(session.id, wt);
+
+            let observedRoot = await resolveObservedRoot(
+              session.id,
+              project.path,
+              useStore.getState().observedCwd[session.id],
+            );
+            if (cancelled) return;
+            if (
+              observedRoot &&
+              (norm(observedRoot) === norm(project.path) ||
+                (wt && norm(observedRoot) === norm(wt)))
+            ) {
+              observedRoot = null;
             }
+            let observedExists = false;
+            if (observedRoot) {
+              const confirmed = prevPanel === observedRoot;
+              if (confirmed && !sweep) {
+                observedExists = true;
+              } else {
+                observedExists = await invoke<boolean>("dir_exists", { path: observedRoot }).catch(
+                  () => confirmed,
+                );
+                if (cancelled) return;
+              }
+            }
+
+            const d = decideDirs({
+              projectPath: project.path,
+              worktreePath: wt,
+              worktreeExists,
+              observedRoot,
+              observedExists,
+              prevBase,
+            });
+            if (d.shellBase !== undefined) setShellBaseDir(session.id, d.shellBase);
+            if (d.panel !== undefined) setSessionDir(session.id, d.panel);
           }
         }
-        // Prune entries for sessions that were deleted; the map must not grow forever.
-        // Safe only because this hook is the sole writer of sessionDirs.
+        // Prune entries for sessions that were deleted; the maps must not grow forever.
+        // Safe only because this hook is the sole writer of them.
         pruneSessionDirs(liveIds);
+        for (const id of [...keyBySession.keys()]) {
+          if (!liveIds.has(id)) {
+            const k = keyBySession.get(id);
+            if (k) rootCache.delete(k);
+            keyBySession.delete(id);
+          }
+        }
       } finally {
         running = false;
       }

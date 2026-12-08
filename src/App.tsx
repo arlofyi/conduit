@@ -361,6 +361,7 @@ export default function App() {
       if (event === "prompt" || event === "tooluse" || event === "stop" || event === "stopfailure" || event === "sessionend") {
         awaiting.delete(session);
       }
+      if (typeof body?.cwd === "string" && body.cwd) st.noteSessionCwd(session, body.cwd);
       switch (event) {
         case "prompt":
           st.setStatus(session, "running");

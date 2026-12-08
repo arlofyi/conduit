@@ -19,6 +19,7 @@ import { supersededMap } from "../continuityFeed";
 import { useJobs } from "../hooks/useJobs";
 import { jobsForProject, runningJobCount } from "../jobs";
 import { activitySegments } from "../rightTabs";
+import { branchBarLabel } from "../sessionDirRule";
 import { useContinuityFeed } from "../hooks/useContinuityFeed";
 import {
   RefreshIcon,
@@ -85,6 +86,7 @@ export function RightColumn({
 
   const layout = useStore((s) => (projectId ? s.layouts[projectId] : undefined));
   const sessionDirs = useStore((s) => s.sessionDirs);
+  const shellBaseDirs = useStore((s) => s.shellBaseDirs);
   const project = projectId ? projects.find((p) => p.id === projectId) ?? null : null;
 
   // The right column follows the active group's session *context*. If the active
@@ -230,8 +232,14 @@ export function RightColumn({
     document.body.style.userSelect = "none";
   };
 
-  const branchLabel = selected?.session.worktreePath
-    ? `worktree · ${selected.session.branch ?? "session"}`
+  const branchLabel = selected
+    ? branchBarLabel(
+        workingDirectory,
+        selected.project.path,
+        selected.session.worktreePath ?? null,
+        selected.session.branch ?? null,
+        branch,
+      )
     : branch ?? "no branch";
 
   // All sessions' plain shells stay mounted (keep-alive). Stable id order, decoupled
@@ -313,8 +321,8 @@ export function RightColumn({
               key={`${session.id}::term`}
               sessionId={`${session.id}::term`}
               projectId={project.id}
-              workingDirectory={effectiveDirOf(project, session, sessionDirs)}
-              dirReady={!session.worktreePath || sessionDirs[session.id] !== undefined}
+              workingDirectory={shellBaseDirs[session.id] ?? project.path}
+              dirReady={!session.worktreePath || shellBaseDirs[session.id] !== undefined}
               visible={activeSessionId === session.id && bottomTab === "terminals"}
               focusOnReveal={focusShellOnReveal}
               shellOnly
