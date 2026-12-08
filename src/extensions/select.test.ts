@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeTabOr, menuItemsFor, pluginPageState, slotErrorKey } from "./select";
+import { activeTabOr, menuItemsFor, pluginPageState, sidebarItemSelected, slotErrorKey } from "./select";
 
 describe("plugin selection rules", () => {
   it("activeTabOr keeps a known tab and falls back from a gone plugin tab", () => {
@@ -27,5 +27,13 @@ describe("plugin selection rules", () => {
   });
   it("slotErrorKey", () => {
     expect(slotErrorKey("a", "status:x")).toBe("a:status:x");
+  });
+
+  it("a sidebar row is selected on its own page only", () => {
+    const e = { id: "a:s", pluginId: "a", label: "S", onSelect() {}, pageViewId: "x" };
+    expect(sidebarItemSelected(e, { name: "plugin", pluginId: "a", viewId: "x" })).toBe(true);
+    expect(sidebarItemSelected(e, { name: "plugin", pluginId: "a", viewId: "y" })).toBe(false);
+    expect(sidebarItemSelected(e, { name: "now" })).toBe(false);
+    expect(sidebarItemSelected({ ...e, pageViewId: undefined }, { name: "plugin", pluginId: "a", viewId: "x" })).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 // Pure decisions for plugin-contributed UI. Must not import the store or Tauri.
 
-import type { ContextMenuItemEntry, MenuTarget, PageEntry } from "./points";
+import type { Route } from "../router/routes";
+import type { ContextMenuItemEntry, MenuTarget, PageEntry, SidebarItemEntry } from "./points";
 
 const PLUGIN_TAB_PREFIX = "plugin:";
 
@@ -44,4 +45,14 @@ export function pluginPageState(
 /** One key per plugin surface, so a failing slot is reported once. */
 export function slotErrorKey(pluginId: string, what: string): string {
   return `${pluginId}:${what}`;
+}
+
+/** A plugin sidebar row is selected only on the plugin page it points at. */
+export function sidebarItemSelected(entry: SidebarItemEntry, route: Route): boolean {
+  return (
+    entry.pageViewId !== undefined &&
+    route.name === "plugin" &&
+    route.pluginId === entry.pluginId &&
+    route.viewId === entry.pageViewId
+  );
 }
