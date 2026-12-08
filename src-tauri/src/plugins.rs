@@ -243,8 +243,6 @@ pub fn content_hash(manifest: &[u8], main: &[u8], styles: &[u8]) -> String {
 }
 
 /// The files of one plugin folder, as read, plus their hash.
-/// Fields are consumed by later tasks (app plugin loading).
-#[allow(dead_code)]
 pub struct Bundle {
     pub manifest_raw: Vec<u8>,
     pub source: String,

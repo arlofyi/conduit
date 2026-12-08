@@ -1,0 +1,391 @@
+//! The gate for app plugins (`runtime: "app"`): code that runs inside the app
+//! window with full access. Nothing here hands source to the window unless the
+//! manifest is valid, the plugin is switched on, and the user's approval is
+//! pinned to the SHA-256 of the very files being handed over (or the plugin is
+//! in developer mode). The plugins folder is writable by any process, so the
+//! hash is checked against the bytes returned, never against a second read.
+
+use crate::plugins::{
+    is_app_runtime, is_valid_id, parse_manifest, plugins_dir, read_bundle, validate_manifest,
+    PluginManifest, PluginRecord,
+};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use tauri::State;
+
+/// Largest `data.json` a plugin may save.
+pub const MAX_DATA_BYTES: usize = 8 * 1024 * 1024;
+
+/// Why a plugin's code may not be handed to the window.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Refusal {
+    NotApp,
+    Invalid,
+    Disabled,
+    NeedsApproval,
+}
+
+impl Refusal {
+    pub fn message(&self) -> &'static str {
+        match self {
+            Refusal::NotApp => "this plugin is not an app plugin",
+            Refusal::Invalid => "the plugin's manifest is invalid",
+            Refusal::Disabled => "the plugin is not enabled",
+            Refusal::NeedsApproval => "the plugin's files changed since you approved it",
+        }
+    }
+}
+
+/// Whether a bundle with `hash` may run. Pure.
+pub fn may_run(
+    m: &PluginManifest,
+    problems: &[String],
+    rec: Option<&PluginRecord>,
+    hash: &str,
+) -> Result<(), Refusal> {
+    if !is_app_runtime(m) {
+        return Err(Refusal::NotApp);
+    }
+    if !problems.is_empty() {
+        return Err(Refusal::Invalid);
+    }
+    let rec = match rec {
+        Some(r) if r.enabled => r,
+        _ => return Err(Refusal::Disabled),
+    };
+    if rec.dev || (!hash.is_empty() && rec.consented_hash == hash) {
+        Ok(())
+    } else {
+        Err(Refusal::NeedsApproval)
+    }
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BootState {
+    pub safe_mode: bool,
+    pub crashed: Option<String>,
+}
+
+/// Pure boot decision. A marker naming an invalid id is ignored.
+pub fn boot_decision(env_safe: bool, safe_once: bool, loading_marker: Option<&str>) -> BootState {
+    BootState {
+        safe_mode: env_safe || safe_once,
+        crashed: loading_marker
+            .map(str::trim)
+            .filter(|id| is_valid_id(id))
+            .map(str::to_string),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppBundle {
+    pub source: String,
+    pub styles: String,
+    pub hash: String,
+}
+
+fn checked_dir(id: &str) -> Result<std::path::PathBuf, String> {
+    if !is_valid_id(id) {
+        return Err("invalid plugin id".into());
+    }
+    Ok(plugins_dir().join(id))
+}
+
+fn record_of(store: &crate::store::Store, id: &str) -> Option<PluginRecord> {
+    store.list_plugins().into_iter().find(|r| r.id == id)
+}
+
+/// Pin the user's approval to the files as they are right now.
+#[tauri::command(async)]
+pub fn approve_app_plugin(
+    id: String,
+    store: State<'_, Arc<crate::store::Store>>,
+) -> Result<(), String> {
+    let dir = checked_dir(&id)?;
+    let bundle = read_bundle(&dir)?;
+    let text = std::str::from_utf8(&bundle.manifest_raw).map_err(|e| e.to_string())?;
+    let m = parse_manifest(text)?;
+    if !is_app_runtime(&m) {
+        return Err(Refusal::NotApp.message().into());
+    }
+    if m.id != id || !validate_manifest(&m, &id, env!("CARGO_PKG_VERSION")).is_empty() {
+        return Err(Refusal::Invalid.message().into());
+    }
+    let hash = bundle.hash;
+    store.update_plugin_record(&id, |r| {
+        r.consented_hash = hash;
+        r.consented_version = m.version.clone();
+        r.enabled = true;
+    });
+    Ok(())
+}
+
+/// Hand the window a plugin's code, only if `may_run` passes for the hash of
+/// the very bundle returned.
+#[tauri::command(async)]
+pub fn read_app_plugin(
+    id: String,
+    store: State<'_, Arc<crate::store::Store>>,
+) -> Result<AppBundle, String> {
+    let dir = checked_dir(&id)?;
+    let bundle = read_bundle(&dir)?;
+    let text = std::str::from_utf8(&bundle.manifest_raw).map_err(|e| e.to_string())?;
+    let m = parse_manifest(text)?;
+    let problems = validate_manifest(&m, &id, env!("CARGO_PKG_VERSION"));
+    may_run(&m, &problems, record_of(&store, &id).as_ref(), &bundle.hash)
+        .map_err(|r| r.message().to_string())?;
+    Ok(AppBundle {
+        source: bundle.source,
+        styles: bundle.styles,
+        hash: bundle.hash,
+    })
+}
+
+#[tauri::command(async)]
+pub fn set_plugin_dev(
+    id: String,
+    dev: bool,
+    store: State<'_, Arc<crate::store::Store>>,
+) -> Result<(), String> {
+    checked_dir(&id)?;
+    store.update_plugin_record(&id, |r| r.dev = dev);
+    Ok(())
+}
+
+/// The hash of the files on disk right now (developer-mode poll).
+#[tauri::command(async)]
+pub fn app_plugin_hash(id: String) -> Result<String, String> {
+    Ok(read_bundle(&checked_dir(&id)?)?.hash)
+}
+
+/// File half of `plugin_load_data`: a missing or unparseable file is `None`.
+pub fn read_data_file(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("data.json")).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    Some(text)
+}
+
+/// File half of `plugin_save_data`.
+pub fn write_data_file(dir: &Path, json: &str) -> Result<(), String> {
+    if json.len() > MAX_DATA_BYTES {
+        return Err("data is too large".into());
+    }
+    serde_json::from_str::<serde_json::Value>(json).map_err(|_| "data is not valid JSON")?;
+    // Temp file beside data.json, then rename into place.
+    crate::machines::write_private(&dir.join("data.json"), json.as_bytes(), 0o600)
+        .map_err(|e| e.to_string())
+}
+
+/// Data commands serve only a plugin that may run as it stands on disk.
+fn require_runnable(id: &str, store: &crate::store::Store) -> Result<std::path::PathBuf, String> {
+    let dir = checked_dir(id)?;
+    let bundle = read_bundle(&dir)?;
+    let text = std::str::from_utf8(&bundle.manifest_raw).map_err(|e| e.to_string())?;
+    let m = parse_manifest(text)?;
+    let problems = validate_manifest(&m, id, env!("CARGO_PKG_VERSION"));
+    may_run(&m, &problems, record_of(store, id).as_ref(), &bundle.hash)
+        .map_err(|r| r.message().to_string())?;
+    Ok(dir)
+}
+
+#[tauri::command(async)]
+pub fn plugin_load_data(
+    id: String,
+    store: State<'_, Arc<crate::store::Store>>,
+) -> Result<Option<String>, String> {
+    let dir = require_runnable(&id, &store)?;
+    Ok(read_data_file(&dir))
+}
+
+#[tauri::command(async)]
+pub fn plugin_save_data(
+    id: String,
+    json: String,
+    store: State<'_, Arc<crate::store::Store>>,
+) -> Result<(), String> {
+    let dir = require_runnable(&id, &store)?;
+    write_data_file(&dir, &json)
+}
+
+static BOOT: OnceLock<BootState> = OnceLock::new();
+
+fn env_safe_mode() -> bool {
+    match std::env::var("CONDUIT_SAFE_MODE") {
+        Ok(v) => !matches!(v.trim(), "" | "0" | "false"),
+        Err(_) => false,
+    }
+}
+
+/// Computed once per process: consumes `.safe-once`, and a leftover `.loading`
+/// marker disables the plugin that never finished loading.
+#[tauri::command(async)]
+pub fn plugin_boot_state(store: State<'_, Arc<crate::store::Store>>) -> BootState {
+    BOOT.get_or_init(|| {
+        let dir = plugins_dir();
+        let once = dir.join(".safe-once");
+        let safe_once = once.exists();
+        if safe_once {
+            let _ = std::fs::remove_file(&once);
+        }
+        let marker = dir.join(".loading");
+        let text = std::fs::read_to_string(&marker).ok();
+        if marker.exists() {
+            let _ = std::fs::remove_file(&marker);
+        }
+        let state = boot_decision(env_safe_mode(), safe_once, text.as_deref());
+        if let Some(id) = &state.crashed {
+            store.update_plugin_record(id, |r| r.enabled = false);
+            crate::diag::warn("plugins", format!("{id} did not finish loading; disabled"));
+        }
+        state
+    })
+    .clone()
+}
+
+/// Note which plugin is about to load, so a crash can be blamed on it.
+#[tauri::command(async)]
+pub fn plugin_loading_mark(id: String) -> Result<(), String> {
+    if !is_valid_id(&id) {
+        return Err("invalid plugin id".into());
+    }
+    std::fs::write(plugins_dir().join(".loading"), id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn plugin_loading_clear() -> Result<(), String> {
+    match std::fs::remove_file(plugins_dir().join(".loading")) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Ask for the next start to skip app plugins.
+#[tauri::command(async)]
+pub fn plugin_safe_restart() -> Result<(), String> {
+    std::fs::write(plugins_dir().join(".safe-once"), b"").map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app_manifest() -> PluginManifest {
+        parse_manifest(
+            r#"{"id":"hello","name":"Hello","version":"1.0.0","minAppVersion":"0.1.0","runtime":"app","apiVersion":1}"#,
+        )
+        .unwrap()
+    }
+
+    fn rec(enabled: bool, hash: &str, dev: bool) -> PluginRecord {
+        PluginRecord {
+            id: "hello".into(),
+            enabled,
+            consented_hash: hash.into(),
+            dev,
+            ..Default::default()
+        }
+    }
+
+    fn temp_plugin_dir() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("conduit-plugin-app-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn approved_matching_hash_may_run() {
+        assert!(may_run(&app_manifest(), &[], Some(&rec(true, "abc", false)), "abc").is_ok());
+    }
+    #[test]
+    fn bundle_refused_when_hash_moved() {
+        assert!(matches!(
+            may_run(&app_manifest(), &[], Some(&rec(true, "abc", false)), "xyz"),
+            Err(Refusal::NeedsApproval)
+        ));
+    }
+    #[test]
+    fn worker_consent_does_not_cover_app() {
+        // enabled as a worker plugin earlier: consented_hash is empty
+        assert!(matches!(
+            may_run(&app_manifest(), &[], Some(&rec(true, "", false)), "abc"),
+            Err(Refusal::NeedsApproval)
+        ));
+        // an empty hash on disk never matches an empty consent either
+        assert!(matches!(
+            may_run(&app_manifest(), &[], Some(&rec(true, "", false)), ""),
+            Err(Refusal::NeedsApproval)
+        ));
+    }
+    #[test]
+    fn dev_mode_skips_the_hash_but_not_the_switch() {
+        assert!(may_run(&app_manifest(), &[], Some(&rec(true, "abc", true)), "xyz").is_ok());
+        assert!(matches!(
+            may_run(&app_manifest(), &[], Some(&rec(false, "abc", true)), "xyz"),
+            Err(Refusal::Disabled)
+        ));
+    }
+    #[test]
+    fn no_record_problems_or_worker_runtime_refuse() {
+        assert!(matches!(
+            may_run(&app_manifest(), &[], None, "abc"),
+            Err(Refusal::Disabled)
+        ));
+        assert!(matches!(
+            may_run(
+                &app_manifest(),
+                &["bad".into()],
+                Some(&rec(true, "abc", false)),
+                "abc"
+            ),
+            Err(Refusal::Invalid)
+        ));
+        let mut w = app_manifest();
+        w.runtime = "worker".into();
+        assert!(matches!(
+            may_run(&w, &[], Some(&rec(true, "abc", false)), "abc"),
+            Err(Refusal::NotApp)
+        ));
+    }
+    #[test]
+    fn boot_decision_cases() {
+        assert_eq!(
+            boot_decision(false, false, None),
+            BootState {
+                safe_mode: false,
+                crashed: None
+            }
+        );
+        assert!(boot_decision(true, false, None).safe_mode);
+        assert!(boot_decision(false, true, None).safe_mode);
+        assert_eq!(
+            boot_decision(false, false, Some("hello"))
+                .crashed
+                .as_deref(),
+            Some("hello")
+        );
+        assert_eq!(boot_decision(false, false, Some("../x")).crashed, None);
+    }
+    #[test]
+    fn unreadable_data_reads_as_none() {
+        let dir = temp_plugin_dir();
+        assert_eq!(read_data_file(&dir), None);
+        std::fs::write(dir.join("data.json"), "not json").unwrap();
+        assert_eq!(read_data_file(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn data_round_trips_and_refuses_bad_or_oversized_json() {
+        let dir = temp_plugin_dir();
+        assert!(write_data_file(&dir, r#"{"a":1}"#).is_ok());
+        assert_eq!(read_data_file(&dir).as_deref(), Some(r#"{"a":1}"#));
+        assert!(write_data_file(&dir, "{").is_err());
+        assert!(write_data_file(&dir, &format!("\"{}\"", "x".repeat(MAX_DATA_BYTES))).is_err());
+        // a refused write leaves the good file in place
+        assert_eq!(read_data_file(&dir).as_deref(), Some(r#"{"a":1}"#));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
