@@ -125,6 +125,7 @@ enum SinkSend {
 }
 
 /// One reader-loop send. Detached is NOT a failure — it's the window being closed.
+#[cfg(test)]
 fn send_to_sink(sink: &Sink, encoded: String) -> SinkSend {
     match sink.lock() {
         Ok(guard) => match guard.channel.as_ref() {
@@ -1351,6 +1352,7 @@ impl PtyManager {
 
     /// The bytes a terminal that has just attached to a RUNNING session must be sent before
     /// the winsize nudge (see `first_frame_decision`).
+    #[cfg(test)]
     pub fn first_frame_for_attach(&self, session_id: &str) -> Option<Vec<u8>> {
         let entry = self.sessions.get(session_id)?;
         let mut session = entry.lock().ok()?;
