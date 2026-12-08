@@ -77,6 +77,7 @@ mod phone_fs;
 mod phone_usage;
 mod plugin_app;
 mod plugin_native;
+mod plugin_net;
 mod plugin_proc;
 mod plugins;
 mod port_tunnel;
@@ -4085,6 +4086,8 @@ pub fn run() {
             let pty = app.state::<Arc<PtyManager>>().inner().clone();
             let store = app.state::<Arc<Store>>().inner().clone();
             let tasks = app.state::<Arc<TaskBoard>>().inner().clone();
+            // Request bodies a crash left in `<dataDir>/plugin-tmp/`.
+            plugin_net::sweep_tmp();
             vault_watch::start(
                 app.handle().clone(),
                 app.state::<Arc<vault_watch::VaultState>>().inner().clone(),
@@ -4684,6 +4687,10 @@ pub fn run() {
             plugin_proc::plugin_proc_close_stdin,
             plugin_proc::plugin_proc_kill,
             plugin_proc::plugin_kill_all,
+            plugin_net::plugin_http,
+            plugin_net::plugin_secret_set,
+            plugin_net::plugin_secret_get,
+            plugin_net::plugin_secret_delete,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Conduit")
