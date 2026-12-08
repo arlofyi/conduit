@@ -18,6 +18,10 @@ type ShimStatus = {
 /** Settings → General: startup / session behavior toggles. */
 export function GeneralSettings() {
   const openBehavior = useStore((s) => s.openBehavior);
+  const showWelcomeAgain = useStore((s) => s.showWelcomeAgain);
+  const firstStepsHidden = useStore((s) => s.firstStepsHidden);
+  const setFirstStepsHidden = useStore((s) => s.setFirstStepsHidden);
+  const setShowSettings = useStore((s) => s.setShowSettings);
   const setOpenBehavior = useStore((s) => s.setOpenBehavior);
   const announceAsIde = useStore((s) => s.announceAsIde);
   const setAnnounceAsIde = useStore((s) => s.setAnnounceAsIde);
@@ -100,6 +104,33 @@ export function GeneralSettings() {
 
   return (
     <div className="general-settings">
+      <SettingRow
+        id="welcome-again"
+        title="The welcome"
+        detail="What a new copy of Conduit opens on: what it needs on this computer, a first project, a theme. Showing it again changes nothing you have set up."
+        control={
+          <ButtonRow align="start">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setShowSettings(false);
+                showWelcomeAgain();
+              }}
+            >
+              Show it again
+            </Button>
+          </ButtonRow>
+        }
+      />
+
+      <SettingRow
+        id="first-steps"
+        title="Show first steps on Now"
+        checked={!firstStepsHidden}
+        onChange={(shown) => setFirstStepsHidden(!shown)}
+        detail="A short list at the top of Now of the first things worth doing, ticked as you do them."
+      />
+
       <SettingRow
         id="reopen-last"
         title="Reopen the last project on launch"

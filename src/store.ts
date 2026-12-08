@@ -90,6 +90,11 @@ export interface Toast {
 }
 export type SessionRole = "worker" | "conductor";
 
+/** See `AppState.pendingCommand`. */
+export type AppCommand =
+  | { kind: "add-project" }
+  | { kind: "new-session"; projectId: string; conductor: boolean };
+
 export interface Session {
   id: string;
   name: string;
@@ -1677,6 +1682,14 @@ interface AppState {
   /** Settings -> General. Changes nothing that has been set up. */
   showWelcomeAgain: () => void;
   setFirstStepsHidden: (hidden: boolean) => void;
+  /** True once `load` has read the projects. Until then a count of zero means "not known",
+   *  and the first-steps list draws nothing rather than every step undone. */
+  stateLoaded: boolean;
+  /** A request for a dialog another component owns (the sidebar's add-project picker, a
+   *  project's New Session dialog). Runtime only: the owner consumes it and clears it. */
+  pendingCommand: AppCommand | null;
+  sendCommand: (command: AppCommand) => void;
+  clearCommand: () => void;
   setDefaultAgent: (id: AgentId) => void;
   /** Run an agent's official installer, then re-detect. Returns an error string or null. */
   installAgent: (id: AgentId) => Promise<string | null>;
@@ -2240,6 +2253,10 @@ export const useStore = create<AppState>((set, get) => {
     agentProfiles: {},
     welcomedAt: _initWelcome.welcomedAt,
     firstStepsHidden: _initWelcome.firstStepsHidden,
+    stateLoaded: false,
+    pendingCommand: null,
+    sendCommand: (command) => set({ pendingCommand: command }),
+    clearCommand: () => set({ pendingCommand: null }),
     telemetryOptOut: readTelemetryOptOut(),
 
     mcpServers: _initMcp.servers,
@@ -2350,6 +2367,7 @@ export const useStore = create<AppState>((set, get) => {
       set({
         ...launchPatch,
         projects,
+        stateLoaded: true,
         homeDir: home,
         layouts,
         selectedProjectId,

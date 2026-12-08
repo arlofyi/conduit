@@ -10,12 +10,15 @@ export function NewSessionDialog({
   projectId,
   projectPath,
   hasConductor,
+  initialConductor = false,
   onCancel,
   onCreate,
 }: {
   projectId: string;
   projectPath: string;
   hasConductor: boolean;
+  /** Open with the Conductor option already chosen (ignored when the project has one). */
+  initialConductor?: boolean;
   onCancel: () => void;
   onCreate: (opts: {
     name?: string;
@@ -55,10 +58,12 @@ export function NewSessionDialog({
   const [name, setName] = useState("");
   const [useWorktree, setUseWorktree] = useState(false);
   const [gitOk, setGitOk] = useState(false);
-  const [agent, setAgent] = useState<AgentId>(defaultAgent);
+  const [agent, setAgent] = useState<AgentId>(
+    initialConductor && !hasConductor ? "claude" : defaultAgent,
+  );
   const [account, setAccount] = useState<string>("");
   // A Conductor is a Claude session in the project root that orchestrates the fleet.
-  const [conductor, setConductor] = useState(false);
+  const [conductor, setConductor] = useState(initialConductor && !hasConductor);
   // Agent Teams: Claude Code's own experimental teams, switched on for this one session.
   // Independent of the Conductor box -- a Conductor may lead a team too.
   const [agentTeams, setAgentTeams] = useState(false);
