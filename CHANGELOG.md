@@ -11,11 +11,30 @@ All notable changes to Conduit are documented here. This project uses
   settings. Pick a different vault under Settings → Docs.
 - **Added — Vault files and folders.** Browse the vault as a tree; create, rename, move (by
   dragging) and delete notes and folders. Deleted items go to the vault's own trash folder,
-  where both apps can get them back. Renaming a note does not yet update links that point to it.
+  where both apps can get them back.
 - **Added — Notes drawn with Obsidian syntax.** Wikilinks, embedded images and notes, callouts,
   tags, highlights, task lists and properties are drawn as in Obsidian's reading view. A link
-  opens the note it points to, and each note lists the notes that link to it. Notes are
-  read-only for now; editing comes next.
+  opens the note it points to, and each note lists the notes that link to it.
+- **Added — Edit notes in Docs.** Notes open in an editor with three modes: Live Preview
+  (formatting drawn as you type, with the markdown shown where your cursor is), Source and
+  Reading; ⌘E switches between editing and reading. Headings, bold and italic, highlights,
+  code, links, tags, lists, task boxes you can tick, quotes, callouts and embedded images are
+  drawn in place. Tables, embedded notes and properties show as markdown while editing and
+  fully drawn in Reading.
+- **Added — Notes save themselves, and never over someone else's change.** A note saves two
+  seconds after you stop typing, when you switch away, and on ⌘S. If Obsidian or another app
+  changed the note while you had unsaved edits, Docs asks whether to keep yours or load
+  theirs; a note you only looked at is never rewritten, and line endings are kept as found.
+- **Added — Tabs, backlinks and outline.** Open several notes in tabs (⌘-click a link, ⌘W to
+  close), go back and forward within a tab, and see the notes that link here and this note's
+  headings in a column beside it.
+- **Added — Link and tag completion, pasted images.** Typing `[[` offers notes (then `#` for a
+  heading in one) and `#` offers tags in use. Pasting an image saves it where the vault keeps
+  attachments and embeds it; pasting a web address over selected text makes a link. Clicking
+  a link to a note that does not exist creates it.
+- **Added — Renaming a note updates its links.** Renaming or moving a note or folder rewrites
+  the links that pointed at it, each in its own style, following the vault's "always update
+  links" setting or asking first. Links that still work are left as written.
 - **Added — Vault search, tags and quick switcher.** Search every note, browse by tag, and
   jump to a note by name with ⌘O. A note changed in Obsidian or any other app shows up within
   a couple of seconds.
