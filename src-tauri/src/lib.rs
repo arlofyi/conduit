@@ -47,6 +47,7 @@ mod format;
 mod fsops;
 mod vault;
 mod vault_paths;
+mod vault_scan;
 mod git;
 mod git_mut;
 mod hermes;
