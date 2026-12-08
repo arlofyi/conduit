@@ -1,0 +1,298 @@
+{
+  "scan": [
+    {
+      "name": "plain wikilink",
+      "text": "See [[Roadmap]].",
+      "links": [{ "raw": "[[Roadmap]]", "target": "Roadmap", "heading": null, "block": null, "alias": null, "embed": false, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "wikilink with alias",
+      "text": "See [[Roadmap|the plan]].",
+      "links": [{ "raw": "[[Roadmap|the plan]]", "target": "Roadmap", "heading": null, "block": null, "alias": "the plan", "embed": false, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "wikilink with alias and heading",
+      "text": "See [[Roadmap#Q1|the plan]].",
+      "links": [{ "raw": "[[Roadmap#Q1|the plan]]", "target": "Roadmap", "heading": "Q1", "block": null, "alias": "the plan", "embed": false, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "wikilink with heading containing spaces",
+      "text": "[[Folder/Note#Some Heading]]",
+      "links": [{ "raw": "[[Folder/Note#Some Heading]]", "target": "Folder/Note", "heading": "Some Heading", "block": null, "alias": null, "embed": false, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "block reference",
+      "text": "[[Note#^abc123]]",
+      "links": [{ "raw": "[[Note#^abc123]]", "target": "Note", "heading": null, "block": "abc123", "alias": null, "embed": false, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "same-note heading link",
+      "text": "Jump to [[#Details]]",
+      "links": [{ "raw": "[[#Details]]", "target": "", "heading": "Details", "block": null, "alias": null, "embed": false, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "image embed",
+      "text": "![[a.png]]",
+      "links": [{ "raw": "![[a.png]]", "target": "a.png", "heading": null, "block": null, "alias": null, "embed": true, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "image embed with width",
+      "text": "![[a.png|300]]",
+      "links": [{ "raw": "![[a.png|300]]", "target": "a.png", "heading": null, "block": null, "alias": "300", "embed": true, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "note embed with heading",
+      "text": "![[Note#Part]]",
+      "links": [{ "raw": "![[Note#Part]]", "target": "Note", "heading": "Part", "block": null, "alias": null, "embed": true, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "markdown link to a note, percent-encoded",
+      "text": "[the note](Folder/My%20Note.md)",
+      "links": [{ "raw": "[the note](Folder/My%20Note.md)", "target": "Folder/My Note.md", "heading": null, "block": null, "alias": "the note", "embed": false, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "markdown link with angle brackets and a heading",
+      "text": "[t](<My Note.md#Top>)",
+      "links": [{ "raw": "[t](<My Note.md#Top>)", "target": "My Note.md", "heading": "Top", "block": null, "alias": "t", "embed": false, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "markdown link with a title",
+      "text": "[t](Note.md \"hover\")",
+      "links": [{ "raw": "[t](Note.md \"hover\")", "target": "Note.md", "heading": null, "block": null, "alias": "t", "embed": false, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "url links are not vault links",
+      "text": "[site](https://example.com/#frag) and [mail](mailto:a@b.c) and <https://x.y>",
+      "links": [],
+      "tags": []
+    },
+    {
+      "name": "markdown image",
+      "text": "![alt text](img/pic.png)",
+      "links": [{ "raw": "![alt text](img/pic.png)", "target": "img/pic.png", "heading": null, "block": null, "alias": "alt text", "embed": true, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "link inside inline code is not a link",
+      "text": "Use `[[Note]]` and ``[[Other]] `x` `` to link, then [[Real]].",
+      "links": [{ "raw": "[[Real]]", "target": "Real", "heading": null, "block": null, "alias": null, "embed": false, "line": 0 }],
+      "tags": []
+    },
+    {
+      "name": "link inside a backtick fence is not a link",
+      "text": "before [[A]]\n```js\n[[B]] #notatag\n```\nafter [[C]]",
+      "links": [
+        { "raw": "[[A]]", "target": "A", "heading": null, "block": null, "alias": null, "embed": false, "line": 0 },
+        { "raw": "[[C]]", "target": "C", "heading": null, "block": null, "alias": null, "embed": false, "line": 4 }
+      ],
+      "tags": []
+    },
+    {
+      "name": "tilde fence, and a shorter fence does not close a longer one",
+      "text": "~~~~\n[[B]]\n~~~\n[[still inside]]\n~~~~\n[[C]]",
+      "links": [{ "raw": "[[C]]", "target": "C", "heading": null, "block": null, "alias": null, "embed": false, "line": 5 }],
+      "tags": []
+    },
+    {
+      "name": "link inside an html comment is not a link",
+      "text": "a <!-- [[B]] #x --> [[C]]\n<!--\n[[D]]\n--> [[E]]",
+      "links": [
+        { "raw": "[[C]]", "target": "C", "heading": null, "block": null, "alias": null, "embed": false, "line": 0 },
+        { "raw": "[[E]]", "target": "E", "heading": null, "block": null, "alias": null, "embed": false, "line": 3 }
+      ],
+      "tags": []
+    },
+    {
+      "name": "two links on one line, in order",
+      "text": "[md](One.md) then [[Two]] then ![[three.png]]",
+      "links": [
+        { "raw": "[md](One.md)", "target": "One.md", "heading": null, "block": null, "alias": "md", "embed": false, "line": 0 },
+        { "raw": "[[Two]]", "target": "Two", "heading": null, "block": null, "alias": null, "embed": false, "line": 0 },
+        { "raw": "![[three.png]]", "target": "three.png", "heading": null, "block": null, "alias": null, "embed": true, "line": 0 }
+      ],
+      "tags": []
+    },
+    {
+      "name": "empty and unclosed wikilinks are not links",
+      "text": "[[]] and [[ ]] and [[open and [x]( and ]]",
+      "links": [],
+      "tags": []
+    },
+    {
+      "name": "simple tag",
+      "text": "Work on #planning today",
+      "links": [],
+      "tags": ["planning"]
+    },
+    {
+      "name": "nested tag, and duplicates are reported once",
+      "text": "#area/work and #area/work and #Area_2-x",
+      "links": [],
+      "tags": ["area/work", "Area_2-x"]
+    },
+    {
+      "name": "numbers alone are not a tag",
+      "text": "Issue #123 but #2026q1 is",
+      "links": [],
+      "tags": ["2026q1"]
+    },
+    {
+      "name": "a hash inside a word or url is not a tag",
+      "text": "a#b c#d https://x.y/#frag (#paren) #ok",
+      "links": [],
+      "tags": ["ok"]
+    },
+    {
+      "name": "a heading link is not a tag",
+      "text": "[[#Heading]] [[Note#Other]] [t](#local) #real",
+      "links": [
+        { "raw": "[[#Heading]]", "target": "", "heading": "Heading", "block": null, "alias": null, "embed": false, "line": 0 },
+        { "raw": "[[Note#Other]]", "target": "Note", "heading": "Other", "block": null, "alias": null, "embed": false, "line": 0 },
+        { "raw": "[t](#local)", "target": "", "heading": "local", "block": null, "alias": "t", "embed": false, "line": 0 }
+      ],
+      "tags": ["real"]
+    },
+    {
+      "name": "tag in a heading line",
+      "text": "# Title #tag\n## Second ##\ntext",
+      "links": [],
+      "tags": ["tag"],
+      "headings": [
+        { "level": 1, "text": "Title #tag", "line": 0 },
+        { "level": 2, "text": "Second", "line": 1 }
+      ]
+    },
+    {
+      "name": "headings need a space, and stop at six",
+      "text": "#nospace\n####### seven\n   ### indented\n###",
+      "links": [],
+      "tags": ["nospace"],
+      "headings": [
+        { "level": 3, "text": "indented", "line": 2 },
+        { "level": 3, "text": "", "line": 3 }
+      ]
+    },
+    {
+      "name": "unicode tag",
+      "text": "#日本語 and #café",
+      "links": [],
+      "tags": ["日本語", "café"]
+    },
+    {
+      "name": "frontmatter tags as a list",
+      "text": "---\ntags: [x, y]\n---\nBody #z",
+      "links": [],
+      "tags": ["x", "y", "z"],
+      "inlineTags": ["z"]
+    },
+    {
+      "name": "frontmatter tags as a string, with hashes",
+      "text": "---\ntags: \"#x, y z\"\n---\nBody",
+      "links": [],
+      "tags": ["x", "y", "z"],
+      "inlineTags": []
+    },
+    {
+      "name": "frontmatter tags as a block list, repeated in the body",
+      "text": "---\ntags:\n  - project\n  - area/work\n---\n#project again",
+      "links": [],
+      "tags": ["project", "area/work"],
+      "inlineTags": ["project"]
+    },
+    {
+      "name": "frontmatter aliases as a list",
+      "text": "---\naliases: [Plan, The Roadmap]\n---\n[[A]]",
+      "links": [{ "raw": "[[A]]", "target": "A", "heading": null, "block": null, "alias": null, "embed": false, "line": 3 }],
+      "tags": [],
+      "aliases": ["Plan", "The Roadmap"]
+    },
+    {
+      "name": "frontmatter alias as a string",
+      "text": "---\nalias: Plan\n---\n",
+      "links": [],
+      "tags": [],
+      "aliases": ["Plan"]
+    },
+    {
+      "name": "links inside frontmatter are not links",
+      "text": "---\nrelated: \"[[Other]]\"\ntags: [a]\n---\n[[Real]]",
+      "links": [{ "raw": "[[Real]]", "target": "Real", "heading": null, "block": null, "alias": null, "embed": false, "line": 4 }],
+      "tags": ["a"],
+      "inlineTags": []
+    },
+    {
+      "name": "invalid yaml costs only the frontmatter",
+      "text": "---\ntags: [a\n: : :\n---\n[[Body]] #t",
+      "links": [{ "raw": "[[Body]]", "target": "Body", "heading": null, "block": null, "alias": null, "embed": false, "line": 4 }],
+      "tags": ["t"],
+      "aliases": []
+    },
+    {
+      "name": "a rule that is not at the top is not frontmatter",
+      "text": "Intro\n---\ntags: [a]\n---\n[[L]]",
+      "links": [{ "raw": "[[L]]", "target": "L", "heading": null, "block": null, "alias": null, "embed": false, "line": 4 }],
+      "tags": []
+    },
+    {
+      "name": "unclosed frontmatter swallows nothing",
+      "text": "---\njust a rule\n[[L]] #t",
+      "links": [{ "raw": "[[L]]", "target": "L", "heading": null, "block": null, "alias": null, "embed": false, "line": 2 }],
+      "tags": ["t"]
+    },
+    {
+      "name": "crlf line endings",
+      "text": "---\r\ntags: [a]\r\n---\r\n# Head\r\n[[L]] #t\r\n",
+      "links": [{ "raw": "[[L]]", "target": "L", "heading": null, "block": null, "alias": null, "embed": false, "line": 4 }],
+      "tags": ["a", "t"],
+      "inlineTags": ["t"],
+      "headings": [{ "level": 1, "text": "Head", "line": 3 }]
+    },
+    {
+      "name": "tag immediately after frontmatter",
+      "text": "---\ntitle: x\n---\n#first",
+      "links": [],
+      "tags": ["first"]
+    },
+    {
+      "name": "odd characters in a link target",
+      "text": "[[100% done 🙂]] and [[C++ (notes)]]",
+      "links": [
+        { "raw": "[[100% done 🙂]]", "target": "100% done 🙂", "heading": null, "block": null, "alias": null, "embed": false, "line": 0 },
+        { "raw": "[[C++ (notes)]]", "target": "C++ (notes)", "heading": null, "block": null, "alias": null, "embed": false, "line": 0 }
+      ],
+      "tags": []
+    }
+  ],
+  "resolve": [
+    { "name": "exact root path", "files": ["a/Note.md", "Note.md"], "from": "x/y.md", "target": "a/Note", "expect": "a/Note.md" },
+    { "name": "relative to the linking note's folder", "files": ["x/sub/Note.md", "other/sub/Note.md"], "from": "x/y.md", "target": "sub/Note", "expect": "x/sub/Note.md" },
+    { "name": "parent-relative path", "files": ["img/p.png", "notes/n.md"], "from": "notes/n.md", "target": "../img/p.png", "expect": "img/p.png" },
+    { "name": "basename match", "files": ["deep/er/Note.md", "x.md"], "from": "x.md", "target": "Note", "expect": "deep/er/Note.md" },
+    { "name": "shortest path wins", "files": ["a/b/Note.md", "a/Note.md"], "from": "x.md", "target": "Note", "expect": "a/Note.md" },
+    { "name": "equal depth is broken by path order", "files": ["b/Note.md", "a/Note.md"], "from": "x.md", "target": "Note", "expect": "a/Note.md" },
+    { "name": "partial path matches as a suffix", "files": ["top/mid/Note.md", "other/Note.md"], "from": "x.md", "target": "mid/Note", "expect": "top/mid/Note.md" },
+    { "name": "case-insensitive", "files": ["Roadmap.md"], "from": "x.md", "target": "roadmap", "expect": "Roadmap.md" },
+    { "name": "alias match", "files": ["Roadmap.md", "x.md"], "aliases": { "Roadmap.md": ["The Plan"] }, "from": "x.md", "target": "the plan", "expect": "Roadmap.md" },
+    { "name": "a file name beats an alias", "files": ["Plan.md", "Roadmap.md"], "aliases": { "Roadmap.md": ["Plan"] }, "from": "x.md", "target": "Plan", "expect": "Plan.md" },
+    { "name": "an attachment needs its extension", "files": ["pic.png"], "from": "x.md", "target": "pic", "expect": null },
+    { "name": "an attachment with its extension", "files": ["assets/pic.png"], "from": "x.md", "target": "pic.png", "expect": "assets/pic.png" },
+    { "name": "explicit md extension", "files": ["Note.md"], "from": "x.md", "target": "Note.md", "expect": "Note.md" },
+    { "name": "a dot in a note name is not an extension", "files": ["v1.2 notes.md"], "from": "x.md", "target": "v1.2 notes", "expect": "v1.2 notes.md" },
+    { "name": "unresolved", "files": ["a.md"], "from": "a.md", "target": "Nope", "expect": null },
+    { "name": "empty target is the note itself", "files": ["a/b.md"], "from": "a/b.md", "target": "", "expect": "a/b.md" },
+    { "name": "odd characters", "files": ["100% done 🙂.md"], "from": "x.md", "target": "100% done 🙂", "expect": "100% done 🙂.md" },
+    { "name": "leading slash means the vault root", "files": ["a/Note.md", "x/a/Note.md"], "from": "x/y.md", "target": "/a/Note", "expect": "a/Note.md" }
+  ]
+}

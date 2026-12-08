@@ -7,6 +7,7 @@
 mod agent;
 mod agent_activity;
 mod agent_profile;
+mod agents_host;
 mod agy_prompts;
 mod agy_transcript;
 mod agy_usage;
@@ -81,6 +82,13 @@ mod root_chat_agy;
 mod root_chat_options;
 mod root_mcp;
 mod routing;
+mod vault;
+mod vault_commands;
+mod vault_index;
+mod vault_ops;
+mod vault_paths;
+mod vault_scan;
+mod vault_watch;
 // tmux is the only source of a rendered screen, and tmux is not a Windows thing.
 #[cfg(not(windows))]
 mod screen_rules;
@@ -92,6 +100,7 @@ mod search;
 mod session_budget;
 mod session_files;
 mod session_options;
+mod setup_facts;
 mod shell_ids;
 mod shell_prompt;
 mod status_rules;
@@ -1024,6 +1033,13 @@ struct TmuxInfo {
     install: Option<tmux::InstallHint>,
 }
 
+/// What the welcome's computer check found. Async: it starts processes (a login shell for
+/// `claude --version`, git, tmux), each under its own deadline.
+#[tauri::command(async)]
+fn setup_facts() -> setup_facts::SetupFacts {
+    setup_facts::read()
+}
+
 #[tauri::command(async)]
 fn tmux_available(pty: State<Arc<PtyManager>>) -> TmuxInfo {
     #[cfg(not(windows))]
@@ -1533,6 +1549,23 @@ fn deny_root_proposal(
 #[tauri::command]
 fn set_project_color(id: String, color: Option<String>, store: State<Arc<Store>>) -> bool {
     store.set_project_color(&id, color)
+}
+
+// ---- Agents engine (see agents_host.rs) ------------------------------------------
+
+/// Where the agents engine is, starting it if needed. Async: a start waits for the engine
+/// to listen, and detecting `claude` reads the login shell's PATH.
+#[tauri::command(async)]
+fn agents_endpoint(
+    host: State<Arc<agents_host::AgentsHost>>,
+) -> Result<agents_host::Endpoint, String> {
+    host.endpoint()
+}
+
+/// Stop the agents engine (the feature was switched off). Async: it waits for the exit.
+#[tauri::command(async)]
+fn agents_stop(host: State<Arc<agents_host::AgentsHost>>) {
+    host.stop();
 }
 
 // ---- Product commands (sidebar groups of projects; see store.rs) ----------------
@@ -3360,6 +3393,7 @@ fn prepare_for_update(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     app.state::<Arc<jobs::Jobs>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.state::<Arc<machines::Machines>>().shut_down();
+    app.state::<Arc<agents_host::AgentsHost>>().stop();
 }
 
 /// A file that carries a per-session key: readable by the owner only where the OS allows.
@@ -3789,6 +3823,7 @@ pub fn run() {
 
     builder
         .manage(Arc::new(PtyManager::new()))
+        .manage(Arc::new(agents_host::AgentsHost::new()))
         .manage(crate::ide_host::IdeHost::new())
         .manage(Arc::new(Store::new()))
         .manage(bridge_controller)
@@ -3809,6 +3844,9 @@ pub fn run() {
         .manage(Arc::new(root_chat::RootChatState::default()))
         .manage(Arc::new(hookbus::HookBus::default()))
         .manage(Arc::new(broker::Broker::default()))
+        .manage(Arc::new(vault_watch::VaultState::new(
+            store::data_dir().join("docs.json"),
+        )))
         .manage(Arc::new(asks::Asks::default()))
         .manage(Arc::new(asks::AskGate::default()))
         .manage(Arc::new(proposals::Proposals::default()))
@@ -3878,6 +3916,10 @@ pub fn run() {
             let pty = app.state::<Arc<PtyManager>>().inner().clone();
             let store = app.state::<Arc<Store>>().inner().clone();
             let tasks = app.state::<Arc<TaskBoard>>().inner().clone();
+            vault_watch::start(
+                app.handle().clone(),
+                app.state::<Arc<vault_watch::VaultState>>().inner().clone(),
+            );
 
             // Windows: never let a child inherit Conduit's own working directory. For the
             // installed app that is `C:\Program Files\Conduit`, and after an MSI update it can
@@ -4192,6 +4234,7 @@ pub fn run() {
             turn_review::turn_changes,
             pty_is_running,
             tmux_available,
+            setup_facts,
             session_context,
             session_subagents,
             search_transcripts,
@@ -4227,6 +4270,8 @@ pub fn run() {
             take_pending_opens,
             close_window,
             set_project_color,
+            agents_endpoint,
+            agents_stop,
             list_products,
             add_product,
             rename_product,
@@ -4337,6 +4382,25 @@ pub fn run() {
             quit_app,
             prepare_for_update,
             resolve_terminal_path,
+            vault_commands::vault_status,
+            vault_commands::vault_registered,
+            vault_commands::vault_attach,
+            vault_commands::vault_create,
+            vault_commands::vault_index,
+            vault_commands::vault_settings,
+            vault_commands::vault_set_visible,
+            vault_commands::vault_refresh,
+            vault_commands::vault_read,
+            vault_commands::vault_create_note,
+            vault_commands::vault_create_folder,
+            vault_commands::vault_rename,
+            vault_commands::vault_trash,
+            vault_commands::vault_search,
+            vault_commands::vault_asset,
+            vault_commands::vault_download,
+            vault_commands::vault_absolute_path,
+            vault_commands::vault_open_in_obsidian,
+            vault_commands::vault_open_privacy_settings,
             notify_user,
             open_in_vscode,
             open_external,
@@ -4410,6 +4474,7 @@ pub fn run() {
                 app_handle.state::<Arc<PtyManager>>().kill_all();
                 app_handle.state::<Arc<jobs::Jobs>>().kill_all();
                 app_handle.state::<Arc<machines::Machines>>().shut_down();
+                app_handle.state::<Arc<agents_host::AgentsHost>>().stop();
                 app_handle
                     .state::<Arc<root_chat::RootChatState>>()
                     .kill_all();

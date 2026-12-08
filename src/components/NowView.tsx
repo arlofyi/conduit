@@ -6,6 +6,7 @@ import { resolveProjectColor } from "../layout";
 import { needsLabel, type NeedsKind } from "../statusRules";
 import { AgentGlyph } from "./AgentGlyph";
 import type { AgentId } from "../agents";
+import { FirstSteps } from "../welcome/FirstSteps";
 
 /**
  * Now: every session that needs the user, has finished unseen, or is working, across the
@@ -24,6 +25,7 @@ export function NowView() {
   return (
     <div className="global-view now-view">
       <h2>Now</h2>
+      <FirstSteps />
       {empty ? (
         <p className="now-empty">Nothing needs you. Nothing is running.</p>
       ) : (

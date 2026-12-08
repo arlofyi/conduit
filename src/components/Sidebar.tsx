@@ -32,6 +32,7 @@ import {
   type ProductEntry,
 } from "../sidebarArrange";
 import { ProductDialog } from "./ProductDialog";
+import { AgentsSection, useHireAgent } from "../agents/index";
 import { needsYouCount } from "../nowList";
 import { isMacPlatform } from "../keyboardGuards";
 import {
@@ -225,7 +226,7 @@ export function Sidebar() {
     [visibleProjects, live, selectedProjectId, shownProducts],
   );
   const openStart = useMemo(() => openReposStart(entries), [entries]);
-  const pushToast = useStore((s) => s.pushToast);
+  const hireAgent = useHireAgent();
   const mcpServers = useStore((s) => s.mcpServers);
   const setSettingsTab = useStore((s) => s.setSettingsTab);
   const openSettingsAt = (tab: "mcp") => {
@@ -278,6 +279,16 @@ export function Sidebar() {
     if (typeof dir === "string") await addProject(dir);
   }
 
+  // The first-steps list on Now asks for the picker by name; it is owned here.
+  const addProjectAsked = useStore((s) => s.pendingCommand?.kind === "add-project");
+  const clearCommand = useStore((s) => s.clearCommand);
+  useEffect(() => {
+    if (!addProjectAsked) return;
+    clearCommand();
+    void pickProject();
+    // pickProject is recreated each render and reads only stable store actions.
+  }, [addProjectAsked, clearCommand]);
+
   return (
     <div className="sidebar">
       <div className="drag-region" data-tauri-drag-region />
@@ -325,18 +336,13 @@ export function Sidebar() {
             <RootChatRow key={c.id} chat={c} />
           ))}
         </div>
-        {/* Agents is a stub: hired agents (their own chats, with schedules) are being
-            ported from Conduit Rooms. Services lists the MCP servers in Conduit's registry
-            and opens the Settings page that manages them. */}
-        <SectionLabel
-          addTitle="Hire an agent"
-          onAdd={() => pushToast("Hiring agents is not built yet.")}
-        >
+        {/* Hired agents: their own chats, with schedules (src/agents, Rooms' screens on
+            Rooms' engine). Services lists the MCP servers in Conduit's registry and opens
+            the Settings page that manages them. */}
+        <SectionLabel addTitle="Hire an agent" onAdd={hireAgent}>
           Agents
         </SectionLabel>
-        <div className="hq-list">
-          <div className="section-hint">None hired. An agent works across every project.</div>
-        </div>
+        <AgentsSection />
         <SectionLabel addTitle="Connect a service" onAdd={() => openSettingsAt("mcp")}>
           Services
         </SectionLabel>
@@ -818,6 +824,21 @@ function ProjectBlock({
   const startProjectRename = useStore((s) => s.startProjectRename);
   const editing = useStore((s) => s.editingProjectId === project.id);
   const [showNew, setShowNew] = useState(false);
+  /** Set when the dialog was asked for with the Conductor option chosen (first steps). */
+  const [newAsConductor, setNewAsConductor] = useState(false);
+  // The first-steps list on Now asks for this project's dialog by name; it is owned here.
+  const newSessionAsked = useStore((s) =>
+    s.pendingCommand?.kind === "new-session" && s.pendingCommand.projectId === project.id
+      ? s.pendingCommand
+      : null,
+  );
+  const clearCommand = useStore((s) => s.clearCommand);
+  useEffect(() => {
+    if (!newSessionAsked) return;
+    setNewAsConductor(newSessionAsked.conductor);
+    setShowNew(true);
+    clearCommand();
+  }, [newSessionAsked, clearCommand]);
   const [collapsed, setCollapsed] = useState(() => loadCollapsed().has(project.id));
   const [dragSelf, setDragSelf] = useState(false);
   const [drop, setDrop] = useState<null | "before" | "after">(null);
@@ -954,7 +975,13 @@ function ProjectBlock({
           <SessionRow key={s.id} project={project} session={s} collapsed={collapsed} />
         ))}
         <div className={`session-row-slot ${collapsed ? "collapsed" : ""}`}>
-          <button className={`new-session ${collapsed ? "collapsed-hidden" : ""}`} onClick={() => setShowNew(true)}>
+          <button
+            className={`new-session ${collapsed ? "collapsed-hidden" : ""}`}
+            onClick={() => {
+              setNewAsConductor(false);
+              setShowNew(true);
+            }}
+          >
             <PlusIcon size={12} />
             <span>New session</span>
           </button>
@@ -965,6 +992,7 @@ function ProjectBlock({
           projectId={project.id}
           projectPath={project.path}
           hasConductor={project.sessions.some((s) => s.role === "conductor")}
+          initialConductor={newAsConductor}
           onCancel={() => setShowNew(false)}
           onCreate={(opts) => {
             setShowNew(false);

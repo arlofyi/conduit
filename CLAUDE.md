@@ -212,6 +212,32 @@ with the three files — is incomplete work.
   (`security find-generic-password`) only on explicit user action, holds it in memory, and
   never writes it to disk. Don't log the token or persist it.
 
+## Where Tailwind lives
+
+`src/tailwind.css` (Tailwind 4 through `@tailwindcss/vite`), imported in `main.tsx` AFTER
+`theme.css`. Settings (`Settings.tsx`, `SettingRow` in `ui.tsx`) is the first surface
+written in it; everything else is still `theme.css`. Four rules hold it together:
+
+- **Every class has the `tw:` prefix** (`tw:flex`, `tw:hover:bg-hover`). Tailwind makes a
+  rule for any utility NAME it finds in `src/`, used as a class or not, and `theme.css`
+  already uses `hidden` and `visible` as state classes on the keep-alive terminals
+  (`.term-host.hidden` is `visibility`, never `display`). Unprefixed, a `.hidden
+  { display: none }` lands on every hidden terminal host. Code copied from Conduit Rooms
+  (unprefixed) must have the prefix added.
+- **No preflight.** Only `tailwindcss/theme.css` and `tailwindcss/utilities.css` are
+  imported. The base reset would restyle the whole app, which is written on browser
+  defaults plus `theme.css`'s own small reset. So a utility cannot assume a reset: give a
+  border its colour, a heading its size.
+- **Utilities are in no cascade layer.** `theme.css` is unlayered, and unlayered CSS beats
+  every layer whatever the specificity: a layered `p-3` loses to `* { padding: 0 }`.
+- **The theme starts empty** (`--color-*: initial` and friends) and exposes Conduit's own
+  variables (`bg-panel`, `text-mid`, `border-line`), so a utility follows all three themes
+  and `bg-red-500` does not exist. A theme variable is renamed by the prefix
+  (`--tw-text-heading`): do not reference one by its unprefixed name inside `@theme`.
+- The Settings section list and its search live in `src/settingsNav.ts` (pure, tested). A
+  new Settings page needs an entry there with keywords, or search cannot find it. The
+  `settings-nav-item` class on a nav row has no style; the e2e specs find rows by it.
+
 ## Where the Claude status/usage feature lives
 
 Service status + subscription/local usage (distinct from per-session hook status):
@@ -348,6 +374,127 @@ dragged in from the sidebar.
   write rather than silently overwriting it).
 - Design: `docs/superpowers/specs/2026-09-08-canvas-orchestration-board-design.md`.
 
+## Where Docs lives
+
+The Docs view is a window onto the user's Obsidian vault: a folder of markdown files. Rust
+owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan.rs`,
+`vault_index.rs`, `vault_ops.rs`, `vault_watch.rs` state + poller, `vault_commands.rs`);
+the frontend under `src/docs/` mirrors the index and draws it. Stage 1 is a reader; the
+editor (CodeMirror, stage 2) and the graph (stage 3) are specced, not built.
+
+- **Conduit never writes inside `.obsidian/` and never writes Obsidian's `obsidian.json`.**
+  Both are read (the registry finds the vault; `app.json` says where a new note goes and
+  what to ignore). The one exception is an empty `.obsidian/` in a vault Conduit itself
+  creates. A vault Conduit creates is NOT added to the registry: Obsidian rewrites that
+  file while it runs.
+- **Every vault file is named by a vault-RELATIVE path** and resolved by `vault_paths`
+  (per segment, walked with `symlink_metadata`, a link followed only when its target stays
+  inside). Only `vault_attach`/`vault_create` take an absolute path. `check_rel` (what may
+  be listed) is looser than `valid_note_name` (what Conduit will create): a real vault
+  holds names with `#` or a trailing dot, but making one breaks links or a filesystem.
+- **`docs.json`, never `state.json`** (the orphan-sweep rule), under the
+  `mobile-devices.json` rules. It holds the vault path only; per-machine Docs preferences
+  are `localStorage` `conduit.docs`, keyed by vault path.
+- **The watcher is a stat poll, on purpose** (`POLL_VISIBLE` 2 s while Docs shows,
+  `POLL_HIDDEN` 30 s otherwise, and at once on window focus or `vault_refresh`). No
+  file-watching crate: one program on three platforms and no inotify limit. It does
+  nothing until Docs is first opened (`status()` is what sets the root). A pass holds no
+  state lock while it reads files, and `generation` drops a pass that an attach overtook.
+- **An unreadable vault keeps its saved path and its last index.** An unplugged drive or a
+  refused permission is `VaultStatus::Unreadable`, never "you have no vault, make one"
+  and never a reason to adopt another registered vault: the registry is offered only to a
+  user with NO saved vault. It is logged once (`warn_once`), and the flip either way is
+  sent once as `vault-status` (`take_status_change`), which makes the view ask again.
+- **A move never replaces what is at its destination** (`vault_ops::move_no_replace`:
+  link the new name, then remove the old). `fs::rename` replaces, and Obsidian or a sync
+  client can write the destination between a check and the rename. Rename and trash both
+  go through it.
+- **An iCloud placeholder name is only believed for a FILE whose real name is ordinary.**
+  A folder named `....icloud` would otherwise index its notes as `../x.md`, outside the
+  vault, and `..obsidian.icloud` would un-hide a dot folder.
+- **One link resolver per index, on both sides** (`Resolver` in Rust, `createResolver` in
+  `syntax.ts`, kept per file list by `reading.ts`). A resolver built per link made drawing
+  a note O(links x files) on the thread that carries terminal keystrokes. For the same
+  reason `refreshIndex` runs one fetch at a time and a text search is not re-run on every
+  vault change; a `#tag` query is answered from the index (`notesWithTag`), which is what
+  the Tags pane counted.
+- **`vault_syntax_cases.json` ties Rust to TypeScript.** `vault_scan.rs` (what the index
+  thinks a link or tag is) and `src/docs/syntax.ts` (what the screen draws) are both tested
+  against it, and so are the two link resolvers. A new syntax case goes there FIRST. The
+  rules worth knowing: a tag needs line start or whitespace before `#` and one letter;
+  percent-decoding is all-or-nothing so Rust matches `decodeURIComponent`; resolution is
+  root path, then the linking note's folder, then file name anywhere (shortest path, then
+  path order), then alias, ignoring case; a note may drop `.md`, any other file may not.
+- **Reading never changes a file, and never reads lossily.** `read_note` returns the bytes
+  as they are (BOM and CRLF included) with the stat they were read at, which the editor's
+  save will check. A note that is not UTF-8 is `NotText`, not a lossy string.
+- **`renderNote` output passes the whitelist sanitizer** (`markdown.ts sanitizeHtml`, with
+  the reader's own policy passed in, so the table every other view uses is not widened). A
+  note may have been written by an agent. Links carry `data-vault-target` and NO `href`;
+  images carry `data-vault-asset` and NO `src`; `NoteReader` fills them through Rust.
+- **`src/docs/docsStore.ts` is its own zustand store, not a slice of `store.ts`**, so the
+  pure modules beside it stay importable under the node-env vitest. The tree component is
+  `VaultFiles.tsx`, because `VaultTree.tsx` would differ from `vaultTree.ts` only by case.
+- **Stage 1 limits, stated in the UI and the changelog:** notes are read-only, and a rename
+  does not rewrite links (`vault_ops::rename` is a plain move). Both arrive with stage 2.
+- **Deleting moves into the vault's `.trash/`**, whatever Obsidian's own trash setting
+  says: the system trash would need a new dependency on three platforms.
+- iCloud: a note not on this computer is `.Name.md.icloud` on disk; the walk lists it
+  under its real name with `downloaded: false`, and `vault_download` asks `brctl` for it
+  (macOS only).
+- Design: `docs/superpowers/specs/2026-12-08-docs-obsidian-vault-design.md`.
+
+## Where the agents engine lives
+
+Hired agents (their own chats, with schedules) run on **Conduit Rooms' sidecar**, copied
+into `sidecars/agents/` and compiled to ONE binary with Bun. `agents_host.rs` starts and
+stops it; the window talks to it over loopback HTTP. Chosen over porting onto
+`root_chat.rs` because the founder wanted Rooms' chat itself.
+
+- **`sidecars/agents/README.md` lists every difference from Rooms' sidecar** (six small
+  ones, all behind `CONDUIT_EMBEDDED=1`). Keep it that way: add a difference to that
+  table, or do not make it. The copy must stay a readable diff from Rooms.
+- **Bun has no `node:sqlite`.** `build.ts` points that import at `runtime/sqlite.ts`, for
+  the sidecar's code and for `open-graph-memory`'s. The one behaviour relied on that
+  differs: a missing row is `undefined` in Node and `null` in Bun. Two test runs must both
+  be green: `pnpm test` (Node, real module) and
+  `bunx --bun vitest run --config vitest.bun.config.ts` (Bun, the stand-in).
+- **Embedded, nothing reaches a session, a terminal, a repo or the browser**: the tools
+  (`appTools.ts` `embedded`), the routes (`isBlockedWhenEmbedded`) and their timers. Rooms'
+  agents drive tmux on Conduit's own socket and have leads read repos; neither passes the
+  input gate or the private-session rules. To give an agent one of these back, route it
+  through Conduit's own doors (`write_machine`, `session_is_private`), not around them.
+- **The engine writes only under `<dataDir>/agents/`.** It reads `state.json` and must
+  never write there or beside it (the orphan-sweep rule).
+- **Started by the window, not by Rust at launch**: the Agents section's first read calls
+  `agents_endpoint`. The sidebar shows that section, so in practice the engine starts with
+  the first window on macOS when the binary exists; it has to be up for schedules to fire.
+  There is no switch to turn it off yet (the design calls for one). **Stopped by two
+  independent paths**: `AgentsHost::stop` (quit, `prepare_for_update`, `agents_stop`) and
+  the engine watching `CONDUIT_PARENT_PID`. A scheduled agent spends the user's Claude
+  plan; it must not keep running behind an app that is gone.
+- **`parse_runtime_file` believes a runtime file only for the pid we started** and a port
+  in `agents_host::PORTS` (8559..=8579, inside `CONDUIT_RESERVED`). `Endpoint` hand-writes
+  `Debug`; the token goes to the window and nowhere else.
+- **`connect-src` allows `http://127.0.0.1:*`** for this: the port is not known at build
+  time. The engine still demands its token and refuses a foreign `Origin`.
+- macOS only (`#[cfg(target_os = "macos")]`); elsewhere `agents_endpoint` says so. The
+  binary is built, never committed (`src-tauri/binaries/`), and a build without it must
+  still run: `find_binary` returning `None` is an ordinary answer.
+- `open-graph-memory` is a PRIVATE git dependency of the sidecar: installing it needs
+  access to that repository.
+- **The screens are `src/agents/`** (Rooms' components; `src/agents/README.md` lists what
+  differs). Import them as `./agents/index`: plain `./agents` is `src/agents.ts`, the agent
+  CLI list. `AgentsProvider` wraps everything inside `.app-root` and must stay mounted
+  unconditionally: it sits above the terminal workspace, and mounting it on a condition
+  would remount every terminal (keep-alive rule). An agent's chat is the `globalView`
+  `agent:<id>`.
+- **Agent classes are `tw:`-prefixed utilities; `prose`, `mention`, `task-ref`, `cell-*`,
+  `copy-code`, `is-*` are plain CSS from `src/agents/agents.css` and are NOT.** And
+  `src/agents/tokens.css` is imported LAST in `src/tailwind.css`: the `initial` resets
+  there clear any token defined before them, which then silently makes no CSS.
+- Design: `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
+
 ## Where the sidebar's order and products live
 
 `src/sidebarArrange.ts` (pure, tested) decides what the project list shows; `Sidebar.tsx`
@@ -373,7 +520,7 @@ only draws it. Products are stored in Rust (`Store.products`, `Project.product_i
 - **Now / Work / Docs are `globalView`**, runtime only, covering the workspace with CSS as a
   root chat does (`coverActive` in `App.tsx`). Every action that clears
   `selectedRootChatId` to show the workspace clears it too; a new one must as well, or the
-  user is left on the Now view. Work and Docs are stubs.
+  user is left on the Now view. Work is a stub; Docs is the vault view (see "Where Docs lives").
 - `useVisibleProjects` is the one profile filter for the sidebar, the Now view and the
   number beside Now. Products are not sent to the phone and have no agent tools.
 - Design: `docs/superpowers/specs/2026-12-08-sidebar-attention-design.md`,
@@ -2152,6 +2299,64 @@ which project launched.
   side, add project, add session, reopen closed tab, remove project); a memory six of them
   forget to update is worse than none.
 - User-facing switch: `openBehavior` (`"last"` default | `"none"`), Settings → General.
+
+## Where the welcome lives
+
+`src/welcome/` (the five steps, `FirstSteps.tsx` on Now, one stylesheet) + `setup_facts.rs`.
+Ported from Conduit Rooms' welcome; its files there are the visual reference.
+
+- **The welcome COVERS the app; it never wraps it.** `App.tsx` renders `<Welcome />` as a
+  fixed sibling layer (z-index 950, under dialogs), so `.term-stack` stays mounted beneath
+  it and "Show it again" mid-work costs no PTY (keep-alive rule).
+- **State is two `localStorage` keys** (`conduit.welcomedAt`, `conduit.firstStepsHidden`),
+  never `state.json` (the orphan-sweep rule). `welcomeState.ts` decides and returns the
+  writes; the store performs them. **The migration from `conduit.agentSetupComplete` must
+  stay**: without it everyone who set Conduit up before the welcome sees it after updating.
+- **`setup_facts` reads no secret.** The Claude sign-in probe asks the Keychain whether an
+  entry EXISTS (`find-generic-password`, no `-w`): nothing is read and no prompt is raised.
+  It looks at the default account only, and a login that has expired still reads as found,
+  which is why the row says "signed in" and never "working".
+- **Each probe has its own 4 s deadline, and a child that overruns is killed and reaped**
+  (`run_bounded`). A slow `claude --version` (a cold nvm shell) costs that row, never the
+  page. The page rechecks on every window focus, so an abandoned shell per check would
+  pile up without bound. `detect_agents` owns its own children and cannot be killed from
+  here; `AGENTS_PROBE_RUNNING` keeps a second one from starting on top of a hung first.
+- **Apple's `/usr/bin/git` stub is never run** (`apple_git_stub`). Without the developer
+  tools it raises the system's install dialog, and dismissing that refocuses the window,
+  which rechecks. Unverified on a Mac without the tools.
+- **The keyboard stays in the welcome while it covers the app.** Tab cycles inside it
+  (`welcomeRules.tabTarget`) and `App.tsx`'s shortcut handler returns early while
+  `welcomedAt` is unset: the terminals are mounted underneath, and a key that reached one
+  would be typed to an agent nobody can see.
+- **Only a project this window shows is opened or acted on** (`welcomeRules.projectToOpen`,
+  fed by `useVisibleProjects`): added on this run, else the one already selected, else the
+  first visible. `projects[0]` may belong to another profile, and "Show it again" must not
+  move the person off the project they are in.
+- **The project step adds only through the system's folder window**, and stays on the
+  step so the list grows as folders are chosen. No typed path: `Store::add_project` keeps
+  any string it is given and never fails, so free text made projects that point nowhere.
+  A folder that is already a project is matched (`matchProjectByPath`), never added twice.
+- **"More agents" opens inside the computer check**, drawn from the store's own agent scan
+  with the store's `installAgent`. It must not leave the welcome for Settings.
+- **Rust owns the install lines** (`AgentInfo.install_command`, `tmux::install_hint_here`,
+  `git_install_hint`); `setupRows.ts` only words them. tmux is absent from the facts on
+  Windows and curl is present only on Linux, and the rows follow.
+- **The copy must not promise what the release lacks.** Tests in `setupRows.test.ts`,
+  `stepList.test.ts` and `notifyPermission.test.ts` fail on the word "lead"; the hero scene
+  (`FleetPreview.tsx`) shows a Conductor and two sessions, which Conduit does.
+- **First steps tick from what exists**, never from a button press, and draw nothing until
+  `stateLoaded` (a list that flashed every step undone would be untrue). `agents: null` in
+  `StartProgress` leaves the "Hire an agent" step out; the hired-agents work passes a count.
+- **`pendingCommand` is how Now reaches a dialog the sidebar owns** (the add-project picker,
+  a project's New Session dialog). Runtime only; the owner clears it as it consumes it. A
+  first-steps button un-collapses the sidebar first, or the command would sit unconsumed
+  and fire whenever the sidebar next mounted.
+- **Notifications use no JS package.** `LookStep.tsx` makes the two calls the plugin's
+  package makes (`window.Notification`, `plugin:notification|is_permission_granted`);
+  anything that throws reads as "unavailable" (`notifyPermission.ts`, tested).
+- The e2e specs drive the page through `browser.execute`, so the covering layer does not
+  block them, exactly as the old setup dialog did not.
+- Design: `docs/superpowers/specs/2026-12-08-welcome-design.md`.
 
 ## Where session restore + safe shutdown lives
 

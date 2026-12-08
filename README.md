@@ -30,7 +30,7 @@ exactly as they do in a normal terminal.
 - **Multiple agent CLIs** — run **Claude Code**, **OpenAI Codex**, **Google Gemini**,
   **Google Antigravity** (`agy`), **OpenCode**, **Command Code**, and Nous Research's
   **Hermes Agent** side by side. Pick a global default and override it per session; a
-  first-run wizard and a Settings panel detect which agents are on your `PATH` (and can one-click install the missing ones). Every
+  first-run welcome and a Settings panel detect which agents are on your `PATH` (and can one-click install the missing ones). Every
   session wears its agent's own logo, ringed with what it's doing — loaded, working (a slow
   pulse), needs you, or finished.
 - **A multi-group workspace, across projects** — open sessions and files as tabs, then
@@ -257,7 +257,7 @@ pnpm tauri dev
 **Requirements:** [Rust](https://rustup.rs) + [Node](https://nodejs.org) (with
 [pnpm](https://pnpm.io)) + at least one supported agent CLI on your `PATH` —
 [`claude`](https://docs.claude.com/en/docs/claude-code), `codex`, `gemini`, `agy`,
-`opencode`, Command Code (`cmd`, or `cmdc` on Windows), `hermes` or `conduit-code` (the onboarding wizard
+`opencode`, Command Code (`cmd`, or `cmdc` on Windows), `hermes` or `conduit-code` (the welcome
 detects which are installed) — plus `git` and
 `curl`. On macOS you'll also need the Xcode Command Line Tools; on Windows, the MSVC
 toolchain (`rustup` `stable-x86_64-pc-windows-msvc` plus the Visual Studio C++ Build
