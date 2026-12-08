@@ -1,0 +1,42 @@
+# The agent screens
+
+Hired agents in Conduit: their rows in the sidebar, the Hire dialog, each agent's chat, and
+its pane (instructions, persona, notes, memory, schedules).
+
+These are **Conduit Rooms' own components**, copied from `conduit-rooms`
+`apps/desktop/src` at commit `458078e`, with Rooms' folder structure kept so a later copy
+is a readable diff. The engine they talk to is `sidecars/agents` (started by
+`src-tauri/src/agents_host.rs`). Design:
+`docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
+
+Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`,
+`useHireAgent`.
+
+## What differs from Rooms
+
+| What | Why |
+| --- | --- |
+| Every Tailwind class carries `tw:` | Conduit's Tailwind is prefixed (`src/tailwind.css`): its own CSS uses `.hidden`/`.visible` as state classes on live terminals |
+| `@/…` imports are `@agents/…` | Conduit has no `@/` alias |
+| `api/client.ts` asks Conduit for the engine (`agents_endpoint`), retries once on a new port | No dev proxy here; Conduit starts the engine |
+| `features/workspace/AgentsProvider.tsx` replaces Rooms' `WorkspaceProvider` | The app around these screens is Conduit's. It lists hired agents only and hands "open" to Conduit |
+| `features/shell/ContactActions.tsx` is the hired-agent third of Rooms' file | No services; Conduit's products are its own |
+| `agents.css` is unlayered; derived colours are on `:root` | Conduit's `theme.css` is unlayered and would beat a layer; dialogs are drawn in a portal on `<body>` |
+| `tokens.css` holds only the theme tokens Conduit's Tailwind lacked | The rest were already there, under the same names |
+| A local `confirm()` is named `carryOut()` in two files | `src/confirm.seam.test.ts` forbids a bare `confirm(` |
+| Four DOM tests name `happy-dom` themselves | Rooms' suite runs in happy-dom; Conduit's default is node |
+
+## Cut
+
+Not copied, with a comment where each was cut: the services tab, the product dialog,
+started-session cards, artifact cards and the dock, task and doc links, rooms, the in-app
+browser, Rooms' own shell, settings and theme picker.
+
+## Two things that will bite
+
+- **A custom CSS class is not a utility.** `prose`, `mention`, `task-ref`, `cell-mark`,
+  `cell-note`, `copy-code`, `is-num`, `is-path` come from `agents.css` and must NOT be
+  prefixed. `lib/richTables.test.ts` caught exactly that.
+- **A new token goes in `tokens.css`, which `src/tailwind.css` imports LAST.** The
+  `--color-*: initial` resets there clear every token defined before them; imported any
+  earlier, these tokens silently produce no CSS.
