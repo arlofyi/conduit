@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import { SECTIONS, groupSections, matchSections, sectionLabel } from "./settingsNav";
+
+const ids = (typed: string) => matchSections(typed).map((s) => s.id);
+
+describe("settings nav", () => {
+  it("has one section per id", () => {
+    expect(new Set(SECTIONS.map((s) => s.id)).size).toBe(SECTIONS.length);
+  });
+
+  it("returns every section for an empty search", () => {
+    expect(matchSections("")).toBe(SECTIONS);
+    expect(matchSections("   ")).toBe(SECTIONS);
+  });
+
+  it("finds a section by what its page holds", () => {
+    expect(ids("tmux")).toEqual(["general"]);
+    expect(ids("telemetry")).toEqual(["privacy"]);
+    expect(ids("ssh")).toEqual(["machines"]);
+  });
+
+  it("needs every typed word, in any order and case", () => {
+    expect(ids("KEY openrouter")).toEqual(["endpoints"]);
+    expect(ids("openrouter zebra")).toEqual([]);
+  });
+
+  it("puts a label match above a keyword match", () => {
+    expect(ids("agents")[0]).toBe("agents");
+    expect(ids("model")[0]).toBe("localmodels");
+  });
+
+  it("matches a heading", () => {
+    expect(ids("devices")).toEqual(["mobile", "machines"]);
+  });
+
+  it("groups neighbours under one heading and keeps the order", () => {
+    const groups = groupSections(SECTIONS);
+    expect(groups.map((g) => g.title)).toEqual([
+      null,
+      "Coding agents",
+      "Accounts",
+      "Editor",
+      "Privacy & security",
+      "Extensions",
+      "Devices",
+      null,
+    ]);
+    expect(groups.flatMap((g) => g.items)).toEqual([...SECTIONS]);
+  });
+
+  it("names a section, and falls back for an unknown id", () => {
+    expect(sectionLabel("mcp")).toBe("MCP servers");
+    expect(sectionLabel("nope" as never)).toBe("Settings");
+  });
+});

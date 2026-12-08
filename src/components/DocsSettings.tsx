@@ -4,6 +4,9 @@ import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { desktopOs, revealLabel } from "../platform";
 import { useDocsStore } from "../docs/docsStore";
 import type { RegisteredVault } from "../docs/types";
+// The page borrows the Docs view's button and vault-row styles; without this import they
+// exist only after Docs has been opened once.
+import "../docs/docs.css";
 
 /** Settings -> Docs: which vault the Docs view opens. */
 export function DocsSettings() {

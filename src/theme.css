@@ -77,9 +77,7 @@ textarea,
 .xterm,
 .hq-scroll,
 .chat-empty,
-.settings-intro,
-.setting-status,
-.setting-detail-inner {
+.settings-intro {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -3505,101 +3503,9 @@ button {
   margin: 2px 0 6px;
 }
 
-/* ---- Settings modal ---- */
-.dialog.settings {
-  min-width: 620px;
-  max-width: 700px;
-  width: 100%;
-  height: min(72vh, 560px);
-  padding: 0;
-  gap: 0;
-  overflow: hidden;
-}
-
-/* Grouped sidebar navigation (replaced the flat tab strip once it outgrew the width). */
-.settings-frame {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
-.settings-nav {
-  width: 156px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 12px 8px;
-  border-right: 1px solid var(--border);
-  background: var(--panel-bg);
-  overflow-y: auto;
-}
-
-.settings-nav-section {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.settings-nav-group {
-  font-size: 10px;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  color: var(--text-dim);
-  margin: 10px 8px 3px;
-}
-
-.settings-nav-section:first-child .settings-nav-group {
-  margin-top: 0;
-}
-
-.settings-nav-item {
-  text-align: left;
-  font-size: 12px;
-  color: var(--text-mid);
-  padding: 5px 8px;
-  border-radius: 5px;
-  background: transparent;
-  border: none;
-  cursor: default;
-}
-
-.settings-nav-item:hover {
-  color: var(--text-bright);
-  background: var(--selection-bg);
-}
-
-.settings-nav-item.on {
-  color: var(--text-bright);
-  background: var(--selection-bg);
-}
-
-.settings-content {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.settings-content-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 14px 8px;
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.settings-content-title {
-  font-size: 13px;
-  color: var(--text-bright);
-}
-
-.settings-content .settings-body {
-  flex: 1;
-  max-height: none;
-}
-
+/* ---- Settings ----
+   The dialog itself is Tailwind (Settings.tsx). What stays here is shared with
+   Onboarding and the wizard: the close button, a padded scrolling body, the intro. */
 .settings-close {
   font-size: 13px;
   color: var(--text-dim);
@@ -3628,147 +3534,12 @@ button {
   line-height: 1.5;
 }
 
-/* ---- Setting rows (Settings -> General) ----
-   One row per option: short title on the control line, the full explanation behind the
-   (i) disclosure, status lines (restart notes, missing deps) always visible. Rows are
-   quiet by default and lift on hover, System-Settings style; the disclosure animates
-   via the grid 0fr -> 1fr trick so height is content-driven. */
+/* ---- Setting rows ----
+   The row is Tailwind (SettingRow in ui.tsx): title, explanation always on show, a
+   hairline between rows. */
 .general-settings {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-}
-.setting-row {
-  padding: 9px 10px;
-  border-radius: 7px;
-  transition: background 120ms ease-out;
-}
-.setting-row:hover {
-  background: var(--hover);
-}
-.setting-row.disabled .setting-row-label {
-  opacity: 0.5;
-}
-.setting-row-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 26px;
-}
-.setting-row-label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-}
-.setting-row-trailing {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-label.setting-row-title {
-  cursor: pointer;
-}
-.setting-row.disabled label.setting-row-title {
-  cursor: not-allowed;
-}
-.setting-row-title {
-  font-size: 12.5px;
-  color: var(--text-bright);
-  line-height: 1.4;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.setting-row-title code {
-  font-family: var(--mono-font);
-  font-size: 11.5px;
-  padding: 0 3px;
-  border-radius: 3px;
-  background: var(--hover);
-}
-.setting-info {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  color: var(--text-dim);
-  flex-shrink: 0;
-  transition:
-    color 120ms ease-out,
-    background 120ms ease-out;
-}
-.setting-info:hover,
-.setting-info.on {
-  color: var(--accent);
-  background: var(--hover);
-}
-.setting-info:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
-}
-/* Status + detail + control share the title's left edge (the switch sits at the row's
-   right end), so everything under a title reads as one column. */
-.setting-status {
-  font-size: 11.5px;
-  color: var(--text-mid);
-  line-height: 1.55;
-  margin-top: 3px;
-}
-.setting-status code {
-  font-family: var(--mono-font);
-  font-size: 11px;
-  padding: 0 3px;
-  border-radius: 3px;
-  background: var(--hover);
-}
-.setting-control {
-  margin-top: 7px;
-}
-.setting-detail {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.setting-detail[data-open] {
-  grid-template-rows: 1fr;
-}
-.setting-detail-inner {
-  overflow: hidden;
-  font-size: 11.5px;
-  color: var(--text-mid);
-  line-height: 1.6;
-  /* Measure cap: the dialog is wide, an 11.5px paragraph running its full width is
-     what made the old panel unreadable. */
-  max-width: 62ch;
-  opacity: 0;
-  transition: opacity 160ms ease-out;
-}
-.setting-detail[data-open] .setting-detail-inner {
-  opacity: 1;
-  padding-top: 5px;
-  padding-bottom: 2px;
-}
-.setting-detail-inner code {
-  font-family: var(--mono-font);
-  font-size: 11px;
-  padding: 0 3px;
-  border-radius: 3px;
-  background: var(--hover);
-}
-/* Same affordance as "Choose…" above — one button style, not a third. */
-
-@media (prefers-reduced-motion: reduce) {
-  .setting-detail,
-  .setting-detail-inner,
-  .setting-row,
-  .setting-info {
-    transition: none;
-  }
 }
 
 /* ---- Trust panel (Settings -> Security) ---- */
@@ -6997,30 +6768,29 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
 .ui-btn-row-end { justify-content: flex-end; }
 .ui-btn-row-start { justify-content: flex-start; }
 
-/* Switch: 28x16 track, thumb slides 12px. The track is the panel colour off, accent on —
-   the same fill rule the checkbox uses, so on/off reads identically across controls. */
+/* Switch: 30x18 track, a 12px knob that slides 12px. Off, the track is the sidebar colour
+   with a quiet knob; on, it is the accent with the knob in the panel colour. */
 .ui-switch {
   position: relative;
   flex-shrink: 0;
-  width: 28px;
-  height: 16px;
+  width: 30px;
+  height: 18px;
   padding: 0;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--text-dim) 35%, var(--sidebar-bg));
+  background: var(--sidebar-bg);
   cursor: pointer;
-  transition: background 160ms ease-out, border-color 160ms ease-out;
+  transition: background 150ms ease-out, border-color 150ms ease-out;
 }
 .ui-switch-thumb {
   position: absolute;
-  top: 1px;
-  left: 1px;
+  top: 2px;
+  left: 2px;
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--text-bright);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  background: var(--text-mid);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), background 150ms ease-out;
 }
 .ui-switch.on {
   background: var(--accent);
@@ -7151,10 +6921,8 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
   background: color-mix(in srgb, var(--sidebar-bg) 55%, transparent);
   padding: 2px;
 }
-.ui-section-body > .setting-row { border-radius: 6px; }
-.ui-section-body > .setting-row + .setting-row {
-  box-shadow: 0 -1px 0 0 color-mix(in srgb, var(--border) 70%, transparent);
-}
+/* A row inside the boxed surface: it brings its own hairline, and needs the box's inset. */
+.ui-section-body > .setting-row { padding-inline: 12px; }
 
 .ui-notice {
   font-size: 11.5px;

@@ -19,6 +19,16 @@ All notable changes to Conduit are documented here. This project uses
 - **Added — Vault search, tags and quick switcher.** Search every note, browse by tag, and
   jump to a note by name with ⌘O. A note changed in Obsidian or any other app shows up within
   a couple of seconds.
+- **Changed — Settings has a new, wider look.** The Settings window is larger, with every
+  section visible in the list at once, a bigger title and more room for each page. It
+  follows the design of Conduit Rooms.
+- **Added — search in Settings.** A search box above the section list finds a page by what
+  it holds: type "tmux", "telemetry" or "ssh" and the list narrows to the pages that
+  mention it. Press `/` to jump to the box, Enter to open the first match, Escape to clear.
+- **Changed — every setting shows its explanation.** The text that used to sit behind the
+  (i) button is now always shown under the setting's name.
+- **Changed — the section list follows the arrow keys.** Up and Down move through the
+  Settings sections and the page follows.
 - **Added — a project row says what the project is doing.** Each project in the sidebar now
   shows "needs you", "done" or "working" beside its name, also while it is collapsed, so a
   busy project no longer looks like an idle one.
