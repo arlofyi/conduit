@@ -21,7 +21,9 @@ import { DocsPage } from "./DocsPage";
  * session within the project re-renders the same one.
  *
  * Error boundaries: every page without terminals is wrapped, so one crashing view cannot
- * blank the app. `WorkspacePage` and `CanvasPage` are NOT, and nothing between here and
+ * blank the app. Each boundary is keyed by its page (a room by its chat id): the five sit
+ * in the same slot with the same type, so without a key one instance would be reused and a
+ * tripped crash screen would follow the person to the next page. `WorkspacePage` and `CanvasPage` are NOT, and nothing between here and
  * them may be: a boundary's "Reload panel" remounts its children, which would tear down
  * every terminal on the page mid-turn. They place their own boundaries around overlays.
  */
@@ -29,7 +31,7 @@ export function PageSwitch({ route }: { route: Route }) {
   switch (route.name) {
     case "home":
       return (
-        <ErrorBoundary name="home">
+        <ErrorBoundary key="home" name="home">
           <HomePage />
         </ErrorBoundary>
       );
@@ -46,25 +48,25 @@ export function PageSwitch({ route }: { route: Route }) {
       return <CanvasPage />;
     case "room":
       return (
-        <ErrorBoundary name="root-chat">
+        <ErrorBoundary key={`room:${route.chatId}`} name="root-chat">
           <RoomPage />
         </ErrorBoundary>
       );
     case "now":
       return (
-        <ErrorBoundary name="now">
+        <ErrorBoundary key="now" name="now">
           <NowPage />
         </ErrorBoundary>
       );
     case "work":
       return (
-        <ErrorBoundary name="work">
+        <ErrorBoundary key="work" name="work">
           <WorkPage />
         </ErrorBoundary>
       );
     case "docs":
       return (
-        <ErrorBoundary name="docs">
+        <ErrorBoundary key="docs" name="docs">
           <DocsPage />
         </ErrorBoundary>
       );

@@ -65,11 +65,12 @@ const CLICK_DRAG_THRESHOLD_PX = 3;
  * The spatial view of the board: one node per curated session, each showing that session's
  * REAL live terminal — from any project, since the board is global rather than per project.
  *
- * The terminal is not cloned, mirrored, or re-attached. Every session's `TerminalView` is
- * already mounted for its whole life inside `.term-stack` and positioned purely by a
- * `style` prop — the canvas simply supplies different coordinates for those same elements
- * (see `placeCanvasSession` in placement.ts). That is what makes this safe: no xterm is
- * mounted, unmounted, reparented, or given a second PTY reader.
+ * The terminal is not cloned or mirrored. `CanvasPage` mounts one `TerminalView` per
+ * session with a node, inside its `.term-stack`, positioned purely by a `style` prop
+ * (see `placeCanvasSession` in placement.ts); while the canvas page is up, panning,
+ * zooming and dragging only change those coordinates, so no xterm is remounted,
+ * reparented, or given a second PTY reader. Leaving the canvas unmounts them, which
+ * detaches them (their sessions keep running), and returning attaches them again.
  *
  * Which means this component draws only the CHROME — the frame, header, and status — as an
  * UNDERLAY beneath the terminals, with the terminal occupying the card body below the

@@ -748,7 +748,7 @@ button {
   border-color: var(--accent);
 }
 
-/* ---- Terminal stack (keep-alive: all mounted, visibility toggled) ----
+/* ---- Terminal stack (the page's terminals: mounted while the page is, visibility toggled) ----
    In the workspace it sits below the tab strips; terminals/files inside are
    positioned by percentage (left/width) to overlay their group's column. */
 .term-stack {

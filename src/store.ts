@@ -37,7 +37,7 @@ import {
   type Mirror,
 } from "./routeMirror";
 import { insertTabAt, repairLayout } from "./layout";
-import { pushDiff, popDiff, closeDiffs, diffKey, pruneHidden, type PendingDiff } from "./ideBridge";
+import { pushDiff, popDiff, closeDiffs, diffQueueState, type PendingDiff } from "./ideBridge";
 import { chatDrafts, diffDrafts } from "./drafts";
 import { mergeSlices } from "./storeSync";
 import { accountKey, type UsageMetric } from "./usageRows";
@@ -1305,18 +1305,44 @@ export function activeSessionIdOf(layout: ProjectLayout | undefined): string | n
   return tab?.kind === "session" ? tab.ref : null;
 }
 
-/** The session in front of the user, or null: `sessionInFront` (src/inFront.ts) over the
- *  current route and that route's project's layout. Window focus is passed as `true`: every
- *  caller that cares about focus checks it itself (`document.hasFocus()`, a focus event).
- *  The sidebar's highlighted row reads this, so a row is highlighted only while its
- *  terminal is the one on screen -- never under the canvas, the board, the Continuity view,
- *  a room or Now/Work/Docs, where `selectedProjectId` still names the last project.
- *  Reads the router, so as a store selector it re-runs on the mirror write every route
- *  change that can move the answer makes. */
+/**
+ * "Which session is the person LOOKING AT", or null: `sessionInFront` (src/inFront.ts) over
+ * the current route and that route's project's layout, with window focus passed as `true`
+ * (every caller that cares about focus checks it itself: `document.hasFocus()`, a focus
+ * event). Null under the canvas, the board, the Continuity view, a room, Now/Work/Docs and
+ * home. Use it for: the question/permission hand-off, the hold dock's filter, done-seen,
+ * suppressing a needs-you badge or OS notification, the focus-return clear, and the
+ * sidebar's highlighted row.
+ *
+ * NOT for "which session would an action apply to" (a new session's `--effort`, the usage
+ * bar's "selected" layout, the sidebar's ambient agent): that is `selectedSessionId`.
+ *
+ * Reads the router, so as a store selector it re-runs on the mirror write every route
+ * change that can move the answer makes.
+ */
 export function globalSelectedSessionId(state: {
   layouts: Record<string, ProjectLayout>;
 }): string | null {
   return inFrontIn(state, true);
+}
+
+/**
+ * "Which session is SELECTED", or null: the active session tab of the last project (the
+ * mirrored `selectedProjectId`), whatever page or mode is showing -- it stays set on the
+ * canvas, the board, the Continuity view, a room and Now/Work/Docs. Use it for things that
+ * act on or describe the current session without the person looking at its terminal
+ * (applying a new session's `--effort`, the usage bar's "selected" layout, the sidebar's
+ * ambient agent).
+ *
+ * NOT for "is the person looking at it" (hand-offs, done-seen, notification suppression,
+ * the highlighted row): that is `globalSelectedSessionId`.
+ */
+export function selectedSessionId(state: {
+  selectedProjectId: string | null;
+  layouts: Record<string, ProjectLayout>;
+}): string | null {
+  if (!state.selectedProjectId) return null;
+  return activeSessionIdOf(state.layouts[state.selectedProjectId]);
 }
 
 /** `sessionInFront` for the current route against the store's layouts. */
@@ -4367,11 +4393,15 @@ export const useStore = create<AppState>((set, get) => {
     // still queued: diff ids restart at d0 per IDE connection, so a stale key would hide a
     // reconnected session's first new review, or hand it the old review's edits.
     ideDiffArrived: (d) =>
-      set((s) => diffQueueState(s.hiddenDiffs, pushDiff(s.pendingDiffs, d))),
+      set((s) => diffQueueState(s.hiddenDiffs, pushDiff(s.pendingDiffs, d), diffDrafts)),
     ideDiffResolved: (sessionId, diffId) =>
-      set((s) => diffQueueState(s.hiddenDiffs, popDiff(s.pendingDiffs, sessionId, diffId))),
+      set((s) =>
+        diffQueueState(s.hiddenDiffs, popDiff(s.pendingDiffs, sessionId, diffId), diffDrafts),
+      ),
     ideDiffsClosed: (sessionId, tabName) =>
-      set((s) => diffQueueState(s.hiddenDiffs, closeDiffs(s.pendingDiffs, sessionId, tabName))),
+      set((s) =>
+        diffQueueState(s.hiddenDiffs, closeDiffs(s.pendingDiffs, sessionId, tabName), diffDrafts),
+      ),
     setDiffHidden: (key, hidden) =>
       set((s) => {
         const hiddenDiffs = { ...s.hiddenDiffs };
@@ -5171,13 +5201,6 @@ useStore.subscribe((s, prev) => {
   if (s.projects !== prev.projects)
     chatDrafts.prune(s.projects.flatMap((p) => p.sessions.map((x) => x.id)));
 });
-
-/** The IDE diff queue after a change, with what is keyed to it pruned to match:
- *  `hiddenDiffs` and the reviews' edited drafts (`diffDrafts`). */
-function diffQueueState(hidden: Record<string, true>, pendingDiffs: PendingDiff[]) {
-  diffDrafts.prune(pendingDiffs.map(diffKey));
-  return { pendingDiffs, hiddenDiffs: pruneHidden(hidden, pendingDiffs) };
-}
 
 // ---- selectors / helpers ----
 export function liveState(live: Record<string, LiveState>, id: string): LiveState {

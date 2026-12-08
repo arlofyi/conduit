@@ -12,6 +12,7 @@ import {
   worktreeIsDirty,
   worktreeRemove,
   globalSelectedSessionId,
+  selectedSessionId,
   resolvedAccountKey,
   WINDOWED,
   type Project,
@@ -262,8 +263,10 @@ export function Sidebar() {
     () => rootChats.filter((c) => inProfile(c.profileId, filterProfileId, knownProfileIds)),
     [rootChats, filterProfileId, knownProfileIds],
   );
+  // The SELECTED session's agent (not the one in front), so the ambient status keeps its
+  // agent on the canvas and the board instead of falling back to Claude.
   const selectedAgent = useStore((s) => {
-    const id = globalSelectedSessionId(s);
+    const id = selectedSessionId(s);
     if (!id) return "claude" as const;
     return findSession(s.projects, id)?.session.agent ?? "claude";
   });

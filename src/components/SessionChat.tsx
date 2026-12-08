@@ -16,11 +16,12 @@ import { ArrowUpIcon } from "./Icons";
  * tool lines, and composer classes) so the app has ONE chat look, condensed into a
  * centered column rather than running the pane's full width.
  *
- * **It never replaces the terminal, it covers it.** The xterm and its PTY are load-bearing
- * and keep-alive (see CLAUDE.md): unmounting or reparenting one kills the running `claude`.
- * So this is an absolutely-positioned sibling INSIDE `.term-host` — the terminal underneath
- * stays mounted, attached, and receiving output the entire time this is on screen. Closing
- * the pane reveals it exactly as it was, mid-run.
+ * **It never replaces the terminal, it covers it.** Unmounting the xterm would not stop the
+ * running `claude` (it only detaches), but it would throw away the pane's screen and
+ * scrollback. So this is an absolutely-positioned sibling INSIDE `.term-host` — the
+ * terminal underneath stays mounted, attached, and receiving output the entire time this is
+ * on screen. Closing the pane reveals it exactly as it was, mid-run. Both unmount together
+ * when their page does; the unsent draft survives that (`chatDrafts`).
  *
  * The content is read from the transcript Claude already writes, so nothing here costs a
  * token: no model generates this UI, and no model is asked to summarize anything. It is a

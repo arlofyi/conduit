@@ -2,6 +2,7 @@
 // shape pushed down to Rust, and the pending-diff queue the DiffReviewOverlay renders.
 // Importable WITHOUT store.ts on purpose — the node-env vitest can't touch a module
 // that reads localStorage at import time (same rule as usageRows.ts).
+import type { Drafts } from "./drafts";
 
 /** Selection in claude's own `selection_changed` shape — built here once so the Rust
  * side forwards it verbatim and never remaps fields. Lines/characters are 0-based
@@ -177,4 +178,18 @@ export function pruneHidden(
   const out: Record<string, true> = {};
   for (const k of Object.keys(hidden)) if (live.has(k)) out[k] = true;
   return out;
+}
+
+/** The IDE diff queue after a change, with what is keyed to it pruned to match in the same
+ *  step: `hiddenDiffs` and the reviews' edited drafts. Diff ids restart at d0 per IDE
+ *  connection, so a stale key would hide a reconnected session's first new review, or hand
+ *  it the old review's edits. `drafts` is `diffDrafts` in the app (a parameter so tests can
+ *  use their own). */
+export function diffQueueState(
+  hidden: Record<string, true>,
+  pendingDiffs: PendingDiff[],
+  drafts: Drafts,
+): { pendingDiffs: PendingDiff[]; hiddenDiffs: Record<string, true> } {
+  drafts.prune(pendingDiffs.map(diffKey));
+  return { pendingDiffs, hiddenDiffs: pruneHidden(hidden, pendingDiffs) };
 }

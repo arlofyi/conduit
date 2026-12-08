@@ -50,6 +50,8 @@ beforeEach(() => {
     projects: [{ id: "p1", path: "/repo", name: "repo", sessions: [] }] as never,
     selectedProjectId: null,
     pendingPrompts: {},
+    layouts: {},
+    centerMode: {},
   });
 });
 
@@ -100,6 +102,21 @@ describe("applyCliOpenPayload", () => {
       expect.objectContaining({ name: "Fix: a", useWorktree: true, worktreeSlug: "fix-a" }),
     );
     expect(useStore.getState().takePendingPrompt("s1")).toBe("brief");
+  });
+
+  it("applies --effort to the new session when the project is on its board", async () => {
+    // The project's stored mode survives `addSession`'s navigation, so the page shows the
+    // board and no session is "in front" -- yet the new session is still the SELECTED one.
+    useStore.setState({
+      boardEnabled: true,
+      centerMode: { p1: "board" },
+      layouts: { p1: { groups: [{ id: "g1", tabs: [], activeRef: null }], activeGroupId: "g1", weights: [1] } },
+    });
+    await applyCliOpenPayload({ path: "/repo", agent: "claude", effort: "high" });
+    expect(invokeMock).toHaveBeenCalledWith("set_session_effort", {
+      sessionId: "s1",
+      effort: "high",
+    });
   });
 });
 

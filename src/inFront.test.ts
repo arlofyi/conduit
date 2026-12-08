@@ -61,6 +61,19 @@ describe("sessionInFront", () => {
     expect(sessionInFront(panes, layout, false)).toBeNull();
   });
 
+  it("falls back to the first group when activeGroupId names no group", () => {
+    const stale: ProjectLayout = { ...layout, activeGroupId: "gone" };
+    expect(sessionInFront(panes, stale, true)).toBe("s1");
+  });
+
+  it("is null when the active group's activeRef matches none of its tabs", () => {
+    const dangling: ProjectLayout = {
+      ...layout,
+      groups: [layout.groups[0], { ...layout.groups[1], activeRef: "s-closed" }],
+    };
+    expect(sessionInFront(panes, dangling, true)).toBeNull();
+  });
+
   it("is null with no layout", () => {
     expect(sessionInFront(panes, undefined, true)).toBeNull();
   });

@@ -58,17 +58,19 @@ export function eventInWindow(
 }
 
 /**
- * Whether a project's terminals should be MOUNTED in this OS window — the keep-alive
- * gate, not a visibility filter. In switch mode (`windowed=false`) every project is
- * mounted everywhere, matching the one shared window that existed before multi-window
- * profiles: hidden profiles keep their terminals mounted, they're just not shown. In
- * window mode (`windowed=true`) each window mounts only its own pinned profile's
- * projects — a dangling `project.profileId` normalizes to Default via `inProfile`, so a
- * removed profile's projects surface in the Default window rather than mounting nowhere.
+ * Whether a project's terminals MAY be mounted in this OS window. It is a gate the pages
+ * apply to the sessions they would mount, not a visibility filter, and it never mounts
+ * anything by itself: only the page in front mounts terminals, for its own sessions. In
+ * switch mode (`windowed=false`) every project passes, matching the one shared window that
+ * existed before multi-window profiles. In window mode (`windowed=true`) a window passes
+ * only its own pinned profile's projects (a borrowed tab from another profile gets a
+ * placeholder instead) — a dangling `project.profileId` normalizes to Default via
+ * `inProfile`, so a removed profile's projects surface in the Default window rather than
+ * nowhere.
  *
  * `windowed` and `windowProfileId` are both boot-stable for the life of a window (see
  * `WINDOWED`/`windowProfile` in store.ts — a project's profile never changes at runtime),
- * so the mount set this decides is boot-stable too and can never unmount a live terminal.
+ * so this answer never changes under a mounted terminal.
  */
 export function mountedInWindow(
   project: { profileId?: string | null },
