@@ -7,6 +7,7 @@ function note(path: string, extra: Partial<NoteMeta> = {}): NoteMeta {
     path,
     name: displayName(path),
     mtimeMs: 0,
+    createdMs: 0,
     size: 0,
     downloaded: true,
     scanned: true,

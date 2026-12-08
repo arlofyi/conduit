@@ -4,7 +4,7 @@ import { completionAt, noteOptions, tagOptions } from "./complete";
 
 function note(path: string, extra: Partial<NoteMeta> = {}): NoteMeta {
   const name = (path.split("/").pop() ?? path).replace(/\.md$/, "");
-  return { path, name, mtimeMs: 0, size: 0, downloaded: true, scanned: true, aliases: [], tags: [], links: [], headings: [], ...extra };
+  return { path, name, mtimeMs: 0, createdMs: 0, size: 0, downloaded: true, scanned: true, aliases: [], tags: [], links: [], headings: [], ...extra };
 }
 
 describe("completionAt", () => {

@@ -8,6 +8,7 @@ function note(path: string, aliases: string[] = []): NoteMeta {
     path,
     name: file.replace(/\.md$/i, ""),
     mtimeMs: 0,
+    createdMs: 0,
     size: 0,
     downloaded: true,
     scanned: true,
