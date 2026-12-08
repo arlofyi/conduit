@@ -212,6 +212,32 @@ with the three files — is incomplete work.
   (`security find-generic-password`) only on explicit user action, holds it in memory, and
   never writes it to disk. Don't log the token or persist it.
 
+## Where Tailwind lives
+
+`src/tailwind.css` (Tailwind 4 through `@tailwindcss/vite`), imported in `main.tsx` AFTER
+`theme.css`. Settings (`Settings.tsx`, `SettingRow` in `ui.tsx`) is the first surface
+written in it; everything else is still `theme.css`. Four rules hold it together:
+
+- **Every class has the `tw:` prefix** (`tw:flex`, `tw:hover:bg-hover`). Tailwind makes a
+  rule for any utility NAME it finds in `src/`, used as a class or not, and `theme.css`
+  already uses `hidden` and `visible` as state classes on the keep-alive terminals
+  (`.term-host.hidden` is `visibility`, never `display`). Unprefixed, a `.hidden
+  { display: none }` lands on every hidden terminal host. Code copied from Conduit Rooms
+  (unprefixed) must have the prefix added.
+- **No preflight.** Only `tailwindcss/theme.css` and `tailwindcss/utilities.css` are
+  imported. The base reset would restyle the whole app, which is written on browser
+  defaults plus `theme.css`'s own small reset. So a utility cannot assume a reset: give a
+  border its colour, a heading its size.
+- **Utilities are in no cascade layer.** `theme.css` is unlayered, and unlayered CSS beats
+  every layer whatever the specificity: a layered `p-3` loses to `* { padding: 0 }`.
+- **The theme starts empty** (`--color-*: initial` and friends) and exposes Conduit's own
+  variables (`bg-panel`, `text-mid`, `border-line`), so a utility follows all three themes
+  and `bg-red-500` does not exist. A theme variable is renamed by the prefix
+  (`--tw-text-heading`): do not reference one by its unprefixed name inside `@theme`.
+- The Settings section list and its search live in `src/settingsNav.ts` (pure, tested). A
+  new Settings page needs an entry there with keywords, or search cannot find it. The
+  `settings-nav-item` class on a nav row has no style; the e2e specs find rows by it.
+
 ## Where the Claude status/usage feature lives
 
 Service status + subscription/local usage (distinct from per-session hook status):
