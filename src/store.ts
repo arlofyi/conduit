@@ -6,6 +6,7 @@ import type { PendingPermission, ResolvedBy } from "./permissionView";
 import { invoke } from "@tauri-apps/api/core";
 import { homeDir as getHomeDir } from "@tauri-apps/api/path";
 import { emit as emitTauriEvent } from "@tauri-apps/api/event";
+import { reportError } from "./reportError";
 import {
   type AnyThemeId,
   type ThemePref,
@@ -2343,7 +2344,20 @@ interface AppState {
 async function stopPluginById(plugins: PluginDescriptor[], id: string): Promise<void> {
   const desc = plugins.find((p) => p.id === id);
   if (!desc || runtimeOf(desc) === "worker") pluginHost.stop(id);
-  if (!desc || runtimeOf(desc) === "app") await appPluginHost.stop(id);
+  if (!desc || runtimeOf(desc) === "app") {
+    await appPluginHost.stop(id);
+    await killPluginProcesses(id);
+  }
+}
+
+/** Disabling or removing a plugin ends its programs in EVERY window (a window's own stop
+ *  kills only the processes that window started). Never throws. */
+async function killPluginProcesses(id: string): Promise<void> {
+  try {
+    await invoke("plugin_kill_all", { id });
+  } catch (e) {
+    reportError("error", e, `plugin-kill-all:${id}`);
+  }
 }
 
 /** Tell the other windows a plugin was turned on, off, approved or changed, so each one
@@ -3469,6 +3483,7 @@ export const useStore = create<AppState>((set, get) => {
       if (!enabled) {
         pluginHost.stopAll();
         await appPluginHost.stopAll();
+        for (const p of get().plugins) await killPluginProcesses(p.id);
       }
       for (const p of get().plugins) {
         if (p.manifest && p.problems.length === 0) {

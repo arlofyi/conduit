@@ -15,6 +15,12 @@ import { AppEvents } from "./events";
 import { reportPluginError } from "./host";
 import { Plugin, type PluginApp } from "./plugin";
 import { HOST_MODULES, makeRequire } from "./requireShim";
+import {
+  ProcRouter, ProcSink, argsOf, bytesArg, fromBase64, httpRequest, nonEmpty, removeRecursive, runOpts, text, toBase64,
+} from "./native";
+
+/** Output of the processes THIS window started, routed to their spawn handles. */
+export const procRouter = new ProcRouter();
 
 /** The one event bus app plugins listen on. Re-exported from `src/plugins/index.ts`. */
 export const appEvents = new AppEvents();
@@ -30,6 +36,37 @@ export interface ConduitApp extends PluginApp {
   window: { readonly isMain: boolean };
   /** The host's React, for plugins that do not `require("react")`. */
   React: typeof React;
+  paths(): Promise<{ plugin: string; home: string; temp: string }>;
+  fs: {
+    readText(path: string): Promise<string>;
+    readBytes(path: string): Promise<Uint8Array>;
+    writeText(path: string, text: string): Promise<void>;
+    writeBytes(path: string, bytes: Uint8Array): Promise<void>;
+    list(path: string): Promise<{ name: string; isDir: boolean; isFile: boolean; isSymlink: boolean }[]>;
+    stat(path: string): Promise<{ isDir: boolean; isFile: boolean; isSymlink: boolean; size: number; modifiedMs: number } | null>;
+    mkdir(path: string): Promise<void>;
+    remove(path: string, opts?: { recursive?: boolean }): Promise<void>;
+  };
+  exec(command: string, args?: string[], opts?: unknown): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; truncated: boolean }>;
+  spawn(command: string, args?: string[], opts?: unknown): Promise<SpawnHandle>;
+  http: {
+    fetch(url: string, init?: unknown): Promise<{ status: number; headers: Record<string, string>; body: string; base64: boolean }>;
+  };
+  secrets: {
+    get(key: string): Promise<string | null>;
+    set(key: string, value: string): Promise<void>;
+    delete(key: string): Promise<void>;
+  };
+}
+
+export interface SpawnHandle {
+  id: string;
+  onStdout(fn: (chunk: string) => void): void;
+  onStderr(fn: (chunk: string) => void): void;
+  onExit(fn: (code: number | null) => void): void;
+  write(data: string): Promise<void>;
+  end(): Promise<void>;
+  kill(): Promise<void>;
 }
 
 /** Every module a plugin may `require`. React and friends are the app's OWN instances, so
@@ -79,7 +116,76 @@ function ownId(own: string, asked: string): string {
 }
 
 export function buildApp(id: string): ConduitApp {
+  // Every native call passes this plugin's OWN id; the API has no way to name another.
   return {
+    paths: () => invoke("plugin_paths", { id }),
+    fs: {
+      readText: (path) => invoke("plugin_fs_read_text", { id, path: nonEmpty("fs.readText", "path", path) }),
+      readBytes: async (path) =>
+        fromBase64(await invoke<string>("plugin_fs_read_bytes", { id, path: nonEmpty("fs.readBytes", "path", path) })),
+      writeText: async (path, body) => {
+        await invoke("plugin_fs_write_text", {
+          id, path: nonEmpty("fs.writeText", "path", path), text: text("fs.writeText", "text", body),
+        });
+      },
+      writeBytes: async (path, bytes) => {
+        const p = nonEmpty("fs.writeBytes", "path", path);
+        const b = bytesArg("fs.writeBytes", "bytes", bytes);
+        await invoke("plugin_fs_write_bytes", { id, path: p, base64: toBase64(b) });
+      },
+      list: (path) => invoke("plugin_fs_list", { id, path: nonEmpty("fs.list", "path", path) }),
+      stat: (path) => invoke("plugin_fs_stat", { id, path: nonEmpty("fs.stat", "path", path) }),
+      mkdir: async (path) => {
+        await invoke("plugin_fs_mkdir", { id, path: nonEmpty("fs.mkdir", "path", path) });
+      },
+      remove: async (path, opts) => {
+        const p = nonEmpty("fs.remove", "path", path);
+        await invoke("plugin_fs_remove", { id, path: p, recursive: removeRecursive(opts) });
+      },
+    },
+    exec: (command, args, opts) =>
+      invoke("plugin_exec", {
+        id,
+        command: nonEmpty("exec", "command", command),
+        args: argsOf("exec", args),
+        opts: runOpts(opts, "exec"),
+      }),
+    spawn: async (command, args, opts) => {
+      const cmd = nonEmpty("spawn", "command", command);
+      const argv = argsOf("spawn", args);
+      const o = runOpts(opts, "spawn");
+      const proc = await invoke<string>("plugin_spawn", { id, command: cmd, args: argv, opts: o });
+      const sink = new ProcSink((e) => reportPluginError(id, `process ${proc} handler`, e));
+      procRouter.add(id, proc, sink.routes(), (_p, e) => reportPluginError(id, `process ${proc} handler`, e));
+      return {
+        id: proc,
+        onStdout: (fn) => sink.onStdout(fn),
+        onStderr: (fn) => sink.onStderr(fn),
+        onExit: (fn) => sink.onExit(fn),
+        write: async (data) => {
+          await invoke("plugin_proc_write", { id, proc, data: text("spawn.write", "data", data) });
+        },
+        end: async () => {
+          await invoke("plugin_proc_close_stdin", { id, proc });
+        },
+        kill: async () => {
+          await invoke("plugin_proc_kill", { id, proc });
+        },
+      };
+    },
+    http: {
+      fetch: (url, init) => invoke("plugin_http", { id, request: httpRequest(url, init) }),
+    },
+    secrets: {
+      get: (key) => invoke("plugin_secret_get", { id, key: nonEmpty("secrets.get", "key", key) }),
+      set: async (key, value) => {
+        const k = nonEmpty("secrets.set", "key", key);
+        await invoke("plugin_secret_set", { id, key: k, value: text("secrets.set", "value", value) });
+      },
+      delete: async (key) => {
+        await invoke("plugin_secret_delete", { id, key: nonEmpty("secrets.delete", "key", key) });
+      },
+    },
     store: useStore,
     invoke,
     router,

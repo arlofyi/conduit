@@ -7,7 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { reportError } from "../../reportError";
 import { clearSlotReports } from "../../extensions/select";
 import { runtimeOf, type PluginDescriptor } from "../types";
-import { buildApp, pluginRequire } from "./api";
+import { buildApp, pluginRequire, procRouter } from "./api";
 import { Plugin, disposeAll, runOnload } from "./plugin";
 import { pickExport, wrapSource } from "./requireShim";
 
@@ -154,8 +154,22 @@ class AppPluginHostImpl {
       reportPluginError(id, "onunload failed", err);
     }
     disposeAll(e.plugin);
+    await this.killOwnProcesses(id);
     e.style?.remove();
     this.notify();
+  }
+
+  /** Kills the processes THIS window started for the plugin. Other windows run their own
+   *  copy of the plugin and own their processes; the app-wide kill is the store's. */
+  private async killOwnProcesses(id: string): Promise<void> {
+    for (const proc of procRouter.procsOf(id)) {
+      try {
+        await invoke("plugin_proc_kill", { id, proc });
+      } catch (err) {
+        reportPluginError(id, "could not kill a process", err);
+      }
+    }
+    procRouter.dropPlugin(id);
   }
 
   /** Stops every running plugin, last started first. */

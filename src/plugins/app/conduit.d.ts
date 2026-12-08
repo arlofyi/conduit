@@ -36,6 +36,57 @@ declare module "conduit" {
     emit(name: AppEventName, payload: unknown, onError?: (e: unknown) => void): void;
   }
 
+  export interface RunOptions {
+    /** Working directory. */
+    cwd?: string;
+    /** Extra environment variables, added to the app's own. */
+    env?: Record<string, string>;
+    /** Text written to the program's standard input, then closed (`exec` only). */
+    stdin?: string;
+    /** Milliseconds before the program is killed. Default 60000, at most 600000. */
+    timeoutMs?: number;
+  }
+
+  export interface ExecResult {
+    /** The exit code, or null when the program was killed (timeout or signal). */
+    code: number | null;
+    stdout: string;
+    stderr: string;
+    timedOut: boolean;
+    /** True when output passed 4 MiB per stream and the rest was dropped. */
+    truncated: boolean;
+  }
+
+  export interface DirEntry { name: string; isDir: boolean; isFile: boolean; isSymlink: boolean }
+  export interface FileStat { isDir: boolean; isFile: boolean; isSymlink: boolean; size: number; modifiedMs: number }
+
+  export interface SpawnHandle {
+    /** The process id Conduit gave it (`p1`, `p2`, ...). */
+    id: string;
+    /** Output may arrive before you attach: the FIRST handler gets everything held so far, in order;
+     *  later handlers are added and get only later chunks. */
+    onStdout(fn: (chunk: string) => void): void;
+    onStderr(fn: (chunk: string) => void): void;
+    /** Called once, after all output; at once if the program already exited. `null` = killed. */
+    onExit(fn: (code: number | null) => void): void;
+    /** Write text to the program's standard input. An error after `end()`. */
+    write(data: string): Promise<void>;
+    /** Close standard input, so a filter such as `cat` or `jq` can finish. */
+    end(): Promise<void>;
+    kill(): Promise<void>;
+  }
+
+  export interface HttpInit {
+    /** Default "GET". */
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    /** Default 30000, at most 300000. */
+    timeoutMs?: number;
+    /** "base64" returns the body base64-encoded (for binary). Default "text". */
+    responseType?: "text" | "base64";
+  }
+
   export interface App {
     /** UNSTABLE: the app's Zustand store. Its shape changes between releases. */
     store: unknown;
@@ -55,6 +106,37 @@ declare module "conduit" {
     /** Prefer `Plugin.loadData`. A plugin may only name its own id. */
     loadData(id: string): Promise<unknown>;
     saveData(id: string, value: unknown): Promise<void>;
+
+    /** This plugin's own folder, the user's home and the temp folder. */
+    paths(): Promise<{ plugin: string; home: string; temp: string }>;
+    /** Files, anywhere the user can reach except Conduit's own data folder (refused). Files up to 16 MiB. */
+    fs: {
+      readText(path: string): Promise<string>;
+      /** Reads at most 16 MiB. */
+      readBytes(path: string): Promise<Uint8Array>;
+      writeText(path: string, text: string): Promise<void>;
+      writeBytes(path: string, bytes: Uint8Array): Promise<void>;
+      list(path: string): Promise<DirEntry[]>;
+      /** `null` when nothing is there. */
+      stat(path: string): Promise<FileStat | null>;
+      mkdir(path: string): Promise<void>;
+      /** A folder needs `{ recursive: true }`. */
+      remove(path: string, opts?: { recursive?: boolean }): Promise<void>;
+    };
+    /** Run a program to completion. No shell: `command` is a program and `args` its arguments
+     *  (`["-c", "..."]` to a shell yourself). Output is capped at 4 MiB per stream. */
+    exec(command: string, args?: string[], opts?: RunOptions): Promise<ExecResult>;
+    /** Start a program and stream its output. At most 8 running per plugin; they are killed when
+     *  the plugin stops. No shell. */
+    spawn(command: string, args?: string[], opts?: Pick<RunOptions, "cwd" | "env">): Promise<SpawnHandle>;
+    /** HTTP through curl, with no browser rules (no CORS). Body up to 16 MiB, up to 5 redirects. */
+    http: { fetch(url: string, init?: HttpInit): Promise<{ status: number; headers: Record<string, string>; body: string; base64: boolean }> };
+    /** This plugin's secrets, kept in the macOS Keychain (macOS only). A value is about 1.9 KiB at most. */
+    secrets: {
+      get(key: string): Promise<string | null>;
+      set(key: string, value: string): Promise<void>;
+      delete(key: string): Promise<void>;
+    };
   }
 
   export interface PluginManifestInfo { id: string; name: string; version: string }

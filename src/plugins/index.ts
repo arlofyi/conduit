@@ -8,11 +8,12 @@ import { reportError } from "../reportError";
 import { pluginHost } from "./host";
 import { sanitizeHookPayload, sanitizeSession, type HookPayload } from "./events";
 import { runtimeOf } from "./types";
-import { appEvents } from "./app/api";
+import { appEvents, procRouter } from "./app/api";
 import { appPluginHost, reportPluginError } from "./app/host";
 import { bootPlan, devWatchList, movedWhileRunning, reconcile, type BootState } from "./app/boot";
 import { parseHotkey, matchesHotkey } from "./app/hotkeys";
 import type { AppEventName } from "./app/events";
+import type { ProcEvent } from "./app/native";
 
 export { appEvents };
 
@@ -98,6 +99,12 @@ function wireOnce(): void {
   router.subscribe(() => emit("route.change", { route: router.current() }));
 
   appPluginHost.subscribe(syncDevPoll);
+
+  // Output of processes plugins started. Every window hears every process; only the one that
+  // registered the process id has a handler for it.
+  void listen<ProcEvent>("plugin-proc", ({ payload }) => {
+    procRouter.dispatch(payload, (plugin, e) => reportPluginError(plugin, "process handler failed", e));
+  }).catch((e) => reportError("rejection", e, "plugins:proc-listen"));
 
   // Another window turned a plugin on, off, approved it or changed developer mode. Its own
   // emission is ignored: the acting window already started or stopped its plugins.
