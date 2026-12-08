@@ -601,10 +601,6 @@ export function GroupTabStrip({
   const richViewOpen = useStore((s) => s.richViewOpen);
   const toggleRichView = useStore((s) => s.toggleRichView);
   const live = useStore((s) => s.live);
-  const topTab = useStore((s) => s.topTab);
-  const setTopTab = useStore((s) => s.setTopTab);
-  const rightCollapsed = useStore((s) => s.rightCollapsed);
-  const toggleRight = useStore((s) => s.toggleRight);
   const tabRowRef = useRef<HTMLDivElement>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   // Keep the active tab in view: the row scrolls, and a tab activated from the sidebar or
@@ -679,7 +675,6 @@ export function GroupTabStrip({
   );
   const activeUsage = activeTab ? sessionContext[activeTab.ref] : undefined;
   const activeModel = modelLabel(activeUsage?.model ?? activeFound?.session.model);
-  const changesShown = !rightCollapsed && topTab === "changes";
 
   return (
     <div
@@ -845,42 +840,22 @@ export function GroupTabStrip({
           )}
         </div>
         <div className="session-row-fill" data-tauri-drag-region />
-        {activeFound && activeTab && (
-          <div className="seg" role="group" aria-label="View">
-            {richSessionView && (
-              <button
-                type="button"
-                className={richViewOpen[activeTab.ref] ? "active" : ""}
-                title="Read this session as a conversation"
-                onClick={() => {
-                  if (!richViewOpen[activeTab.ref]) toggleRichView(activeTab.ref);
-                }}
-              >
-                Chat
-              </button>
-            )}
-            <button
-              type="button"
-              className={!richSessionView || !richViewOpen[activeTab.ref] ? "active" : ""}
-              title="The terminal (it never stops running under the chat)"
-              onClick={() => {
-                if (richViewOpen[activeTab.ref]) toggleRichView(activeTab.ref);
-              }}
-            >
-              Terminal
-            </button>
-            <button
-              type="button"
-              className={changesShown ? "active" : ""}
-              title="What this session has changed, in the side panel"
-              onClick={() => {
-                if (rightCollapsed) toggleRight();
-                setTopTab("changes");
-              }}
-            >
-              Changes
-            </button>
-          </div>
+        {/* The terminal is the pane's view and needs no button. Chat is the one other face:
+            it covers the terminal, which never stops running under it (see SessionChat). */}
+        {richSessionView && activeFound && activeTab && (
+          <button
+            type="button"
+            className={`header-btn board-tab ${richViewOpen[activeTab.ref] ? "active" : ""}`}
+            title={
+              richViewOpen[activeTab.ref]
+                ? "Back to the terminal (it never stopped running)"
+                : "Read this session as a conversation"
+            }
+            onClick={() => toggleRichView(activeTab.ref)}
+          >
+            <span className="board-tab-dot" />
+            <span>Chat</span>
+          </button>
         )}
         {activeFound && activeTab && (activeUsage || activeModel) && (
           <span className="session-meter">

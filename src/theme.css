@@ -1827,32 +1827,6 @@ button {
   direction: ltr;
 }
 
-/* The view switch. Chat and Terminal are the two faces of the pane; Changes opens the side
-   panel on what the session changed, so it can be lit together with either. */
-.seg {
-  display: inline-flex;
-  flex: none;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-}
-.seg button {
-  padding: 2px 9px;
-  font-size: 11.5px;
-  line-height: 16px;
-  color: var(--text-mid);
-  border: 1px solid transparent;
-  border-radius: 5px;
-}
-.seg button:hover {
-  color: var(--text-bright);
-}
-.seg button.active {
-  color: var(--text-bright);
-  background: var(--selection-bg);
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-}
 .session-meter {
   display: inline-flex;
   align-items: center;

@@ -2054,9 +2054,10 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   after `stopSession` and `stopIdleSessions`, across every layout). Not an effect in the
   strip: that would also fire in the gap above and pull focus off a session being opened.
   It writes the layout only, so it never unparks or starts the tab it lands on.
-- **Chat and Terminal are exclusive; Changes is not.** Changes opens the right column's
-  Changes tab and is lit while that shows, beside either of the other two. Chat exists only
-  with the rich session view switched on.
+- **The terminal has no button.** It is the pane's view. Chat is a single toggle, shown
+  only with the rich session view switched on. A Terminal/Changes switch was built and
+  removed on the founder's word (2026-12-09): Changes already has its tab in the right
+  column.
 - The pill beside the status is the session's agent. Rooms shows "in Conduit" there, which
   says nothing inside Conduit.
 
