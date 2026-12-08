@@ -17,6 +17,15 @@ All notable changes to Conduit are documented here. This project uses
   opens the command palette, and a "Now" view listing every session that needs you, has
   finished, or is working, across all projects; click one to go to it. The number beside
   Now is how many sessions are waiting on you. "Work" and "Docs" are placeholders for now.
+- **Added — Products.** Group projects under a product from the "+" beside Projects: give it
+  a name and tick the projects that belong to it. A product shows the most pressing status
+  among its projects, lists the ones with something going on, and folds the rest behind
+  "N quiet repos". Give it a colour or change its projects from its menu. Removing a product
+  only removes the group; the projects and their sessions stay.
+- **Added — drag to organise products.** Drag a project onto a product to put it in, onto a
+  project inside one to place it there, or out beside a loose project to take it out. Drag a
+  product to move it and everything in it. A project's menu can also move it between
+  products.
 - **Changed — HQ is now Rooms.** The section is called Rooms, each chat is marked with "#",
   and the "+" that makes a room or adds a project sits in its section's heading.
 - **Changed — project colours are in the project menu itself.** Right-click a project and

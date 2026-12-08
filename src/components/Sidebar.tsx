@@ -15,6 +15,7 @@ import {
   resolvedAccountKey,
   WINDOWED,
   type Project,
+  type Product,
   type Session,
 } from "../store";
 import type { RootChat as RootChatMeta } from "../rootChat";
@@ -22,11 +23,14 @@ import { inProfile } from "../profiles";
 import { useVisibleProjects } from "../hooks/useVisibleProjects";
 import {
   arrangeSidebar,
+  productsToShow,
   parseQuietOpen,
   QUIET_OPEN_KEY,
   STATUS_LABEL,
   type ProjectStatus,
+  type ProductEntry,
 } from "../sidebarArrange";
+import { ProductDialog } from "./ProductDialog";
 import { needsYouCount } from "../nowList";
 import { isMacPlatform } from "../keyboardGuards";
 import {
@@ -34,6 +38,7 @@ import {
   PlusIcon,
   EllipsisIcon,
   HashIcon,
+  StackIcon,
   NowIcon,
   BoardIcon,
   FileIcon,
@@ -80,8 +85,45 @@ function persistCollapsed(projectId: string, collapsed: boolean): void {
 // unreadable during dragover — only on drop — and the indicator needs it on hover.
 type SidebarDrag =
   | { kind: "project"; projectId: string }
+  | { kind: "product"; productId: string }
   | { kind: "session"; projectId: string; sessionId: string };
 let sidebarDrag: SidebarDrag | null = null;
+
+/** Every project under a product, in the stored order. ALL of them, not only the ones this
+ *  window shows: a product is dragged whole. */
+function membersOf(productId: string): string[] {
+  return useStore
+    .getState()
+    .projects.filter((p) => p.productId === productId)
+    .map((p) => p.id);
+}
+
+/** Where on a product's head a dragged project is: the top or bottom quarter places it
+ *  beside the product, the middle puts it in. */
+function dropZone(e: React.DragEvent<HTMLDivElement>): "before" | "into" | "after" {
+  const r = e.currentTarget.getBoundingClientRect();
+  const t = (e.clientY - r.top) / Math.max(r.height, 1);
+  return t < 0.25 ? "before" : t > 0.75 ? "after" : "into";
+}
+
+/** A per-product sidebar flag (open/closed, its quiet fold). Storage may be missing or
+ *  throw; the default then stands and nothing is remembered. */
+function readFlag(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : raw === "1";
+  } catch {
+    return fallback;
+  }
+}
+
+function writeFlag(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    /* not remembered */
+  }
+}
 
 /** Insertion index (in the post-removal list) for dropping before/after `targetIdx`. */
 function dropIndex(fromIdx: number, targetIdx: number, after: boolean): number {
@@ -167,10 +209,35 @@ export function Sidebar() {
   const live = useStore((s) => s.live);
   const selectedProjectId = useStore((s) => s.selectedProjectId);
   // A view over the user's own order: nothing here reorders what is stored.
-  const { entries, quiet } = useMemo(
-    () => arrangeSidebar(visibleProjects, live, selectedProjectId),
-    [visibleProjects, live, selectedProjectId],
+  const allProjects = useStore((s) => s.projects);
+  const products = useStore((s) => s.products);
+  const shownProducts = useMemo(
+    () =>
+      productsToShow(products, allProjects, visibleProjects, (profileId) =>
+        inProfile(profileId, filterProfileId, knownProfileIds),
+      ),
+    [products, allProjects, visibleProjects, filterProfileId, knownProfileIds],
   );
+  const { entries, quiet } = useMemo(
+    () => arrangeSidebar(visibleProjects, live, selectedProjectId, shownProducts),
+    [visibleProjects, live, selectedProjectId, shownProducts],
+  );
+  const openProductDialog = useStore((s) => s.openProductDialog);
+  // The Projects "+" asks which: a project or a product.
+  const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!addMenu) return;
+    const close = () => setAddMenu(null);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("click", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [addMenu]);
   const needYou = useMemo(() => needsYouCount(visibleProjects, live), [visibleProjects, live]);
   const globalView = useStore((s) => s.globalView);
   const openGlobalView = useStore((s) => s.openGlobalView);
@@ -248,14 +315,26 @@ export function Sidebar() {
             <RootChatRow key={c.id} chat={c} />
           ))}
         </div>
-        <SectionLabel addTitle="Add project" onAdd={() => void pickProject()}>
+        <SectionLabel
+          addTitle="Add a project or a product"
+          onAdd={(e) => {
+            // Our own click must not reach the window listener that closes this menu.
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect();
+            setAddMenu({ x: r.left, y: r.bottom + 2 });
+          }}
+        >
           Projects
         </SectionLabel>
         {/* Keyed by project id, so a row that moves when its status changes keeps its own
             state (an open rename, its collapse) instead of being rebuilt. */}
-        {entries.map((e) => (
-          <ProjectBlock key={e.project.id} project={e.project} status={e.status} />
-        ))}
+        {entries.map((e) =>
+          e.kind === "product" ? (
+            <ProductBlock key={e.product.id} entry={e} />
+          ) : (
+            <ProjectBlock key={e.project.id} project={e.project} status={e.status} />
+          ),
+        )}
         {quiet.length > 0 && (
           <div className={`quiet-fold ${entries.length === 0 ? "alone" : ""}`}>
             <button
@@ -284,6 +363,31 @@ export function Sidebar() {
       </div>
       <ProfileBar />
       <SessionContextMenu />
+      <ProductDialog />
+      {addMenu && (
+        <div
+          className="context-menu"
+          style={{ left: addMenu.x, top: addMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              setAddMenu(null);
+              void pickProject();
+            }}
+          >
+            Add project
+          </button>
+          <button
+            onClick={() => {
+              setAddMenu(null);
+              openProductDialog(null);
+            }}
+          >
+            New product
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -344,7 +448,7 @@ function SectionLabel({
 }: {
   children: React.ReactNode;
   addTitle: string;
-  onAdd: () => void;
+  onAdd: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
   return (
     <div className="section-label">
@@ -438,7 +542,221 @@ function ProfileBar() {
   );
 }
 
-function ProjectBlock({ project, status }: { project: Project; status: ProjectStatus }) {
+/** Shared by a project's menu and a product's: the curated palette as swatches. The
+ *  chosen one is ringed; clicking it again goes back to the automatic colour. */
+function ColorSwatches({
+  chosen,
+  onPick,
+}: {
+  chosen: string | null | undefined;
+  onPick: (color: string | null) => void;
+}) {
+  return (
+    <>
+      <div className="context-menu-heading">Color</div>
+      <div className="context-swatches">
+        {PROJECT_PALETTE.map((c) => {
+          const on = chosen === c.value;
+          return (
+            <button
+              key={c.value}
+              className={`context-swatch ${on ? "sel" : ""}`}
+              style={{ background: c.value }}
+              title={on ? `${c.label} (click for automatic)` : c.label}
+              aria-label={c.label}
+              aria-pressed={on}
+              onClick={() => onPick(on ? null : c.value)}
+            />
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+/**
+ * A product: a group of projects under one name. Its row carries the most pressing status
+ * among its projects; beneath it are the ones with something going on, and the rest wait
+ * behind one line.
+ *
+ * It holds ProjectBlocks, which hold no terminals (those live in WorkspaceCenter), so a
+ * project moving in or out of a product rebuilds sidebar rows and nothing else.
+ */
+function ProductBlock({ entry }: { entry: ProductEntry<Project, Product> }) {
+  const { product, status, repos, quietRepos } = entry;
+  const openMenu = useStore((s) => s.openMenu);
+  const openProductDialog = useStore((s) => s.openProductDialog);
+  const moveProjectsBlock = useStore((s) => s.moveProjectsBlock);
+  const setProjectProduct = useStore((s) => s.setProjectProduct);
+  const autoProjectColors = useStore((s) => s.autoProjectColors);
+  const accent = resolveProjectColor(product.id, product.color, autoProjectColors);
+  const openKey = `conduit.product.${product.id}.open`;
+  const quietKey = `conduit.product.${product.id}.quiet`;
+  const [open, setOpen] = useState(() => readFlag(openKey, true));
+  const [showQuiet, setShowQuiet] = useState(() => readFlag(quietKey, false));
+  const [dragSelf, setDragSelf] = useState(false);
+  const [drop, setDrop] = useState<null | "before" | "into" | "after">(null);
+
+  const menuAt = (x: number, y: number) =>
+    openMenu({ x, y, kind: "product", projectId: "", productId: product.id });
+
+  /** What a drag over this product's head would do, or null if nothing. */
+  const zoneFor = (e: React.DragEvent<HTMLDivElement>) => {
+    const src = sidebarDrag;
+    if (src?.kind === "project") return dropZone(e);
+    // A product goes beside a product, never into one.
+    if (src?.kind === "product" && src.productId !== product.id) return dropHalf(e);
+    return null;
+  };
+
+  return (
+    <div
+      className={`product-block ${open ? "" : "collapsed"} ${dragSelf ? "dragging" : ""} ${
+        drop ? `drop-${drop}` : ""
+      }`}
+    >
+      <div
+        className="project-head product-head"
+        style={accent ? ({ ["--proj-accent" as string]: accent } as React.CSSProperties) : undefined}
+        role="button"
+        aria-expanded={open}
+        title={open ? "Collapse product" : "Expand product"}
+        draggable
+        onDragStart={(e) => {
+          sidebarDrag = { kind: "product", productId: product.id };
+          e.dataTransfer.setData("text/plain", product.id);
+          e.dataTransfer.effectAllowed = "move";
+          setDragSelf(true);
+        }}
+        onDragEnd={() => {
+          sidebarDrag = null;
+          setDragSelf(false);
+        }}
+        onDragOver={(e) => {
+          const zone = zoneFor(e);
+          if (!zone) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          setDrop(zone);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrop(null);
+        }}
+        onDrop={(e) => {
+          const src = sidebarDrag;
+          // Recomputed from the event, as in ProjectBlock: WebKit may have cleared `drop`.
+          const zone = zoneFor(e);
+          setDrop(null);
+          if (!src || !zone) return;
+          e.preventDefault();
+          sidebarDrag = null;
+          if (src.kind === "session") return;
+          if (src.kind === "project" && zone === "into") {
+            void setProjectProduct(src.projectId, product.id);
+            return;
+          }
+          // Beside the product: before its first member or after its last. The dragged
+          // rows themselves cannot be the anchor.
+          const moving = src.kind === "project" ? [src.projectId] : membersOf(src.productId);
+          const mine = membersOf(product.id).filter((id) => !moving.includes(id));
+          const anchor = zone === "before" ? mine[0] : mine[mine.length - 1];
+          // An empty product has no place in the list to be beside.
+          if (anchor === undefined || moving.length === 0) return;
+          void moveProjectsBlock(moving, anchor, zone === "after");
+          // A project placed beside a product is not in it.
+          if (src.kind === "project") {
+            const was = useStore.getState().projects.find((p) => p.id === src.projectId)?.productId;
+            if (was) void setProjectProduct(src.projectId, null);
+          }
+        }}
+        onClick={() =>
+          setOpen((v) => {
+            writeFlag(openKey, !v);
+            return !v;
+          })
+        }
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          openProductDialog(product.id);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          menuAt(e.clientX, e.clientY);
+        }}
+      >
+        <ChevronRightIcon size={12} className={`project-chevron ${open ? "expanded" : ""}`} />
+        <StackIcon size={12} className="folder-icon" />
+        <span className="name">{product.name}</span>
+        {status !== "idle" && (
+          <span className={`project-status ${status}`}>
+            <span className={`project-status-dot ${status}`} />
+            {STATUS_LABEL[status]}
+          </span>
+        )}
+        <button
+          className="menu-btn"
+          title="Product actions"
+          onClick={(e) => {
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect();
+            menuAt(r.left, r.bottom + 2);
+          }}
+        >
+          <EllipsisIcon size={14} />
+        </button>
+      </div>
+      {open && (
+        <div className="product-children">
+          {repos.length + quietRepos.length === 0 && (
+            <div className="product-empty">No projects yet</div>
+          )}
+          {repos.map((r) => (
+            <ProjectBlock key={r.project.id} project={r.project} status={r.status} groupId={product.id} />
+          ))}
+          {quietRepos.length > 0 && (
+            <button
+              className="quiet-toggle product-quiet"
+              aria-expanded={showQuiet}
+              onClick={() =>
+                setShowQuiet((v) => {
+                  writeFlag(quietKey, !v);
+                  return !v;
+                })
+              }
+            >
+              <span>
+                {quietRepos.length === 1 ? "1 quiet repo" : `${quietRepos.length} quiet repos`}
+              </span>
+              <ChevronRightIcon
+                size={12}
+                className={`project-chevron ${showQuiet ? "expanded" : ""}`}
+              />
+            </button>
+          )}
+          {showQuiet &&
+            quietRepos.map((p) => (
+              <ProjectBlock key={p.id} project={p} status="idle" groupId={product.id} />
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** `groupId` is the product this row is DRAWN under (absent = a loose row). It is what a
+ *  project dropped here joins: where a row is dropped is where it lives. */
+function ProjectBlock({
+  project,
+  status,
+  groupId = null,
+}: {
+  project: Project;
+  status: ProjectStatus;
+  groupId?: string | null;
+}) {
+  const moveProjectsBlock = useStore((s) => s.moveProjectsBlock);
+  const setProjectProduct = useStore((s) => s.setProjectProduct);
   const addSession = useStore((s) => s.addSession);
   const openMenu = useStore((s) => s.openMenu);
   const autoProjectColors = useStore((s) => s.autoProjectColors);
@@ -463,11 +781,16 @@ function ProjectBlock({ project, status }: { project: Project; status: ProjectSt
 
   return (
     <div
-      className={`project-block ${collapsed ? "collapsed" : ""} ${dragSelf ? "dragging" : ""} ${
-        drop ? `drop-${drop}` : ""
-      }`}
+      className={`project-block ${groupId ? "nested" : ""} ${collapsed ? "collapsed" : ""} ${
+        dragSelf ? "dragging" : ""
+      } ${drop ? `drop-${drop}` : ""}`}
       onDragOver={(e) => {
-        if (sidebarDrag?.kind !== "project" || sidebarDrag.projectId === project.id) return;
+        const drag = sidebarDrag;
+        // A product may be dropped beside a LOOSE project, never among a product's own.
+        const takes =
+          (drag?.kind === "project" && drag.projectId !== project.id) ||
+          (drag?.kind === "product" && !groupId);
+        if (!takes) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = "move";
         setDrop(dropHalf(e));
@@ -483,10 +806,20 @@ function ProjectBlock({ project, status }: { project: Project; status: ProjectSt
         // spuriously cleared by a child-boundary crossing right before the drop.
         const pos = dropHalf(e);
         setDrop(null);
+        if (src?.kind === "product" && !groupId) {
+          e.preventDefault();
+          sidebarDrag = null;
+          const moving = membersOf(src.productId);
+          if (moving.length > 0) void moveProjectsBlock(moving, project.id, pos === "after");
+          return;
+        }
         if (src?.kind !== "project" || src.projectId === project.id) return;
         e.preventDefault();
         sidebarDrag = null;
         const list = useStore.getState().projects;
+        // It takes the product of the row it was dropped on (or none, on a loose row).
+        const was = list.find((p) => p.id === src.projectId)?.productId ?? null;
+        if (was !== groupId) void setProjectProduct(src.projectId, groupId);
         const fromIdx = list.findIndex((p) => p.id === src.projectId);
         const targetIdx = list.findIndex((p) => p.id === project.id);
         if (fromIdx < 0 || targetIdx < 0) return;
@@ -1042,6 +1375,11 @@ function SessionContextMenu() {
   const pushToast = useStore((s) => s.pushToast);
   const live = useStore((s) => s.live);
   const [accountOpen, setAccountOpen] = useState(false);
+  const products = useStore((s) => s.products);
+  const setProductColor = useStore((s) => s.setProductColor);
+  const removeProduct = useStore((s) => s.removeProduct);
+  const openProductDialog = useStore((s) => s.openProductDialog);
+  const setProjectProduct = useStore((s) => s.setProjectProduct);
 
   // Reset the inline account expander whenever the menu target changes.
   useEffect(() => {
@@ -1097,37 +1435,60 @@ function SessionContextMenu() {
     );
   }
 
-  if (menu.kind === "project") {
-    const project = projects.find((p) => p.id === menu.projectId);
+  if (menu.kind === "product") {
+    const productId = menu.productId;
+    const product = products.find((g) => g.id === productId);
+    if (!productId || !product) return null;
     return (
       <div
         className="context-menu project-menu"
         style={{ left: menu.x, top: menu.y }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* The colours sit in the menu itself, one click away, rather than behind a
-            flyout. They are the curated PROJECT_PALETTE (layout.ts). The chosen one is
-            ringed; clicking it again goes back to the automatic colour. */}
-        <div className="context-menu-heading">Color</div>
-        <div className="context-swatches">
-          {PROJECT_PALETTE.map((c) => {
-            const chosen = project?.color === c.value;
-            return (
-              <button
-                key={c.value}
-                className={`context-swatch ${chosen ? "sel" : ""}`}
-                style={{ background: c.value }}
-                title={chosen ? `${c.label} (click for automatic)` : c.label}
-                aria-label={c.label}
-                aria-pressed={chosen}
-                onClick={() => {
-                  void setProjectColor(menu.projectId, chosen ? null : c.value);
-                  closeMenu();
-                }}
-              />
-            );
-          })}
-        </div>
+        <ColorSwatches
+          chosen={product.color}
+          onPick={(color) => {
+            void setProductColor(productId, color);
+            closeMenu();
+          }}
+        />
+        <button onClick={() => openProductDialog(productId)}>Name and projects</button>
+        <div className="context-menu-sep" />
+        <button
+          className="danger"
+          onClick={async () => {
+            closeMenu();
+            if (
+              await confirmDialog(
+                `Remove product "${product.name}"?\n\nOnly the group goes. Its projects and their sessions stay.`,
+              )
+            )
+              void removeProduct(productId);
+          }}
+        >
+          Remove product
+        </button>
+      </div>
+    );
+  }
+
+  if (menu.kind === "project") {
+    const project = projects.find((p) => p.id === menu.projectId);
+    // A product id that names nothing is "no product": that is how the row is drawn.
+    const inProduct = products.find((g) => g.id === project?.productId)?.id ?? null;
+    return (
+      <div
+        className="context-menu project-menu"
+        style={{ left: menu.x, top: menu.y }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <ColorSwatches
+          chosen={project?.color}
+          onPick={(color) => {
+            void setProjectColor(menu.projectId, color);
+            closeMenu();
+          }}
+        />
         <button onClick={() => startProjectRename(menu.projectId)}>Rename</button>
         {boardEnabled && (
           <button
@@ -1155,6 +1516,35 @@ function SessionContextMenu() {
         >
           Stop idle sessions
         </button>
+        {products.length > 0 && (
+          <>
+            <div className="context-menu-sep" />
+            <div className="context-menu-heading">Product</div>
+            {products.map((g) => (
+              <button
+                key={g.id}
+                className={inProduct === g.id ? "sel" : ""}
+                onClick={() => {
+                  void setProjectProduct(menu.projectId, g.id);
+                  closeMenu();
+                }}
+              >
+                {inProduct === g.id ? "✓ " : ""}
+                {g.name}
+              </button>
+            ))}
+            {inProduct && (
+              <button
+                onClick={() => {
+                  void setProjectProduct(menu.projectId, null);
+                  closeMenu();
+                }}
+              >
+                No product
+              </button>
+            )}
+          </>
+        )}
         <div className="context-menu-sep" />
         <button
           className="danger"

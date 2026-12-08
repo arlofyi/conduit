@@ -159,3 +159,13 @@ export const HashIcon = ({ size = 13, className }: P) =>
       <path d="M16 4l-2 16" />
     </>
   ));
+
+/** A product: a stack, where a project has a folder. */
+export const StackIcon = ({ size = 12, className }: P) =>
+  svg(size, className, (
+    <>
+      <path d="M12 3 3 7.5 12 12l9-4.5z" />
+      <path d="m3 12 9 4.5 9-4.5" />
+      <path d="m3 16.5 9 4.5 9-4.5" />
+    </>
+  ));

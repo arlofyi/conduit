@@ -37,6 +37,8 @@ export interface ArrangeSession {
 export interface ArrangeProject {
   id: string;
   sessions: ArrangeSession[];
+  /** The product this project is under, if any. */
+  productId?: string | null;
 }
 
 export type LiveStatuses = Record<string, { status: string } | undefined>;
@@ -67,17 +69,35 @@ export function projectStatus(project: ArrangeProject, live: LiveStatuses): Proj
   return worst;
 }
 
-/** `kind` is a union of one today; a product (a group of projects) becomes the second. */
-export interface SidebarEntry<P> {
+export interface ArrangeProduct {
+  id: string;
+}
+
+export interface ProjectEntry<P> {
   kind: "project";
   project: P;
   status: ProjectStatus;
 }
 
-export interface SidebarArrangement<P> {
-  /** Projects with something going on, most pressing first. */
-  entries: SidebarEntry<P>[];
-  /** Projects with nothing running, in the user's order. */
+/** A product: a group of projects, drawn as one row with its members beneath it. */
+export interface ProductEntry<P, G> {
+  kind: "product";
+  product: G;
+  /** The most pressing status among ALL its members, listed or folded. */
+  status: ProjectStatus;
+  /** Members with something going on, most pressing first. */
+  repos: ProjectEntry<P>[];
+  /** The rest of its members, shown only when asked for. */
+  quietRepos: P[];
+}
+
+export type SidebarEntry<P, G = ArrangeProduct> = ProjectEntry<P> | ProductEntry<P, G>;
+
+export interface SidebarArrangement<P, G = ArrangeProduct> {
+  /** Products, and loose projects with something going on, most pressing first. */
+  entries: SidebarEntry<P, G>[];
+  /** LOOSE projects with nothing running, in the user's order. A product's idle members
+   *  are its own `quietRepos`, never here. */
   quiet: P[];
 }
 
@@ -86,24 +106,75 @@ function hasStartedSession(project: ArrangeProject, live: LiveStatuses): boolean
   return project.sessions.some((s) => !s.stopped && live[s.id] !== undefined);
 }
 
-export function arrangeSidebar<P extends ArrangeProject>(
+const byRank = (a: { status: ProjectStatus }, b: { status: ProjectStatus }) =>
+  STATUS_RANK[a.status] - STATUS_RANK[b.status];
+
+/**
+ * `products` are the products to draw (see `productsToShow`). A project is a member when
+ * its `productId` names one of them; a project whose product is gone is loose, so it can
+ * never fall out of sight.
+ *
+ * A product has no stored position: it sits where its FIRST member sits in `projects`,
+ * and an empty product comes after everything. One order, the project list's.
+ */
+export function arrangeSidebar<P extends ArrangeProject, G extends ArrangeProduct = ArrangeProduct>(
   projects: readonly P[],
   live: LiveStatuses,
   selectedProjectId: string | null,
-): SidebarArrangement<P> {
-  const entries: SidebarEntry<P>[] = [];
+  products: readonly G[] = [],
+): SidebarArrangement<P, G> {
+  // The project the user is in must never vanish into a fold under them.
+  const isKept = (project: P, status: ProjectStatus) =>
+    status !== "idle" || project.id === selectedProjectId || hasStartedSession(project, live);
+
+  const groups = new Map<string, { entry: ProductEntry<P, G>; at: number }>();
+  products.forEach((product, i) =>
+    groups.set(product.id, {
+      entry: { kind: "product", product, status: "idle", repos: [], quietRepos: [] },
+      // Until it has a member: after every project, in the products' own order.
+      at: projects.length + i,
+    }),
+  );
+
+  const placed: { entry: SidebarEntry<P, G>; at: number }[] = [];
   const quiet: P[] = [];
-  for (const project of projects) {
+  projects.forEach((project, at) => {
     const status = projectStatus(project, live);
-    // The project the user is in must never vanish into the fold under them.
-    const kept =
-      status !== "idle" || project.id === selectedProjectId || hasStartedSession(project, live);
-    if (kept) entries.push({ kind: "project", project, status });
-    else quiet.push(project);
+    const group = project.productId ? groups.get(project.productId) : undefined;
+    if (!group) {
+      if (isKept(project, status)) placed.push({ entry: { kind: "project", project, status }, at });
+      else quiet.push(project);
+      return;
+    }
+    group.at = Math.min(group.at, at);
+    if (STATUS_RANK[status] < STATUS_RANK[group.entry.status]) group.entry.status = status;
+    if (isKept(project, status)) group.entry.repos.push({ kind: "project", project, status });
+    else group.entry.quietRepos.push(project);
+  });
+  for (const group of groups.values()) {
+    // Array.prototype.sort is stable, so equal ranks keep the user's own order.
+    group.entry.repos.sort(byRank);
+    placed.push(group);
   }
-  // Array.prototype.sort is stable, so equal ranks keep the user's own order.
-  entries.sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status]);
-  return { entries, quiet };
+
+  placed.sort((a, b) => byRank(a.entry, b.entry) || a.at - b.at);
+  return { entries: placed.map((x) => x.entry), quiet };
+}
+
+/**
+ * Which products a window draws: one with a member among the projects it shows, or one
+ * with no members ANYWHERE that was made in this profile. "Anywhere" matters: a product
+ * whose members all live in another profile is not empty, it is elsewhere.
+ */
+export function productsToShow<G extends { id: string; profileId?: string | null }>(
+  products: readonly G[],
+  allProjects: readonly { productId?: string | null }[],
+  visibleProjects: readonly { productId?: string | null }[],
+  inProfile: (profileId: string | null | undefined) => boolean,
+): G[] {
+  const used = new Set(allProjects.map((p) => p.productId));
+  const visible = new Set(visibleProjects.map((p) => p.productId));
+  return products.filter((g) => visible.has(g.id) || (!used.has(g.id) && inProfile(g.profileId)));
 }
 
 export const QUIET_OPEN_KEY = "conduit.sidebar.quietOpen";

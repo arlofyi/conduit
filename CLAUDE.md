@@ -348,6 +348,37 @@ dragged in from the sidebar.
   write rather than silently overwriting it).
 - Design: `docs/superpowers/specs/2026-09-08-canvas-orchestration-board-design.md`.
 
+## Where the sidebar's order and products live
+
+`src/sidebarArrange.ts` (pure, tested) decides what the project list shows; `Sidebar.tsx`
+only draws it. Products are stored in Rust (`Store.products`, `Project.product_id`).
+
+- **The arrangement is a VIEW.** Rows are ordered needs you > done > working > idle, and
+  the stored project order only breaks ties. Nothing here may call `reorderProject`; that
+  order is the user's, and `project_reorder` (app control) must keep meaning it.
+- **The project status is a rollup of the same `live` entries the session dots read**, so
+  the label and the dots cannot disagree. A `stopped` session is idle whatever a stale
+  `live` entry says. `done` outranks `working`: it is waiting on the user.
+- **Quiet = nothing running** (no session with a `live` entry that is not stopped). The
+  selected project is never quiet. A product's idle members fold into ITS `quietRepos`,
+  never the top-level Quiet, and a product is always drawn, even empty.
+- **A product has no stored position.** It is drawn where its first member sits in
+  `projects`; dragging one calls `move_projects_block` with all its members. Do not add an
+  order field to `Product`: two orders will disagree.
+- **`product_id` is skipped when `None`** and both new fields are `#[serde(default)]`, so a
+  state.json with no products in use is what an older build writes (the orphan-sweep
+  rule). A project whose product is gone is drawn loose, never hidden.
+- **Removing a product only ungroups.** `remove_product` clears `product_id` on its
+  members; a test pins that the projects survive.
+- **Now / Work / Docs are `globalView`**, runtime only, covering the workspace with CSS as a
+  root chat does (`coverActive` in `App.tsx`). Every action that clears
+  `selectedRootChatId` to show the workspace clears it too; a new one must as well, or the
+  user is left on the Now view. Work and Docs are stubs.
+- `useVisibleProjects` is the one profile filter for the sidebar, the Now view and the
+  number beside Now. Products are not sent to the phone and have no agent tools.
+- Design: `docs/superpowers/specs/2026-12-08-sidebar-attention-design.md`,
+  `2026-12-08-sidebar-products-design.md`.
+
 ## Where the usage meter's semantics live
 
 Every quota meter in the app answers the same question, and `src/usageRows.ts` is the ONE

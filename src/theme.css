@@ -7610,3 +7610,89 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
   font-size: 11.5px;
   color: var(--text-dim);
 }
+
+/* ---- Products: a group of projects under one name ---- */
+.product-block {
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.product-block.dragging {
+  opacity: 0.45;
+}
+.product-block.drop-before {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+.product-block.drop-after {
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+/* A project held over the middle of the head: it will go INTO the product. */
+.product-block.drop-into > .product-head {
+  background: var(--selection-bg);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.product-children {
+  margin-left: 13px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+}
+/* Inside a product the rows are one list: no rule or gap between sibling projects. */
+.product-children .project-block,
+.product-children .project-block:not(:last-child) {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.product-children .project-head .name {
+  font-weight: 500;
+}
+.product-empty {
+  padding: 4px 7px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.quiet-toggle.product-quiet {
+  color: var(--text-dim);
+}
+
+.product-dialog {
+  width: 360px;
+  max-width: calc(100vw - 48px);
+}
+.product-dialog-list-label {
+  margin-top: 14px;
+}
+.product-dialog-list {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px;
+}
+.product-dialog-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  color: var(--text-bright);
+  cursor: pointer;
+}
+.product-dialog-row:hover {
+  background: var(--hover);
+}
+.product-dialog-row .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.product-dialog-other,
+.product-dialog-empty {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.product-block:hover > .product-head .menu-btn {
+  opacity: 1;
+}

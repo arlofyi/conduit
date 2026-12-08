@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   arrangeSidebar,
   parseQuietOpen,
+  productsToShow,
   projectStatus,
   type ArrangeProject,
   type LiveStatuses,
@@ -35,7 +36,8 @@ describe("projectStatus", () => {
 });
 
 describe("arrangeSidebar", () => {
-  const ids = (xs: { project: { id: string } }[]) => xs.map((x) => x.project.id);
+  const ids = (xs: ReturnType<typeof arrangeSidebar>["entries"]) =>
+    xs.map((x) => (x.kind === "project" ? x.project.id : `[${x.product.id}]`));
 
   it("orders needs_you, done, working, idle and keeps input order on ties", () => {
     const projects = [
@@ -67,7 +69,8 @@ describe("arrangeSidebar", () => {
 
   it("a started idle session keeps its project, ranked idle", () => {
     const { entries } = arrangeSidebar([p("a", "s")], live({ s: "idle" }), null);
-    expect(entries.map((e) => [e.project.id, e.status])).toEqual([["a", "idle"]]);
+    expect(ids(entries)).toEqual(["a"]);
+    expect(entries[0].status).toBe("idle");
   });
 
   it("a project with no sessions is quiet", () => {
@@ -89,6 +92,112 @@ describe("arrangeSidebar", () => {
     const projects = [p("w", "a"), p("n", "b")];
     arrangeSidebar(projects, live({ a: "running", b: "needsInput" }), null);
     expect(projects.map((x) => x.id)).toEqual(["w", "n"]);
+  });
+});
+
+describe("arrangeSidebar with products", () => {
+  /** A project under product `product`. */
+  const m = (product: string, id: string, ...sessions: string[]): ArrangeProject => ({
+    ...p(id, ...sessions),
+    productId: product,
+  });
+  const arlo = { id: "arlo" };
+  const fc = { id: "fc" };
+  const top = (xs: ReturnType<typeof arrangeSidebar>["entries"]) =>
+    xs.map((e) => (e.kind === "product" ? `[${e.product.id}]` : e.project.id));
+
+  it("groups members under their product and takes the most pressing status", () => {
+    const projects = [m("arlo", "a1", "s1"), p("loose", "s2"), m("arlo", "a2", "s3")];
+    const l = live({ s1: "running", s2: "idle", s3: "needsInput" });
+    const { entries, quiet } = arrangeSidebar(projects, l, null, [arlo]);
+    expect(top(entries)).toEqual(["[arlo]", "loose"]);
+    const product = entries[0];
+    if (product.kind !== "product") throw new Error("expected a product");
+    expect(product.status).toBe("needs_you");
+    expect(product.repos.map((r) => [r.project.id, r.status])).toEqual([
+      ["a2", "needs_you"],
+      ["a1", "working"],
+    ]);
+    expect(product.quietRepos).toEqual([]);
+    expect(quiet).toEqual([]);
+  });
+
+  it("a project whose product is not known is loose", () => {
+    const { entries } = arrangeSidebar([m("gone", "x", "s")], live({ s: "running" }), null, [arlo]);
+    expect(top(entries)).toEqual(["x", "[arlo]"]);
+  });
+
+  it("folds a product's idle members into its quiet repos, never the top-level quiet", () => {
+    const projects = [m("arlo", "busy", "s1"), m("arlo", "dead"), m("arlo", "stopped", "s2!")];
+    const { entries, quiet } = arrangeSidebar(projects, live({ s1: "running" }), null, [arlo]);
+    const product = entries[0];
+    if (product.kind !== "product") throw new Error("expected a product");
+    expect(product.repos.map((r) => r.project.id)).toEqual(["busy"]);
+    expect(product.quietRepos.map((r) => r.id)).toEqual(["dead", "stopped"]);
+    expect(quiet).toEqual([]);
+  });
+
+  it("a product with only quiet repos, or none, is still an entry", () => {
+    const { entries, quiet } = arrangeSidebar([m("arlo", "dead"), p("lonely")], {}, null, [arlo, fc]);
+    expect(top(entries)).toEqual(["[arlo]", "[fc]"]);
+    expect(entries.map((e) => e.status)).toEqual(["idle", "idle"]);
+    expect(quiet.map((q) => q.id)).toEqual(["lonely"]);
+  });
+
+  it("the selected member is listed, not folded", () => {
+    const { entries } = arrangeSidebar([m("arlo", "dead")], {}, "dead", [arlo]);
+    const product = entries[0];
+    if (product.kind !== "product") throw new Error("expected a product");
+    expect(product.repos.map((r) => r.project.id)).toEqual(["dead"]);
+  });
+
+  it("orders products and loose projects together: rank, then the first member's place", () => {
+    const projects = [
+      p("l1", "a"), // idle, started
+      m("fc", "f1", "b"), // working
+      p("l2", "c"), // working
+      m("arlo", "a1", "d"), // idle, started
+      m("fc", "f2", "e"), // idle
+      p("l3", "f"), // needs you
+    ];
+    const l = live({ a: "idle", b: "running", c: "running", d: "idle", e: "idle", f: "needsInput" });
+    // An empty product goes last, after every idle row.
+    const empty = { id: "empty" };
+    const { entries } = arrangeSidebar(projects, l, null, [empty, arlo, fc]);
+    expect(top(entries)).toEqual(["l3", "[fc]", "l2", "l1", "[arlo]", "[empty]"]);
+  });
+
+  it("every project appears exactly once across entries, repos, quiet repos and quiet", () => {
+    const projects = [m("arlo", "1", "a"), m("arlo", "2"), p("3", "c"), p("4"), m("gone", "5")];
+    const { entries, quiet } = arrangeSidebar(projects, live({ a: "running", c: "done" }), null, [arlo]);
+    const all = [
+      ...entries.flatMap((e) =>
+        e.kind === "product"
+          ? [...e.repos.map((r) => r.project.id), ...e.quietRepos.map((r) => r.id)]
+          : [e.project.id],
+      ),
+      ...quiet.map((q) => q.id),
+    ];
+    expect([...all].sort()).toEqual(["1", "2", "3", "4", "5"]);
+  });
+});
+
+describe("productsToShow", () => {
+  const products = [
+    { id: "here", profileId: "work" },
+    { id: "elsewhere", profileId: "work" },
+    { id: "emptyMine", profileId: "work" },
+    { id: "emptyOther", profileId: "home" },
+  ];
+  const all = [{ productId: "here" }, { productId: "elsewhere" }, {}];
+  const visible = [{ productId: "here" }, {}];
+  const inWork = (profileId: string | null | undefined) => profileId === "work";
+
+  it("shows a product with a visible member, and an empty one made in this profile", () => {
+    expect(productsToShow(products, all, visible, inWork).map((x) => x.id)).toEqual([
+      "here",
+      "emptyMine",
+    ]);
   });
 });
 
