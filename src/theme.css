@@ -7333,7 +7333,9 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
   display: flex;
   align-items: center;
   width: 100%;
-  margin: 0 0 4px;
+  /* The same breathing room a section heading gets above it (8px of its own padding
+     over the row before it), so the bar reads as its own block, not as the first row. */
+  margin: 0 0 12px;
   padding: 5px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
