@@ -41,6 +41,10 @@ struct Inner {
     visible: bool,
     /// Moves on every attach, so a pass that started on the old vault is dropped.
     generation: u64,
+    /// The last pass could not list the vault.
+    unreadable: bool,
+    /// `unreadable` flipped since the view was last told.
+    status_dirty: bool,
 }
 
 /// One stat pass in flight: what it started from, and what it found.
@@ -84,6 +88,8 @@ impl VaultState {
                 indexed: false,
                 visible: false,
                 generation: 0,
+                unreadable: false,
+                status_dirty: false,
             }),
             pass: Mutex::new(()),
             kick: Mutex::new(false),
@@ -106,7 +112,25 @@ impl VaultState {
         inner.index = Arc::new(VaultIndex::default());
         inner.settings = ObsidianSettings::default();
         inner.indexed = false;
+        inner.unreadable = false;
         inner.generation += 1;
+    }
+
+    /// Record whether the vault could be listed. A flip either way is remembered until
+    /// `take_status_change` hands it to the view.
+    fn note_readable(&self, generation: u64, readable: bool) {
+        let mut inner = self.lock();
+        if inner.generation == generation && inner.unreadable == readable {
+            inner.unreadable = !readable;
+            inner.status_dirty = true;
+        }
+    }
+
+    /// True once after the vault stops being readable, and once after it comes back.
+    /// The view answers by asking for the status again, so a person is never left with a
+    /// stale tree whose every click fails.
+    pub fn take_status_change(&self) -> bool {
+        std::mem::take(&mut self.lock().status_dirty)
     }
 
     /// What the Docs view should show. Saves a vault that was chosen for the user (the
@@ -231,8 +255,10 @@ impl VaultState {
                 "vault",
                 "the vault folder cannot be listed; keeping the last index",
             );
+            self.note_readable(generation, false);
             return None;
         }
+        self.note_readable(generation, true);
         let settings = read_obsidian_settings(&root);
         let (stats, folders) = walk(&root, &settings.user_ignore_filters);
         let diff = diff(&old_stats, &stats);
@@ -312,6 +338,9 @@ pub fn start(app: tauri::AppHandle, state: Arc<VaultState>) {
             state.wait(next_delay(state.visible()));
             if let Some(diff) = state.refresh() {
                 let _ = app.emit("vault-changed", diff);
+            }
+            if state.take_status_change() {
+                let _ = app.emit("vault-status", ());
             }
         });
     if let Err(e) = spawned {
@@ -451,6 +480,28 @@ mod tests {
         assert!(matches!(s.status(), VaultStatus::Unreadable { .. }));
         assert_eq!(saved_path(&docs), Some(root.to_string_lossy().to_string()));
         // The last good index is still there to show.
+        assert_eq!(s.index().notes.len(), 1);
+    }
+
+    #[test]
+    fn a_vault_that_goes_away_and_comes_back_is_announced_once_each_way() {
+        let root = vault_with(&[("a.md", "")]);
+        let (s, _) = state(Vec::new());
+        s.attach(&root.to_string_lossy()).unwrap();
+        s.refresh();
+        assert!(!s.take_status_change(), "a healthy pass announces nothing");
+
+        fs::remove_dir_all(&root).unwrap();
+        s.refresh();
+        assert!(s.take_status_change(), "the first failed pass is announced");
+        s.refresh();
+        assert!(!s.take_status_change(), "and only the first");
+
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("b.md"), "").unwrap();
+        s.refresh();
+        assert!(s.take_status_change(), "so is the recovery");
+        assert!(!s.take_status_change());
         assert_eq!(s.index().notes.len(), 1);
     }
 

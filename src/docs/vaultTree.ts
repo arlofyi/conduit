@@ -136,3 +136,35 @@ export function backlinks(index: VaultIndex, path: string): { from: string; line
   }
   return out;
 }
+
+/**
+ * The notes that carry a tag, or any tag nested under it, wherever it was written
+ * (frontmatter or body). This is what the Tags pane counts, so a click on a tag must be
+ * answered from here: a text search for `#tag` misses frontmatter tags and matches
+ * `#tagger`.
+ */
+export function notesWithTag(notes: NoteMeta[], tag: string): string[] {
+  const want = tag.replace(/^#/, "").toLowerCase();
+  if (want === "") return [];
+  return notes
+    .filter((n) =>
+      n.tags.some((t) => {
+        const have = t.toLowerCase();
+        return have === want || have.startsWith(`${want}/`);
+      }),
+    )
+    .map((n) => n.path);
+}
+
+/**
+ * Where a rename lands, or null when it would change nothing. A note stays a note: its
+ * `.md` is not shown while renaming, and one typed anyway is not doubled.
+ */
+export function renamedPath(path: string, kind: TreeNode["kind"], typed: string): string | null {
+  let name = typed.trim();
+  if (kind === "note") name = name.replace(/\.md$/i, "");
+  if (name === "") return null;
+  const dir = folderOf(path);
+  const to = (dir === "" ? "" : `${dir}/`) + name + (kind === "note" ? ".md" : "");
+  return to === path ? null : to;
+}

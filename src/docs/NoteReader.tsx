@@ -18,10 +18,20 @@ function fail(e: unknown): void {
   useStore.getState().pushToast(String(e), "error");
 }
 
+// The file list and aliases are the same for every note of one index. Building them once
+// per index (not per note, per embed, per render) is also what lets reading.ts keep one
+// link resolver per index.
+const shared = new WeakMap<VaultIndex, { files: string[]; aliases: Record<string, string[]> }>();
+
 function contextFor(index: VaultIndex, path: string): ReadingContext {
-  const aliases: Record<string, string[]> = {};
-  for (const n of index.notes) if (n.aliases.length > 0) aliases[n.path] = n.aliases;
-  return { path, files: [...index.notes.map((n) => n.path), ...index.files.map((f) => f.path)], aliases };
+  let base = shared.get(index);
+  if (!base) {
+    const aliases: Record<string, string[]> = {};
+    for (const n of index.notes) if (n.aliases.length > 0) aliases[n.path] = n.aliases;
+    base = { files: [...index.notes.map((n) => n.path), ...index.files.map((f) => f.path)], aliases };
+    shared.set(index, base);
+  }
+  return { path, files: base.files, aliases: base.aliases };
 }
 
 /** Draw vault images into the `img[data-vault-asset]` slots the renderer left. */

@@ -169,6 +169,36 @@ fn entry_path(root: &Path, rel: &str) -> Result<PathBuf, PathError> {
     Ok(path)
 }
 
+/// Move `src` to `dst` without ever replacing what is at `dst`.
+///
+/// `fs::rename` replaces its destination, so "look, then rename" loses a file that
+/// Obsidian or a sync client writes in between. For a file this links the new name first
+/// (which fails if the name is taken) and only then removes the old one; if that last step
+/// fails the note has two names, never none. A folder, a link, or a disk with no hard
+/// links falls back to look-then-rename, where a folder cannot replace a non-empty one.
+pub(crate) fn move_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    if fs::symlink_metadata(src)?.is_file() {
+        match fs::hard_link(src, dst) {
+            Ok(()) => return fs::remove_file(src),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(e),
+            Err(_) => {}
+        }
+    }
+    if fs::symlink_metadata(dst).is_ok() {
+        return Err(Error::from(ErrorKind::AlreadyExists));
+    }
+    fs::rename(src, dst)
+}
+
+fn moved(result: std::io::Result<()>) -> Result<(), PathError> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(exists_msg()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Rename or move a note or folder. Links to it are NOT rewritten here.
 pub fn rename(root: &Path, from: &str, to: &str) -> Result<(), PathError> {
     let src = entry_path(root, from)?;
@@ -181,14 +211,19 @@ pub fn rename(root: &Path, from: &str, to: &str) -> Result<(), PathError> {
     }
     if fs::symlink_metadata(&dst).is_ok() {
         // The destination may be the source itself under another case (a.md -> A.md on a
-        // case-insensitive disk). Anything else there is someone's file.
-        let same = fs::canonicalize(&src).ok() == fs::canonicalize(&dst).ok();
+        // case-insensitive disk). Anything else there is someone's file. Both paths must
+        // actually resolve: two broken links are not "the same file".
+        let same = match (fs::canonicalize(&src), fs::canonicalize(&dst)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
         if !same {
             return Err(exists_msg());
         }
+        fs::rename(&src, &dst)?;
+        return Ok(());
     }
-    fs::rename(&src, &dst)?;
-    Ok(())
+    moved(move_no_replace(&src, &dst))
 }
 
 /// Move a note or folder into the vault's `.trash/`, keeping its relative path.
@@ -217,10 +252,12 @@ pub fn trash(root: &Path, rel: &str) -> Result<String, PathError> {
             format!("{stem} {n}{ext}")
         };
         let dest = dest_dir.join(&candidate);
-        if fs::symlink_metadata(&dest).is_ok() {
-            continue;
+        match move_no_replace(&src, &dest) {
+            Ok(()) => {}
+            // Taken, perhaps since we looked: try the next name rather than replace it.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
         }
-        fs::rename(&src, &dest)?;
         return Ok(if parent_rel.is_empty() {
             format!(".trash/{candidate}")
         } else {
@@ -533,6 +570,38 @@ mod tests {
             .collect();
         assert!(names.contains(&"A.md".to_string()), "{names:?}");
         assert_eq!(fs::read(root.join("A.md")).unwrap(), b"A");
+    }
+
+    #[test]
+    fn move_no_replace_never_replaces_what_is_there() {
+        let root = temp_vault("noreplace");
+        put(&root, "a.md", b"A");
+        put(&root, "b.md", b"B");
+        // The check-then-rename race: `b.md` appears after the caller looked. The move
+        // itself must refuse, not replace.
+        assert!(move_no_replace(&root.join("a.md"), &root.join("b.md")).is_err());
+        assert_eq!(fs::read(root.join("a.md")).unwrap(), b"A");
+        assert_eq!(fs::read(root.join("b.md")).unwrap(), b"B");
+        move_no_replace(&root.join("a.md"), &root.join("c.md")).unwrap();
+        assert!(!root.join("a.md").exists());
+        assert_eq!(fs::read(root.join("c.md")).unwrap(), b"A");
+        // A folder moves too, and not onto an existing one.
+        put(&root, "d1/n.md", b"n");
+        put(&root, "d2/m.md", b"m");
+        assert!(move_no_replace(&root.join("d1"), &root.join("d2")).is_err());
+        move_no_replace(&root.join("d1"), &root.join("d3")).unwrap();
+        assert!(root.join("d3/n.md").is_file() && root.join("d2/m.md").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_broken_links_are_not_the_same_file() {
+        let root = temp_vault("broken");
+        std::os::unix::fs::symlink(root.join("nope1"), root.join("l1.md")).unwrap();
+        std::os::unix::fs::symlink(root.join("nope2"), root.join("l2.md")).unwrap();
+        assert!(rename(&root, "l1.md", "l2.md").is_err());
+        assert!(fs::symlink_metadata(root.join("l1.md")).is_ok());
+        assert!(fs::symlink_metadata(root.join("l2.md")).is_ok());
     }
 
     #[test]

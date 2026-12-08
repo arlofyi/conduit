@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import cases from "../../src-tauri/src/vault_syntax_cases.json";
-import { findLinks, findTags, resolveLink } from "./syntax";
+import { createResolver, findLinks, findTags, resolveLink } from "./syntax";
 
 interface ScanCase {
   name: string;
@@ -71,5 +71,32 @@ describe("findLinks", () => {
   it("leaves an invalid percent escape as written", () => {
     expect(findLinks("[a](100%zz.md)")[0].target).toBe("100%zz.md");
     expect(findLinks("[b](caf%C3%A9.md)")[0].target).toBe("café.md");
+  });
+});
+
+describe("createResolver", () => {
+  it("answers every fixture case from one resolver per file list", () => {
+    for (const c of cases.resolve as { files: string[]; from: string; target: string; expect: string | null; aliases?: Record<string, string[]> }[]) {
+      const resolve = createResolver(c.files, c.aliases ?? {});
+      expect(resolve(c.target, c.from)).toBe(c.expect);
+      // Asking again must not depend on what was asked before.
+      expect(resolve(c.target, c.from)).toBe(c.expect);
+      expect(resolve("definitely-not-a-note", c.from)).toBeNull();
+    }
+  });
+
+  it("does not rescan the file list per link", () => {
+    const files = Array.from({ length: 5000 }, (_, i) => `dir${i % 50}/Note ${i}.md`);
+    let reads = 0;
+    const counted = new Proxy(files, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const resolve = createResolver(counted, {});
+    const afterBuild = reads;
+    for (let i = 0; i < 200; i++) resolve(`Note ${i}`, "x.md");
+    expect(reads).toBe(afterBuild);
   });
 });

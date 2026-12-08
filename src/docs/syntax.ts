@@ -404,57 +404,78 @@ function byShortest(a: string, b: string): number {
   return depthOf(a) - depthOf(b) || (a < b ? -1 : a > b ? 1 : 0);
 }
 
+/** Resolves link targets against one file list. Build once per index, ask once per link. */
+export type LinkResolver = (target: string, from: string) => string | null;
+
 /**
- * Resolve a link target to a vault path, by Obsidian's rules: a path from the vault
- * root, then from the linking note's folder, then a file name anywhere (shortest path
- * wins), then a note's alias. `.md` may be left off a note; any other file needs its
- * extension. Comparison ignores case.
+ * A resolver over one set of files, by Obsidian's rules: a path from the vault root,
+ * then from the linking note's folder, then a file name anywhere (shortest path wins),
+ * then a note's alias. `.md` may be left off a note; any other file needs its extension.
+ * Comparison ignores case.
+ *
+ * The lookup tables are built here, ONCE. A note is drawn on the thread that also
+ * carries every terminal keystroke, and a resolver that walked the file list per link
+ * made that O(links x files) on every index change.
  */
+export function createResolver(files: string[], aliases: Record<string, string[]>): LinkResolver {
+  const byPath = new Map<string, string>();
+  const byName = new Map<string, string[]>();
+  const byAlias = new Map<string, string[]>();
+  const push = (map: Map<string, string[]>, key: string, value: string) => {
+    const list = map.get(key);
+    if (list) list.push(value);
+    else map.set(key, [value]);
+  };
+  for (const f of files) {
+    const lower = f.toLowerCase();
+    if (!byPath.has(lower)) byPath.set(lower, f);
+    push(byName, nameOf(lower), f);
+    for (const a of aliases[f] ?? []) push(byAlias, a.toLowerCase(), f);
+  }
+  for (const list of byName.values()) list.sort(byShortest);
+  for (const list of byAlias.values()) list.sort(byShortest);
+
+  return (target, from) => {
+    const t = target.trim().replace(/\\/g, "/");
+    if (t === "") return from;
+    const rooted = t.startsWith("/");
+    const lower = t.replace(/^\/+/, "").toLowerCase();
+    const forms = lower.endsWith(".md") ? [lower] : [lower, `${lower}.md`];
+    for (const f of forms) {
+      const n = normalize(f);
+      const hit = n === null ? undefined : byPath.get(n);
+      if (hit !== undefined) return hit;
+    }
+    if (!rooted) {
+      const base = parentOf(from).toLowerCase();
+      for (const f of forms) {
+        const n = normalize(`${base}/${f}`);
+        const hit = n === null ? undefined : byPath.get(n);
+        if (hit !== undefined) return hit;
+      }
+    }
+    for (const f of forms) {
+      const candidates = byName.get(nameOf(f));
+      if (!candidates) continue;
+      if (!f.includes("/")) return candidates[0];
+      const suffix = `/${f}`;
+      const hit = candidates.find((c) => c.toLowerCase().endsWith(suffix));
+      if (hit !== undefined) return hit;
+    }
+    if (!lower.includes("/")) {
+      const hit = byAlias.get(lower);
+      if (hit) return hit[0];
+    }
+    return null;
+  };
+}
+
+/** Resolve one link target. For many links over one index, keep a `createResolver`. */
 export function resolveLink(
   target: string,
   from: string,
   files: string[],
   aliases: Record<string, string[]>,
 ): string | null {
-  const t = target.trim().replace(/\\/g, "/");
-  if (t === "") return from;
-  const rooted = t.startsWith("/");
-  const lower = t.replace(/^\/+/, "").toLowerCase();
-  const forms = lower.endsWith(".md") ? [lower] : [lower, `${lower}.md`];
-  const byPath = new Map<string, string>();
-  for (const f of files) {
-    const l = f.toLowerCase();
-    if (!byPath.has(l)) byPath.set(l, f);
-  }
-  for (const f of forms) {
-    const n = normalize(f);
-    const hit = n === null ? undefined : byPath.get(n);
-    if (hit !== undefined) return hit;
-  }
-  if (!rooted) {
-    const base = parentOf(from).toLowerCase();
-    for (const f of forms) {
-      const n = normalize(`${base}/${f}`);
-      const hit = n === null ? undefined : byPath.get(n);
-      if (hit !== undefined) return hit;
-    }
-  }
-  for (const f of forms) {
-    const name = nameOf(f);
-    const suffix = f.includes("/") ? `/${f}` : null;
-    const candidates = files
-      .filter((c) => {
-        const l = c.toLowerCase();
-        return nameOf(l) === name && (suffix === null || l.endsWith(suffix));
-      })
-      .sort(byShortest);
-    if (candidates.length > 0) return candidates[0];
-  }
-  if (!lower.includes("/")) {
-    const candidates = files
-      .filter((c) => (aliases[c] ?? []).some((a) => a.toLowerCase() === lower))
-      .sort(byShortest);
-    if (candidates.length > 0) return candidates[0];
-  }
-  return null;
+  return createResolver(files, aliases)(target, from);
 }

@@ -31,12 +31,17 @@ export function DocsView() {
     const unlisten = listen<VaultDiff>("vault-changed", (e) => {
       void useDocsStore.getState().refreshIndex(e.payload);
     });
+    // The vault went away (unplugged, permission taken) or came back: ask again what to show.
+    const unlistenStatus = listen("vault-status", () => {
+      void useDocsStore.getState().load();
+    });
     const onFocus = () => void invoke("vault_refresh");
     window.addEventListener("focus", onFocus);
     return () => {
       void invoke("vault_set_visible", { visible: false });
       window.removeEventListener("focus", onFocus);
       void unlisten.then((off) => off());
+      void unlistenStatus.then((off) => off());
     };
   }, []);
 

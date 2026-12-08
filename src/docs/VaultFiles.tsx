@@ -5,7 +5,7 @@ import { ChevronRightIcon, FileIcon, FolderIcon } from "../components/Icons";
 import { desktopOs, revealLabel } from "../platform";
 import { useStore } from "../store";
 import { useDocsStore } from "./docsStore";
-import { buildTree, folderOf, type TreeNode } from "./vaultTree";
+import { buildTree, folderOf, renamedPath, type TreeNode } from "./vaultTree";
 
 const DRAG_MIME = "application/x-conduit-vault-path";
 
@@ -13,11 +13,6 @@ type Menu = { x: number; y: number; node: TreeNode | null } | null;
 
 function fail(e: unknown): void {
   useStore.getState().pushToast(String(e), "error");
-}
-
-function extOf(node: TreeNode): string {
-  if (node.kind === "note") return ".md";
-  return "";
 }
 
 /** The vault as a tree: open, create, rename in place, drag to move, delete to trash. */
@@ -66,11 +61,8 @@ export function VaultTree() {
 
   const commitRename = async (node: TreeNode, value: string) => {
     setRenaming(null);
-    const name = value.trim();
-    if (name === "" || name === node.name) return;
-    const dir = folderOf(node.path);
-    const to = (dir === "" ? "" : `${dir}/`) + name + extOf(node);
-    await move(node.path, to);
+    const to = renamedPath(node.path, node.kind, value);
+    if (to !== null) await move(node.path, to);
   };
 
   const newNote = async (folder: string | null) => {

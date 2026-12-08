@@ -375,8 +375,23 @@ editor (CodeMirror, stage 2) and the graph (stage 3) are specced, not built.
   nothing until Docs is first opened (`status()` is what sets the root). A pass holds no
   state lock while it reads files, and `generation` drops a pass that an attach overtook.
 - **An unreadable vault keeps its saved path and its last index.** An unplugged drive or a
-  refused permission is `VaultStatus::Unreadable`, never "you have no vault, make one",
-  and is logged once (`warn_once`), not every two seconds.
+  refused permission is `VaultStatus::Unreadable`, never "you have no vault, make one"
+  and never a reason to adopt another registered vault: the registry is offered only to a
+  user with NO saved vault. It is logged once (`warn_once`), and the flip either way is
+  sent once as `vault-status` (`take_status_change`), which makes the view ask again.
+- **A move never replaces what is at its destination** (`vault_ops::move_no_replace`:
+  link the new name, then remove the old). `fs::rename` replaces, and Obsidian or a sync
+  client can write the destination between a check and the rename. Rename and trash both
+  go through it.
+- **An iCloud placeholder name is only believed for a FILE whose real name is ordinary.**
+  A folder named `....icloud` would otherwise index its notes as `../x.md`, outside the
+  vault, and `..obsidian.icloud` would un-hide a dot folder.
+- **One link resolver per index, on both sides** (`Resolver` in Rust, `createResolver` in
+  `syntax.ts`, kept per file list by `reading.ts`). A resolver built per link made drawing
+  a note O(links x files) on the thread that carries terminal keystrokes. For the same
+  reason `refreshIndex` runs one fetch at a time and a text search is not re-run on every
+  vault change; a `#tag` query is answered from the index (`notesWithTag`), which is what
+  the Tags pane counted.
 - **`vault_syntax_cases.json` ties Rust to TypeScript.** `vault_scan.rs` (what the index
   thinks a link or tag is) and `src/docs/syntax.ts` (what the screen draws) are both tested
   against it, and so are the two link resolvers. A new syntax case goes there FIRST. The

@@ -11,7 +11,7 @@
 
 import { Marked, type Tokens } from "marked";
 import { ALLOWED, sanitizeHtml, schemeOf, type AllowList } from "../markdown";
-import { resolveLink } from "./syntax";
+import { createResolver, type LinkResolver } from "./syntax";
 import { displayName } from "./vaultTree";
 
 export interface ReadingContext {
@@ -166,10 +166,23 @@ function splitFrontmatter(text: string): { yaml: string | null; body: string } {
   return { yaml: null, body: src };
 }
 
+// One resolver per file list, kept for as long as that list is. NoteReader hands the same
+// array for every note drawn from one index, so its lookup tables are built once per index.
+const resolvers = new WeakMap<string[], LinkResolver>();
+
+function resolverFor(ctx: ReadingContext): LinkResolver {
+  const known = resolvers.get(ctx.files);
+  if (known) return known;
+  const made = createResolver(ctx.files, ctx.aliases);
+  resolvers.set(ctx.files, made);
+  return made;
+}
+
 function renderer(ctx: ReadingContext): Marked {
   const md = new Marked({ gfm: true, breaks: false, async: false });
 
-  const resolve = (target: string): string | null => resolveLink(target, ctx.path, ctx.files, ctx.aliases);
+  const resolver = resolverFor(ctx);
+  const resolve = (target: string): string | null => resolver(target, ctx.path);
 
   const linkHtml = (target: string, heading: string | null, block: string | null, label: string): string => {
     const resolved = resolve(target);

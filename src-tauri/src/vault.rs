@@ -232,40 +232,33 @@ fn attached(path: &str) -> VaultStatus {
 
 /// Decide what to show, and which path (if any) to save as the user's vault.
 ///
-/// A saved folder that exists but cannot be listed is `Unreadable` and is KEPT: a drive
-/// that is unplugged or a permission that was refused is not a reason to forget the choice.
+/// A saved vault that cannot be used right now is `Unreadable` and is KEPT, whatever
+/// Obsidian has registered: an unplugged drive or a refused permission is not a reason to
+/// forget the choice, and never a reason to adopt a different vault on the user's behalf.
+/// Only a user with NO saved vault is offered the registry.
 pub fn decide(
     saved: Option<&str>,
     registered: &[RegisteredVault],
     documents: &Path,
 ) -> (VaultStatus, Option<String>) {
-    let mut gone: Option<&str> = None;
     if let Some(saved) = saved.filter(|s| !s.is_empty()) {
         let p = Path::new(saved);
-        match fs::read_dir(p) {
-            Ok(_) => return (attached(saved), None),
-            Err(e) if p.exists() => {
-                return (
-                    VaultStatus::Unreadable {
-                        path: saved.to_string(),
-                        reason: e.to_string(),
+        return match fs::read_dir(p) {
+            Ok(_) => (attached(saved), None),
+            Err(e) => (
+                VaultStatus::Unreadable {
+                    path: saved.to_string(),
+                    reason: if p.exists() {
+                        e.to_string()
+                    } else {
+                        "This folder is no longer there.".into()
                     },
-                    None,
-                );
-            }
-            Err(_) => gone = Some(saved),
-        }
+                },
+                None,
+            ),
+        };
     }
     match registered {
-        // The saved folder is missing and there is nothing else to offer: say so. An
-        // unplugged drive must not read as "you have no vault, make one".
-        [] if gone.is_some() => (
-            VaultStatus::Unreadable {
-                path: gone.unwrap_or_default().to_string(),
-                reason: "This folder is no longer there.".into(),
-            },
-            None,
-        ),
         [] => (
             VaultStatus::None {
                 suggested_path: documents
@@ -483,13 +476,22 @@ mod tests {
     }
 
     #[test]
-    fn decide_saved_path_gone_falls_back_to_registry() {
+    fn decide_saved_path_gone_never_switches_to_another_vault() {
+        // An unplugged drive must not make Conduit adopt (and save) a different vault,
+        // whether Obsidian has one other vault or several.
         let other = temp_vault("fallback");
-        let (status, save) = decide(Some("/nope/gone"), &[reg(&other, 9.0)], Path::new("/docs"));
-        assert!(
-            matches!(status, VaultStatus::Attached { ref path, .. } if *path == other.to_string_lossy())
-        );
-        assert_eq!(save, Some(other.to_string_lossy().to_string()));
+        let second = temp_vault("fallback-2");
+        for registered in [
+            vec![reg(&other, 9.0)],
+            vec![reg(&other, 9.0), reg(&second, 1.0)],
+        ] {
+            let (status, save) = decide(Some("/nope/gone"), &registered, Path::new("/docs"));
+            assert!(
+                matches!(status, VaultStatus::Unreadable { ref path, .. } if path == "/nope/gone"),
+                "{status:?}"
+            );
+            assert_eq!(save, None);
+        }
     }
 
     #[test]

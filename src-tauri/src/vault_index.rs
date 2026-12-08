@@ -117,7 +117,18 @@ fn walk_dir(
     };
     for entry in entries.flatten() {
         let raw_name = entry.file_name().to_string_lossy().to_string();
-        let placeholder = icloud_real_name(&raw_name);
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        // An iCloud placeholder stands for a FILE with an ordinary name. A folder named
+        // like one, or one whose real name would be hidden (`....icloud` is "..",
+        // `..obsidian.icloud` is ".obsidian"), is just a dot name and is skipped: taken at
+        // its word it would index paths outside the vault or inside a hidden folder.
+        let placeholder = if file_type.is_dir() {
+            None
+        } else {
+            icloud_real_name(&raw_name).filter(|real| !is_hidden_name(real))
+        };
         if placeholder.is_none() && is_hidden_name(&raw_name) {
             continue;
         }
@@ -126,9 +137,6 @@ fn walk_dir(
             name.to_string()
         } else {
             format!("{rel}/{name}")
-        };
-        let Ok(file_type) = entry.file_type() else {
-            continue;
         };
         if file_type.is_dir() {
             if ignored(&path, true, ignore) {
@@ -562,6 +570,25 @@ mod tests {
             .map(|s| s.path.as_str())
             .collect();
         assert_eq!(notes, vec!["x.MD", "🙂.md"]);
+    }
+
+    #[test]
+    fn a_crafted_placeholder_name_cannot_leave_the_vault_or_unhide_a_folder() {
+        let root = temp_vault("icloud-evil");
+        // A FOLDER named like a placeholder for "..": its notes must not index as "../x.md".
+        put(&root, "sub/....icloud/x.md", b"x");
+        // A folder named like a placeholder for a real name is still just a dot folder.
+        put(&root, ".Folder.icloud/y.md", b"y");
+        // Placeholders whose real name would be hidden, "." or "..".
+        put(&root, "..obsidian.icloud", b"p");
+        put(&root, "...icloud", b"p");
+        put(&root, "....icloud", b"p");
+        put(&root, "ok.md", b"ok");
+        let (stats, folders) = walk(&root, &[]);
+        let paths: Vec<&str> = stats.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(paths, vec!["ok.md"]);
+        assert_eq!(folders, vec!["sub".to_string()]);
+        assert!(stats.iter().all(|s| !s.path.contains("..")));
     }
 
     #[test]

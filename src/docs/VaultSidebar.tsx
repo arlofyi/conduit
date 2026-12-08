@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useDocsStore, type LeftTab } from "./docsStore";
 import type { SearchHit } from "./types";
-import { buildTagTree, displayName, folderOf, type TagNode } from "./vaultTree";
+import { buildTagTree, displayName, folderOf, notesWithTag, type TagNode } from "./vaultTree";
 import { VaultTree } from "./VaultFiles";
 
 const SEARCH_DEBOUNCE_MS = 200;
@@ -57,8 +57,19 @@ function SearchTab() {
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // `#tag` alone is a question about tags, and the index answers it: the same notes the
+  // Tags pane counted, frontmatter tags included.
+  const tagQuery = /^#\S+$/.test(query.trim()) ? query.trim() : null;
+  const tagged = useMemo(
+    () =>
+      tagQuery === null || !index
+        ? null
+        : notesWithTag(index.notes, tagQuery).map((path): SearchHit => ({ path, nameMatch: false, lines: [] })),
+    [tagQuery, index],
+  );
+
   useEffect(() => {
-    if (query.trim() === "") {
+    if (query.trim() === "" || tagQuery !== null) {
       setHits(null);
       setError(null);
       return;
@@ -78,8 +89,11 @@ function SearchTab() {
       stale = true;
       clearTimeout(timer);
     };
-    // `index` is a dependency so results follow the vault as it changes.
-  }, [query, index]);
+    // NOT keyed on the index: a full-text search reads every note, and re-running it on
+    // each vault change would do that every time any file is saved.
+  }, [query, tagQuery]);
+
+  const shown = tagged ?? hits;
 
   return (
     <div className="docs-search">
@@ -92,8 +106,8 @@ function SearchTab() {
         onChange={(e) => search(e.target.value)}
       />
       {error && <p className="docs-empty">{error}</p>}
-      {hits !== null && hits.length === 0 && <p className="docs-empty">No notes match.</p>}
-      {hits?.map((h) => (
+      {shown !== null && shown.length === 0 && <p className="docs-empty">No notes match.</p>}
+      {shown?.map((h) => (
         <div key={h.path} className="docs-hit">
           <button className="docs-hit-name" onClick={() => open(h.path)} title={h.path}>
             {displayName(h.path)}

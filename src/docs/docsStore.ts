@@ -92,6 +92,8 @@ function vaultPath(status: VaultStatus | null): string | null {
 }
 
 export const useDocsStore = create<DocsState>((set, get) => {
+  let refreshing = false;
+  let refreshAgain = false;
   const persist = () => {
     const vault = vaultPath(get().status);
     if (!vault) return;
@@ -164,27 +166,42 @@ export const useDocsStore = create<DocsState>((set, get) => {
     async refreshIndex(diff) {
       const vault = vaultPath(get().status);
       if (!vault) return;
+      // Remember what moved even if this call only queues: the reader re-reads on it.
+      if (diff) set({ lastDiff: diff });
+      // One fetch at a time. A burst of `vault-changed` (a sync, a big save) becomes one
+      // more fetch after the current one, not one fetch per event, and replies can never
+      // land out of order.
+      if (refreshing) {
+        refreshAgain = true;
+        return;
+      }
+      refreshing = true;
       if (get().index === null) set({ indexing: true });
       try {
-        const [index, settings] = await Promise.all([
-          invoke<VaultIndex>("vault_index"),
-          invoke<ObsidianSettings>("vault_settings"),
-        ]);
-        // The vault may have been switched while this was in flight.
-        if (vaultPath(get().status) !== vault) return;
-        const open = get().openPath;
-        const stillThere =
-          open === null || index.notes.some((n) => n.path === open) || index.files.some((f) => f.path === open);
-        set({
-          index,
-          settings,
-          indexing: false,
-          lastDiff: diff ?? get().lastDiff,
-          ...(stillThere ? {} : { openPath: null, openHeading: null }),
-        });
-        if (!stillThere) persist();
+        do {
+          refreshAgain = false;
+          const [index, settings] = await Promise.all([
+            invoke<VaultIndex>("vault_index"),
+            invoke<ObsidianSettings>("vault_settings"),
+          ]);
+          // The vault may have been switched while this was in flight.
+          if (vaultPath(get().status) !== vault) break;
+          const open = get().openPath;
+          const stillThere =
+            open === null || index.notes.some((n) => n.path === open) || index.files.some((f) => f.path === open);
+          set({
+            index,
+            settings,
+            indexing: false,
+            ...(stillThere ? {} : { openPath: null, openHeading: null }),
+          });
+          if (!stillThere) persist();
+        } while (refreshAgain);
       } catch (e) {
-        set({ indexing: false, error: String(e) });
+        set({ error: String(e) });
+      } finally {
+        refreshing = false;
+        set({ indexing: false });
       }
     },
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NoteMeta, VaultIndex } from "./types";
-import { backlinks, buildTagTree, buildTree, displayName, folderOf } from "./vaultTree";
+import { backlinks, buildTagTree, buildTree, displayName, folderOf, notesWithTag, renamedPath } from "./vaultTree";
 
 function note(path: string, extra: Partial<NoteMeta> = {}): NoteMeta {
   return {
@@ -108,5 +108,42 @@ describe("names", () => {
   it("gives the folder of a path", () => {
     expect(folderOf("a/b/c.md")).toBe("a/b");
     expect(folderOf("c.md")).toBe("");
+  });
+});
+
+describe("notesWithTag", () => {
+  const notes = [
+    note("fm.md", { tags: ["Topic"] }),
+    note("nested.md", { tags: ["topic/sub"] }),
+    note("other.md", { tags: ["topical"] }),
+    note("none.md"),
+  ];
+  it("finds a tag wherever it was written, with its nested tags, ignoring case", () => {
+    expect(notesWithTag(notes, "topic")).toEqual(["fm.md", "nested.md"]);
+    expect(notesWithTag(notes, "#topic")).toEqual(["fm.md", "nested.md"]);
+    expect(notesWithTag(notes, "topic/sub")).toEqual(["nested.md"]);
+  });
+  it("does not match a longer tag that merely starts the same", () => {
+    expect(notesWithTag(notes, "topic")).not.toContain("other.md");
+    expect(notesWithTag(notes, "nope")).toEqual([]);
+  });
+});
+
+describe("renamedPath", () => {
+  it("keeps a note a note, whether or not the extension was typed", () => {
+    expect(renamedPath("a/Old.md", "note", "New")).toBe("a/New.md");
+    expect(renamedPath("a/Old.md", "note", "New.md")).toBe("a/New.md");
+    expect(renamedPath("a/Old.md", "note", "  New.MD ")).toBe("a/New.md");
+    expect(renamedPath("Old.md", "note", "v1.2 notes")).toBe("v1.2 notes.md");
+  });
+  it("takes a folder or a file name as typed", () => {
+    expect(renamedPath("a/dir", "folder", "dir.md")).toBe("a/dir.md");
+    expect(renamedPath("a/p.png", "file", "q.png")).toBe("a/q.png");
+  });
+  it("answers null when nothing would change or nothing was typed", () => {
+    expect(renamedPath("a/Old.md", "note", "Old")).toBeNull();
+    expect(renamedPath("a/Old.md", "note", "Old.md")).toBeNull();
+    expect(renamedPath("a/Old.md", "note", "   ")).toBeNull();
+    expect(renamedPath("a/Old.md", "note", ".md")).toBeNull();
   });
 });
