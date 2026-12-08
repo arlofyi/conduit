@@ -1,4 +1,4 @@
-import { createPrefsStore, DEFAULT_PREFS, parsePrefs } from "./prefs";
+import { clampTextScale, createPrefsStore, DEFAULT_PREFS, parsePrefs } from "./prefs";
 
 describe("prefs", () => {
   it("defaults_match_the_spec", () => {
@@ -23,6 +23,11 @@ describe("prefs", () => {
     const p = parsePrefs(JSON.stringify({ notifyAsked: true, batteryHintDismissed: "yes" }));
     expect(p.notifyAsked).toBe(true);
     expect(p.batteryHintDismissed).toBe(false);
+  });
+  it("text_sizes_parse_and_clamp", () => {
+    expect(parsePrefs(JSON.stringify({ codeTextScale: 1.4, docTextScale: 9 }))).toMatchObject({ codeTextScale: 1.4, docTextScale: 2.5 });
+    expect(parsePrefs(JSON.stringify({ codeTextScale: "big", docTextScale: 0.1 }))).toMatchObject({ codeTextScale: 1, docTextScale: 0.6 });
+    expect(clampTextScale(1.234)).toBe(1.23);
   });
   it("store_round_trips_and_survives_a_read_error", async () => {
     const m = new Map<string, string>();

@@ -60,6 +60,8 @@ import { useKeyboardInset } from "../hooks/useKeyboardInset";
 import { diag } from "../data/diagnostics";
 import { OfflineStrip, useOfflineLine } from "../components/OfflineStrip";
 import { OFFLINE_COMPOSER_HINT, OFFLINE_NOT_SAVED } from "../logic/offlineCache";
+import { FileLinkContext, useFileLink } from "../components/FileLinkContext";
+import { useOpenFileRef } from "../hooks/useOpenFileRef";
 
 const DIFF_CAP = 16;
 /** Only the newest few rows animate in: a re-attach re-maps the whole history, and a wall of
@@ -143,7 +145,11 @@ export function ChatScreen({ route, navigation }: ChatProps) {
   // than letting a send fail into the transcript (founder report: 0 % 5 h read as usable while
   // the week was spent).
   const avail = availability(usageRow);
-  const spent = avail.state === "blocked" && !session?.session.silo;
+  // The banner can be closed. It stays closed for THIS block only: the key names the account
+  // and when it comes back, so a later block (or a new reset time) shows it again.
+  const spentKey = avail.state === "blocked" ? `${header.usageKey ?? ""}|${avail.until ?? ""}` : "";
+  const [closedSpent, setClosedSpent] = useState<string | null>(null);
+  const spent = avail.state === "blocked" && !session?.session.silo && closedSpent !== spentKey;
   const canSwitch = spent && accountOptions(view, projectId, header.agent, usage?.rows ?? null).length > 1;
   const [spentH, setSpentH] = useState(0);
   // A tablet's pane can be far wider than a readable line: the conversation and the composer
@@ -363,6 +369,9 @@ export function ChatScreen({ route, navigation }: ChatProps) {
   // private one that repeats the notice -- either would be drawn beneath the centred notice.
   // Offline the "working" state is a guess from the saved list: no typing bubble on a guess.
   const typing = running && !refused && ready;
+  // File names in the agent's messages open the file (resolved on the computer).
+  const openFile = useOpenFileRef(sessionId);
+  const openFiles = () => navigation.navigate("Files", { sessionId, path: "", title: header.name });
   const rowsShown = refused ? NO_ROWS : data;
   const stateColor = header.state === "needs" ? p.amber : running ? p.green : p.textMid;
   const ringState = glyphStateFor(
@@ -377,6 +386,7 @@ export function ChatScreen({ route, navigation }: ChatProps) {
   };
 
   return (
+    <FileLinkContext.Provider value={silo || refused ? null : openFile}>
     <View style={{ flex: 1, backgroundColor: p.panelBg }} onLayout={(e) => setPaneW(e.nativeEvent.layout.width)}>
       <KeyboardAvoidingView
         style={{ flex: 1, paddingBottom: androidKeyboard }}
@@ -472,6 +482,15 @@ export function ChatScreen({ route, navigation }: ChatProps) {
                   <Text style={{ color: p.meText, fontWeight: "600", fontSize: TYPE.footnote }}>Switch account</Text>
                 </Pressable>
               ) : null}
+              <Pressable
+                onPress={() => setClosedSpent(spentKey)}
+                accessibilityRole="button"
+                accessibilityLabel="Hide this notice"
+                hitSlop={10}
+                style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1, padding: 2 })}
+              >
+                <Icon name="xmark" size={13} color={p.textMid} />
+              </Pressable>
             </View>
           ) : null}
           {refused ? null : (
@@ -563,6 +582,9 @@ export function ChatScreen({ route, navigation }: ChatProps) {
           {running && !refused && ready ? (
             <GlassCircle symbol="stop.fill" label="Interrupt this turn" onPress={() => interrupt(sessionId)} size={38} symbolSize={15} tint={p.red} />
           ) : null}
+          {!silo && !refused ? (
+            <GlassCircle symbol="folder" label="Files in this session's folder" onPress={openFiles} size={38} symbolSize={16} />
+          ) : null}
           <GlassCircle
             symbol="slider.horizontal.3"
             label={running ? "Session details and options: interrupt, files, model, commands" : "Session details and options: files, model, commands, compact or stop"}
@@ -580,6 +602,7 @@ export function ChatScreen({ route, navigation }: ChatProps) {
 
       <CopiedToast at={copiedAt} top={headerH + 10} />
     </View>
+    </FileLinkContext.Provider>
   );
 }
 
@@ -929,8 +952,12 @@ function CallMark({ status }: { status: Call["status"] }) {
 }
 
 /** `.hq-tool-line`: verb in the quiet ink, the object in mono. */
+/** Tool events whose `mono` is the file the tool touched (Read, Edit, Write). */
+const FILE_EVENTS = new Set(["read", "edit"]);
+
 function CallLine({ call }: { call: Call }) {
   const { palette: p } = useTheme();
+  const openFile = useFileLink();
   const e = call.event;
   return (
     <View style={{ gap: 4, paddingHorizontal: 10 }}>
@@ -940,9 +967,30 @@ function CallLine({ call }: { call: Call }) {
         </View>
         <Text style={{ fontSize: TYPE.footnote, color: p.textMid }}>{callVerb(call, e.label)}</Text>
         {e.mono ? (
-          <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12.5, color: p.textMid, fontFamily: MONO }}>
-            {e.mono}
-          </Text>
+          openFile && FILE_EVENTS.has(e.event ?? "") ? (
+            <Text
+              numberOfLines={1}
+              onPress={() => openFile(e.mono!)}
+              accessibilityRole="link"
+              accessibilityHint="Opens the file"
+              suppressHighlighting={false}
+              style={{
+                flexShrink: 1,
+                fontSize: 12.5,
+                color: p.textMid,
+                fontFamily: MONO,
+                textDecorationLine: "underline",
+                textDecorationStyle: "dotted",
+                textDecorationColor: p.accent,
+              }}
+            >
+              {e.mono}
+            </Text>
+          ) : (
+            <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12.5, color: p.textMid, fontFamily: MONO }}>
+              {e.mono}
+            </Text>
+          )
         ) : null}
       </View>
       {call.status === "error" && call.errorText ? (

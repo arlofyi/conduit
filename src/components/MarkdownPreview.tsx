@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as registry from "../monaco/registry";
-import { renderMarkdown, schemeOf } from "../markdown";
+import { renderMarkdown } from "../markdown";
+import { dirOf } from "../fileLinks";
+import { enhanceRichContent, handleRichClick, projectBases } from "../richContent";
 import { useStore } from "../store";
 
 interface MarkdownPreviewProps {
+  projectId: string;
   path: string;
   /** Pane visibility (CSS-only, like the editor) — refocus the preview on reveal. */
   visible: boolean;
@@ -17,8 +19,10 @@ interface MarkdownPreviewProps {
 // it re-renders from the shared registry model on every edit, debounced one beat.
 const RENDER_DEBOUNCE_MS = 150;
 
-export function MarkdownPreview({ path, visible, onClose }: MarkdownPreviewProps) {
+export function MarkdownPreview({ projectId, path, visible, onClose }: MarkdownPreviewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const imageCache = useRef(new Map<string, string>());
   const [html, setHtml] = useState("");
   const saveFile = useStore((s) => s.saveFile);
 
@@ -46,17 +50,31 @@ export function MarkdownPreview({ path, visible, onClose }: MarkdownPreviewProps
     if (visible) rootRef.current?.focus();
   }, [visible, path]);
 
-  // Sanitized markup can only contain http(s)/mailto/scheme-less hrefs (markdown.ts).
-  // Never navigate the webview: http(s) goes to the system browser, the rest is inert.
+  // After every render: the document's own images, Mermaid diagrams, and file paths in
+  // its prose become things you can open (richContent.ts).
+  // Written by hand rather than through dangerouslySetInnerHTML, which React re-applies on
+  // any re-render and would wipe the diagrams and links added below (see SessionChat).
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    body.innerHTML = html;
+    if (!html) return;
+    void enhanceRichContent(body, {
+      fileLinks: true,
+      docDir: dirOf(path),
+      imageCache: imageCache.current,
+    });
+  }, [html, path]);
+
+  // Never navigate the webview: http(s) goes to the system browser, a relative link opens
+  // that file, `#heading` scrolls, and an image or diagram opens in the viewer.
   const onClick = (e: React.MouseEvent) => {
-    const a = (e.target as Element).closest("a");
-    if (!a) return;
-    e.preventDefault();
-    const href = a.getAttribute("href") ?? "";
-    const scheme = schemeOf(href);
-    if (scheme === "http" || scheme === "https") {
-      void invoke("open_external", { url: href }).catch(() => {});
-    }
+    handleRichClick(e, {
+      projectId,
+      bases: [dirOf(path), ...projectBases(projectId)],
+      docDir: dirOf(path),
+      docName: path.split(/[\\/]/).pop(),
+    });
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -80,7 +98,7 @@ export function MarkdownPreview({ path, visible, onClose }: MarkdownPreviewProps
       onAuxClick={onClick}
       onKeyDown={onKeyDown}
     >
-      <div className="md-preview-body" dangerouslySetInnerHTML={{ __html: html }} />
+      <div ref={bodyRef} className="md-preview-body" />
     </div>
   );
 }
