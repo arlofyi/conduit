@@ -19,12 +19,24 @@ import {
 } from "../store";
 import type { RootChat as RootChatMeta } from "../rootChat";
 import { inProfile } from "../profiles";
+import { useVisibleProjects } from "../hooks/useVisibleProjects";
+import {
+  arrangeSidebar,
+  parseQuietOpen,
+  QUIET_OPEN_KEY,
+  STATUS_LABEL,
+  type ProjectStatus,
+} from "../sidebarArrange";
+import { needsYouCount } from "../nowList";
+import { isMacPlatform } from "../keyboardGuards";
 import {
   FolderIcon,
-  FolderPlusIcon,
   PlusIcon,
   EllipsisIcon,
-  ChatBubbleIcon,
+  HashIcon,
+  NowIcon,
+  BoardIcon,
+  FileIcon,
   CircleFilledIcon,
   ChevronRightIcon,
   GitBranchIcon,
@@ -137,7 +149,6 @@ export async function deleteSession(
 }
 
 export function Sidebar() {
-  const projects = useStore((s) => s.projects);
   const rootChats = useStore((s) => s.rootChats);
   const addRootChat = useStore((s) => s.addRootChat);
   const addProject = useStore((s) => s.addProject);
@@ -152,10 +163,24 @@ export function Sidebar() {
   // workspace keeps the full projects array — hidden projects' terminals stay mounted.
   const filterProfileId = WINDOWED ? windowProfile.profileId : activeProfileId;
   const knownProfileIds = useMemo(() => new Set(profiles.map((p) => p.id)), [profiles]);
-  const visibleProjects = useMemo(
-    () => projects.filter((p) => inProfile(p.profileId, filterProfileId, knownProfileIds)),
-    [projects, filterProfileId, knownProfileIds],
+  const visibleProjects = useVisibleProjects();
+  const live = useStore((s) => s.live);
+  const selectedProjectId = useStore((s) => s.selectedProjectId);
+  // A view over the user's own order: nothing here reorders what is stored.
+  const { entries, quiet } = useMemo(
+    () => arrangeSidebar(visibleProjects, live, selectedProjectId),
+    [visibleProjects, live, selectedProjectId],
   );
+  const needYou = useMemo(() => needsYouCount(visibleProjects, live), [visibleProjects, live]);
+  const globalView = useStore((s) => s.globalView);
+  const openGlobalView = useStore((s) => s.openGlobalView);
+  const setPalette = useStore((s) => s.setPalette);
+  const [quietOpen, setQuietOpen] = useState(readQuietOpen);
+  const toggleQuiet = () =>
+    setQuietOpen((open) => {
+      writeQuietOpen(!open);
+      return !open;
+    });
   const visibleChats = useMemo(
     () => rootChats.filter((c) => inProfile(c.profileId, filterProfileId, knownProfileIds)),
     [rootChats, filterProfileId, knownProfileIds],
@@ -181,29 +206,78 @@ export function Sidebar() {
       <div className="drag-region" data-tauri-drag-region />
       {showClaudeAmbient && <ClaudeStatusWarning />}
       <div className="sidebar-scroll">
-        <div className="section-label">HQ</div>
+        <button className="sidebar-find" onClick={() => setPalette("commands")}>
+          <span>Find or jump</span>
+          <kbd>{FIND_SHORTCUT}</kbd>
+        </button>
+        <div className="nav-rows">
+          <NavRow
+            label="Now"
+            icon={<NowIcon size={13} />}
+            selected={globalView === "now"}
+            onSelect={() => openGlobalView("now")}
+            trailing={
+              needYou > 0 && (
+                <span
+                  className="nav-count needs"
+                  title={`${needYou} ${needYou === 1 ? "session needs" : "sessions need"} you`}
+                >
+                  {needYou}
+                </span>
+              )
+            }
+          />
+          <NavRow
+            label="Work"
+            icon={<BoardIcon size={13} />}
+            selected={globalView === "work"}
+            onSelect={() => openGlobalView("work")}
+          />
+          <NavRow
+            label="Docs"
+            icon={<FileIcon size={13} />}
+            selected={globalView === "docs"}
+            onSelect={() => openGlobalView("docs")}
+          />
+        </div>
+        <SectionLabel addTitle="New room" onAdd={() => void addRootChat()}>
+          Rooms
+        </SectionLabel>
         <div className="hq-list">
           {visibleChats.map((c) => (
             <RootChatRow key={c.id} chat={c} />
           ))}
-          <div className="session-row-slot">
-            <button className="new-session" onClick={() => void addRootChat()}>
-              <PlusIcon size={12} />
-              <span>New chat</span>
-            </button>
-          </div>
         </div>
-        <div className="section-label">Projects</div>
-        {visibleProjects.map((p) => (
-          <ProjectBlock key={p.id} project={p} />
+        <SectionLabel addTitle="Add project" onAdd={() => void pickProject()}>
+          Projects
+        </SectionLabel>
+        {/* Keyed by project id, so a row that moves when its status changes keeps its own
+            state (an open rename, its collapse) instead of being rebuilt. */}
+        {entries.map((e) => (
+          <ProjectBlock key={e.project.id} project={e.project} status={e.status} />
         ))}
+        {quiet.length > 0 && (
+          <div className="quiet-fold">
+            <button
+              className="quiet-toggle"
+              aria-expanded={quietOpen}
+              title="Projects with nothing running"
+              onClick={toggleQuiet}
+            >
+              <span>Quiet</span>
+              <span className="quiet-count">{quiet.length}</span>
+              <ChevronRightIcon
+                size={12}
+                className={`project-chevron ${quietOpen ? "expanded" : ""}`}
+              />
+            </button>
+            {quietOpen &&
+              quiet.map((p) => <ProjectBlock key={p.id} project={p} status="idle" />)}
+          </div>
+        )}
       </div>
       <UsagePanel />
-      <div className="add-bar">
-        <button onClick={pickProject}>
-          <FolderPlusIcon size={12} />
-          <span>Add Project</span>
-        </button>
+      <div className="add-bar compact">
         {showClaudeAmbient && <ClaudeStatusPill />}
         <button className="settings-btn" title="Settings" onClick={() => setShowSettings(true)}>⚙</button>
         <ThemeSwitcher />
@@ -214,7 +288,75 @@ export function Sidebar() {
   );
 }
 
-/** The profile selector row (below the add-project row): a dropdown over the known
+const FIND_SHORTCUT = isMacPlatform(
+  typeof navigator === "undefined" ? "" : navigator.platform || navigator.userAgent,
+)
+  ? "\u2318K"
+  : "Ctrl K";
+
+/** The Quiet fold's open state: a sidebar preference, like the collapsed-projects list.
+ *  Storage can be missing or throw (private window, blocked site data); the fold then
+ *  starts closed and simply does not remember. */
+function readQuietOpen(): boolean {
+  try {
+    return parseQuietOpen(localStorage.getItem(QUIET_OPEN_KEY));
+  } catch {
+    return false;
+  }
+}
+
+function writeQuietOpen(open: boolean): void {
+  try {
+    localStorage.setItem(QUIET_OPEN_KEY, open ? "1" : "0");
+  } catch {
+    /* not remembered */
+  }
+}
+
+/** One of the global rows at the top of the sidebar (Now, Work, Docs). */
+function NavRow({
+  label,
+  icon,
+  selected,
+  onSelect,
+  trailing,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  selected: boolean;
+  onSelect: () => void;
+  trailing?: React.ReactNode;
+}) {
+  return (
+    <button className={`nav-row ${selected ? "selected" : ""}`} onClick={onSelect}>
+      <span className="nav-icon">{icon}</span>
+      <span className="name">{label}</span>
+      {trailing}
+    </button>
+  );
+}
+
+/** A section heading with the "+" that makes what the section holds. */
+function SectionLabel({
+  children,
+  addTitle,
+  onAdd,
+}: {
+  children: React.ReactNode;
+  addTitle: string;
+  onAdd: () => void;
+}) {
+  return (
+    <div className="section-label">
+      <span>{children}</span>
+      <button className="section-add" title={addTitle} aria-label={addTitle} onClick={onAdd}>
+        <PlusIcon size={12} />
+      </button>
+    </div>
+  );
+}
+
+/** The profile selector row (below the settings row): a dropdown over the known
  *  profiles plus the implicit Default, and a `+` that flips to an inline name input —
  *  window.prompt is unreliable in WKWebView, and the inline input matches the rename
  *  idiom used everywhere else in this sidebar. */
@@ -296,7 +438,7 @@ function ProfileBar() {
   );
 }
 
-function ProjectBlock({ project }: { project: Project }) {
+function ProjectBlock({ project, status }: { project: Project; status: ProjectStatus }) {
   const addSession = useStore((s) => s.addSession);
   const openMenu = useStore((s) => s.openMenu);
   const autoProjectColors = useStore((s) => s.autoProjectColors);
@@ -400,6 +542,14 @@ function ProjectBlock({ project }: { project: Project }) {
           <ProjectRenameInput projectId={project.id} initial={project.name} />
         ) : (
           <span className="name">{project.name}</span>
+        )}
+        {/* What the project is doing, readable while collapsed. It is rolled up from the
+            same `live` entries the session dots below read, so the two cannot disagree. */}
+        {status !== "idle" && !editing && (
+          <span className={`project-status ${status}`}>
+            <span className={`project-status-dot ${status}`} />
+            {STATUS_LABEL[status]}
+          </span>
         )}
         <button
           className="menu-btn"
@@ -633,7 +783,7 @@ function SessionRow({
   );
 }
 
-/** One HQ chat row. Reuses the session-row look; no live PTY, so the only state
+/** One room (a root chat) row. Reuses the session-row look; no live PTY, so the only state
  *  dot is "a turn is streaming right now". */
 function RootChatRow({ chat }: { chat: RootChatMeta }) {
   const selected = useStore((s) => s.selectedRootChatId === chat.id);
@@ -666,8 +816,8 @@ function RootChatRow({ chat }: { chat: RootChatMeta }) {
           });
         }}
       >
-        <ChatBubbleIcon
-          size={14}
+        <HashIcon
+          size={13}
           className={`root-chat-glyph ${running ? "running" : ""}`}
         />
         {running && <CircleFilledIcon size={8} className="root-chat-running" />}
@@ -681,7 +831,7 @@ function RootChatRow({ chat }: { chat: RootChatMeta }) {
   );
 }
 
-/** Inline editor for an HQ chat title. Mirrors ProjectRenameInput. */
+/** Inline editor for a room (root chat) title. Mirrors ProjectRenameInput. */
 function RootChatRenameInput({ chatId, initial }: { chatId: string; initial: string }) {
   const renameRootChat = useStore((s) => s.renameRootChat);
   const cancelRootChatRename = useStore((s) => s.cancelRootChatRename);
@@ -892,16 +1042,11 @@ function SessionContextMenu() {
   const pushToast = useStore((s) => s.pushToast);
   const live = useStore((s) => s.live);
   const [accountOpen, setAccountOpen] = useState(false);
-  const [colorOpen, setColorOpen] = useState(false);
 
   // Reset the inline account expander whenever the menu target changes.
   useEffect(() => {
     setAccountOpen(false);
   }, [menu?.sessionId]);
-  // Same for the colour expander (its target is a project, not a session).
-  useEffect(() => {
-    setColorOpen(false);
-  }, [menu?.projectId]);
 
   useEffect(() => {
     if (!menu) return;
@@ -956,10 +1101,33 @@ function SessionContextMenu() {
     const project = projects.find((p) => p.id === menu.projectId);
     return (
       <div
-        className="context-menu"
+        className="context-menu project-menu"
         style={{ left: menu.x, top: menu.y }}
         onClick={(e) => e.stopPropagation()}
       >
+        {/* The colours sit in the menu itself, one click away, rather than behind a
+            flyout. They are the curated PROJECT_PALETTE (layout.ts). The chosen one is
+            ringed; clicking it again goes back to the automatic colour. */}
+        <div className="context-menu-heading">Color</div>
+        <div className="context-swatches">
+          {PROJECT_PALETTE.map((c) => {
+            const chosen = project?.color === c.value;
+            return (
+              <button
+                key={c.value}
+                className={`context-swatch ${chosen ? "sel" : ""}`}
+                style={{ background: c.value }}
+                title={chosen ? `${c.label} (click for automatic)` : c.label}
+                aria-label={c.label}
+                aria-pressed={chosen}
+                onClick={() => {
+                  void setProjectColor(menu.projectId, chosen ? null : c.value);
+                  closeMenu();
+                }}
+              />
+            );
+          })}
+        </div>
         <button onClick={() => startProjectRename(menu.projectId)}>Rename</button>
         {boardEnabled && (
           <button
@@ -972,42 +1140,6 @@ function SessionContextMenu() {
             Open board
           </button>
         )}
-        <div
-          className="context-flyout-item"
-          onMouseEnter={() => setColorOpen(true)}
-          onMouseLeave={() => setColorOpen(false)}
-        >
-          <button onClick={() => setColorOpen((v) => !v)}>
-            Select color <span className="context-flyout-caret">▸</span>
-          </button>
-          {colorOpen && (
-            <div className="context-flyout">
-              <button
-                className={!project?.color ? "sel" : ""}
-                onClick={() => {
-                  void setProjectColor(menu.projectId, null);
-                  closeMenu();
-                }}
-              >
-                {!project?.color ? "✓ " : ""}Automatic
-              </button>
-              {PROJECT_PALETTE.map((c) => (
-                <button
-                  key={c.value}
-                  className={project?.color === c.value ? "sel" : ""}
-                  onClick={() => {
-                    void setProjectColor(menu.projectId, c.value);
-                    closeMenu();
-                  }}
-                >
-                  {project?.color === c.value ? "✓ " : ""}
-                  <span className="context-color-dot" style={{ background: c.value }} />
-                  {c.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
         <button
           onClick={() => {
             void stopIdleSessions(menu.projectId).then((n) => {
@@ -1023,6 +1155,7 @@ function SessionContextMenu() {
         >
           Stop idle sessions
         </button>
+        <div className="context-menu-sep" />
         <button
           className="danger"
           onClick={async () => {

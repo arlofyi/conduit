@@ -128,3 +128,34 @@ export const InfoIcon = ({ size = 13, className }: P) =>
       <circle cx="12" cy="7.6" r="0.4" fill="currentColor" stroke="none" />
     </>
   ));
+
+/** "Now": a point inside a broken ring. */
+export const NowIcon = ({ size = 13, className }: P) =>
+  svg(size, className, (
+    <>
+      <circle cx="12" cy="12" r="2" />
+      <path d="M7.5 6.5a8 8 0 0 0 0 11" />
+      <path d="M16.5 6.5a8 8 0 0 1 0 11" />
+    </>
+  ));
+
+/** "Work": three uneven columns, a board seen from far away. */
+export const BoardIcon = ({ size = 13, className }: P) =>
+  svg(size, className, (
+    <>
+      <path d="M6 5v14" />
+      <path d="M12 5v7" />
+      <path d="M18 5v11" />
+    </>
+  ));
+
+/** The mark in front of a room's name. */
+export const HashIcon = ({ size = 13, className }: P) =>
+  svg(size, className, (
+    <>
+      <path d="M5 9h14" />
+      <path d="M5 15h14" />
+      <path d="M10 4 8 20" />
+      <path d="M16 4l-2 16" />
+    </>
+  ));

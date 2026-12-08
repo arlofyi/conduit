@@ -5,6 +5,23 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — a project row says what the project is doing.** Each project in the sidebar now
+  shows "needs you", "done" or "working" beside its name, also while it is collapsed, so a
+  busy project no longer looks like an idle one.
+- **Changed — projects that need you come first.** The project list orders itself: projects
+  waiting on you, then finished, then working, then the rest. Your own drag order still
+  decides between projects in the same state, and is kept as you left it.
+- **Added — Quiet.** Projects with nothing running fold into a "Quiet" row at the bottom of
+  the list with a count; click it to see them. The project you are in never folds away.
+- **Added — Find or jump, and Now.** The top of the sidebar has a "Find or jump" bar that
+  opens the command palette, and a "Now" view listing every session that needs you, has
+  finished, or is working, across all projects; click one to go to it. The number beside
+  Now is how many sessions are waiting on you. "Work" and "Docs" are placeholders for now.
+- **Changed — HQ is now Rooms.** The section is called Rooms, each chat is marked with "#",
+  and the "+" that makes a room or adds a project sits in its section's heading.
+- **Changed — project colours are in the project menu itself.** Right-click a project and
+  pick a colour swatch directly; click the chosen one again to go back to the automatic
+  colour.
 - **Added — Claude sees the type errors its edits introduce.** After a Claude session edits a
   file, Conduit runs the project's own TypeScript checker in the background and tells Claude
   about the errors that edit caused, the way VS Code does, so it can fix them in the same turn.
