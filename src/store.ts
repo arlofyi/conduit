@@ -1814,6 +1814,10 @@ interface AppState {
   addMcpServer: (s: McpServer) => string | null;
   /** Removes from all enabled agents (best-effort) then drops from registry. */
   removeMcpServer: (name: string) => Promise<void>;
+  /** Give a server a new address, taking it out of and putting it back into every agent
+   *  it is on (an agent stores the address it was given). For a service whose
+   *  pass-through address changed. */
+  readdressMcpServer: (name: string, url: string) => Promise<void>;
   /** Invokes mcp_apply; sets pending/error per-cell, reverts on failure. */
   setMcpEnabled: (name: string, agent: AgentId, on: boolean) => Promise<void>;
 
@@ -2946,6 +2950,19 @@ export const useStore = create<AppState>((set, get) => {
         persistMcp(mcpServers, mcpEnabled);
         return { mcpServers, mcpEnabled, mcpBusy };
       });
+    },
+
+    readdressMcpServer: async (name, url) => {
+      const enabled = [...(get().mcpEnabled[name] ?? [])];
+      // Off with the old address first: `remove` is by name, and `add` of a name an agent
+      // already has is refused by some of their CLIs.
+      for (const agent of enabled) await get().setMcpEnabled(name, agent, false);
+      set((s) => {
+        const mcpServers = s.mcpServers.map((x) => (x.name === name ? { ...x, url } : x));
+        persistMcp(mcpServers, s.mcpEnabled);
+        return { mcpServers };
+      });
+      for (const agent of enabled) await get().setMcpEnabled(name, agent, true);
     },
 
     setMcpEnabled: async (name, agent, on) => {

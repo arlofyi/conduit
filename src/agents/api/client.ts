@@ -48,6 +48,11 @@ function resolveEndpoint(): Promise<Endpoint> {
   return endpoint;
 }
 
+/** `http://127.0.0.1:<port>`: where the engine is, for an address that is handed to something else. */
+export async function engineOrigin(): Promise<string> {
+  return (await resolveEndpoint()).baseUrl;
+}
+
 /** fetch() against the engine. Rejects with SidecarUnreachableError when nothing answers. */
 export async function sidecarFetch(path: string, init: RequestInit = {}): Promise<Response> {
   try {

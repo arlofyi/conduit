@@ -5,6 +5,13 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — connect a service, with sign-in (macOS).** Settings → MCP servers has a "Connect a
+  service" button: pick from a catalogue of services run by the companies behind them (Sentry,
+  Linear, Notion, Stripe and more), or add one by its address, and sign in on the service's
+  own page when it asks. A connected service appears in the list and can be switched on for
+  each of your agents; Conduit keeps the sign-in and renews it, so no token is written into
+  an agent's settings. Remove it with the ✕ to disconnect it everywhere. Servers you add by
+  hand work as before, under "Add a local server".
 - **Added — Docs opens your Obsidian vault.** The Docs view finds the vault Obsidian already
   uses, asks which one when there are several, and offers to create one when there is none.
   Notes stay plain markdown files in your own folder, and Conduit never changes Obsidian's

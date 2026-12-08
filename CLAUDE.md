@@ -495,6 +495,35 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   there clear any token defined before them, which then silently makes no CSS.
 - Design: `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
 
+## Where services live
+
+A service (Sentry, Linear, ...) is connected and signed in to by the agents engine, which
+already carried Rooms' catalogue (48 vendor-run MCP servers) and its OAuth sign-in. What
+Conduit adds is making a connected service usable by the coding agents.
+
+- **An agent is never given a token.** OAuth access tokens last about an hour, so one
+  written into an agent's config is stale almost at once and sits on disk as a live
+  secret. The engine serves each service again at `/api/mcp/<connector id>?key=…`
+  (`sidecars/agents/src/connectors/passThrough.ts`), adds the current sign-in and forwards
+  without buffering; the agent is registered with that loopback address through the
+  ordinary `mcp_apply`.
+- **The pass-through is mounted BEFORE the engine's token check** and has its own door: a
+  key derived per connector from `<engine data dir>/mcp-key`, and any `Origin` refused
+  first. Only MCP's own headers cross it in either direction.
+- **A service row in the MCP list carries `serviceId`, and its `url` holds the key.** Never
+  render that url (`McpMatrix.tsx` shows a status line instead), and remove a service by
+  disconnecting it in the engine, not by dropping its row: `serviceSync` (pure, tested)
+  would list it again.
+- **`serviceSync(registry, null)` changes nothing.** `null` is "the engine did not answer",
+  not "nothing is connected"; treating it as empty would unregister every service from
+  every agent whenever the engine is slow to start.
+- **An address is only handed out while the engine is on its home port** (8559): agents
+  store it, and one given out on another port breaks at the next start.
+- NOT done yet: private sessions are not kept from a service (`claude mcp add -s user`
+  reaches every session); services as chats in the sidebar (part 2); the live check of
+  streaming against a real service.
+- Design: `docs/superpowers/specs/2026-12-08-services-design.md`.
+
 ## Where the sidebar's order and products live
 
 `src/sidebarArrange.ts` (pure, tested) decides what the project list shows; `Sidebar.tsx`
