@@ -88,7 +88,9 @@ jobs:
             # `bundle.targets` in tauri.conf.json is macOS-shaped, so the Windows
             # target is selected here rather than by changing shared config -- the
             # macOS output stays byte-for-byte what it was.
-            args: --bundles msi
+            # tauri.release-windows.conf.json adds the agents engine, as the macOS and Linux
+            # release configs do.
+            args: --bundles msi --config src-tauri/tauri.release-windows.conf.json
             rust-targets: ""
           # Built on the OLDEST Ubuntu with WebKitGTK 4.1, on purpose: the binary links the
           # build host's glibc, and a .deb built on 24.04 (glibc 2.39) refuses to start on
@@ -136,24 +138,32 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # The agents engine (sidecars/agents): Conduit Rooms' sidecar compiled to ONE binary
-      # with Bun, for both kinds of Mac, joined with lipo. Tauri then finds it as
-      # src-tauri/binaries/conduit-agents-universal-apple-darwin and signs and notarizes
-      # it with the app. macOS only: the engine does not run elsewhere yet.
+      # with Bun. Each leg builds the one for its own system, where Tauri then finds it
+      # (src-tauri/binaries/conduit-agents-<target triple>) and bundles it; on macOS it is
+      # signed and notarized with the app. Everything it needs is in this repository (its
+      # one unusual dependency, open-graph-memory, is copied into sidecars/agents/vendor),
+      # so this needs no secret.
       - name: Install Bun
-        if: matrix.platform == 'macos-latest'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
 
-      # Everything the engine needs is in this repository (its one unusual dependency,
-      # open-graph-memory, is copied into sidecars/agents/vendor), so this needs no secret.
+      # macOS ships one app for both kinds of Mac, so its engine is both halves joined
+      # with lipo. The smoke test then boots what was built: a release must not carry an
+      # engine that does not start.
       - name: Build the agents engine
-        if: matrix.platform == 'macos-latest'
+        shell: bash
         run: |
           cd sidecars/agents
           pnpm install --frozen-lockfile
-          bun run build.ts --universal
-          lipo -info ../../src-tauri/binaries/conduit-agents-universal-apple-darwin
+          if [ "${{ matrix.platform }}" = "macos-latest" ]; then
+            bun run build.ts --universal
+            lipo -info ../../src-tauri/binaries/conduit-agents-universal-apple-darwin
+            bun run smoke.ts ../../src-tauri/binaries/conduit-agents-universal-apple-darwin
+          else
+            bun run build.ts
+            bun run smoke.ts
+          fi
 
       # Notarization uses an App Store Connect API key. The bundler auto-discovers
       # the private key at ~/private_keys/AuthKey_<APPLE_API_KEY>.p8, so we write it

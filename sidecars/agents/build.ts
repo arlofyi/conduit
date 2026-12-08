@@ -1,7 +1,8 @@
 /**
  * Compiles the sidecar into ONE executable: no Node, no node_modules beside it.
  *
- *   bun run build.ts [--out <file>]
+ *   bun run build.ts [--target <rust triple>] [--out <file>]   one system (default: this one)
+ *   bun run build.ts --universal [--out <file>]                 both Macs, joined with lipo
  *
  * By default the binary lands where Tauri looks for an external binary:
  * `src-tauri/binaries/conduit-agents-<target triple>`.
@@ -36,7 +37,15 @@ function flag(name: string): string | undefined {
 const BUN_TARGET: Record<string, string> = {
   "aarch64-apple-darwin": "bun-darwin-arm64",
   "x86_64-apple-darwin": "bun-darwin-x64",
+  "x86_64-unknown-linux-gnu": "bun-linux-x64",
+  "aarch64-unknown-linux-gnu": "bun-linux-arm64",
+  "x86_64-pc-windows-msvc": "bun-windows-x64",
 };
+
+/** Tauri looks for an external binary under this name: the triple, and `.exe` on Windows. */
+function binaryName(triple: string): string {
+  return `conduit-agents-${triple}${triple.includes("windows") ? ".exe" : ""}`;
+}
 
 /** Compiles the sidecar for one target into `outfile`. */
 async function compile(triple: string, outfile: string): Promise<void> {
@@ -86,5 +95,5 @@ if (process.argv.includes("--universal")) {
   console.log(`built ${universal}`);
 } else {
   const triple = flag("--target") ?? targetTriple();
-  await compile(triple, flag("--out") ? resolve(flag("--out")!) : resolve(binaries, `conduit-agents-${triple}`));
+  await compile(triple, flag("--out") ? resolve(flag("--out")!) : resolve(binaries, binaryName(triple)));
 }
