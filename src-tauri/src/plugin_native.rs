@@ -22,6 +22,11 @@ pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const SAFE_MODE: &str = "plugins are off for this launch";
 const DATA_DIR_REFUSAL: &str =
     "Conduit's own data folder is off limits to plugins, apart from the plugin's own folder";
+const WRITE_TOO_LARGE: &str = "too large: a plugin can write at most 16 MiB at a time";
+const HOLDS_DATA_DIR: &str =
+    "that folder contains Conduit's own data folder; a plugin cannot remove it";
+const HOME_REFUSAL: &str = "a plugin cannot remove your home folder";
+const ROOT_REFUSAL: &str = "a plugin cannot remove a filesystem root";
 
 /// Pure half of `gate`: safe mode refuses whatever else is true.
 pub fn gate_decision(safe_mode: bool, runnable: Result<(), String>) -> Result<(), String> {
@@ -131,6 +136,67 @@ pub fn write_allowed(target: &Path, data_dir: &Path, own_dir: &Path) -> bool {
     location_allowed(&full, &data, &own) && location_allowed(&entry, &data, &own)
 }
 
+/// A filesystem or drive root (no parent) gets the root floor.
+fn root_floor(resolved: &Path) -> Option<&'static str> {
+    resolved.parent().is_none().then_some(ROOT_REFUSAL)
+}
+
+/// `write_allowed`, plus the floors a REMOVE needs, because `recursive` takes
+/// everything below: a folder that holds the data dir (an ancestor such as
+/// `~/Library/Application Support`, or `/`), the home folder itself, and a
+/// filesystem root. Comparisons are made after `resolve`, as in `write_allowed`.
+pub fn remove_allowed(
+    target: &Path,
+    data_dir: &Path,
+    own_dir: &Path,
+    home: &Path,
+) -> Result<(), &'static str> {
+    if !write_allowed(target, data_dir, own_dir) {
+        return Err(DATA_DIR_REFUSAL);
+    }
+    // `write_allowed` passing means both resolve; refuse if that ever changes.
+    let (Some(t), Some(data)) = (resolve(target), resolve(data_dir)) else {
+        return Err(DATA_DIR_REFUSAL);
+    };
+    // Most specific first: home and a root both hold the data dir as well.
+    if let Some(h) = resolve(home) {
+        if under_ignoring_case(&t, &h) && under_ignoring_case(&h, &t) {
+            return Err(HOME_REFUSAL);
+        }
+    }
+    if let Some(msg) = root_floor(&t) {
+        return Err(msg);
+    }
+    if under_ignoring_case(&data, &t) {
+        return Err(HOLDS_DATA_DIR);
+    }
+    Ok(())
+}
+
+/// The remove command's body: the floors, then the remove.
+pub fn remove_checked(
+    target: &Path,
+    recursive: bool,
+    data_dir: &Path,
+    own_dir: &Path,
+    home: &Path,
+) -> Result<(), String> {
+    remove_allowed(target, data_dir, own_dir, home).map_err(String::from)?;
+    remove_path(target, recursive)
+}
+
+/// Decode a write's base64, refusing an oversize payload by its length
+/// before decoding it into memory.
+pub fn decode_capped(b64: &str) -> Result<Vec<u8>, String> {
+    let max = base64::encoded_len(MAX_FILE_BYTES as usize, true).unwrap_or(usize::MAX);
+    if b64.len() > max {
+        return Err(WRITE_TOO_LARGE.into());
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|_| "the data is not valid base64".to_string())
+}
+
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FsEntry {
@@ -173,6 +239,11 @@ fn too_large(path: &Path) -> String {
 /// Read at most `MAX_FILE_BYTES`, refusing a larger file before reading it
 /// (and again if it grew after the size was taken).
 pub fn read_bytes_file(path: &Path) -> Result<Vec<u8>, String> {
+    // Before opening: a FIFO or a device would block the open or the read.
+    let meta = std::fs::metadata(path).map_err(|e| os_err("read", path, e))?;
+    if !meta.is_file() {
+        return Err(format!("not a regular file: {}", path.display()));
+    }
     let file = std::fs::File::open(path).map_err(|e| os_err("read", path, e))?;
     let len = file.metadata().map_err(|e| os_err("read", path, e))?.len();
     if len > MAX_FILE_BYTES {
@@ -197,6 +268,9 @@ pub fn read_text_file(path: &Path) -> Result<String, String> {
 /// (the pattern of `plugin_app::write_data_file`). The folder must exist. An
 /// existing file's permissions carry over to its replacement.
 pub fn write_bytes_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(WRITE_TOO_LARGE.into());
+    }
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(os_err("write", path, "not a file path"));
     };
@@ -206,6 +280,11 @@ pub fn write_bytes_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
             path,
             format!("the folder {} does not exist", dir.display()),
         ));
+    }
+    // Before any temp file exists: on Windows the rename onto a read-only
+    // file fails, and the temp file must not be left behind.
+    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(os_err("write", path, "the file is read-only"));
     }
     let tmp = dir.join(format!(
         ".{}.{}.tmp",
@@ -383,10 +462,7 @@ pub fn plugin_fs_write_bytes(
     store: State<'_, Arc<Store>>,
 ) -> Result<(), String> {
     let path = open_for_write(&id, &store, &path, "write")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64.as_bytes())
-        .map_err(|_| "the data is not valid base64".to_string())?;
-    write_bytes_file(&path, &bytes)
+    write_bytes_file(&path, &decode_capped(&base64)?)
 }
 
 #[tauri::command(async)]
@@ -426,8 +502,12 @@ pub fn plugin_fs_remove(
     recursive: bool,
     store: State<'_, Arc<Store>>,
 ) -> Result<(), String> {
-    let path = open_for_write(&id, &store, &path, "remove")?;
-    remove_path(&path, recursive)
+    let (own, path) = open(&id, &store, &path)?;
+    remove_checked(&path, recursive, &crate::store::data_dir(), &own, &home()).inspect_err(|e| {
+        if [DATA_DIR_REFUSAL, HOLDS_DATA_DIR, HOME_REFUSAL, ROOT_REFUSAL].contains(&e.as_str()) {
+            crate::diag::warn("plugins", format!("{id}: remove refused"));
+        }
+    })
 }
 
 #[cfg(test)]
@@ -758,5 +838,155 @@ mod tests {
             "the plugin is not enabled"
         );
         assert!(gate_decision(false, Ok(())).is_ok());
+    }
+
+    /// root/home with root/home/conduit-data as the data dir (an ancestor chain
+    /// like `~/Library/Application Support/ConduitTauri`).
+    fn home_layout() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let root = temp_root();
+        let home = root.join("home");
+        let data = home.join("support").join("data");
+        let own = data.join("plugins").join("me");
+        std::fs::create_dir_all(own.join("cache")).unwrap();
+        std::fs::write(data.join("state.json"), "{}").unwrap();
+        std::fs::create_dir_all(home.join("notes").join("old")).unwrap();
+        (root, home, data, own)
+    }
+
+    #[test]
+    fn remove_refuses_home_roots_and_ancestors_of_the_data_dir() {
+        let (root, home, data, own) = home_layout();
+        assert_eq!(
+            remove_allowed(&home, &data, &own, &home).unwrap_err(),
+            "a plugin cannot remove your home folder"
+        );
+        let ancestor_msg =
+            "that folder contains Conduit's own data folder; a plugin cannot remove it";
+        assert_eq!(
+            remove_allowed(&home.join("support"), &data, &own, &home).unwrap_err(),
+            ancestor_msg
+        );
+        assert_eq!(
+            remove_allowed(&data, &data, &own, &home).unwrap_err(),
+            DATA_DIR_REFUSAL
+        );
+        assert_eq!(
+            remove_allowed(&data.join("state.json"), &data, &own, &home).unwrap_err(),
+            DATA_DIR_REFUSAL
+        );
+        // The filesystem root, built from the temp path so it is a drive root on Windows.
+        let fs_root = root.ancestors().last().unwrap().to_path_buf();
+        assert!(fs_root.parent().is_none());
+        assert_eq!(
+            remove_allowed(&fs_root, &data, &own, &home).unwrap_err(),
+            "a plugin cannot remove a filesystem root"
+        );
+        assert!(remove_allowed(&home.join("notes"), &data, &own, &home).is_ok());
+        assert!(remove_allowed(&own.join("cache"), &data, &own, &home).is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_root_floor_is_only_for_roots() {
+        let root = temp_root();
+        let fs_root = root.ancestors().last().unwrap().to_path_buf();
+        assert_eq!(
+            root_floor(&resolve(&fs_root).unwrap()),
+            Some("a plugin cannot remove a filesystem root")
+        );
+        assert_eq!(root_floor(&resolve(&root).unwrap()), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_refused_remove_deletes_nothing() {
+        let (root, home, data, own) = home_layout();
+        assert!(remove_checked(&home, true, &data, &own, &home).is_err());
+        assert!(remove_checked(&home.join("support"), true, &data, &own, &home).is_err());
+        assert!(data.join("state.json").exists());
+        assert!(home.join("notes").join("old").is_dir());
+        remove_checked(&home.join("notes"), true, &data, &own, &home).unwrap();
+        assert!(!home.join("notes").exists());
+        assert!(data.join("state.json").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn writes_are_capped_like_reads() {
+        let root = temp_root();
+        let f = root.join("big.bin");
+        let too_big = vec![0u8; (MAX_FILE_BYTES + 1) as usize];
+        assert_eq!(
+            write_bytes_file(&f, &too_big).unwrap_err(),
+            "too large: a plugin can write at most 16 MiB at a time"
+        );
+        assert!(!f.exists());
+        write_bytes_file(&f, &too_big[..MAX_FILE_BYTES as usize]).unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().len(), MAX_FILE_BYTES);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn oversize_base64_is_refused_before_decoding() {
+        let max = base64::encoded_len(MAX_FILE_BYTES as usize, true).unwrap();
+        assert!(decode_capped(&"A".repeat(max + 4)).is_err());
+        // Not valid base64 at all, but long: the length alone refuses it.
+        assert_eq!(
+            decode_capped(&"!".repeat(max + 1)).unwrap_err(),
+            "too large: a plugin can write at most 16 MiB at a time"
+        );
+        assert_eq!(decode_capped("aGk=").unwrap(), b"hi");
+        assert!(decode_capped("!!").is_err());
+    }
+
+    #[test]
+    fn reads_refuse_a_directory() {
+        let root = temp_root();
+        let err = read_bytes_file(&root).unwrap_err();
+        assert!(err.starts_with("not a regular file: "), "{err}");
+        assert!(read_text_file(&root).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_refuse_a_fifo_without_blocking() {
+        let root = temp_root();
+        let fifo = root.join("pipe");
+        let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_bytes_file(&p));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("reading a FIFO blocked");
+        assert!(got.unwrap_err().starts_with("not a regular file: "));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_read_only_target_is_refused_and_leaves_no_temp_file() {
+        let root = temp_root();
+        let f = root.join("ro.txt");
+        std::fs::write(&f, "keep").unwrap();
+        let mut perms = std::fs::metadata(&f).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&f, perms.clone()).unwrap();
+        let err = write_text_file(&f, "new").unwrap_err();
+        assert!(err.ends_with(": the file is read-only"), "{err}");
+        assert!(err.starts_with("could not write "), "{err}");
+        let names: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["ro.txt"]);
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&f, perms).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "keep");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
