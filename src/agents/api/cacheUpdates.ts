@@ -57,6 +57,23 @@ export function addArtifact(mutate: ScopedMutator, artifact: ArtifactRef): void 
   );
 }
 
+/** Replaces one step of a reply: it learned something from its tool's result. A place the reply does not have is left alone. */
+export function replaceStep(
+  mutate: ScopedMutator,
+  conversationId: string,
+  messageId: string,
+  index: number,
+  step: ReplyStep,
+): void {
+  editMessages(mutate, conversationId, (messages) =>
+    messages.map((message) => {
+      const steps = message.steps ?? [];
+      if (message.id !== messageId || index < 0 || index >= steps.length) return message;
+      return { ...message, steps: steps.map((old, at) => (at === index ? step : old)) };
+    }),
+  );
+}
+
 /** Adds one step to a reply that is still being written. */
 export function appendStep(mutate: ScopedMutator, conversationId: string, messageId: string, step: ReplyStep): void {
   editMessages(mutate, conversationId, (messages) =>

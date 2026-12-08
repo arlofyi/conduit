@@ -41,6 +41,7 @@ mod continuity_watch;
 mod conversation_repair;
 mod diag;
 mod fleet;
+mod fleet_caller;
 mod fleet_mcp;
 mod fleet_news;
 mod fleet_wait;
@@ -57,6 +58,7 @@ pub mod ide_diagnostics;
 pub mod ide_host;
 mod input_gate;
 pub mod jobs;
+mod lead_news;
 mod local_llm;
 mod local_ports;
 mod machines;
@@ -1376,7 +1378,15 @@ fn remove_cli_shim() -> Result<cli_shim::ShimStatus, String> {
 }
 
 #[tauri::command(async)]
-fn remove_project(id: String, store: State<Arc<Store>>, pty: State<Arc<PtyManager>>) {
+fn remove_project(
+    id: String,
+    store: State<Arc<Store>>,
+    pty: State<Arc<PtyManager>>,
+    fleet: State<Arc<crate::fleet::FleetState>>,
+) {
+    fleet.lead_news.forget_project(&id);
+    // Wakes a held `/lead-news` poll, so the agents engine learns the project is gone.
+    fleet.notify_changed();
     if let Some(p) = store.list().into_iter().find(|p| p.id == id) {
         for s in p.sessions {
             pty.kill(&s.id);
@@ -1569,6 +1579,54 @@ fn agents_endpoint(
     host: State<Arc<agents_host::AgentsHost>>,
 ) -> Result<agents_host::Endpoint, String> {
     host.endpoint()
+}
+
+/// What a project's Lead needs to reach Conduit (see `fleet_caller.rs`, `lead_news.rs`).
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadEndpoint {
+    /// The fleet server, as this project's Lead. Carries the Lead's key: never logged.
+    pub fleet_url: String,
+    /// Where the agents engine polls for news of the sessions the Lead is driving.
+    pub news_url: String,
+    /// A Conductor session runs this project, so the Lead may only read.
+    pub has_conductor: bool,
+}
+
+fn lead_endpoint_for(
+    store: &Store,
+    mcp_port: u16,
+    project_id: &str,
+) -> Result<LeadEndpoint, String> {
+    let snap = store
+        .project_snapshot(project_id)
+        .ok_or("no such project")?;
+    if mcp_port == 0 {
+        return Err("the fleet server is not running".into());
+    }
+    Ok(LeadEndpoint {
+        fleet_url: fleet::lead_url(mcp_port, project_id),
+        news_url: fleet::lead_news_url(mcp_port, project_id),
+        has_conductor: snap
+            .sessions
+            .iter()
+            .any(|s| s.role == store::SessionRole::Conductor),
+    })
+}
+
+/// The addresses the window hands the agents engine when a project's Lead chat is opened.
+/// Async with the rest of the agents commands; it only reads.
+#[tauri::command(async)]
+fn lead_endpoint(
+    project_id: String,
+    store: State<Arc<Store>>,
+    fleet: State<Arc<crate::fleet::FleetState>>,
+) -> Result<LeadEndpoint, String> {
+    lead_endpoint_for(
+        &store,
+        fleet.mcp_port.load(std::sync::atomic::Ordering::SeqCst),
+        &project_id,
+    )
 }
 
 /// Stop the agents engine (the feature was switched off). Async: it waits for the exit.
@@ -2865,6 +2923,7 @@ fn remove_session(
     jobs: State<Arc<jobs::Jobs>>,
 ) {
     fleet.news.forget(&session_id);
+    fleet.lead_news.forget_session(&session_id);
     jobs.kill_owned_by(&session_id);
     pty.kill(&session_id);
     pty.kill_shells(&session_id);
@@ -4280,6 +4339,7 @@ pub fn run() {
             close_window,
             set_project_color,
             agents_endpoint,
+            lead_endpoint,
             agents_stop,
             list_products,
             add_product,
@@ -4609,6 +4669,66 @@ mod endpoint_tests {
 
 #[cfg(test)]
 mod tests {
+    // ---- lead_endpoint ----
+
+    fn lead_endpoint_store(tag: &str) -> (Store, String) {
+        let dir = std::env::temp_dir().join(format!(
+            "conduit_lead_endpoint_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::for_test(&dir);
+        let project = store.add_project("/repo".into(), store.active_profile());
+        (store, project.id)
+    }
+
+    #[test]
+    fn lead_endpoint_gives_the_one_builders_addresses() {
+        let (store, project) = lead_endpoint_store("ok");
+        let got = lead_endpoint_for(&store, 8475, &project).unwrap();
+        assert_eq!(got.fleet_url, fleet::lead_url(8475, &project));
+        assert_eq!(got.news_url, fleet::lead_news_url(8475, &project));
+        assert!(!got.has_conductor);
+        store
+            .add_session(
+                &project,
+                "Conductor".into(),
+                false,
+                agent::AgentId::Claude,
+                SessionRole::Conductor,
+            )
+            .unwrap();
+        assert!(
+            lead_endpoint_for(&store, 8475, &project)
+                .unwrap()
+                .has_conductor
+        );
+    }
+
+    #[test]
+    fn lead_endpoint_refuses_an_unknown_project_and_a_server_that_is_not_up() {
+        let (store, project) = lead_endpoint_store("refuse");
+        assert_eq!(
+            lead_endpoint_for(&store, 8475, "nope"),
+            Err("no such project".to_string())
+        );
+        assert_eq!(
+            lead_endpoint_for(&store, 0, &project),
+            Err("the fleet server is not running".to_string())
+        );
+    }
+
+    #[test]
+    fn lead_endpoint_reaches_the_window_in_camel_case() {
+        let (store, project) = lead_endpoint_store("wire");
+        let wire =
+            serde_json::to_value(lead_endpoint_for(&store, 8475, &project).unwrap()).unwrap();
+        let mut keys: Vec<&String> = wire.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["fleetUrl", "hasConductor", "newsUrl"]);
+    }
+
     use super::*;
 
     #[test]

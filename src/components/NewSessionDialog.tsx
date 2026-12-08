@@ -11,6 +11,7 @@ export function NewSessionDialog({
   projectPath,
   hasConductor,
   initialConductor = false,
+  offerConductor = true,
   onCancel,
   onCreate,
 }: {
@@ -19,6 +20,9 @@ export function NewSessionDialog({
   hasConductor: boolean;
   /** Open with the Conductor option already chosen (ignored when the project has one). */
   initialConductor?: boolean;
+  /** Whether the Conductor option is drawn at all. False where the project has a Lead to
+   *  open instead: a Conductor session would leave that Lead read-only (leadClick.ts). */
+  offerConductor?: boolean;
   onCancel: () => void;
   onCreate: (opts: {
     name?: string;
@@ -182,6 +186,7 @@ export function NewSessionDialog({
       <div className="dialog" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="dialog-title">New session</div>
 
+        {offerConductor && (
         <label
           className={`dialog-toggle ${hasConductor ? "disabled" : ""}`}
           title={
@@ -202,6 +207,7 @@ export function NewSessionDialog({
           />
           <span>Conductor (orchestrates this project)</span>
         </label>
+        )}
 
         <label
           className={`dialog-toggle ${isReady("claude") ? "" : "disabled"}`}

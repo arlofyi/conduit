@@ -187,7 +187,9 @@ export type WakeReason =
   | "handoff"
   | "task_assigned"
   | "scheduled"
-  | "refresh_brief";
+  | "refresh_brief"
+  /** Inside Conduit: a session the project's Lead is driving finished, failed or needs the person. */
+  | "worker_news";
 
 export type SystemKind =
   | "joined"

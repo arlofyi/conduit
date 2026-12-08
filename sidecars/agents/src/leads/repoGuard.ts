@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 /**
  * Decides, for every tool call a lead makes, whether it may run.
@@ -25,16 +25,33 @@ export const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 
 const ALLOW: GuardDecision = { allow: true };
 
-/** `roots` are the folders that may be read. A relative path is taken from the first. */
-export function createRepoGuard(roots: readonly [string, ...string[]], maxReads: number): RepoGuard {
+/** Where Conduit keeps files a phone attached to a session. Never a lead's to read. */
+export const UPLOADS_DIR = ".conduit-uploads";
+
+/**
+ * `roots` are the folders that may be read. A relative path is taken from the first.
+ *
+ * `denied` are folders INSIDE the roots that may not be read: inside Conduit, the
+ * worktrees of private sessions, which live under the project's own folder. Two rules
+ * keep them out, because a search reads everything beneath where it starts:
+ * a call may not name a path inside one, and a Glob or Grep may not start from a folder
+ * that contains one. The second costs a lead its whole-repo search while a private
+ * session exists, and it is told to search a narrower folder instead.
+ */
+export function createRepoGuard(
+  roots: readonly [string, ...string[]],
+  maxReads: number,
+  denied: readonly string[] = [],
+): RepoGuard {
   const allowed = roots.map(canonical);
   const home = allowed[0]!;
+  const off = denied.map(canonical);
+  const uploads = allowed.map((root) => resolve(root, UPLOADS_DIR));
   let reads = 0;
 
-  const isAllowed = (path: string) => {
-    const target = canonical(isAbsolute(path) ? path : resolve(home, path));
-    return allowed.some((root) => isInside(root, target));
-  };
+  const targetOf = (path: string) => canonical(isAbsolute(path) ? path : resolve(home, path));
+  const isAllowed = (path: string) => allowed.some((root) => isInside(root, targetOf(path)));
+  const isHidden = (path: string) => [...off, ...uploads].some((folder) => isInside(folder, targetOf(path)));
 
   return {
     check(toolName, toolInput) {
@@ -42,9 +59,26 @@ export function createRepoGuard(roots: readonly [string, ...string[]], maxReads:
         return deny(`${toolName} is not available. You can only read files in ${yours(roots)}.`);
       }
 
-      const escaped = pathsIn(toolName, toolInput).find((path) => !isAllowed(path));
+      const paths = pathsIn(toolName, toolInput);
+      const escaped = paths.find((path) => !isAllowed(path));
       if (escaped !== undefined) {
         return deny(`${escaped} is outside ${yours(roots)}. You cannot read it.`);
+      }
+
+      const hidden = paths.find(isHidden);
+      if (hidden !== undefined) {
+        return deny(`${hidden} cannot be read.`);
+      }
+
+      if (toolName !== "Read" && off.length > 0) {
+        // A search with no folder named starts from the repo itself.
+        const starts = paths.length > 0 ? paths.map(targetOf) : [home];
+        if (starts.some((start) => off.some((folder) => isInside(start, folder)))) {
+          return deny(
+            "That search is too wide: it covers folders you cannot read. " +
+              "Search inside one folder of the repo instead, such as src.",
+          );
+        }
       }
 
       reads += 1;
@@ -102,13 +136,27 @@ function isInside(root: string, target: string): boolean {
   return fromRoot === "" || (!fromRoot.startsWith(`..${sep}`) && fromRoot !== ".." && !isAbsolute(fromRoot));
 }
 
-/** Resolves symlinks so a link inside the repo cannot point a read outside it. */
+/**
+ * Resolves symlinks so a link inside the repo cannot point a read outside it.
+ *
+ * A path that does not exist yet is resolved as far as it does exist: the deepest folder
+ * that is there is made real and the rest is added back. Taking the whole path as written
+ * would let `link/new-file` pass as a path under the repo when `link` leads elsewhere.
+ */
 function canonical(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    // The path does not exist yet. Its lexical form is all there is to check.
-    return resolve(path);
+  const full = resolve(path);
+  let existing = full;
+  const missing: string[] = [];
+
+  for (;;) {
+    try {
+      return resolve(realpathSync(existing), ...missing);
+    } catch {
+      const parent = dirname(existing);
+      if (parent === existing) return full;
+      missing.unshift(basename(existing));
+      existing = parent;
+    }
   }
 }
 
@@ -129,6 +177,32 @@ export function allowingAppTools(guard: ToolGuard, names: readonly string[], max
       calls += 1;
       return calls > maxCalls
         ? deny(`You have used all ${maxCalls} of your calls to Rooms. Answer now with what you have.`)
+        : ALLOW;
+    },
+  };
+}
+
+// ---- One outside tool server: Conduit's fleet tools, for a project's Lead ----
+
+/** How the runtime names a tool of an outside server to the model. */
+export const outsideToolPrefix = (server: string) => `mcp__${server}__`;
+
+/**
+ * Lets a wake call the tools of one outside server, up to a budget of their own, and
+ * leaves every other call to `guard`. The server decides what each tool may do; this
+ * only bounds how many times it is asked, and keeps any other server's tools out.
+ */
+export function allowingOutside(guard: ToolGuard, server: string, maxCalls: number): ToolGuard {
+  const prefix = outsideToolPrefix(server);
+  let calls = 0;
+
+  return {
+    check(toolName, toolInput) {
+      if (!toolName.startsWith(prefix)) return guard.check(toolName, toolInput);
+
+      calls += 1;
+      return calls > maxCalls
+        ? deny(`You have used all ${maxCalls} of your calls to Conduit for this reply. Answer now with what you have.`)
         : ALLOW;
     },
   };

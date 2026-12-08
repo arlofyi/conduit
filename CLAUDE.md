@@ -464,6 +464,10 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   agents drive tmux on Conduit's own socket and have leads read repos; neither passes the
   input gate or the private-session rules. To give an agent one of these back, route it
   through Conduit's own doors (`write_machine`, `session_is_private`), not around them.
+  The one thing given back so far is a project's Lead, and it came back that way: it
+  reaches sessions only through Conduit's fleet server and reads a repo behind a guard fed
+  by Conduit's private rule (see "Where the project Lead lives"). Rooms' own session tools
+  stay off for it too.
 - **The engine writes only under `<dataDir>/agents/`.** It reads `state.json` and must
   never write there or beside it (the orphan-sweep rule).
 - **Started by the window, not by Rust at launch**: the Agents section's first read calls
@@ -2815,3 +2819,107 @@ confirmed, not-yet-fixed cross-project security leak in `fleet_peek`/`fleet_send
 documented there (SPEC-0), and a caller-role guardrail gap in `dispatch_tool` that any
 change granting a worker MCP access must close (design doc §2.0). Short index:
 `claude_docs/feature-6-orchestration-v2.md` (gitignored, not committed).
+
+## Where the project Lead lives
+
+Clicking a project's name opens its Lead: an orchestrator for that project that runs on
+the agents engine (the Claude Agent SDK) and is shown as a chat, not a terminal. Rust:
+`fleet_caller.rs`, `lead_news.rs`, the `lead_endpoint` command, the Lead arms of
+`fleet_mcp.rs` and `fleet_news.rs`. Engine: `sidecars/agents/src/leads/conduitLead.ts`,
+`leadNews.ts`, `http/routes/leads.ts`. Window: `src/leadClick.ts`,
+`src/components/LeadPanel.tsx`, `src/agents/features/lead/`.
+
+- **The Lead is a CALLER of the fleet server, not a session and not a new server.** It has
+  no PTY, no `state.json` record and no port of its own. It dials the fleet server as
+  `/mcp?lead=<project id>&key=HMAC(mcp-secret, "lead:<project id>")` (`fleet::lead_url`).
+  The scope is in the message, so a Lead's key is not a Conductor's. A fifth server would
+  have been a fifth `authorize()` to keep in step; the Lead's scope is one project, which
+  is fleet's own scope.
+- **`fleet_caller.rs` is the ONE place a caller is resolved and authorized** (`Caller`,
+  `snapshot`, `authorize`). Every tool arm in `fleet_mcp.rs` takes the caller from it. Do
+  not read `?lead=` or decide what a Lead may do anywhere else: two places deciding is
+  what produced the earlier cross-project leak.
+- **A private session does not exist for a Lead.** `fleet_caller::snapshot` leaves
+  `silo || local_only` sessions out of what a Lead sees, so every tool answers
+  `session-not-found` for one, the same words as for an id that was never real. A test
+  compares the two answers. The engine's file guard is the other half:
+  `readProjects.ts` hands it private sessions' worktrees as `deniedPaths`, and
+  `repoGuard.ts` refuses a Glob or Grep whose start folder CONTAINS one, because a search
+  reads everything under where it starts. A private session with no worktree runs in the
+  project root and cannot be kept out without breaking the project (same limit as root
+  chat's `private_read_denies`).
+- **One orchestrator per project.** Any session with `role: conductor`, running or
+  stopped, private or not, leaves the Lead with the read tools only (`LEAD_READ`); the
+  rest answer `CONDUCTOR_PRESENT`. It is enforced in `authorize`, at call time, and not
+  in the prompt or the window: the prompt is told (`orchestrating`) so the Lead can
+  explain itself, and the chat shows a line with a button that removes the Conductor,
+  but neither is the rule. `fleet_result`, `fleet_note`, `fleet_inbox` and `fleet_wait`
+  are never a Lead's (`LEAD_REFUSED`): the first three are a worker's, and a Lead turn is
+  one `query()` that must end, so it never waits.
+- **News reaches the Lead only for sessions it is DRIVING**: ones it started
+  (`fleet_spawn`) or messaged (`fleet_send`), until the session is removed
+  (`LeadNews::drive`, in memory). Sending every session's news would wake the Lead, and
+  spend a model call, each time the person finished a turn in any session of the project.
+  A session made private after the Lead began driving it sends nothing
+  (`fleet_news::for_lead`).
+- **The queue is numbered, with an epoch.** The engine long-polls
+  `GET /lead-news?...&after=<n>&epoch=<e>` (held `LEAD_NEWS_HOLD`, 25 s, on `FleetState`'s
+  change counter; its own thread, because it blocks). `after` acknowledges everything at
+  or below it, so an engine that dies mid-poll loses nothing. The numbers restart when
+  Conduit does; the epoch is how the engine notices and starts again from zero instead
+  of waiting for a number that will never come. Rust still has no HTTP client: the engine
+  is the client.
+- **A removed project or session is forgotten in both places** (`forget_project`,
+  `forget_session`, then `notify_changed` so a held poll returns and the engine stops
+  polling for it).
+- **News is data, never the user.** It is written into the chat as system lines and the
+  Lead is woken ONCE for a batch (`worker_news`), after `NEWS_SETTLE_MS`, and never while
+  a turn is running in that conversation. Session names are cleaned as in `fleet_news.rs`.
+- **The two addresses carry the Lead's key and are held in memory only**: the window
+  passes them from `lead_endpoint` straight to `POST /api/leads/open` (`useLead.ts` keeps
+  neither), and the engine keeps them in a closure (`createLeadLinks`), never in its
+  database or a log. The engine accepts only an address of Conduit on this computer
+  (`isConduitAddress`). An engine that restarted has lost them; the window opens the Lead
+  again when the event stream comes back (`shouldReopen`).
+- **`LEAD_FLEET_TOOLS` (`prompts.ts`) and Rust's rule must agree.** The prompt names
+  exactly those tools and a test compares the two lists on the engine side; nothing ties
+  that list to `fleet_caller.rs` across the two languages. Changing `LEAD_REFUSED` or
+  adding a fleet tool means reading `LEAD_FLEET_TOOLS` again by hand.
+- **A Lead turn gets no Rooms app tools** (`appTools: []`): no notes, tracker, docs, and
+  none of Rooms' tmux session tools. File reads and the fleet server are the whole
+  surface. That is why the chat has no Notes tab.
+- **The fleet server is in the Lead's allowed tools**, unlike machines and app control.
+  The engine runs `permissionMode: "dontAsk"` with no terminal to ask in, so a tool not
+  allowed is a tool refused. What bounds it instead is the server's own rules: the worker
+  cap, the rate limits (counted per `lead:<project>`), `fleet_stop`'s human confirm, and
+  a call budget per turn (`LEAD_REPLY`).
+- **The name's click is decided in `leadClick.ts`** (pure, tested): the Lead where
+  `useLeadsAvailable()` says the engine answered, a fold everywhere else, which is what
+  the name did before. The arrow is its own button (`.project-fold`) and always folds;
+  e2e specs that fold a project click it, not the name. `lead:<project id>` is a
+  `globalView`, so every rule for those applies (CSS cover, terminals stay mounted, any
+  action that shows the workspace clears it). Removing the project, or switching agents
+  off, closes it.
+- **`openLead` selects the project as well as showing the view, and that is load-bearing.**
+  A session the Lead starts arrives as `fleet-spawn`, and `Terminal.tsx`'s eager spawn is
+  gated on `projectId === selectedProjectId` (the same gate root chat's `approvalFocus`
+  exists for). With the project selected the worker starts behind the cover at fallback
+  size and is refit when shown. If the person moves to another project while a Lead turn
+  is running, a session it starts then waits until its project is opened, exactly as a
+  Conductor's does.
+- **The Conductor is not gone.** It is the orchestrator on Windows and Linux, in a build
+  without the engine binary, and in any project that already has one. The New Session
+  dialog stops offering it only where a Lead can be opened (`offersConductor`).
+- **A reply's session cards open by Conduit's id, never by name.** Rooms finds a started
+  session by the name the step carries; names are not unique, and a card that opened the
+  wrong terminal is worse than none. The id exists only in `fleet_spawn`'s RESULT, so the
+  engine pairs each tool call with its result (`resultsIn`, `stepAfterResult` in
+  `stepOf.ts`) and sends `step_changed` / `message.step_changed`, which replaces the step
+  in place. A step with no `sessionId` (call refused, not yet answered, an older reply)
+  draws no card (`touchedSessions`). `fleet_send`'s id is in the call itself. The cards
+  get Conduit's sessions through `SessionCardsContext`, provided only by `LeadView`, so a
+  hired agent's chat draws none and `src/agents` still reads no Conduit store.
+- NOT done: the Notes tab; the Windows and Linux legs of the Rust changes have only CI
+  behind them.
+- Design: `docs/superpowers/specs/2026-12-08-project-lead-design.md`; plan beside it in
+  `docs/superpowers/plans/`.

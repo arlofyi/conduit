@@ -3190,6 +3190,18 @@ impl Store {
             sessions: project.sessions.clone(),
         })
     }
+
+    /// The same snapshot, found by the PROJECT's id. For a caller that is not a session
+    /// (a project's Lead; see `fleet_caller.rs`).
+    pub fn project_snapshot(&self, project_id: &str) -> Option<FleetSnapshot> {
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        let project = projects.iter().find(|p| p.id == project_id)?;
+        Some(FleetSnapshot {
+            project_id: project.id.clone(),
+            project_path: project.path.clone(),
+            sessions: project.sessions.clone(),
+        })
+    }
 }
 
 #[cfg(test)]

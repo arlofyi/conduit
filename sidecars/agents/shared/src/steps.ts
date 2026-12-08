@@ -49,6 +49,12 @@ export interface ReplyStep {
   where?: string;
   /** For a session that was started or sent more work: its name, which is how it is found again. */
   label?: string;
+  /**
+   * Inside Conduit, for a session a project's Lead started or sent more work: Conduit's own
+   * id for it. A name need not be unique, so this is what the session's card opens. It is
+   * known only once Conduit has answered the call, so a step can gain it after it is first shown.
+   */
+  sessionId?: string;
 }
 
 /** How many lookups one reply may make before it has to answer with what it has (R-LEAD-16). */

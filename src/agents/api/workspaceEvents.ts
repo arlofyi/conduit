@@ -10,6 +10,7 @@ import { useSWRConfig, type Cache, type ScopedMutator } from "swr";
 import {
   addArtifact,
   appendStep,
+  replaceStep,
   editDirectChat,
   editDirectChatLead,
   editRoomMember,
@@ -134,6 +135,10 @@ export function foldEvent(event: StreamEvent, mutate: ScopedMutator, cache: Cach
 
     case "message.step":
       appendStep(mutate, event.conversationId, event.messageId, event.step);
+      return;
+
+    case "message.step_changed":
+      replaceStep(mutate, event.conversationId, event.messageId, event.index, event.step);
       return;
 
     case "lead.joining":
