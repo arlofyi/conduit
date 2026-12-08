@@ -1603,9 +1603,10 @@ impl Store {
     }
 
     // ---- Products: sidebar groups of projects --------------------------------------
-    // Lock order, as for profiles: take and DROP `products` before taking `projects`.
-    // `save` reads `products` while its caller holds `projects`, so holding `products`
-    // across a `projects` lock would deadlock against any concurrent save.
+    // Lock order: `projects` before `products`, never the reverse. `save` reads `products`
+    // while its caller holds `projects`, so a method that held `products` and then waited
+    // for `projects` would deadlock against any concurrent save. A method that only needs
+    // `products` takes it and DROPS it before touching `projects`.
 
     pub fn list_products(&self) -> Vec<Product> {
         self.products
@@ -1686,6 +1687,11 @@ impl Store {
     /// Put a project under a product (`Some`) or make it loose (`None`). A product that
     /// does not exist is refused, so a stale window cannot file a project under nothing.
     pub fn set_project_product(&self, project_id: &str, product_id: Option<String>) -> bool {
+        // `projects` first, THEN `products`: the order `save` takes them in, and the one
+        // that makes the check and the write a single step. Checked before taking
+        // `projects`, a product removed in between would be assigned anyway, and
+        // `remove_product` (which clears members under `projects`) would already be past it.
+        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref id) = product_id {
             let known = self
                 .products
@@ -1697,7 +1703,6 @@ impl Store {
                 return false;
             }
         }
-        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
         let Some(project) = projects.iter_mut().find(|p| p.id == project_id) else {
             return false;
         };
