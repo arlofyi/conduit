@@ -7434,6 +7434,12 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
   padding-top: 6px;
   border-top: 1px solid var(--border);
 }
+/* With no project above it there is nothing for the divider to divide. */
+.quiet-fold.alone {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
 .quiet-toggle {
   display: flex;
   align-items: center;

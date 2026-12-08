@@ -257,7 +257,7 @@ export function Sidebar() {
           <ProjectBlock key={e.project.id} project={e.project} status={e.status} />
         ))}
         {quiet.length > 0 && (
-          <div className="quiet-fold">
+          <div className={`quiet-fold ${entries.length === 0 ? "alone" : ""}`}>
             <button
               className="quiet-toggle"
               aria-expanded={quietOpen}
