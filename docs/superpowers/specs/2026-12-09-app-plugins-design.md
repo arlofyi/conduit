@@ -243,7 +243,12 @@ The model gives up containment. What is kept is that the user always knows what 
   approves and at load, so the frontend never supplies it. At load, a mismatch means the plugin does
   not run and the Plugins page asks again. Reason: the plugins folder is writable by every
   agent session, and without this an agent editing `main.js` gains the app's access on next
-  launch with nobody asked.
+  launch with nobody asked. The limit, stated plainly: `consentedHash` and `dev` are kept in
+  `state.json`, in the same data directory, so a process running as this user can rewrite
+  them while Conduit is closed. The pin catches an edit by something that only writes the
+  plugin folder (and accidental edits), not a hostile process running as this user that
+  also rewrites `state.json`; that is the same limit as CLAUDE.md's "Where the local trust
+  boundary lives".
 - **Developer mode per plugin** (`PluginRecord.dev`) skips the hash check and reloads on
   a change to any of the three hashed files, within about two seconds. It is how a person
   or their agent iterates. It is shown as a badge.

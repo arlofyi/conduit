@@ -2199,6 +2199,11 @@ base class, `host.ts` the loader, `boot.ts` the pure boot rules), wired in
   frontend sends (or a flag) would let it. The frontend passes the hash it showed
   (`expectedHash`) and Rust refuses if the files moved during review. Developer mode is the
   one deliberate bypass, per plugin, and is visibly badged.
+  **What the pin does not stop:** `consentedHash` and `dev` live in `state.json`, in the
+  same data directory, and a process running as this user can rewrite them while Conduit is
+  closed. The pin catches an edit made by something that only writes the plugin folder (and
+  accidental edits), not a hostile process that also rewrites `state.json` -- the same limit
+  as "Where the local trust boundary lives".
 - **The loader imports a Blob URL** (`wrapSource` makes an ES module that exports a
   CommonJS-shaped function; `makeRequire` reaches only `HOST_MODULES`, the app's own
   React, zustand and Tauri instances). That is a CSP-sensitive path and **`tauri dev` does
@@ -2209,7 +2214,10 @@ base class, `host.ts` the loader, `boot.ts` the pure boot rules), wired in
   new extension point that does not return a disposer cannot be unloaded.
 - **Crash marker and safe mode.** `plugins/.loading` holds the id of the plugin being
   started and is removed when it finishes; one left over at the next launch means Conduit
-  died while loading it, so that plugin is turned off and named on the page. `.safe-once`
+  died while loading it, so that plugin is turned off and named on the page. The marker is
+  written by the MAIN window only (other windows start plugins with `marker: false`), and a
+  normal exit removes it (`plugin_app::clear_loading_marker`, on `RunEvent::Exit` and in
+  `prepare_for_update`); only a crash leaves it. `.safe-once`
   (written by "Restart without plugins") and the env switch start a launch with no plugins;
   nothing may be approved in safe mode (`canApprove`).
 - **Worker plugins start in the main window only; app plugins in every window**, because an
