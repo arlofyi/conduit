@@ -11,14 +11,22 @@ All notable changes to Conduit are documented here. This project uses
   and appears only while there is something in it. Git is now History, beside Changes.
 - **Changed — the To-dos panel is gone.** It was already unreliable, and keeping it alive
   meant Claude sessions were started with their own task tools switched off. They get those
-  tools back.
+  tools back. The phone's to-do card no longer appears for Claude sessions either.
 - **Fixed — Files, Changes and History follow a worktree the agent enters.** When a session
   runs `EnterWorktree` (or leaves again), the three panels and the branch bar move to where
   the agent is working within a few seconds. Your shells stay where they are, so nothing
   running in them is interrupted.
 - **Added — several shells per session.** Terminals shows a row per shell: add one with
   "+", rename it by double-clicking, expand or collapse it, close it (you are asked first
-  once it has started). Shells survive an app restart and are cleaned up with their session.
+  unless you just made it and nothing is running in it). Shells are cleaned up with their
+  session. On macOS and Linux, with tmux, they and what runs in them survive an app restart;
+  on Windows the list survives and the processes do not.
+- **Fixed — a command running in a session's shell keeps the session alive.** Idle
+  auto-stop only looked at the agent, so a dev server left running in the shell was stopped
+  a few minutes after the agent finished its turn. A shell with something running in it now
+  counts as work in progress.
+- **Fixed — shells come back when a stopped session is started again.** They used to stay
+  on "[process exited]" until the app was restarted.
 - **Added — a project row says what the project is doing.** Each project in the sidebar now
   shows "needs you", "done" or "working" beside its name, also while it is collapsed, so a
   busy project no longer looks like an idle one.

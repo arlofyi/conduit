@@ -605,7 +605,12 @@ themselves; prefs are Settings → Sessions (`SessionSettings.tsx`, stored as
   agent that wrote this feature, mid CI-watch). So every candidate is checked first with
   `busy_sessions` (`agent_activity.rs`): a shell at depth >= 2 under the session root is a
   running command. MCP servers are spawned directly, never through a shell, so they never
-  count. **Subagents are invisible to that check** -- background ones run inside the
+  count. **A command in one of the session's SHELLS counts too** (`has_running_command`
+  over `PtyManager::shell_root_pids`): stopping a session retires every shell with it, so
+  a dev server there died five minutes after the agent's turn ended. A shell's root IS the
+  interactive shell, so any child is a command, except prompt helpers that live as long as
+  the shell (`is_shell_helper`: gitstatusd, conhost) -- counting those would make every
+  such session impossible to auto-stop. **Subagents are invisible to that check** -- background ones run inside the
   `claude` process -- so `busy_sessions` also asks `subagents::has_running_subagent`: a
   `subagents/agent-*.meta.json` without `"finished": true` whose files moved in the last
   30 min. The bound matters: a subagent killed with its process never gets `finished`, and
@@ -1468,17 +1473,24 @@ writes them, which is also why it may prune them.
   the first hook; the base rule applies meanwhile.
 - **Shells never follow drift.** `Terminal.tsx` kills and respawns a `shellOnly` pane when
   its directory changes; a drift-aware directory there would kill a dev server the person
-  left running. Shells read `shellBaseDirs` only (`store.seam.test.ts` holds the line).
+  left running. A shell's directory comes from `shellBaseDirs` only; `TerminalsTab` reads
+  `sessionDirs` too, but only to word the "agent moved" hint. No test pins this.
 - **Same-repository rule.** `worktree::root_for` (the `worktree_root` command, async)
   returns git's toplevel of the cwd only when its `--git-common-dir` canonicalizes to the
-  project's; an unrelated repository, a failure or a timeout is `None`, so a `cd` elsewhere
-  is not drift.
+  project's; an unrelated repository, a submodule or any git failure is `None`, so a `cd`
+  elsewhere is not drift. There is NO timeout on that git call: a hung git stalls the
+  resolver's tick for every session.
+- **A subagent's cwd is ignored** (`hookCwd`): its hook bodies carry a non-empty `agent_id`,
+  and a subagent can wander or run in its own isolated worktree. Following it would move
+  the panels off the session's real work.
 - **Compare roots in git's coordinates, never path strings.** Comparing the project path
   with git's toplevel read a project in a repo subfolder, or behind a symlink, as "the agent
   moved" and sent the panels to the repo root. Drift is `observedRoot` != the BASE
   directory's own toplevel, both from git. A project that is a repo subfolder maps into the
   followed worktree (`relativeSub`, `joinDir`) when that subfolder exists there; the branch
-  bar label takes the same `sub`.
+  bar label takes the same `sub`. "Already showing it" is a directory compare too
+  (`observedConfirmed`): as a string compare it never matched on Windows or for a mapped
+  subfolder, and `dir_exists` then ran every second for every such session.
 - Design: `docs/superpowers/specs/2026-07-18-unified-session-directory-design.md`,
   `2026-12-08-right-column-design.md`.
 
@@ -1494,27 +1506,47 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   nothing persists them.
 - **Session** (`SessionTab.tsx`) is one scroll of collapsible sections: Model, Subagents,
   Agent profile. Collapsed state is per machine (`conduit.sessionSections`, read through
-  `readCollapsed`, which drops unknown names). A section with nothing to show is omitted.
+  `readCollapsed`, which drops unknown names). All three sections always render, each with
+  a one-line caption saying what it is; only `AgentPanel` omits its own empty sub-sections.
+  The captions are the point: these were the tabs nobody could explain.
 - **Activity** (`ActivityTab.tsx`) is a segmented control: Jobs, Decisions, Messages. A
   segment exists only when it has content (`activitySegments`: jobs for the project;
   continuity reachable), and the tab exists only while it has a segment. When the selected
   segment goes, `pickSegment` takes the first that remains; when the tab goes while selected,
-  the column falls back to Terminals. Its label carries the running-job count. A segment that
-  comes back is not re-selected. Do not give it back its own tab to "make it findable": an
+  the column falls back to Terminals. Its label carries the running-job count. The chosen
+  segment is kept while the tab stays open and resets when the tab is left (the component
+  unmounts). Do not give a segment back its own tab to "make it findable": an
   always-empty tab is the noise this regroup removed.
 - **No tab is called "Agents".** That word belongs to the sidebar's hired agents.
 - **Several shells per session** (`TerminalsTab.tsx`, `hooks/useShells.ts`, pure model in
-  `src/shells.ts`). The first shell keeps `<session>::term`, so app control, sudo and the
-  phone still address it; others are `<session>::term-<k>`, `k` in `[a-z0-9]{1,16}`. Rust
+  `src/shells.ts`). The first shell keeps `<session>::term`, so app control and sudo
+  still address it; others are `<session>::term-<k>`, `k` in `[a-z0-9]{1,16}`. Rust
   recognises exactly that shape (`shell_ids.rs`) and `shells.ts` refuses to produce any
   other. The list is `localStorage` `conduit.shells`, never `state.json` (the orphan-sweep
   rule: a new field there is one more way an older build fails to parse it). A corrupt blob
   reads as one shell per session and is backed up once on the next write; extra shells that
   were running stay alive, unlisted, until their session is stopped, deleted or reaped.
 - **Shells are keep-alive.** One `TerminalView shellOnly` per shell, mounted in stable id
-  order, never reparented; the accordion only changes CSS. An added shell spawns when first
-  expanded. Closing a shell that has started asks first, then kills that one PTY. Shells
-  never follow worktree drift; the row says where the agent went instead.
+  order, never reparented; the accordion only changes CSS. A session's first row is expanded
+  by default and expansion is runtime only. "+" adds a shell already expanded and focused,
+  so it spawns at once; a shell listed from a previous run re-attaches when first expanded.
+- **Closing asks unless the shell is provably empty** (`closeNeedsConfirm`, `shellRows.ts`):
+  no prompt ONLY when this window created the shell during this run and `pty_is_running` is
+  false. Every other shell asks, even one never spawned here, because it may be alive in
+  tmux from a previous run and one click would kill a dev server. Closing the last shell
+  leaves a fresh, collapsed, unspawned `::term`, remounted through its generation key.
+- **A row's key changes in exactly two cases** (`gens`): its shell was closed, or its
+  session was started again after a stop (`shellsToRemount`, on the stopped -> started
+  transition only). A stop retires every shell and `Terminal.tsx` never respawns a
+  `shellOnly` pane by itself, so without the remount the rows stay dead. Any other key,
+  order or parent change for a live shell is the keep-alive bug.
+- **Every change to `conduit.shells` is read-modify-write** (`applyToStored`), and other
+  windows' writes are adopted through the `storage` event. Each window used to write its
+  whole in-memory list, so one window's add erased another's. Only the MAIN window prunes:
+  a window that has not yet received a session created elsewhere would prune its entry, and
+  the sync would then unmount that session's live shells in the window that owns them.
+- **Shells never follow worktree drift.** A row running in the base directory says "agent
+  moved to X" and offers "New shell there"; that shell's directory is runtime only.
 - **`shell_type`/`shell_read` address the first shell only.** Widening them is a decision
   about what an agent may type into, not a naming change.
 - **There is no To-dos panel, and `CLAUDE_CODE_ENABLE_TASKS=0` must not come back.** The
@@ -2229,12 +2261,13 @@ Two things about the budget are easy to get wrong and are now pinned by tests:
   sort — a batch could spend itself killing ~1 MB shells while the ~300 MB agents beside them
   survived. `group_sessions` collapses them (`split_name`): a group is attached if ANY member
   is, its activity is the LATEST of them, and a reap takes every name.
-- **A new PTY id shape must be taught to all three startup sweeps**, or "kept on stop"
-  becomes "deleted on restart". They are keyed on live SESSION ids and each would otherwise
-  treat an unknown id as an orphan: `tmux::orphans` (kills the tmux session),
-  `scrollback::sweep`/`keeps` (deletes the snapshot) and the session-files sweep.
-  `shell_ids.rs` owns the naming (`first`, `owner`, `owner_of_tmux_rest`) and every one of
-  them asks it; `PtyManager::shell_ids`/`kill_shells`/`retire_shells` enumerate a session's
+- **A new PTY id shape must be taught to the startup sweeps**, or "kept on stop" becomes
+  "deleted on restart". They are keyed on live SESSION ids and treat an unknown id as an
+  orphan: `tmux::orphans` (kills the tmux session) and `scrollback::sweep`/`keeps` (deletes
+  the snapshot). The third, `session_files::sweep`, needed nothing: a shell spawn writes no
+  per-session file. Check all three for the next id shape anyway.
+  `shell_ids.rs` owns the naming (`first`, `owner`, `owner_of_tmux_rest`, `collect`) and
+  both sweeps ask it; `PtyManager::shell_ids`/`kill_shells`/`retire_shells` enumerate a session's
   shells by prefix from the registry and tmux, so no caller formats `{id}::term` to tear
   down. Retire keeps every shell's snapshot, as for the agent. Extra shells are not in
   `state.json` (see the right column), so their owner being live is what keeps them.
