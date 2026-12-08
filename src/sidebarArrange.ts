@@ -157,7 +157,11 @@ export function arrangeSidebar<P extends ArrangeProject, G extends ArrangeProduc
     placed.push(group);
   }
 
-  placed.sort((a, b) => byRank(a.entry, b.entry) || a.at - b.at);
+  // Busy rows lead whatever they are. The idle tail is split by kind: products first, then
+  // the loose projects that are merely open, so the sidebar can rule a line between them.
+  const idleKind = ({ entry }: { entry: SidebarEntry<P, G> }) =>
+    entry.status === "idle" && entry.kind === "project" ? 1 : 0;
+  placed.sort((a, b) => byRank(a.entry, b.entry) || idleKind(a) - idleKind(b) || a.at - b.at);
   return { entries: placed.map((x) => x.entry), quiet };
 }
 
@@ -175,6 +179,13 @@ export function productsToShow<G extends { id: string; profileId?: string | null
   const used = new Set(allProjects.map((p) => p.productId));
   const visible = new Set(visibleProjects.map((p) => p.productId));
   return products.filter((g) => visible.has(g.id) || (!used.has(g.id) && inProfile(g.profileId)));
+}
+
+/** Where the idle, open loose projects begin in `entries`, when a line belongs above them:
+ *  there is at least one, and a product is drawn before it. Else -1. */
+export function openReposStart(entries: readonly SidebarEntry<unknown, unknown>[]): number {
+  const at = entries.findIndex((e) => e.kind === "project" && e.status === "idle");
+  return at > 0 && entries.slice(0, at).some((e) => e.kind === "product") ? at : -1;
 }
 
 export const QUIET_OPEN_KEY = "conduit.sidebar.quietOpen";

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   arrangeSidebar,
+  openReposStart,
   parseQuietOpen,
   productsToShow,
   projectStatus,
@@ -164,7 +165,23 @@ describe("arrangeSidebar with products", () => {
     // An empty product goes last, after every idle row.
     const empty = { id: "empty" };
     const { entries } = arrangeSidebar(projects, l, null, [empty, arlo, fc]);
-    expect(top(entries)).toEqual(["l3", "[fc]", "l2", "l1", "[arlo]", "[empty]"]);
+    expect(top(entries)).toEqual(["l3", "[fc]", "l2", "[arlo]", "[empty]", "l1"]);
+  });
+
+  it("among idle rows, products come before open loose projects", () => {
+    // Busy rows still lead whatever they are; only the idle tail is split by kind.
+    const projects = [p("open1", "a"), m("arlo", "a1"), p("busy", "b"), p("open2", "c")];
+    const l = live({ a: "idle", b: "running", c: "idle" });
+    const { entries } = arrangeSidebar(projects, l, null, [arlo, fc]);
+    expect(top(entries)).toEqual(["busy", "[arlo]", "[fc]", "open1", "open2"]);
+    expect(openReposStart(entries)).toBe(3);
+  });
+
+  it("no line above open projects when no product is drawn before them", () => {
+    const l = live({ a: "idle", b: "running" });
+    expect(openReposStart(arrangeSidebar([p("o", "a")], l, null).entries)).toBe(-1);
+    expect(openReposStart(arrangeSidebar([p("busy", "b"), p("o", "a")], l, null).entries)).toBe(-1);
+    expect(openReposStart(arrangeSidebar([m("arlo", "x", "b")], l, null, [arlo]).entries)).toBe(-1);
   });
 
   it("every project appears exactly once across entries, repos, quiet repos and quiet", () => {

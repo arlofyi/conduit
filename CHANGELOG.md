@@ -26,6 +26,12 @@ All notable changes to Conduit are documented here. This project uses
   project inside one to place it there, or out beside a loose project to take it out. Drag a
   product to move it and everything in it. A project's menu can also move it between
   products.
+- **Added — Agents and Services in the sidebar.** Two sections list the agents Conduit found
+  on this computer and the MCP servers you have added; clicking one, or the "+", opens the
+  Settings page that manages it.
+- **Changed — a quieter project list.** The rules between projects are gone; one line now
+  separates your products from the loose projects that are open, and the status control in
+  the bottom bar is a square button like its neighbours.
 - **Changed — HQ is now Rooms.** The section is called Rooms, each chat is marked with "#",
   and the "+" that makes a room or adds a project sits in its section's heading.
 - **Changed — project colours are in the project menu itself.** Right-click a project and

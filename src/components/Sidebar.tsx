@@ -24,6 +24,7 @@ import { useVisibleProjects } from "../hooks/useVisibleProjects";
 import {
   arrangeSidebar,
   productsToShow,
+  openReposStart,
   parseQuietOpen,
   QUIET_OPEN_KEY,
   STATUS_LABEL,
@@ -35,6 +36,7 @@ import { needsYouCount } from "../nowList";
 import { isMacPlatform } from "../keyboardGuards";
 import {
   FolderIcon,
+  FolderPlusIcon,
   PlusIcon,
   EllipsisIcon,
   HashIcon,
@@ -222,6 +224,15 @@ export function Sidebar() {
     () => arrangeSidebar(visibleProjects, live, selectedProjectId, shownProducts),
     [visibleProjects, live, selectedProjectId, shownProducts],
   );
+  const openStart = useMemo(() => openReposStart(entries), [entries]);
+  const agents = useStore((s) => s.agents);
+  const mcpServers = useStore((s) => s.mcpServers);
+  const setSettingsTab = useStore((s) => s.setSettingsTab);
+  const openSettingsAt = (tab: "agents" | "mcp") => {
+    setSettingsTab(tab);
+    setShowSettings(true);
+  };
+  const installedAgents = (agents ?? []).filter((a) => a.found);
   const openProductDialog = useStore((s) => s.openProductDialog);
   // The Projects "+" asks which: a project or a product.
   const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
@@ -315,6 +326,31 @@ export function Sidebar() {
             <RootChatRow key={c.id} chat={c} />
           ))}
         </div>
+        {/* Agents and Services are stubs: they list what Conduit already knows (the agent
+            CLIs it found, the MCP servers in its registry) and open the Settings page that
+            manages each. Nothing new is stored. */}
+        <SectionLabel addTitle="Set up an agent" onAdd={() => openSettingsAt("agents")}>
+          Agents
+        </SectionLabel>
+        <div className="hq-list">
+          {installedAgents.length === 0 && (
+            <div className="section-hint">None found. An agent works across every project.</div>
+          )}
+          {installedAgents.map((a) => (
+            <BadgeRow key={a.id} name={a.label} onSelect={() => openSettingsAt("agents")} />
+          ))}
+        </div>
+        <SectionLabel addTitle="Connect a service" onAdd={() => openSettingsAt("mcp")}>
+          Services
+        </SectionLabel>
+        <div className="hq-list">
+          {mcpServers.length === 0 && (
+            <div className="section-hint">None connected. Add an MCP server.</div>
+          )}
+          {mcpServers.map((m) => (
+            <BadgeRow key={m.name} name={m.name} onSelect={() => openSettingsAt("mcp")} />
+          ))}
+        </div>
         <SectionLabel
           addTitle="Add a project or a product"
           onAdd={(e) => {
@@ -328,11 +364,14 @@ export function Sidebar() {
         </SectionLabel>
         {/* Keyed by project id, so a row that moves when its status changes keeps its own
             state (an open rename, its collapse) instead of being rebuilt. */}
-        {entries.map((e) =>
+        {entries.map((e, i) =>
           e.kind === "product" ? (
             <ProductBlock key={e.product.id} entry={e} />
           ) : (
-            <ProjectBlock key={e.project.id} project={e.project} status={e.status} />
+            // A line between the products and the loose projects that are merely open.
+            <div key={e.project.id} className={i === openStart ? "open-repos-start" : undefined}>
+              <ProjectBlock project={e.project} status={e.status} />
+            </div>
           ),
         )}
         {quiet.length > 0 && (
@@ -356,7 +395,11 @@ export function Sidebar() {
         )}
       </div>
       <UsagePanel />
-      <div className="add-bar compact">
+      <div className="add-bar">
+        <button onClick={pickProject}>
+          <FolderPlusIcon size={12} />
+          <span>Add Project</span>
+        </button>
         {showClaudeAmbient && <ClaudeStatusPill />}
         <button className="settings-btn" title="Settings" onClick={() => setShowSettings(true)}>⚙</button>
         <ThemeSwitcher />
@@ -436,6 +479,19 @@ function NavRow({
       <span className="nav-icon">{icon}</span>
       <span className="name">{label}</span>
       {trailing}
+    </button>
+  );
+}
+
+/** A row led by a lettered square: the name's first letter, as Rooms marks an agent or a
+ *  service that has no logo of its own. */
+function BadgeRow({ name, onSelect }: { name: string; onSelect: () => void }) {
+  return (
+    <button className="nav-row badge-row" onClick={onSelect} title={`${name}: open in Settings`}>
+      <span className="letter-badge" aria-hidden>
+        {(name.trim()[0] ?? "?").toUpperCase()}
+      </span>
+      <span className="name">{name}</span>
     </button>
   );
 }
