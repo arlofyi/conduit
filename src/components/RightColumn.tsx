@@ -12,6 +12,7 @@ import {
   type TodoStatus,
 } from "../store";
 import { joinPath } from "../paths";
+import { workspaceSessionIds } from "../pageSessions";
 import { GitGraph, type GraphCommit } from "./GitGraph";
 import { ModelPanel } from "./ModelPanel";
 import { AgentPanel } from "./AgentPanel";
@@ -51,9 +52,18 @@ const GIT_POLL_MS = 2500;
 export function RightColumn({
   projects,
   projectId,
+  shellScope = "all",
 }: {
   projects: Project[];
   projectId: string | null;
+  /**
+   * Which companion shells this column mounts. `"all"` (the live shell in `App.tsx`): one
+   * for every session of every project, kept mounted for good. `"project"` (the routed
+   * `WorkspacePage`, one column per project visit): only this project's sessions and the
+   * sessions borrowed into its layout, each mounted the first time its shell is shown
+   * during this visit and then kept.
+   */
+  shellScope?: "all" | "project";
 }) {
   const topTab = useStore((s) => s.topTab);
   const setTopTab = useStore((s) => s.setTopTab);
@@ -263,6 +273,21 @@ export function RightColumn({
   const allSessions = projects
     .flatMap((p) => p.sessions.map((s) => ({ session: s, project: p })))
     .sort((a, b) => a.session.id.localeCompare(b.session.id));
+  const shellVisible = (sessionId: string) =>
+    activeSessionId === sessionId && bottomTab === "terminal";
+  // Shells mounted by this column in "project" scope (unused in "all").
+  const shellMounted = useRef<Set<string>>(new Set());
+  const inLayout = new Set(shellScope === "project" ? workspaceSessionIds(layout) : []);
+  const shellSessions =
+    shellScope === "all"
+      ? allSessions
+      : allSessions.filter(({ session, project }) => {
+          if (shellMounted.current.has(session.id)) return true;
+          if (project.id !== projectId && !inLayout.has(session.id)) return false;
+          if (!shellVisible(session.id)) return false;
+          shellMounted.current.add(session.id);
+          return true;
+        });
 
   return (
     <div className="right-col">
@@ -350,14 +375,14 @@ export function RightColumn({
           )}
         </div>
         <div className="panel-content bottom-content">
-          {allSessions.map(({ session, project }) => (
+          {shellSessions.map(({ session, project }) => (
             <TerminalView
               key={`${session.id}::term`}
               sessionId={`${session.id}::term`}
               projectId={project.id}
               workingDirectory={effectiveDirOf(project, session, sessionDirs)}
               dirReady={!session.worktreePath || sessionDirs[session.id] !== undefined}
-              visible={activeSessionId === session.id && bottomTab === "terminal"}
+              visible={shellVisible(session.id)}
               focusOnReveal={focusShellOnReveal}
               shellOnly
             />
