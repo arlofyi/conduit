@@ -40,6 +40,7 @@ import { useDoneSeen } from "./hooks/useDoneSeen";
 import { useAutoStopIdle } from "./hooks/useAutoStopIdle";
 import { useIdeBridge } from "./hooks/useIdeBridge";
 import { useSessionDirs } from "./hooks/useSessionDirs";
+import { useSessionStarter } from "./hooks/useSessionStarter";
 import { useSessionContext } from "./hooks/useSessionContext";
 import { getLastFocusedEditor } from "./monaco/setup";
 import { Sidebar } from "./components/Sidebar";
@@ -132,6 +133,7 @@ export default function App() {
   useAutoStopIdle();
   useDoneSeen();
   useSessionDirs();
+  useSessionStarter();
   useIdeBridge();
   useSessionContext();
   const projects = useStore((s) => s.projects);

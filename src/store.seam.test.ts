@@ -32,6 +32,10 @@ const ALLOWED = new Map<string, string>([
     "the agent-terminal spawn — the one sanctioned consumer, since a spawn must " +
       "create the worktree it is about to run in",
   ],
+  [
+    "src/sessionSpawn.ts",
+    "the one pty_spawn caller: an agent spawn must use intent so it creates its worktree",
+  ],
   ["src/store.seam.test.ts", "this test"],
 ]);
 
