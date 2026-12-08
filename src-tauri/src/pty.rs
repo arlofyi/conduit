@@ -68,32 +68,33 @@ impl SinkState {
     }
 }
 
-/// What a newly attached terminal must be sent BEFORE the winsize nudge, in order of
-/// precedence: the cold-spawn snapshot a headless spawn held back (consumed by the caller,
-/// so it reaches the first attach only); else, for a session NOT wrapped in tmux, the output
-/// ring (a plain shell does not repaint on a resize, tmux does); else nothing.
+/// What a newly attached terminal must be sent BEFORE the winsize nudge. Under tmux: the
+/// cold-spawn snapshot a headless spawn held back (consumed by the caller, so it reaches the
+/// first attach only), else nothing. Without tmux: that snapshot followed by the output ring
+/// (a plain shell does not repaint on a resize, tmux does).
 fn first_frame_decision(
     held_snapshot: Option<Vec<u8>>,
     tmux_wrapped: bool,
     ring: &[u8],
 ) -> Option<Vec<u8>> {
-    if let Some(snapshot) = held_snapshot {
-        return Some(snapshot);
-    }
+    // tmux redraws the whole pane itself, so the ring would print the screen twice; only
+    // the pre-spawn history a headless spawn held back is still missing.
     if tmux_wrapped {
-        return None;
+        return held_snapshot.filter(|s| !s.is_empty());
     }
-    // The ring drops bytes from its front, so it may open inside a multi-byte character;
-    // skip the continuation bytes (0b10xxxxxx), the same cut `scrollback::trailing` makes.
+    // No tmux: the snapshot is the history from before this spawn, the ring is everything
+    // since, in that order. The ring drops bytes from its front, so it may open inside a
+    // multi-byte character; skip the continuation bytes (0b10xxxxxx).
     let start = ring
         .iter()
         .position(|b| (b & 0b1100_0000) != 0b1000_0000)
         .unwrap_or(ring.len());
-    let cut = &ring[start..];
-    if cut.is_empty() {
+    let mut out = held_snapshot.unwrap_or_default();
+    out.extend_from_slice(&ring[start..]);
+    if out.is_empty() {
         None
     } else {
-        Some(cut.to_vec())
+        Some(out)
     }
 }
 
@@ -2226,18 +2227,27 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_held_by_a_headless_spawn_goes_to_the_first_attach_only() {
-        // First attach: the held snapshot wins, under tmux or not.
+    fn without_tmux_a_held_snapshot_is_followed_by_the_ring() {
+        assert_eq!(
+            first_frame_decision(Some(b"old|".to_vec()), false, b"new"),
+            Some(b"old|new".to_vec())
+        );
+    }
+
+    #[test]
+    fn under_tmux_a_held_snapshot_goes_alone() {
         assert_eq!(
             first_frame_decision(Some(b"old".to_vec()), true, b"ring"),
             Some(b"old".to_vec())
         );
+    }
+
+    #[test]
+    fn a_second_attach_without_tmux_gets_the_ring_alone() {
         assert_eq!(
-            first_frame_decision(Some(b"old".to_vec()), false, b"ring"),
-            Some(b"old".to_vec())
+            first_frame_decision(None, false, b"ring"),
+            Some(b"ring".to_vec())
         );
-        // It was taken, so the next attach sees none and falls back to the tmux rule.
-        assert_eq!(first_frame_decision(None, true, b"ring"), None);
     }
 
     #[test]
