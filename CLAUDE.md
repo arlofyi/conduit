@@ -485,7 +485,9 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   `binary_names`; `.exe` after the triple on Windows). The binary is built, never committed
   (`src-tauri/binaries/`), and a build without it must still run: `find_binary` returning
   `None` is an ordinary answer. Verified by running it: macOS (here), Windows 11 on ARM
-  under x64 emulation (a VM, 2026-12-09, twelve checks). Linux has only been compiled;
+  under x64 emulation (a VM, 2026-12-09, twelve checks), Ubuntu 26.04 ARM64 under
+  Wayland (a VM, same day, fourteen checks, incl. 0600 secrets and a clean stop on SIGTERM).
+  The x86_64 Linux binary, the one the `.deb` ships, has only been compiled;
   `.github/workflows/agents-engine.yml` builds and BOOTS it on all three (`smoke.ts`).
 - **The binary must run where it was not built, and the build refuses one that would not.**
   `playwright-core` finds its files through `__dirname`, which Bun fixes to the BUILD

@@ -7,8 +7,7 @@ All notable changes to Conduit are documented here. This project uses
 
 - **Added — agents and services on Windows and Linux.** Hired agents, their schedules and
   connected services now come with Conduit on all three systems. On Windows, an unsigned
-  build is stopped by Smart App Control where that is switched on. Linux has been built
-  but not yet run on a Linux machine.
+  build is stopped by Smart App Control where that is switched on.
 - **Changed — the right column has six tabs.** Files, Changes and History sit on top;
   Terminals, Session and Activity below. Session holds Model, Subagents (the old Agents tab)
   and Agent profile as collapsible sections. Activity holds Jobs, Decisions and Messages
