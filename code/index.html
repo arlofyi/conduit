@@ -113,6 +113,23 @@ Added a health route and mounted it.
   </div>
 </section>
 
+<section class="band" id="cloud">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">Sign in to Conduit Cloud</h2>
+      <p class="lede">Conduit Cloud is the hosted model service behind Conduit Code. It needs an account, and you sign in from the terminal.</p>
+      <div class="cmd-wrap"><pre class="cmd">conduit login</pre></div>
+      <p class="hero-meta"><span><a class="link" href="https://cloud.conduitcode.dev/">Open Conduit Cloud</a></span><span><a class="link" href="../auth.md">auth.md for agents</a></span></p>
+    </div>
+    <ul class="rows">
+      <li><b>A code, not a password</b><span>The command prints a short code and a link. You open the link in a browser, sign in and approve that code. Nothing is typed into the terminal.</span></li>
+      <li><b>Ten minutes to approve</b><span>A code that is not approved in ten minutes stops working. Run the command again for a new one.</span></li>
+      <li><b>Tokens that renew</b><span>The terminal holds an access token that lasts an hour and renews by itself. A device that has not been used for 30 days signs in again.</span></li>
+      <li><b>Sign out</b><span><code>conduit logout</code> revokes that device. Your other devices stay signed in.</span></li>
+    </ul>
+  </div>
+</section>
+
 <section class="band">
   <div class="wrap">
     <div class="pad"><h2 class="h2">What v0 means</h2></div>

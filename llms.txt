@@ -6,6 +6,10 @@
 
 - [Build a plugin](https://conduitproject.com/docs/plugins.md): folder layout, manifest.json, the plugin module, permissions, events, API reference, sandbox limits, and a checklist for agents writing a plugin.
 
+## Sign-in
+
+- [auth.md](https://conduitproject.com/auth.md): what needs an account (only Conduit Cloud, the hosted model service behind Conduit Code) and how a client signs in with the OAuth device flow.
+
 ## Inside a Conduit session
 
 - Run `conduit --skill` to print the manual for the `conduit` command (background jobs, status reports, opening projects, starting sessions).

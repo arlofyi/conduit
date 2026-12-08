@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills": [
+    {
+      "name": "conduit-plugins",
+      "type": "skill-md",
+      "description": "How to write a Conduit plugin: folder layout, manifest.json, the plugin module, permissions, events, the API, and the sandbox it runs in.",
+      "url": "https://conduitproject.com/.well-known/agent-skills/conduit-plugins/SKILL.md",
+      "digest": "sha256:69c3d8193238abfb14e2f594395407757152d291aa6a046a90b9a8027bda91f0"
+    }
+  ]
+}

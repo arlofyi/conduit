@@ -10,6 +10,7 @@
 // than publish an empty changelog.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -181,6 +182,8 @@ const globals = {
 
 const layout = readFileSync(join(here, "src/layout.html"), "utf8");
 let built = 0;
+const urls = []; // every page's canonical address, for sitemap.xml
+const skills = []; // one entry per doc, for the agent skills index
 
 function emit(name, meta, body) {
   const path = meta.path || "";
@@ -206,6 +209,7 @@ function emit(name, meta, body) {
   const out = path ? join(here, path, "index.html") : join(here, "index.html");
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, html);
+  urls.push(vars.canonical);
   built++;
 }
 
@@ -244,7 +248,59 @@ ${rel(html)}
   </div>
 </section>`;
   emit(file, { ...meta, path, nav: "docs", raw: true }, page);
-  writeFileSync(join(here, "docs", `${name}.md`), md.replace(/\]\(\/(?!\/)/g, `](${SITE}/`));
+  const plain = md.replace(/\]\(\/(?!\/)/g, `](${SITE}/`);
+  writeFileSync(join(here, "docs", `${name}.md`), plain);
+
+  // The same guide as an agent skill (agentskills.io discovery, v0.2.0).
+  const skillName = `conduit-${name}`;
+  const skill = `---\nname: ${skillName}\ndescription: ${JSON.stringify(meta.description)}\n---\n\n${plain.replace(/^\n+/, "")}`;
+  const skillDir = join(here, ".well-known/agent-skills", skillName);
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(join(skillDir, "SKILL.md"), skill);
+  skills.push({
+    name: skillName,
+    type: "skill-md",
+    description: meta.description,
+    url: `${SITE}/.well-known/agent-skills/${skillName}/SKILL.md`,
+    digest: `sha256:${createHash("sha256").update(skill).digest("hex")}`,
+  });
 }
+
+/* ---------- files for crawlers and agents ---------- */
+
+writeFileSync(
+  join(here, ".well-known/agent-skills/index.json"),
+  JSON.stringify({ $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json", skills }, null, 2) + "\n"
+);
+
+writeFileSync(
+  join(here, "sitemap.xml"),
+  `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urls.sort().map((u) => `  <url><loc>${u}</loc></url>`).join("\n")}
+</urlset>
+`
+);
+
+// The policy: everything is public and may be searched, quoted in answers and
+// trained on. Change CONTENT_SIGNAL to change it; contentsignals.org has the terms.
+const CONTENT_SIGNAL = "search=yes, ai-input=yes, ai-train=yes";
+const AI_BOTS = ["GPTBot", "OAI-SearchBot", "ChatGPT-User", "ClaudeBot", "Claude-Web", "Claude-User", "anthropic-ai", "Google-Extended", "PerplexityBot", "CCBot"];
+writeFileSync(
+  join(here, "robots.txt"),
+  `# ${SITE}
+# Agents: the documentation index is ${SITE}/llms.txt
+
+User-agent: *
+Content-Signal: ${CONTENT_SIGNAL}
+Allow: /
+
+${AI_BOTS.map((b) => `User-agent: ${b}`).join("\n")}
+Content-Signal: ${CONTENT_SIGNAL}
+Allow: /
+
+Sitemap: ${SITE}/sitemap.xml
+`
+);
 
 console.log(`built ${built} pages, ${releases.length} releases, latest ${globals.latest_version}`);
