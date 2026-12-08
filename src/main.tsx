@@ -7,6 +7,7 @@ import { applyTheme, resolveThemeId, readStoredPref, systemPrefersDark, watchSys
 import { initMonaco } from "./monaco/setup";
 import "@xterm/xterm/css/xterm.css";
 import "./theme.css";
+import "./welcome/welcome.css";
 
 // Uncaught errors and unhandled rejections go to the local log (diag.rs), never off-device.
 installGlobalErrorHandlers();

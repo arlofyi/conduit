@@ -48,7 +48,7 @@ import { NowView } from "./components/NowView";
 import { StubView } from "./components/StubView";
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
 import { RightColumn } from "./components/RightColumn";
-import { Onboarding } from "./components/Onboarding";
+import { Welcome } from "./welcome/Welcome";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { TmuxNotice } from "./components/TmuxNotice";
 import { ConversationRepairNotice } from "./components/ConversationRepairNotice";
@@ -1265,7 +1265,7 @@ export default function App() {
       style={{ ["--sidebar-w" as string]: `${sidebarWidth}px` }}
     >
       {!sidebarCollapsed && <Sidebar />}
-      {!welcomedAt && <Onboarding />}
+      {!welcomedAt && <Welcome />}
       {!sidebarCollapsed && (
         <div
           className={`sidebar-resizer ${sidebarDragging ? "dragging" : ""}`}
