@@ -84,3 +84,16 @@ export function devWatchList(
     .map((d) => d.id)
     .sort();
 }
+
+/** What a Plugins-page row says about an app plugin, in this order: not enabled is off
+ *  (nothing about errors, even if the host still reports one); changed or never-approved
+ *  files need approval; a start that failed is errored; otherwise running. */
+export function rowState(
+  d: PluginDescriptor,
+  hostStatus: "running" | "errored" | "stopped",
+): "off" | "needs-approval" | "errored" | "running" {
+  const a = approvalState(d);
+  if (a === "off") return "off";
+  if (a === "needs-approval") return "needs-approval";
+  return hostStatus === "errored" ? "errored" : "running";
+}

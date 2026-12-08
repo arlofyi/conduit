@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalState, bootPlan, devWatchList, movedWhileRunning, reconcile } from "./boot";
+import { approvalState, bootPlan, rowState, devWatchList, movedWhileRunning, reconcile } from "./boot";
 import type { PluginDescriptor, PluginRecord } from "../types";
 
 const ok = { safeMode: false, crashed: null };
@@ -119,5 +119,16 @@ describe("devWatchList", () => {
       run: "running", err: "errored", stopped: "stopped", off: "errored", nodev: "running",
     };
     expect(devWatchList(descs, (id) => status[id] ?? "stopped")).toEqual(["err", "run"]);
+  });
+});
+
+describe("rowState", () => {
+  it("follows the row rule in order", () => {
+    expect(rowState(d("a", "app", { enabled: false }), "errored")).toBe("off");
+    expect(rowState(d("a", "app", null), "errored")).toBe("off");
+    expect(rowState(d("a", "app", { enabled: true, consentedHash: "old" }), "errored")).toBe("needs-approval");
+    expect(rowState(d("a", "app", { enabled: true, consentedHash: "h" }), "errored")).toBe("errored");
+    expect(rowState(d("a", "app", { enabled: true, consentedHash: "h" }), "running")).toBe("running");
+    expect(rowState(d("a", "app", { enabled: true, dev: true }), "stopped")).toBe("running");
   });
 });

@@ -1,9 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { useStore } from "../store";
 import { PluginConsentDialog } from "./PluginConsentDialog";
+import { AppPluginConsentDialog } from "./AppPluginConsentDialog";
+import { appPluginHost } from "../plugins/app/host";
+import { rowState } from "../plugins/app/boot";
+import { runtimeOf } from "../plugins/types";
 import type { PluginDescriptor, PluginManifest, PluginPermission } from "../plugins/types";
-import { Button, ButtonRow } from "./ui";
+import { Badge, Button, ButtonRow, Notice, Switch } from "./ui";
 
 function statusOf(d: PluginDescriptor): string {
   if (!d.manifest) return "error";
@@ -26,12 +31,43 @@ export function PluginsPanel() {
   const disablePlugin = useStore((s) => s.disablePlugin);
   const removePlugin = useStore((s) => s.removePlugin);
   const setAll = useStore((s) => s.setAllPluginsEnabled);
+  const approveAppPlugin = useStore((s) => s.approveAppPlugin);
+  const setPluginDev = useStore((s) => s.setPluginDev);
+  const boot = useStore((s) => s.pluginBoot);
   const [consent, setConsent] = useState<PluginManifest | null>(null);
+  const [appConsent, setAppConsent] = useState<PluginDescriptor | null>(null);
+  // Bumps whenever a plugin starts, fails or stops, so rows re-read the host.
+  useSyncExternalStore(
+    (fn) => appPluginHost.subscribe(fn),
+    () => plugins.map((d) => `${d.id}:${appPluginHost.status(d.id)}:${appPluginHost.errorOf(d.id) ?? ""}`).join("|"),
+  );
 
   useEffect(() => { void refresh(); }, [refresh]);
 
+  const safeMode = !!boot?.safeMode;
+  const crashedName = boot?.crashed
+    ? (plugins.find((p) => p.id === boot.crashed)?.manifest?.name ?? boot.crashed)
+    : null;
+
+  const restartSafe = async () => {
+    await invoke("plugin_safe_restart");
+    await relaunch();
+  };
+
+  const approve = async () => {
+    if (!appConsent) return;
+    try {
+      await approveAppPlugin(appConsent.id);
+    } catch (e) {
+      void refresh();
+      throw e;
+    }
+    setAppConsent(null);
+  };
+
   const onToggle = (d: PluginDescriptor) => {
     if (d.record?.enabled) { void disablePlugin(d.id); return; }
+    if (runtimeOf(d) === "app") { setAppConsent(d); return; }
     if (needsConsent(d)) { setConsent(d.manifest); return; }
     void enablePlugin(d.id, (d.manifest?.permissions ?? []) as PluginPermission[], d.manifest!.version);
   };
@@ -45,40 +81,97 @@ export function PluginsPanel() {
   return (
     <div className="plugins-panel">
       <p className="settings-intro">
-        Plugins extend Conduit. They run sandboxed and only get the access you grant.
-        Drop a plugin folder into the plugins directory, then enable it here.
+        Plugins extend Conduit. A sandboxed plugin gets only the access you grant. A full-access plugin runs as part of Conduit.
       </p>
+      {safeMode && (
+        <Notice tone="warn">Plugins are off for this launch.</Notice>
+      )}
+      {crashedName && (
+        <Notice tone="warn">{crashedName} was turned off because Conduit closed while it was starting.</Notice>
+      )}
       <ButtonRow align="start">
         <Button variant="secondary" onClick={() => void invoke<string>("open_plugins_dir").then((p) => console.log("plugins dir:", p))}>
           Open plugins folder
         </Button>
         <Button variant="secondary" onClick={() => void refresh()}>Rescan</Button>
         <Button variant="danger" onClick={() => void setAll(false)}>Disable all</Button>
+        <Button variant="secondary" onClick={() => void restartSafe()}>Restart without plugins</Button>
       </ButtonRow>
       <ul className="plugins-list">
-        {plugins.map((d) => (
-          <li key={d.id} className="plugin-row">
-            <div className="plugin-meta">
-              <div className="plugin-name">{d.manifest?.name ?? d.id}</div>
-              <div className="plugin-sub">
-                {d.manifest ? `v${d.manifest.version} — ${statusOf(d)}` : d.problems[0]}
-              </div>
-              {d.record?.enabled && (
-                <div className="plugin-perms">
-                  {(d.record.grantedPermissions ?? []).join(", ") || "no permissions"}
+        {plugins.map((d) => {
+          const isApp = runtimeOf(d) === "app";
+          const state = isApp ? rowState(d, appPluginHost.status(d.id)) : null;
+          const usable = !!d.manifest && d.problems.length === 0;
+          return (
+            <li key={d.id} className="plugin-row">
+              <div className="plugin-meta">
+                <div className="plugin-name tw:flex tw:items-center tw:gap-1.5">
+                  {d.manifest?.name ?? d.id}
+                  {isApp && <Badge tone="warn">Full access</Badge>}
+                  {isApp && d.record?.enabled && d.record.dev && <Badge tone="accent">Developer</Badge>}
                 </div>
-              )}
-            </div>
-            <div className="plugin-controls">
-              {d.manifest && d.problems.length === 0 && (
-                <Button variant="secondary" onClick={() => onToggle(d)}>{d.record?.enabled ? "Disable" : "Enable"}</Button>
-              )}
-              <Button variant="danger" onClick={() => void removePlugin(d.id)}>Remove</Button>
-            </div>
-          </li>
-        ))}
+                <div className="plugin-sub">
+                  {d.manifest ? `v${d.manifest.version} — ${statusOf(d)}` : d.problems[0]}
+                </div>
+                {state === "needs-approval" && (
+                  <div className="tw:mt-1 tw:flex tw:items-center tw:gap-2 tw:text-note tw:text-mid">
+                    <span>This plugin's files changed since you approved it. It is not running.</span>
+                    <Button variant="secondary" onClick={() => setAppConsent(d)}>Review and approve</Button>
+                  </div>
+                )}
+                {state === "errored" && (
+                  <div className="tw:mt-1 tw:text-note tw:text-mid">
+                    Could not start: {appPluginHost.errorOf(d.id) ?? "unknown error"}
+                  </div>
+                )}
+                {isApp && usable && (
+                  <div className="tw:mt-1 tw:flex tw:items-center tw:gap-2 tw:text-note tw:text-mid">
+                    <Switch
+                      checked={!!d.record?.dev}
+                      onChange={(on) => void setPluginDev(d.id, on)}
+                      label={`Developer mode for ${d.manifest?.name ?? d.id}`}
+                    />
+                    <span>
+                      <span className="tw:text-bright">Developer mode</span>{" "}
+                      Reloads when its files change and skips the changed-files check.
+                    </span>
+                  </div>
+                )}
+                {!isApp && d.record?.enabled && (
+                  <div className="plugin-perms">
+                    {(d.record.grantedPermissions ?? []).join(", ") || "no permissions"}
+                  </div>
+                )}
+              </div>
+              <div className="plugin-controls">
+                {usable && (
+                  isApp ? (
+                    <Switch
+                      checked={!!d.record?.enabled}
+                      disabled={safeMode && !d.record?.enabled}
+                      onChange={() => onToggle(d)}
+                      label={`Enable ${d.manifest?.name ?? d.id}`}
+                    />
+                  ) : (
+                    <Button variant="secondary" disabled={safeMode && !d.record?.enabled} onClick={() => onToggle(d)}>
+                      {d.record?.enabled ? "Disable" : "Enable"}
+                    </Button>
+                  )
+                )}
+                <Button variant="danger" onClick={() => void removePlugin(d.id)}>Remove</Button>
+              </div>
+            </li>
+          );
+        })}
         {plugins.length === 0 && <li className="plugin-row empty">No plugins installed.</li>}
       </ul>
+      {appConsent && (
+        <AppPluginConsentDialog
+          name={appConsent.manifest?.name ?? appConsent.id}
+          onApprove={approve}
+          onCancel={() => setAppConsent(null)}
+        />
+      )}
       {consent && (
         <PluginConsentDialog
           manifest={consent}

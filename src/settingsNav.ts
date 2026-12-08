@@ -134,7 +134,7 @@ export const SECTIONS: readonly SettingsSection[] = [
     group: "Privacy & security",
     keywords: "telemetry anonymous usage statistics opt out do not track",
   },
-  { id: "plugins", label: "Plugins", group: "Extensions", keywords: "community extensions install" },
+  { id: "plugins", label: "Plugins", group: "Extensions", keywords: "community extensions install safe mode developer trusted" },
   {
     id: "mobile",
     label: "Mobile",
