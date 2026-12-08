@@ -265,6 +265,8 @@ export default function App() {
   //   see `tabSwitchDigit`, which owns that decision and is tested.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // The welcome covers the app: its shortcuts would act on panes nobody can see.
+      if (!useStore.getState().welcomedAt) return;
       if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
         e.preventDefault();
         e.stopPropagation();

@@ -11,8 +11,9 @@
 //! - **Looking never reads a secret.** The sign-in probe asks the Keychain whether an entry
 //!   EXISTS (`find-generic-password` without `-w`), which reads nothing and raises no
 //!   prompt. The plan-usage path reads the token, and only on explicit user action.
-//! - **Each probe has its own deadline.** A slow `claude --version` (a cold nvm shell) costs
-//!   that row, never the page.
+//! - **Each probe has its own deadline, and a child that overruns it is killed.** A slow
+//!   `claude --version` (a cold nvm shell) costs that row, never the page, and leaves no
+//!   shell behind: the page rechecks every time the window regains focus.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -158,66 +159,120 @@ fn platform() -> &'static str {
     }
 }
 
-/// stdout of a command that has to find an AGENT binary, run the way a session would find
-/// it: the login shell plus the fallback folders on POSIX, cmd.exe on Windows.
-fn agent_stdout(cmd: &str) -> Option<String> {
+/// Run `cmd` and give back its stdout, or None when it fails, exits non-zero, or is still
+/// running at `limit`. A child that overruns is KILLED and reaped: this is called again
+/// every time the window regains focus, and a hung login shell left behind on each call
+/// would pile up without bound.
+///
+/// stdout is read after exit. Every probe here prints a line or two, far under a pipe's
+/// buffer, so the child never blocks on a reader that is not there yet.
+pub fn run_bounded(mut cmd: std::process::Command, limit: Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+/// A command that has to find an AGENT binary, built the way a session would find it: the
+/// login shell plus the fallback folders on POSIX, cmd.exe on Windows.
+fn agent_command(cmd: &str) -> std::process::Command {
     use crate::agent::UserPath;
     use crate::NoWindow;
     #[cfg(windows)]
-    let out = {
+    let mut command = {
         let shell = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_string());
-        std::process::Command::new(shell)
-            .args(["/C", cmd])
-            .env_remove("npm_config_prefix")
-            .user_path()
-            .no_window()
-            .output()
+        let mut command = std::process::Command::new(shell);
+        command.args(["/C", cmd]);
+        command
     };
     #[cfg(not(windows))]
-    let out = {
+    let mut command = {
         let cmd = format!("{}{cmd}", agent::posix_path_fallback());
-        std::process::Command::new(crate::pty::login_shell())
-            .args(["-i", "-l", "-c", &cmd])
-            .env_remove("npm_config_prefix")
-            .user_path()
-            .no_window()
-            .output()
+        let mut command = std::process::Command::new(crate::pty::login_shell());
+        command.args(["-i", "-l", "-c", &cmd]);
+        command
     };
-    let out = out.ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    command
+        .env_remove("npm_config_prefix")
+        .user_path()
+        .no_window();
+    command
 }
 
-/// stdout of a plain program on Conduit's own PATH (git, tmux by absolute path).
-fn tool_stdout(program: &std::ffi::OsStr, arg: &str) -> Option<String> {
+/// A plain program on Conduit's own PATH (git, tmux by absolute path, xcode-select).
+fn tool_command(program: &std::ffi::OsStr, arg: &str) -> std::process::Command {
     use crate::NoWindow;
-    let out = std::process::Command::new(program)
-        .arg(arg)
-        .no_window()
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let mut command = std::process::Command::new(program);
+    command.arg(arg).no_window();
+    command
 }
 
 fn on_path(bin: &str) -> bool {
     tmux::find_in_path(bin, std::env::var("PATH").ok().as_deref()).is_some()
 }
 
+/// True when running `git` would not run Git at all. On a Mac without Apple's developer
+/// tools, `/usr/bin/git` is a stub that raises the system's "install the command line
+/// developer tools" dialog. A check that looks and changes nothing must not raise it,
+/// least of all again every time that dialog is dismissed and the window regains focus.
+pub fn apple_git_stub(git: Option<&std::path::Path>, developer_tools: bool) -> bool {
+    git == Some(std::path::Path::new("/usr/bin/git")) && !developer_tools
+}
+
+/// `git --version`, or None when Git is missing (or is Apple's stub; see `apple_git_stub`).
+fn git_version_line() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let git = tmux::find_in_path("git", std::env::var("PATH").ok().as_deref());
+        let developer_tools = run_bounded(
+            tool_command(std::ffi::OsStr::new("/usr/bin/xcode-select"), "-p"),
+            PROBE_DEADLINE,
+        )
+        .is_some();
+        if apple_git_stub(git.as_deref(), developer_tools) {
+            return None;
+        }
+    }
+    run_bounded(
+        tool_command(std::ffi::OsStr::new("git"), "--version"),
+        PROBE_DEADLINE,
+    )
+}
+
 /// Whether the macOS Keychain holds Claude Code's login. Existence only: no `-w`, so
-/// nothing is read and no prompt is raised.
+/// nothing is read and no prompt is raised. stdout (the entry's attributes, never its
+/// secret) is discarded unread.
 fn keychain_has_claude_login() -> bool {
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", "Claude Code-credentials"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        let mut command = std::process::Command::new("/usr/bin/security");
+        command.args(["find-generic-password", "-s", "Claude Code-credentials"]);
+        run_bounded(command, PROBE_DEADLINE).is_some()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -225,44 +280,60 @@ fn keychain_has_claude_login() -> bool {
     }
 }
 
-/// Run one probe under the deadline; a timeout is logged by name and reads as None.
-fn probe<T: Send + 'static>(
-    name: &'static str,
-    f: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    let got = with_deadline(PROBE_DEADLINE, f);
+/// Set while an agents probe that overran its deadline is still running somewhere.
+/// `detect_agents` owns its own children, so it cannot be killed from here; it is not
+/// started a second time on top of itself instead.
+static AGENTS_PROBE_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn detect_agents_once() -> Option<Vec<agent::AgentInfo>> {
+    use std::sync::atomic::Ordering;
+    if AGENTS_PROBE_RUNNING.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    with_deadline(PROBE_DEADLINE, || {
+        let found = agent::detect_agents();
+        AGENTS_PROBE_RUNNING.store(false, Ordering::SeqCst);
+        found
+    })
+}
+
+/// A probe that gave no answer is logged by name, never with what it was looking at.
+fn named<T>(name: &str, got: Option<T>) -> Option<T> {
     if got.is_none() {
-        crate::diag::warn("setup_facts", format!("{name} probe timed out"));
+        crate::diag::warn_once(
+            &format!("setup_facts:{name}"),
+            "setup_facts",
+            format!("{name} probe gave no answer"),
+        );
     }
     got
 }
 
 pub fn read() -> SetupFacts {
     // Started together, collected in turn: the page waits for the slowest, never the sum.
-    let agents = std::thread::spawn(|| probe("agents", agent::detect_agents));
+    let agents = std::thread::spawn(detect_agents_once);
     let claude_version =
-        std::thread::spawn(|| probe("claude", || agent_stdout("claude --version")));
-    let git = std::thread::spawn(|| {
-        probe("git", || {
-            tool_stdout(std::ffi::OsStr::new("git"), "--version")
-        })
-    });
-    let keychain = std::thread::spawn(|| probe("keychain", keychain_has_claude_login));
+        std::thread::spawn(|| run_bounded(agent_command("claude --version"), PROBE_DEADLINE));
+    let git = std::thread::spawn(git_version_line);
+    let keychain = std::thread::spawn(keychain_has_claude_login);
     #[cfg(not(windows))]
     let tmux_fact = std::thread::spawn(|| {
-        probe("tmux", || {
-            tmux::find_tmux().map(|path| ToolFact {
-                installed: true,
-                version: tool_stdout(path.as_os_str(), "-V").and_then(|s| parse_version(&s)),
-            })
+        tmux::find_tmux().map(|path| ToolFact {
+            installed: true,
+            version: run_bounded(tool_command(path.as_os_str(), "-V"), PROBE_DEADLINE)
+                .and_then(|s| parse_version(&s)),
         })
     });
 
-    let agents = agents.join().ok().flatten().unwrap_or_default();
-    let claude_found = agents.iter().any(|a| a.id == AgentId::Claude && a.found);
-    let claude_version = claude_version.join().ok().flatten().flatten();
-    let git = git.join().ok().flatten().flatten();
-    let keychain = keychain.join().ok().flatten().unwrap_or(false);
+    let agents = named("agents", agents.join().ok().flatten()).unwrap_or_default();
+    let claude_version = claude_version.join().ok().flatten();
+    // Either probe is proof: when the agents scan gave no answer, a `claude` that printed
+    // its version is still installed.
+    let claude_found =
+        claude_version.is_some() || agents.iter().any(|a| a.id == AgentId::Claude && a.found);
+    let git = git.join().ok().flatten();
+    let keychain = keychain.join().unwrap_or(false);
 
     let api_key = std::env::var("ANTHROPIC_API_KEY").is_ok_and(|v| !v.trim().is_empty());
     let credentials_file = dirs::home_dir()
@@ -270,17 +341,10 @@ pub fn read() -> SetupFacts {
         .unwrap_or(false);
 
     #[cfg(not(windows))]
-    let tmux = Some(
-        tmux_fact
-            .join()
-            .ok()
-            .flatten()
-            .flatten()
-            .unwrap_or(ToolFact {
-                installed: false,
-                version: None,
-            }),
-    );
+    let tmux = Some(tmux_fact.join().ok().flatten().unwrap_or(ToolFact {
+        installed: false,
+        version: None,
+    }));
     #[cfg(windows)]
     let tmux = None;
 
@@ -377,6 +441,51 @@ mod tests {
         assert_eq!(slow, None);
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(with_deadline(Duration::from_secs(1), || 2), Some(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_past_its_deadline_is_killed_not_left_running() {
+        let marker =
+            std::env::temp_dir().join(format!("conduit-setup-facts-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(format!("sleep 1; echo late > '{}'", marker.display()));
+        let started = Instant::now();
+        assert_eq!(run_bounded(cmd, Duration::from_millis(100)), None);
+        assert!(started.elapsed() < Duration::from_millis(900));
+        // Had it only been abandoned, it would write the marker a second in.
+        sleep(Duration::from_millis(1400));
+        assert!(!marker.exists(), "the overrunning child was left running");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_finishes_gives_its_output_and_a_failing_one_gives_none() {
+        let mut ok = std::process::Command::new("/bin/sh");
+        ok.arg("-c").arg("echo tmux 3.5a");
+        assert_eq!(
+            run_bounded(ok, Duration::from_secs(4)).as_deref(),
+            Some("tmux 3.5a\n")
+        );
+        let mut bad = std::process::Command::new("/bin/sh");
+        bad.arg("-c").arg("echo nope; exit 3");
+        assert_eq!(run_bounded(bad, Duration::from_secs(4)), None);
+        let missing = std::process::Command::new("/nonexistent/conduit-no-such-tool");
+        assert_eq!(run_bounded(missing, Duration::from_secs(4)), None);
+    }
+
+    #[test]
+    fn apples_git_stub_is_never_run() {
+        use std::path::Path;
+        assert!(apple_git_stub(Some(Path::new("/usr/bin/git")), false));
+        assert!(!apple_git_stub(Some(Path::new("/usr/bin/git")), true));
+        assert!(!apple_git_stub(
+            Some(Path::new("/opt/homebrew/bin/git")),
+            false
+        ));
+        assert!(!apple_git_stub(None, false));
     }
 
     #[test]

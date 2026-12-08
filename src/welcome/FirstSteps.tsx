@@ -1,5 +1,7 @@
 import { useMemo } from "react";
 import { useStore } from "../store";
+import { useVisibleProjects } from "../hooks/useVisibleProjects";
+import { projectToOpen } from "./welcomeRules";
 import { StateMark } from "./StateMark";
 import { Btn, Close } from "./StepParts";
 import {
@@ -22,10 +24,10 @@ import {
 export function FirstSteps() {
   const hidden = useStore((s) => s.firstStepsHidden);
   const loaded = useStore((s) => s.stateLoaded);
-  const projects = useStore((s) => s.projects);
+  const projects = useVisibleProjects();
   const rooms = useStore((s) => s.rootChats.length);
   const setHidden = useStore((s) => s.setFirstStepsHidden);
-  const act = useStepActions();
+  const act = useStepActions(projects.map((p) => p.id));
 
   const progress = useMemo<StartProgress>(() => {
     const sessions = projects.flatMap((p) => p.sessions);
@@ -127,7 +129,7 @@ function StepRow({ step, next, onAct }: StepRowProps) {
 }
 
 /** What each step's button does. Dialogs belong to the sidebar, which is asked for them by name. */
-function useStepActions(): (id: FirstStepId) => void {
+function useStepActions(visibleIds: string[]): (id: FirstStepId) => void {
   const sendCommand = useStore((s) => s.sendCommand);
   const addRootChat = useStore((s) => s.addRootChat);
   const selectProject = useStore((s) => s.selectProject);
@@ -136,18 +138,29 @@ function useStepActions(): (id: FirstStepId) => void {
     const state = useStore.getState();
     // The sidebar owns both dialogs, so it has to be there to open them.
     if (state.sidebarCollapsed && id !== "room") state.toggleSidebar();
-    const project = state.projects[0];
+    // The project you are in, else the first this window shows: its row is one the
+    // sidebar can draw, which is what opens the dialog.
+    const projectId = projectToOpen(null, state.selectedProjectId, visibleIds);
 
     switch (id) {
       case "project":
         return sendCommand({ kind: "add-project" });
       case "session":
       case "conductor":
-        if (!project) return;
+        if (!projectId) return;
         // Selecting it first is what guarantees its row is drawn: a selected project is
         // never folded into Quiet.
-        selectProject(project.id);
-        return sendCommand({ kind: "new-session", projectId: project.id, conductor: id === "conductor" });
+        selectProject(projectId);
+        sendCommand({ kind: "new-session", projectId, conductor: id === "conductor" });
+        // A row that is still not drawn (inside a closed product) never takes the command.
+        // It is dropped then, so it cannot open a dialog later, out of nowhere.
+        setTimeout(() => {
+          const pending = useStore.getState().pendingCommand;
+          if (pending?.kind === "new-session" && pending.projectId === projectId) {
+            useStore.getState().clearCommand();
+          }
+        }, 500);
+        return;
       case "room":
         return void addRootChat();
       case "agent":

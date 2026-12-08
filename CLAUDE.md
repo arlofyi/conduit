@@ -2061,8 +2061,24 @@ Ported from Conduit Rooms' welcome; its files there are the visual reference.
   entry EXISTS (`find-generic-password`, no `-w`): nothing is read and no prompt is raised.
   It looks at the default account only, and a login that has expired still reads as found,
   which is why the row says "signed in" and never "working".
-- **Each probe has its own 4 s deadline** (`with_deadline`). A slow `claude --version` (a
-  cold nvm shell) costs that row, never the page. A probe that overruns is left to finish.
+- **Each probe has its own 4 s deadline, and a child that overruns is killed and reaped**
+  (`run_bounded`). A slow `claude --version` (a cold nvm shell) costs that row, never the
+  page. The page rechecks on every window focus, so an abandoned shell per check would
+  pile up without bound. `detect_agents` owns its own children and cannot be killed from
+  here; `AGENTS_PROBE_RUNNING` keeps a second one from starting on top of a hung first.
+- **Apple's `/usr/bin/git` stub is never run** (`apple_git_stub`). Without the developer
+  tools it raises the system's install dialog, and dismissing that refocuses the window,
+  which rechecks. Unverified on a Mac without the tools.
+- **The keyboard stays in the welcome while it covers the app.** Tab cycles inside it
+  (`welcomeRules.tabTarget`) and `App.tsx`'s shortcut handler returns early while
+  `welcomedAt` is unset: the terminals are mounted underneath, and a key that reached one
+  would be typed to an agent nobody can see.
+- **Only a project this window shows is opened or acted on** (`welcomeRules.projectToOpen`,
+  fed by `useVisibleProjects`): added on this run, else the one already selected, else the
+  first visible. `projects[0]` may belong to another profile, and "Show it again" must not
+  move the person off the project they are in.
+- **The project step checks the folder exists** (`dir_exists`) and that the path is
+  absolute: `Store::add_project` keeps any string it is given and never fails.
 - **Rust owns the install lines** (`AgentInfo.install_command`, `tmux::install_hint_here`,
   `git_install_hint`); `setupRows.ts` only words them. tmux is absent from the facts on
   Windows and curl is present only on Linux, and the rows follow.

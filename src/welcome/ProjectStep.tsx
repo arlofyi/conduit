@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useStore, type Project } from "../store";
 import { matchProjectByPath } from "../cliOpen";
 import { resolveProjectColor } from "../layout";
 import { Btn, Plus, Step, StepFooter } from "./StepParts";
+import { looksAbsolute } from "./welcomeRules";
 
 interface ProjectStepProps {
   onBack: () => void;
@@ -71,7 +73,10 @@ function AddFirst({ first, onBack, onSkip, onAdded }: AddFirstProps) {
     setBusy(true);
     setFailed(false);
     try {
-      await addProject(folder);
+      // The store keeps a path exactly as given and never checks it, so a typo or a
+      // "~/code" would become a project that points nowhere. Checked here instead.
+      const there = looksAbsolute(folder) && (await invoke<boolean>("dir_exists", { path: folder }));
+      if (there) await addProject(folder);
     } catch {
       /* reported below: no project appeared */
     }
@@ -121,7 +126,7 @@ function AddFirst({ first, onBack, onSkip, onAdded }: AddFirstProps) {
           </div>
           {failed ? (
             <p className="welcome-note bad" role="alert">
-              Conduit could not add that folder. Check that it exists, then try again.
+              Conduit could not find that folder. Give its full path, or choose it.
             </p>
           ) : (
             <p className="welcome-note dim">

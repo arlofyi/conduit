@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
+import { useVisibleProjects } from "../hooks/useVisibleProjects";
+import { projectToOpen, tabTarget } from "./welcomeRules";
 import { HelloStep } from "./HelloStep";
 import { LookStep } from "./LookStep";
 import { MachineStep } from "./MachineStep";
@@ -34,7 +36,8 @@ const LAST = STEPS.length - 1;
  * underneath (the keep-alive rule), so showing the welcome again mid-work costs nothing.
  */
 export function Welcome() {
-  const projects = useStore((s) => s.projects);
+  const projects = useVisibleProjects();
+  const selectedProjectId = useStore((s) => s.selectedProjectId);
   const leaveWelcome = useStore((s) => s.leaveWelcome);
   const selectProject = useStore((s) => s.selectProject);
   const setSettingsTab = useStore((s) => s.setSettingsTab);
@@ -44,8 +47,38 @@ export function Welcome() {
   const [heading, setHeading] = useState<"forward" | "back">("forward");
   const [addedId, setAddedId] = useState<string | null>(null);
 
-  // The project you just added is the one to open. Failing that, the first one here.
-  const project = projects.find((p) => p.id === addedId) ?? projects[0] ?? null;
+  // The project you just added is the one to open. Failing that, the one you were in
+  // (the welcome shown again must not move you), then the first one this window shows.
+  const openId = projectToOpen(
+    addedId,
+    selectedProjectId,
+    projects.map((p) => p.id),
+  );
+  const project = projects.find((p) => p.id === openId) ?? null;
+
+  // The app stays mounted underneath, terminals included, so the keyboard is kept here:
+  // Tab cycles inside the welcome and never reaches a terminal nobody can see.
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || !root.current) return;
+      const controls = Array.from(
+        root.current.querySelectorAll<HTMLElement>(
+          "button:not(:disabled), input:not(:disabled), a[href], [tabindex]:not([tabindex='-1'])",
+        ),
+      );
+      const to = tabTarget(
+        controls.length,
+        controls.indexOf(document.activeElement as HTMLElement),
+        event.shiftKey,
+      );
+      if (to === null) return;
+      event.preventDefault();
+      controls[to]?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
 
   const go = (to: number) => {
     setHeading(to > at ? "forward" : "back");
@@ -56,7 +89,8 @@ export function Welcome() {
 
   /** Puts the welcome away for good. With a project, the app opens in it. */
   const finish = () => {
-    if (project) selectProject(project.id);
+    // Selecting the project you are already in would be a needless re-select.
+    if (project && project.id !== selectedProjectId) selectProject(project.id);
     leaveWelcome();
   };
 
@@ -70,7 +104,7 @@ export function Welcome() {
   const step = STEPS[at];
 
   return (
-    <div className="welcome" role="dialog" aria-modal="true" aria-label="Welcome to Conduit">
+    <div ref={root} className="welcome" role="dialog" aria-modal="true" aria-label="Welcome to Conduit">
       <div className="welcome-drag" data-tauri-drag-region />
 
       <div className="welcome-scroll">
