@@ -27,11 +27,12 @@ use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::docs_access::{self, Caller, Level};
+use crate::docs_journal::Journal;
 use crate::fleet_mcp::{error_envelope, result_envelope};
 use crate::store::Store;
 use crate::url_key;
 use crate::vault_index::VaultIndex;
-use crate::vault_ops::{self, NoteRead};
+use crate::vault_ops::{self, Expect, NoteRead, WriteOutcome};
 use crate::vault_watch::VaultState;
 
 pub const SERVER_NAME: &str = "conduit-docs";
@@ -45,6 +46,13 @@ pub const READ_MAX_BYTES: usize = 256 * 1024;
 pub const SEARCH_MAX_HITS: usize = 50;
 /// Calls one caller may make in a minute.
 pub const CALLS_PER_MINUTE: usize = 60;
+/// And how many of them may change a note.
+pub const WRITES_PER_MINUTE: usize = 20;
+/// How much text one write may carry, in bytes.
+pub const WRITE_MAX_BYTES: usize = READ_MAX_BYTES;
+
+/// The event the window hears after an agent changed a note (for the toast).
+pub const WROTE_EVENT: &str = "docs-agent-wrote";
 
 /// The one answer for "you may not use the vault" AND "there is no vault". The two must
 /// not differ: a caller that was not let in learns nothing about what exists.
@@ -159,6 +167,41 @@ fn all_tools() -> Vec<(Level, Value)> {
                 "name": "vault_tags",
                 "description": "Every tag in the vault with the number of notes that carry it.",
                 "inputSchema": { "type": "object", "properties": {} }
+            }),
+        ),
+        (
+            Level::Write,
+            json!({
+                "name": "vault_create",
+                "description": format!("Create a new note with this text. It never replaces a note that is already there: pick another name, or read that note and use vault_write. Folders in the path that do not exist are made. Names may not contain # ^ | [ ] : or start with a dot. At most {} KB of text. Write Markdown; link to another note as [[Its name]].", WRITE_MAX_BYTES / 1024),
+                "inputSchema": { "type": "object", "required": ["path", "text"], "properties": {
+                    "path": { "type": "string", "description": "Where the note goes inside the vault: Projects/Roadmap.md (.md is added when left out)." },
+                    "text": { "type": "string", "description": "The whole text of the note." }
+                }}
+            }),
+        ),
+        (
+            Level::Write,
+            json!({
+                "name": "vault_write",
+                "description": format!("Replace the whole text of a note you have just read. Pass the mtimeMs and size vault_read gave you: if the note changed since (the person, Obsidian or another agent wrote it), nothing is written and you must read it again. The text it replaces is kept so the person can put it back. Change only what you were asked to change and keep the rest of the note as it was. At most {} KB. To add to the end of a note, vault_append is simpler.", WRITE_MAX_BYTES / 1024),
+                "inputSchema": { "type": "object", "required": ["path", "text", "mtimeMs", "size"], "properties": {
+                    "path": path_arg(),
+                    "text": { "type": "string", "description": "The whole new text of the note." },
+                    "mtimeMs": { "type": "number", "description": "mtimeMs from your vault_read of this note." },
+                    "size": { "type": "integer", "description": "size from your vault_read of this note." }
+                }}
+            }),
+        ),
+        (
+            Level::Write,
+            json!({
+                "name": "vault_append",
+                "description": "Add text at the end of a note, on a new line. Nothing already in the note is changed. The note must exist: use vault_create for a new one.",
+                "inputSchema": { "type": "object", "required": ["path", "text"], "properties": {
+                    "path": path_arg(),
+                    "text": { "type": "string", "description": "The text to add." }
+                }}
             }),
         ),
     ]
@@ -420,13 +463,169 @@ fn tags(index: &VaultIndex) -> String {
         .join("\n")
 }
 
+/// A note an agent may change: a markdown note, named as any other agent path.
+fn note_path(rel: &str) -> Result<String, String> {
+    let path = agent_path(rel)?;
+    if !path.to_ascii_lowercase().ends_with(".md") {
+        return Err("Only notes (.md) can be changed.".into());
+    }
+    Ok(path)
+}
+
+/// An argument's text exactly as given (a note's text is not trimmed).
+fn text_arg(args: &Value) -> Result<&str, String> {
+    let text = args
+        .get("text")
+        .and_then(|v| v.as_str())
+        .ok_or("Give the text.")?;
+    if text.len() > WRITE_MAX_BYTES {
+        return Err(format!(
+            "That is too much text for one write (at most {} KB).",
+            WRITE_MAX_BYTES / 1024
+        ));
+    }
+    Ok(text)
+}
+
+const CHANGED_SINCE: &str = "That note changed since you read it, so nothing was written. Read it again, make your change to the new text, then write.";
+
+/// The note as it is now, for a write: its text and the stat it was read at.
+fn current(root: &std::path::Path, path: &str) -> Result<(String, Expect), String> {
+    match vault_ops::read_note(root, path).map_err(|e| e.message())? {
+        NoteRead::Text {
+            text,
+            mtime_ms,
+            size,
+        } => Ok((text, Expect { mtime_ms, size })),
+        NoteRead::NotDownloaded => {
+            let _ = vault_ops::request_download(root, path);
+            Err("That note is in iCloud and not on this computer yet. It has been asked for: try again in a moment.".into())
+        }
+        _ => Err("That file cannot be changed here.".into()),
+    }
+}
+
+fn saved(outcome: WriteOutcome, done: &str) -> Result<String, String> {
+    match outcome {
+        WriteOutcome::Saved { mtime_ms, size } => {
+            Ok(format!("{done}\nmtimeMs: {mtime_ms}\nsize: {size}"))
+        }
+        WriteOutcome::Conflict { .. } => Err(CHANGED_SINCE.into()),
+        WriteOutcome::Missing => Err("There is no such note. Use vault_create to make it.".into()),
+    }
+}
+
+fn create(
+    root: &std::path::Path,
+    journal: &Journal,
+    caller: &Caller,
+    args: &Value,
+) -> Result<(String, String), String> {
+    let path = agent_path(str_arg(args, "path"))?;
+    if path.is_empty() {
+        return Err("Give the note a path.".into());
+    }
+    let text = vault_ops::in_shape(text_arg(args)?, vault_ops::TextShape::default());
+    let made = vault_ops::create_note_with(root, &path, &text).map_err(|e| e.message())?;
+    journal.record(&caller.label, "vault_create", root, &made, None);
+    Ok((format!("Created {made}."), made))
+}
+
+fn write(
+    root: &std::path::Path,
+    journal: &Journal,
+    caller: &Caller,
+    args: &Value,
+) -> Result<(String, String), String> {
+    let path = note_path(str_arg(args, "path"))?;
+    let text = text_arg(args)?;
+    let (Some(mtime_ms), Some(size)) = (
+        args.get("mtimeMs").and_then(|v| v.as_f64()),
+        args.get("size").and_then(|v| v.as_u64()),
+    ) else {
+        return Err("Pass the mtimeMs and size from your vault_read of this note.".into());
+    };
+    let (before, _) = current(root, &path)?;
+    if before.len() > READ_MAX_BYTES {
+        // The agent was shown only the first part of it.
+        return Err("That note is too long to be rewritten here. Use vault_append, or ask the person to edit it.".into());
+    }
+    let next = vault_ops::in_shape(text, vault_ops::text_shape(&before));
+    let outcome = vault_ops::write_note(root, &path, &next, Some(&Expect { mtime_ms, size }))
+        .map_err(|e| e.message())?;
+    let done = saved(outcome, &format!("Saved {path}."))?;
+    journal.record(
+        &caller.label,
+        "vault_write",
+        root,
+        &path,
+        Some(before.as_bytes()),
+    );
+    Ok((done, path))
+}
+
+fn append(
+    root: &std::path::Path,
+    journal: &Journal,
+    caller: &Caller,
+    args: &Value,
+) -> Result<(String, String), String> {
+    let path = note_path(str_arg(args, "path"))?;
+    let text = text_arg(args)?;
+    if text.trim().is_empty() {
+        return Err("Give the text to add.".into());
+    }
+    // An append does not depend on what the note says, so one conflict is tried again.
+    for attempt in 0..2 {
+        let (before, expect) = current(root, &path)?;
+        let shape = vault_ops::text_shape(&before);
+        let eol = if shape.crlf { "\r\n" } else { "\n" };
+        let added = vault_ops::in_shape(
+            text,
+            vault_ops::TextShape {
+                bom: false,
+                crlf: shape.crlf,
+            },
+        );
+        let gap = if before.is_empty() || before.ends_with('\n') {
+            ""
+        } else {
+            eol
+        };
+        let end = if added.ends_with('\n') { "" } else { eol };
+        let next = format!("{before}{gap}{added}{end}");
+        match vault_ops::write_note(root, &path, &next, Some(&expect)).map_err(|e| e.message())? {
+            WriteOutcome::Conflict { .. } if attempt == 0 => continue,
+            outcome => {
+                let done = saved(outcome, &format!("Added to {path}."))?;
+                journal.record(
+                    &caller.label,
+                    "vault_append",
+                    root,
+                    &path,
+                    Some(before.as_bytes()),
+                );
+                return Ok((done, path));
+            }
+        }
+    }
+    Err(CHANGED_SINCE.into())
+}
+
+/// What a tool call did: the answer, and the note it changed (if it changed one).
+pub struct Done {
+    pub text: String,
+    pub wrote: Option<String>,
+}
+
 /// Run one tool for a caller that was let in at `caller.level`.
 pub fn dispatch(
     tool: &str,
     args: &Value,
     vault: &VaultState,
+    journal: &Journal,
     caller: &Caller,
-) -> Result<String, String> {
+) -> Result<Done, String> {
     let Some(level) = needs(tool) else {
         return Err(format!("unknown tool: {tool}"));
     };
@@ -434,14 +633,28 @@ pub fn dispatch(
         return Err("You can read the notes here, not change them.".into());
     }
     let root = vault.root_or_load().map_err(|_| NO_VAULT.to_string())?;
-    let index = vault.index();
+    let changed = |r: Result<(String, String), String>| {
+        r.map(|(text, path)| Done {
+            text,
+            wrote: Some(path),
+        })
+    };
     match tool {
-        "vault_search" => search(&root, &index, str_arg(args, "query")),
-        "vault_list" => list(&index, &agent_path(str_arg(args, "folder"))?),
-        "vault_read" => read(&root, &index, &agent_path(str_arg(args, "path"))?),
-        "vault_links" => links(&index, &agent_path(str_arg(args, "path"))?),
-        "vault_tags" => Ok(tags(&index)),
-        _ => Err(format!("unknown tool: {tool}")),
+        "vault_create" => changed(create(&root, journal, caller, args)),
+        "vault_write" => changed(write(&root, journal, caller, args)),
+        "vault_append" => changed(append(&root, journal, caller, args)),
+        _ => {
+            let index = vault.index();
+            let text = match tool {
+                "vault_search" => search(&root, &index, str_arg(args, "query")),
+                "vault_list" => list(&index, &agent_path(str_arg(args, "folder"))?),
+                "vault_read" => read(&root, &index, &agent_path(str_arg(args, "path"))?),
+                "vault_links" => links(&index, &agent_path(str_arg(args, "path"))?),
+                "vault_tags" => Ok(tags(&index)),
+                _ => Err(format!("unknown tool: {tool}")),
+            };
+            text.map(|text| Done { text, wrote: None })
+        }
     }
 }
 
@@ -531,7 +744,20 @@ fn json_response(body: String) -> Response<std::io::Cursor<Vec<u8>>> {
     Response::from_string(body).with_header(header)
 }
 
-pub fn start(store: Arc<Store>, vault: Arc<VaultState>) {
+/// Tells the window something happened (an event name and its payload).
+pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
+
+/// What a request needs.
+#[derive(Clone)]
+pub struct Ctx {
+    pub store: Arc<Store>,
+    pub vault: Arc<VaultState>,
+    pub journal: Arc<Journal>,
+    pub limiter: Arc<Limiter>,
+    pub emit: Emit,
+}
+
+pub fn start(ctx: Ctx) {
     thread::spawn(move || {
         let mut server: Option<Server> = None;
         for candidate in PORTS {
@@ -545,16 +771,16 @@ pub fn start(store: Arc<Store>, vault: Arc<VaultState>) {
             crate::diag::error("docs", "no free docs MCP port in 8444..=8454");
             return;
         };
-        let limiter = Arc::new(Limiter::default());
         for request in server.incoming_requests() {
-            let (store, vault, limiter) = (store.clone(), vault.clone(), limiter.clone());
+            let ctx = ctx.clone();
             // Its own thread: a search reads every note.
-            thread::spawn(move || handle_request(request, &store, &vault, &limiter));
+            thread::spawn(move || handle_request(request, &ctx));
         }
     });
 }
 
-fn handle_request(mut request: Request, store: &Store, vault: &VaultState, limiter: &Limiter) {
+fn handle_request(mut request: Request, ctx: &Ctx) {
+    let (store, vault, limiter) = (&*ctx.store, &*ctx.vault, &*ctx.limiter);
     let has_origin = request
         .headers()
         .iter()
@@ -629,7 +855,31 @@ fn handle_request(mut request: Request, store: &Store, vault: &VaultState, limit
                 Some(_) if !limiter.allow(&who, CALLS_PER_MINUTE, Instant::now()) => Err(format!(
                     "Too many calls: at most {CALLS_PER_MINUTE} a minute. Wait, then go on."
                 )),
-                Some(caller) => dispatch(name, &args, vault, &caller),
+                Some(caller)
+                    if needs(name) == Some(Level::Write)
+                        && caller.level == Level::Write
+                        && !limiter.allow(
+                            &format!("{who}#write"),
+                            WRITES_PER_MINUTE,
+                            Instant::now(),
+                        ) =>
+                {
+                    Err(format!(
+                        "Too many changes: at most {WRITES_PER_MINUTE} a minute. Wait, then go on."
+                    ))
+                }
+                Some(caller) => dispatch(name, &args, vault, &ctx.journal, &caller).map(|done| {
+                    if let Some(path) = &done.wrote {
+                        // The index and the open note follow at once, and the person is told.
+                        let diff = vault.refresh().unwrap_or_default();
+                        (ctx.emit)("vault-changed", json!(diff));
+                        (ctx.emit)(
+                            WROTE_EVENT,
+                            json!({ "who": caller.label, "path": path, "tool": name }),
+                        );
+                    }
+                    done.text
+                }),
             };
             let (text, is_error) = match outcome {
                 Ok(t) => (t, false),
@@ -684,8 +934,264 @@ mod tests {
         }
     }
 
+    fn journal() -> Journal {
+        let dir = std::env::temp_dir().join(format!("conduit-docs-j-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        Journal::in_data_dir(&dir)
+    }
+
     fn call(vault: &VaultState, tool: &str, args: Value) -> Result<String, String> {
-        dispatch(tool, &args, vault, &reader())
+        dispatch(tool, &args, vault, &journal(), &reader()).map(|d| d.text)
+    }
+
+    fn writer() -> Caller {
+        Caller {
+            level: Level::Write,
+            label: "agent: Tester".into(),
+        }
+    }
+
+    /// The mtimeMs and size a `vault_read` answer carries.
+    fn stat_in(read: &str) -> (f64, u64) {
+        let field = |name: &str| {
+            read.lines()
+                .find_map(|l| l.strip_prefix(name))
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        (
+            field("mtimeMs:").parse().unwrap(),
+            field("size:").parse().unwrap(),
+        )
+    }
+
+    fn as_writer(vault: &VaultState, j: &Journal, tool: &str, args: Value) -> Result<Done, String> {
+        dispatch(tool, &args, vault, j, &writer())
+    }
+
+    #[test]
+    fn a_reader_cannot_change_a_note() {
+        let (root, vault) = temp_vault();
+        for (tool, args) in [
+            ("vault_create", json!({ "path": "New.md", "text": "x" })),
+            ("vault_append", json!({ "path": "Beta.md", "text": "x" })),
+            (
+                "vault_write",
+                json!({ "path": "Beta.md", "text": "x", "mtimeMs": 1, "size": 1 }),
+            ),
+        ] {
+            let err = call(&vault, tool, args).unwrap_err();
+            assert_eq!(err, "You can read the notes here, not change them.");
+        }
+        assert!(!root.join("New.md").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("Beta.md")).unwrap(),
+            "Back to [[Alpha]]. #Idea\n"
+        );
+    }
+
+    #[test]
+    fn create_makes_a_note_and_never_replaces_one() {
+        let (root, vault) = temp_vault();
+        let j = journal();
+        let done = as_writer(
+            &vault,
+            &j,
+            "vault_create",
+            json!({ "path": "Plans/Next", "text": "# Next\r\nline" }),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(done.text, "Created Plans/Next.md.");
+        assert_eq!(done.wrote.as_deref(), Some("Plans/Next.md"));
+        assert_eq!(
+            fs::read_to_string(root.join("Plans/Next.md")).unwrap(),
+            "# Next\nline"
+        );
+        assert!(as_writer(
+            &vault,
+            &j,
+            "vault_create",
+            json!({ "path": "Alpha.md", "text": "gone" })
+        )
+        .is_err());
+        assert!(fs::read_to_string(root.join("Alpha.md"))
+            .unwrap()
+            .contains("needle"));
+        for bad in [".obsidian/x.md", "../x.md", ".trash/x.md", "a#b.md"] {
+            assert!(
+                as_writer(
+                    &vault,
+                    &j,
+                    "vault_create",
+                    json!({ "path": bad, "text": "x" })
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
+        let log = j.list(&root);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].tool, "vault_create");
+        assert_eq!(log[0].who, "agent: Tester");
+        assert!(!log[0].has_copy);
+    }
+
+    #[test]
+    fn write_needs_the_stat_of_the_read_and_keeps_what_it_replaced() {
+        let (root, vault) = temp_vault();
+        let j = journal();
+        let read = as_writer(&vault, &j, "vault_read", json!({ "path": "Beta.md" }))
+            .ok()
+            .unwrap()
+            .text;
+        let (mtime, size) = stat_in(&read);
+        // Someone else writes the note in between: the agent's write is refused whole.
+        fs::write(root.join("Beta.md"), "the person's newer text\n").unwrap();
+        let refused = as_writer(
+            &vault,
+            &j,
+            "vault_write",
+            json!({ "path": "Beta.md", "text": "agent text", "mtimeMs": mtime, "size": size }),
+        );
+        assert_eq!(refused.err().unwrap(), CHANGED_SINCE);
+        assert_eq!(
+            fs::read_to_string(root.join("Beta.md")).unwrap(),
+            "the person's newer text\n"
+        );
+        assert!(j.list(&root).is_empty());
+
+        // Read again, then the write goes through and the old text is kept.
+        let read = as_writer(&vault, &j, "vault_read", json!({ "path": "Beta.md" }))
+            .ok()
+            .unwrap()
+            .text;
+        let (mtime, size) = stat_in(&read);
+        let done = as_writer(
+            &vault,
+            &j,
+            "vault_write",
+            json!({ "path": "Beta.md", "text": "agent text\n", "mtimeMs": mtime, "size": size }),
+        )
+        .ok()
+        .unwrap();
+        assert!(
+            done.text.starts_with("Saved Beta.md.\nmtimeMs: "),
+            "{}",
+            done.text
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("Beta.md")).unwrap(),
+            "agent text\n"
+        );
+        let log = j.list(&root);
+        assert_eq!(log.len(), 1);
+        assert_eq!(j.copy(&log[0].id).unwrap().1, b"the person's newer text\n");
+
+        // Without the stat, with a file that is not a note, or for a note that is not there.
+        assert!(as_writer(
+            &vault,
+            &j,
+            "vault_write",
+            json!({ "path": "Beta.md", "text": "x" })
+        )
+        .is_err());
+        assert!(as_writer(
+            &vault,
+            &j,
+            "vault_write",
+            json!({ "path": "pic.png", "text": "x", "mtimeMs": 1, "size": 3 })
+        )
+        .is_err());
+        assert!(as_writer(
+            &vault,
+            &j,
+            "vault_write",
+            json!({ "path": "Nope.md", "text": "x", "mtimeMs": 1, "size": 3 })
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_write_keeps_the_notes_line_endings_and_mark() {
+        let (root, vault) = temp_vault();
+        let j = journal();
+        fs::write(root.join("Win.md"), "\u{feff}one\r\ntwo\r\n").unwrap();
+        vault.refresh();
+        let read = as_writer(&vault, &j, "vault_read", json!({ "path": "Win.md" }))
+            .ok()
+            .unwrap()
+            .text;
+        let (mtime, size) = stat_in(&read);
+        as_writer(
+            &vault,
+            &j,
+            "vault_write",
+            json!({ "path": "Win.md", "text": "one\ntwo\nthree\n", "mtimeMs": mtime, "size": size }),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("Win.md")).unwrap(),
+            "\u{feff}one\r\ntwo\r\nthree\r\n"
+        );
+        as_writer(
+            &vault,
+            &j,
+            "vault_append",
+            json!({ "path": "Win.md", "text": "four" }),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("Win.md")).unwrap(),
+            "\u{feff}one\r\ntwo\r\nthree\r\nfour\r\n"
+        );
+    }
+
+    #[test]
+    fn append_adds_a_line_and_changes_nothing_else() {
+        let (root, vault) = temp_vault();
+        let j = journal();
+        fs::write(root.join("Log.md"), "first").unwrap();
+        vault.refresh();
+        let done = as_writer(
+            &vault,
+            &j,
+            "vault_append",
+            json!({ "path": "Log.md", "text": "second\n" }),
+        )
+        .ok()
+        .unwrap();
+        assert!(done.text.starts_with("Added to Log.md."), "{}", done.text);
+        assert_eq!(
+            fs::read_to_string(root.join("Log.md")).unwrap(),
+            "first\nsecond\n"
+        );
+        assert_eq!(j.copy(&j.list(&root)[0].id).unwrap().1, b"first");
+        assert!(as_writer(
+            &vault,
+            &j,
+            "vault_append",
+            json!({ "path": "Nope.md", "text": "x" })
+        )
+        .is_err());
+        assert!(as_writer(
+            &vault,
+            &j,
+            "vault_append",
+            json!({ "path": "Log.md", "text": "  " })
+        )
+        .is_err());
+        let big = "x".repeat(WRITE_MAX_BYTES + 1);
+        assert!(as_writer(
+            &vault,
+            &j,
+            "vault_append",
+            json!({ "path": "Log.md", "text": big })
+        )
+        .is_err());
     }
 
     #[test]
@@ -813,6 +1319,10 @@ mod tests {
                 .collect()
         };
         assert_eq!(names(Level::Read), READ_TOOLS);
+        assert_eq!(
+            names(Level::Write)[READ_TOOLS.len()..],
+            ["vault_create", "vault_write", "vault_append"]
+        );
         assert!(names(Level::Off).is_empty());
         for tool in READ_TOOLS {
             assert_eq!(needs(tool), Some(Level::Read));
@@ -843,6 +1353,12 @@ mod tests {
             text.contains(&format!("At most {} KB", READ_MAX_BYTES / 1024)),
             "{text}"
         );
+        let kb = WRITE_MAX_BYTES / 1024;
+        assert!(
+            text.contains(&format!("At most {kb} KB of text. Write Markdown")),
+            "{text}"
+        );
+        assert!(text.contains(&format!("At most {kb} KB. To add")), "{text}");
     }
 
     #[test]

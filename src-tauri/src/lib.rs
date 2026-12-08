@@ -41,6 +41,7 @@ mod continuity_watch;
 mod conversation_repair;
 mod diag;
 mod docs_access;
+mod docs_journal;
 mod docs_mcp;
 mod fleet;
 mod fleet_caller;
@@ -3953,6 +3954,9 @@ pub fn run() {
         .manage(Arc::new(vault_watch::VaultState::new(
             store::data_dir().join("docs.json"),
         )))
+        .manage(Arc::new(docs_journal::Journal::in_data_dir(
+            &store::data_dir(),
+        )))
         .manage(Arc::new(asks::Asks::default()))
         .manage(Arc::new(asks::AskGate::default()))
         .manage(Arc::new(proposals::Proposals::default()))
@@ -4284,10 +4288,18 @@ pub fn run() {
             }
 
             // Docs: agents the user let in reach the vault through its own server.
-            docs_mcp::start(
-                store.clone(),
-                app.state::<Arc<vault_watch::VaultState>>().inner().clone(),
-            );
+            {
+                let app_for_docs = app.handle().clone();
+                docs_mcp::start(docs_mcp::Ctx {
+                    store: store.clone(),
+                    vault: app.state::<Arc<vault_watch::VaultState>>().inner().clone(),
+                    journal: app.state::<Arc<docs_journal::Journal>>().inner().clone(),
+                    limiter: Arc::new(docs_mcp::Limiter::default()),
+                    emit: Arc::new(move |name, payload| {
+                        let _ = app_for_docs.emit(name, payload);
+                    }),
+                });
+            }
             {
                 // App control: every real session can operate Conduit itself.
                 let app_for_control = app.handle().clone();
@@ -4503,6 +4515,8 @@ pub fn run() {
             vault_commands::vault_set_visible,
             vault_commands::vault_agent_access,
             vault_commands::vault_set_agent_access,
+            vault_commands::vault_agent_log,
+            vault_commands::vault_agent_restore,
             vault_commands::vault_refresh,
             vault_commands::vault_read,
             vault_commands::vault_create_note,

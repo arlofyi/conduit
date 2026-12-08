@@ -263,6 +263,87 @@ pub fn create_named_note(
     }
 }
 
+/// What a note's text looks like on disk beyond its words: a byte-order mark, and which
+/// line ending it uses. The Rust twin of `src/docs/editor/textCodec.ts`, for writers that
+/// are not the editor (an agent sends plain text with `\n`).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct TextShape {
+    pub bom: bool,
+    pub crlf: bool,
+}
+
+pub fn text_shape(file_text: &str) -> TextShape {
+    let bom = file_text.starts_with('\u{feff}');
+    let crlf = file_text.matches("\r\n").count();
+    let lf = file_text.matches('\n').count() - crlf;
+    // The dominant ending; a tie goes to CRLF, since something that writes CRLF made it.
+    TextShape {
+        bom,
+        crlf: crlf > 0 && crlf >= lf,
+    }
+}
+
+/// `text` (any endings, with or without a mark) written in `shape`.
+pub fn in_shape(text: &str, shape: TextShape) -> String {
+    let plain = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n");
+    let body = if shape.crlf {
+        plain.replace('\n', "\r\n")
+    } else {
+        plain
+    };
+    if shape.bom {
+        format!("\u{feff}{body}")
+    } else {
+        body
+    }
+}
+
+/// Create a note at `rel` holding `content`. Never replaces a file. Folders on the way
+/// that do not exist are made, one checked segment at a time; every new name must be one
+/// Conduit will create (`valid_note_name`). `.md` is added when missing.
+pub fn create_note_with(root: &Path, rel: &str, content: &str) -> Result<String, PathError> {
+    let rel = rel.trim().trim_matches('/');
+    let rel = if rel.to_ascii_lowercase().ends_with(".md") {
+        rel.to_string()
+    } else {
+        format!("{rel}.md")
+    };
+    let segments = check_rel(&rel)?;
+    let Some((_, folders)) = segments.split_last() else {
+        return Err(PathError::Invalid);
+    };
+    let mut at = String::new();
+    for seg in folders {
+        at = if at.is_empty() {
+            seg.clone()
+        } else {
+            format!("{at}/{seg}")
+        };
+        match resolve_existing(root, &at) {
+            Ok(p) if p.is_dir() => {}
+            Ok(_) => return Err(PathError::Invalid),
+            Err(PathError::NotFound) => fs::create_dir(resolve_new(root, &at)?)?,
+            Err(e) => return Err(e),
+        }
+    }
+    let path = resolve_new(root, &rel)?;
+    use std::io::Write;
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(exists_msg()),
+        Err(e) => return Err(e.into()),
+    };
+    file.write_all(content.as_bytes())?;
+    Ok(rel)
+}
+
 /// A larger pasted image is refused.
 pub const ATTACHMENT_MAX_BYTES: usize = 25 * 1024 * 1024;
 const ATTACHMENT_EXTS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
@@ -635,6 +716,90 @@ pub fn request_download(root: &Path, rel: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_notes_shape_is_read_and_put_back() {
+        // The same cases as `textCodec.test.ts`.
+        assert_eq!(
+            text_shape("a\nb\n"),
+            TextShape {
+                bom: false,
+                crlf: false
+            }
+        );
+        assert_eq!(
+            text_shape("a\r\nb\r\n"),
+            TextShape {
+                bom: false,
+                crlf: true
+            }
+        );
+        assert_eq!(
+            text_shape("\u{feff}a\r\nb"),
+            TextShape {
+                bom: true,
+                crlf: true
+            }
+        );
+        assert_eq!(
+            text_shape("a\r\nb\nc"),
+            TextShape {
+                bom: false,
+                crlf: true
+            },
+            "a tie is CRLF"
+        );
+        assert_eq!(
+            text_shape("a\r\nb\nc\n"),
+            TextShape {
+                bom: false,
+                crlf: false
+            }
+        );
+        assert_eq!(text_shape(""), TextShape::default());
+
+        let windows = TextShape {
+            bom: true,
+            crlf: true,
+        };
+        assert_eq!(in_shape("one\ntwo\n", windows), "\u{feff}one\r\ntwo\r\n");
+        // Text that already has endings or a mark is not doubled.
+        assert_eq!(
+            in_shape("\u{feff}one\r\ntwo", windows),
+            "\u{feff}one\r\ntwo"
+        );
+        assert_eq!(in_shape("one\r\ntwo", TextShape::default()), "one\ntwo");
+    }
+
+    #[test]
+    fn a_note_is_created_with_its_text_and_never_over_another() {
+        let root = temp_vault("create-with");
+        let made = create_note_with(&root, "Plans/2026/Roadmap", "# Roadmap\n").unwrap();
+        assert_eq!(made, "Plans/2026/Roadmap.md");
+        assert_eq!(
+            fs::read_to_string(root.join("Plans/2026/Roadmap.md")).unwrap(),
+            "# Roadmap\n"
+        );
+        // A second time it is refused and the first text stands.
+        assert!(create_note_with(&root, "Plans/2026/Roadmap.md", "other").is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("Plans/2026/Roadmap.md")).unwrap(),
+            "# Roadmap\n"
+        );
+        for bad in [
+            "../Out",
+            ".obsidian/x",
+            "Plans/a#b",
+            "Plans/.hidden/x",
+            "",
+            "a:b/c",
+        ] {
+            assert!(create_note_with(&root, bad, "x").is_err(), "{bad} was made");
+        }
+        assert!(!root.join("Plans/a#b.md").exists());
+        // A folder cannot be made through a file.
+        assert!(create_note_with(&root, "Plans/2026/Roadmap.md/Sub", "x").is_err());
+    }
+
     use super::*;
     use crate::vault_paths::temp_vault;
 
