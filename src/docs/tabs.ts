@@ -16,6 +16,28 @@ export interface TabsState {
 }
 
 export const EMPTY_TABS: TabsState = { tabs: [], active: null };
+
+/**
+ * A tab can show the graph instead of a file. Its "path" is a name no vault file can
+ * have: every vault path is relative, and none starts with this.
+ */
+export const GRAPH_TAB = "conduit:graph";
+const LOCAL_GRAPH = "conduit:graph:";
+
+export const localGraphTab = (note: string): string => LOCAL_GRAPH + note;
+
+/** What a tab's path means when it is a graph; null for a file. */
+export function graphOf(path: string): { note: string | null } | null {
+  if (path === GRAPH_TAB) return { note: null };
+  return path.startsWith(LOCAL_GRAPH) ? { note: path.slice(LOCAL_GRAPH.length) } : null;
+}
+
+/** Whether a tab's path is still worth keeping, given which vault files exist. */
+export function tabPathExists(path: string, fileExists: (path: string) => boolean): boolean {
+  const graph = graphOf(path);
+  if (!graph) return fileExists(path);
+  return graph.note === null || fileExists(graph.note);
+}
 const HISTORY_MAX = 100;
 
 export function pathOf(tab: Tab): string {
@@ -77,7 +99,12 @@ export function setMode(s: TabsState, id: string, mode: Mode): TabsState {
 
 /** A note or folder moved: every tab that has it (or something under it) follows. */
 export function followMove(s: TabsState, from: string, to: string): TabsState {
-  const follow = (p: string) => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : p);
+  const file = (p: string) => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : p);
+  // A note's local graph follows the note.
+  const follow = (p: string) => {
+    const note = graphOf(p)?.note;
+    return note == null ? (graphOf(p) ? p : file(p)) : localGraphTab(file(note));
+  };
   return { ...s, tabs: s.tabs.map((t) => ({ ...t, history: t.history.map(follow) })) };
 }
 

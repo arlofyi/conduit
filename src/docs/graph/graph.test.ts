@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NoteMeta, ResolvedLink, VaultIndex } from "../types";
-import { buildGraph, colourFor, compileGroups, type GraphFilters } from "./build";
+import { asOf, buildGraph, colourFor, compileGroups, replayTimes, type GraphFilters } from "./build";
 import { fit, nodeAt, toScreen, toWorld, zoomAbout } from "./hit";
 import { neighbourhood } from "./local";
 import { matches, parseQuery } from "./query";
@@ -79,6 +79,16 @@ describe("buildGraph", () => {
     const g = buildGraph(index, ALL);
     expect(colourFor(g.nodes[0], groups)).toBe("#ff0000");
     expect(colourFor(g.nodes[3], groups)).toBeNull();
+  });
+});
+
+describe("replay", () => {
+  it("shows the notes made by a moment and what they point at", () => {
+    const g = buildGraph(index, { ...ALL, showAttachments: true });
+    expect(replayTimes(g)).toEqual([0, 0, 0, 5]);
+    // A (made at 5) is not there yet, so neither is the picture only A links to.
+    expect(ids(asOf(g, 0))).toEqual(["B.md", "Projects/C.md", "D.md", "?ghost"]);
+    expect(ids(asOf(g, 5))).toEqual(ids(g));
   });
 });
 

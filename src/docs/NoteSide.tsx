@@ -1,8 +1,11 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { GraphView } from "./graph/GraphView";
 import { useDocsStore } from "./docsStore";
 import { backlinks, displayName, folderOf } from "./vaultTree";
 
-/** Beside the note: where it is linked from, and its headings. */
+const LOCAL_GRAPH_KEY = "conduit.docs.sideGraph";
+
+/** Beside the note: its own graph, where it is linked from, and its headings. */
 export function NoteSide({ path }: { path: string }) {
   const index = useDocsStore((s) => s.index);
   const open = useDocsStore((s) => s.open);
@@ -14,8 +17,34 @@ export function NoteSide({ path }: { path: string }) {
   }, [index, path]);
   const headings = useMemo(() => index?.notes.find((n) => n.path === path)?.headings ?? [], [index, path]);
 
+  const [graphOpen, setGraphOpen] = useState(() => {
+    try {
+      return localStorage.getItem(LOCAL_GRAPH_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const toggleGraph = () => {
+    const next = !graphOpen;
+    setGraphOpen(next);
+    try {
+      localStorage.setItem(LOCAL_GRAPH_KEY, next ? "1" : "0");
+    } catch {
+      // Not remembered, then.
+    }
+  };
+
   return (
     <aside className="docs-noteside">
+      <section>
+        <h3>
+          <button className="docs-noteside-fold" onClick={toggleGraph} aria-expanded={graphOpen}>
+            <span className={`docs-graph-chev${graphOpen ? " open" : ""}`}>›</span> Graph
+          </button>
+        </h3>
+        {/* Mounted only while open: a closed graph runs no layout. */}
+        {graphOpen && <GraphView key={path} note={path} visible compact />}
+      </section>
       <section>
         <h3>
           Backlinks <span className="docs-noteside-count">{linkers.length}</span>

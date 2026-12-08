@@ -5,7 +5,8 @@ import { useStore } from "../store";
 import { useDocsStore } from "./docsStore";
 import { NoteEditor } from "./NoteEditor";
 import { NoteSide } from "./NoteSide";
-import { activeTab, pathOf, type Mode } from "./tabs";
+import { GraphView } from "./graph/GraphView";
+import { activeTab, graphOf, localGraphTab, pathOf, type Mode } from "./tabs";
 import { displayName, folderOf } from "./vaultTree";
 
 const MODES: { id: Mode; label: string }[] = [
@@ -13,6 +14,13 @@ const MODES: { id: Mode; label: string }[] = [
   { id: "source", label: "Source" },
   { id: "reading", label: "Reading" },
 ];
+
+/** What a tab is called: a note's name, or which graph it is. */
+function tabName(path: string): string {
+  const graph = graphOf(path);
+  if (!graph) return displayName(path);
+  return graph.note === null ? "Graph" : `Graph of ${displayName(graph.note)}`;
+}
 
 function fail(e: unknown): void {
   useStore.getState().pushToast(String(e), "error");
@@ -37,6 +45,7 @@ export function NotePane() {
       const t = activeTab(useDocsStore.getState().tabs);
       if (!t) return;
       const key = e.key.toLowerCase();
+      if (key === "e" && graphOf(pathOf(t))) return; // a graph has no reading mode
       if (key === "e") {
         e.preventDefault();
         e.stopPropagation();
@@ -61,8 +70,9 @@ export function NotePane() {
   }
 
   const path = pathOf(tab);
-  const folder = folderOf(path);
-  const isNote = /\.md$/i.test(path);
+  const graph = graphOf(path);
+  const folder = graph ? "" : folderOf(path);
+  const isNote = !graph && /\.md$/i.test(path);
   const revealText = revealLabel(desktopOs(navigator.userAgent));
   const absolute = () => invoke<string>("vault_absolute_path", { path });
 
@@ -79,10 +89,10 @@ export function NotePane() {
             onClick={() => focusTab(t.id)}
             onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
           >
-            <span className="docs-tab-name">{displayName(pathOf(t))}</span>
+            <span className="docs-tab-name">{tabName(pathOf(t))}</span>
             <button
               className="docs-tab-close"
-              aria-label={`Close ${displayName(pathOf(t))}`}
+              aria-label={`Close ${tabName(pathOf(t))}`}
               onClick={(e) => {
                 e.stopPropagation();
                 closeTab(t.id);
@@ -103,7 +113,7 @@ export function NotePane() {
         </button>
         <div className="docs-crumbs" title={path}>
           {folder !== "" && <span className="docs-crumb-folder">{folder.split("/").join(" / ")} / </span>}
-          <span className="docs-crumb-name">{displayName(path)}</span>
+          <span className="docs-crumb-name">{tabName(path)}</span>
         </div>
         {isNote && (
           <div className="docs-reader-menu">
@@ -122,15 +132,23 @@ export function NotePane() {
             )}
           </div>
         )}
-        <button className="docs-nav" onClick={toggleSide} aria-label="Backlinks and outline" aria-pressed={sideOpen} title="Backlinks and outline">
-          ☰
-        </button>
+        {isNote && (
+          <button className="docs-nav" onClick={toggleSide} aria-label="Links and outline" aria-pressed={sideOpen} title="Links and outline">
+            ☰
+          </button>
+        )}
+        {!graph && (
         <div className="docs-reader-menu">
           <button className="docs-nav" onClick={() => setMenu(menu === "more" ? null : "more")} aria-label="More" aria-expanded={menu === "more"}>
             ⋯
           </button>
           {menu === "more" && (
             <div className="docs-menu docs-menu-anchored" onMouseLeave={() => setMenu(null)}>
+              {isNote && (
+                <button onClick={() => (setMenu(null), useDocsStore.getState().open(localGraphTab(path), null, { newTab: true }))}>
+                  Open local graph
+                </button>
+              )}
               <button onClick={() => (setMenu(null), invoke("vault_open_in_obsidian", { path }).catch(fail))}>Open in Obsidian</button>
               <button
                 onClick={() => (
@@ -156,14 +174,22 @@ export function NotePane() {
             </div>
           )}
         </div>
+        )}
       </header>
 
       <div className="docs-reader-body">
         <div className="docs-editors">
           {/* Every tab's editor stays mounted (hidden by CSS), so undo and scroll survive a switch. */}
-          {tabs.tabs.map((t) => (
-            <NoteEditor key={t.id} tabId={t.id} path={pathOf(t)} mode={t.mode} visible={t.id === tabs.active} />
-          ))}
+          {tabs.tabs.map((t) => {
+            const g = graphOf(pathOf(t));
+            // Keyed by what it shows as well: a tab that goes from a note to a graph (Back
+            // and Forward) swaps one for the other.
+            return g ? (
+              <GraphView key={`${t.id}:${pathOf(t)}`} note={g.note} visible={t.id === tabs.active} />
+            ) : (
+              <NoteEditor key={t.id} tabId={t.id} path={pathOf(t)} mode={t.mode} visible={t.id === tabs.active} />
+            );
+          })}
         </div>
         {sideOpen && isNote && <NoteSide path={path} />}
       </div>

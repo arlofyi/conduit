@@ -471,6 +471,23 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
 - iCloud: a note not on this computer is `.Name.md.icloud` on disk; the walk lists it
   under its real name with `downloaded: false`, and `vault_download` asks `brctl` for it
   (macOS only).
+- **The graph (`src/docs/graph/`) is a pure function of the index plus a layout in a
+  worker.** `build.ts` makes nodes and edges; `sim.ts` (d3-force, stepped by hand) runs
+  only inside `sim.worker.ts`, never on the main thread, which carries terminal
+  keystrokes. Positions are kept BY NODE ID, so a vault change, a filter or a replay step
+  is a `set` that moves nothing already placed. `GraphView` applies a new graph to the
+  canvas only when positions in ITS order arrive (`rev`), or one frame would draw the new
+  nodes at the old ones' places.
+- **A graph tab is a tab whose path is `conduit:graph` (or `conduit:graph:<note>`)**
+  (`tabs.ts graphOf`). Anything that takes a tab's path as a vault file must ask `graphOf`
+  first: it is not a recent note, not in the tree, and must never reach a `vault_*`
+  command. `tabPathExists` is what keeps it through `dropMissing`.
+- **`.obsidian/graph.json` is read (`ObsidianSettings.graph`, `settings.ts fromObsidian`)
+  and never written.** Graph settings changed in Conduit live in `conduit.docs`; `null`
+  there means "the vault's own". The slider-to-force constants in `forceParams` are
+  Conduit's, chosen for feel, not Obsidian's numbers.
+- `NoteMeta.created_ms` exists for the graph's replay; where the filesystem keeps no
+  creation time it is the modified time.
 - Design: `docs/superpowers/specs/2026-12-08-docs-obsidian-vault-design.md`.
 
 ## Where the agents engine lives

@@ -281,4 +281,51 @@ describe("Docs vault", () => {
     await waitFor(async () => (await textOf(".docs-crumb-name")) === "Gamma", "the switcher did not open Gamma");
     await shot("3-gamma");
   });
+
+  it("draws the vault as a graph and opens a note from it", async () => {
+    await domClick(".docs-graph-open");
+    await waitFor(async () => (await textOf(".docs-crumb-name")) === "Graph", "the graph tab did not open");
+    const canvas = ".docs-graph:not(.compact) .docs-graph-canvas";
+    // Alpha, Beta, Gamma, Outside, and the note Alpha links to that does not exist.
+    await waitFor(
+      () =>
+        browser.execute((sel: string) => {
+          const c = document.querySelector(sel) as HTMLCanvasElement | null;
+          return c?.dataset.nodes === "5" && c.dataset.idle === "true";
+        }, canvas) as Promise<boolean>,
+      "the graph never settled with its five nodes",
+      30_000,
+    );
+    await shot("5-graph");
+    // Something was painted: the canvas is not blank.
+    const painted = await browser.execute((sel: string) => {
+      const c = document.querySelector(sel) as HTMLCanvasElement;
+      const data = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+      for (let i = 3; i < data.length; i += 4) if (data[i] !== 0) return true;
+      return false;
+    }, canvas);
+    expect(painted).toBe(true);
+    // Click the node for Beta, where the graph says it is.
+    const clicked = await browser.execute((sel: string) => {
+      const c = document.querySelector(sel) as HTMLCanvasElement & { nodeScreen?: (id: string) => [number, number] | null };
+      const at = c.nodeScreen?.("Beta.md");
+      if (!at) return false;
+      const init = { clientX: at[0], clientY: at[1], button: 0, bubbles: true, pointerId: 1 };
+      c.dispatchEvent(new PointerEvent("pointerdown", init));
+      c.dispatchEvent(new PointerEvent("pointerup", init));
+      return true;
+    }, canvas);
+    expect(clicked).toBe(true);
+    await waitFor(async () => (await textOf(".docs-crumb-name")) === "Beta", "clicking a node did not open its note");
+    // Beside the note, its own small graph: Beta and the one note that links to it.
+    await waitFor(
+      () =>
+        browser.execute(() => {
+          const c = document.querySelector(".docs-graph.compact .docs-graph-canvas") as HTMLCanvasElement | null;
+          return c?.dataset.nodes === "2";
+        }) as Promise<boolean>,
+      "the note's own graph never drew",
+    );
+    await shot("6-local-graph");
+  });
 });

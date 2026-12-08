@@ -15,12 +15,16 @@ import {
   EMPTY_TABS,
   followMove,
   forward as tabForward,
+  graphOf,
+  tabPathExists,
   openInTab,
   setMode as tabSetMode,
   type Mode,
   type TabsState,
 } from "./tabs";
 import { folderOf } from "./vaultTree";
+import type { LocalOptions } from "./graph/local";
+import { DEFAULT_LOCAL, DEFAULT_SETTINGS, fromStored, localFromStored, type GraphSettings } from "./graph/settings";
 
 export type LeftTab = "files" | "search" | "tags";
 
@@ -31,6 +35,9 @@ interface Prefs {
   leftTab: LeftTab;
   tabs: TabsState;
   sideOpen: boolean;
+  /** The graph's settings once changed here; null while the vault's own are in use. */
+  graph: GraphSettings | null;
+  localGraph: LocalOptions;
 }
 
 const PREFS_KEY = "conduit.docs";
@@ -74,9 +81,11 @@ function readPrefs(vault: string): Prefs {
       leftTab: p.leftTab === "search" || p.leftTab === "tags" ? p.leftTab : "files",
       tabs: readTabs(p.tabs, p.openPath),
       sideOpen: p.sideOpen !== false,
+      graph: p.graph && typeof p.graph === "object" ? fromStored(p.graph, DEFAULT_SETTINGS) : null,
+      localGraph: localFromStored(p.localGraph),
     };
   } catch {
-    return { expanded: {}, recent: [], leftTab: "files", tabs: EMPTY_TABS, sideOpen: true };
+    return { expanded: {}, recent: [], leftTab: "files", tabs: EMPTY_TABS, sideOpen: true, graph: null, localGraph: { ...DEFAULT_LOCAL } };
   }
 }
 
@@ -110,6 +119,9 @@ interface DocsState {
   sideOpen: boolean;
   expanded: Record<string, boolean>;
   recent: string[];
+  /** Null until changed here: the vault's own `graph.json` is then what the graph uses. */
+  graphSettings: GraphSettings | null;
+  localGraph: LocalOptions;
   searchQuery: string;
   /** Paths the last `vault-changed` named; an editor checks its note against them. */
   lastDiff: VaultDiff | null;
@@ -126,6 +138,9 @@ interface DocsState {
   setMode(id: string, mode: Mode): void;
   setLeftTab(tab: LeftTab): void;
   toggleSide(): void;
+  /** Null goes back to the vault's own graph settings. */
+  setGraphSettings(settings: GraphSettings | null): void;
+  setLocalGraph(options: LocalOptions): void;
   toggleFolder(path: string): void;
   reveal(path: string): void;
   search(query: string): void;
@@ -159,8 +174,8 @@ export const useDocsStore = create<DocsState>((set, get) => {
   const persist = () => {
     const vault = vaultPath(get().status);
     if (!vault) return;
-    const { expanded, recent, leftTab, tabs, sideOpen } = get();
-    writePrefs(vault, { expanded, recent, leftTab, tabs, sideOpen });
+    const { expanded, recent, leftTab, tabs, sideOpen, graphSettings, localGraph } = get();
+    writePrefs(vault, { expanded, recent, leftTab, tabs, sideOpen, graph: graphSettings, localGraph });
   };
 
   const adopt = async (status: VaultStatus) => {
@@ -183,6 +198,8 @@ export const useDocsStore = create<DocsState>((set, get) => {
         leftTab: prefs.leftTab,
         expanded: prefs.expanded,
         recent: prefs.recent,
+        graphSettings: prefs.graph,
+        localGraph: prefs.localGraph,
         searchQuery: "",
       });
     } else {
@@ -205,6 +222,8 @@ export const useDocsStore = create<DocsState>((set, get) => {
     leftTab: "files",
     expanded: {},
     recent: [],
+    graphSettings: null,
+    localGraph: { ...DEFAULT_LOCAL },
     searchQuery: "",
     lastDiff: null,
 
@@ -253,10 +272,8 @@ export const useDocsStore = create<DocsState>((set, get) => {
           for (const f of index.files) known.add(f.path);
           set({ index, settings, indexing: false });
           const moving = protectedPath;
-          const tabs = dropMissing(
-            get().tabs,
-            (p) => known.has(p) || (moving !== null && (p === moving || p.startsWith(`${moving}/`))),
-          );
+          const exists = (p: string) => known.has(p) || (moving !== null && (p === moving || p.startsWith(`${moving}/`)));
+          const tabs = dropMissing(get().tabs, (p) => tabPathExists(p, exists));
           if (tabs !== get().tabs) setTabs(tabs, { openHeading: null });
         } while (refreshAgain);
       } catch (e) {
@@ -272,9 +289,10 @@ export const useDocsStore = create<DocsState>((set, get) => {
       setTabs(openInTab(tabs, path, { newTab: opts.newTab === true, id: newTabId }), {
         openHeading: heading,
         openTick: get().openTick + 1,
-        recent: [path, ...recent.filter((r) => r !== path)].slice(0, RECENT_MAX),
+        // The graph is not a note: it is neither a recent note nor a place in the tree.
+        recent: graphOf(path) ? recent : [path, ...recent.filter((r) => r !== path)].slice(0, RECENT_MAX),
       });
-      get().reveal(path);
+      if (!graphOf(path)) get().reveal(path);
     },
 
     focusTab(id) {
@@ -300,6 +318,16 @@ export const useDocsStore = create<DocsState>((set, get) => {
 
     toggleSide() {
       set({ sideOpen: !get().sideOpen });
+      persist();
+    },
+
+    setGraphSettings(settings) {
+      set({ graphSettings: settings });
+      persist();
+    },
+
+    setLocalGraph(options) {
+      set({ localGraph: options });
       persist();
     },
 

@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { activePath, back, closeTab, dropMissing, EMPTY_TABS, followMove, forward, openInTab, setMode, type TabsState } from "./tabs";
+import {
+  activePath,
+  back,
+  closeTab,
+  dropMissing,
+  EMPTY_TABS,
+  followMove,
+  forward,
+  GRAPH_TAB,
+  graphOf,
+  localGraphTab,
+  openInTab,
+  setMode,
+  tabPathExists,
+  type TabsState,
+} from "./tabs";
 
 let n = 0;
 const id = () => `t${++n}`;
@@ -87,5 +102,38 @@ describe("tabs", () => {
     s = setMode(s, s.tabs[0].id, "reading");
     expect(s.tabs[0].mode).toBe("reading");
     expect(open(s, "b.md", true).tabs[1].mode).toBe("live");
+  });
+});
+
+describe("graph tabs", () => {
+  it("opens the graph once and focuses it when asked again", () => {
+    let s = open(EMPTY_TABS, "a.md");
+    s = open(s, GRAPH_TAB, true);
+    s = open(s, "b.md", true);
+    s = open(s, GRAPH_TAB, true);
+    expect(s.tabs).toHaveLength(3);
+    expect(activePath(s)).toBe(GRAPH_TAB);
+  });
+
+  it("tells a graph from a file", () => {
+    expect(graphOf("a.md")).toBeNull();
+    expect(graphOf(GRAPH_TAB)).toEqual({ note: null });
+    expect(graphOf(localGraphTab("x/a.md"))).toEqual({ note: "x/a.md" });
+  });
+
+  it("keeps the graph when files go, and a note's graph only while its note is there", () => {
+    let s = open(EMPTY_TABS, GRAPH_TAB);
+    s = open(s, localGraphTab("a.md"), true);
+    s = open(s, localGraphTab("gone.md"), true);
+    const exists = (p: string) => p === "a.md";
+    const kept = dropMissing(s, (p) => tabPathExists(p, exists));
+    expect(kept.tabs.map((t) => t.history[t.at])).toEqual([GRAPH_TAB, localGraphTab("a.md")]);
+  });
+
+  it("moves a note's graph with the note", () => {
+    let s = open(EMPTY_TABS, GRAPH_TAB);
+    s = open(s, localGraphTab("old/a.md"), true);
+    s = followMove(s, "old", "new");
+    expect(s.tabs.map((t) => t.history[t.at])).toEqual([GRAPH_TAB, localGraphTab("new/a.md")]);
   });
 });

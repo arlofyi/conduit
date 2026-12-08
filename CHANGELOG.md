@@ -5,6 +5,21 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — the graph in Docs.** The button beside the vault's name opens the whole vault
+  as a graph in a tab: every note, the notes that are linked to but not written yet, and
+  (when switched on) tags and attachments. Drag to move around, scroll or pinch to zoom,
+  drag a note to move it, point at one to see what it links to, click to open it
+  (⌘-click for a new tab). A click on a note that does not exist yet creates it.
+- **Added — graph settings, starting from Obsidian's.** Filters (search with `tag:`,
+  `path:`, `file:`, tags, attachments, existing files only, orphans), colour groups,
+  display (arrows, text fade, node size, link thickness, and Animate, which replays the
+  vault growing in the order its notes were made) and forces. The first graph uses the
+  vault's own `.obsidian/graph.json`; changes are kept on this computer and never written
+  back to that file.
+- **Added — a note's own graph.** Beside each note, above its backlinks, and as a tab from
+  the note's menu: the notes within one to five links of it, with switches for incoming,
+  outgoing and neighbour links.
+
 - **Changed — the right column has six tabs.** Files, Changes and History sit on top;
   Terminals, Session and Activity below. Session holds Model, Subagents (the old Agents tab)
   and Agent profile as collapsible sections. Activity holds Jobs, Decisions and Messages

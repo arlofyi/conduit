@@ -176,3 +176,20 @@ export function colourFor(node: GNode, groups: { terms: Term[]; colour: string }
   }
   return null;
 }
+
+/**
+ * The graph as it stood at a moment: the notes made by then, and whatever they link to
+ * that is not a file (a tag, a note not yet written). For the replay.
+ */
+export function asOf(graph: Graph, cutoffMs: number): Graph {
+  const then = keep(graph, (n) => n.path === null || n.kind === "attachment" || n.createdMs <= cutoffMs);
+  return keep(then, (n) => n.kind === "note" || n.degree > 0);
+}
+
+/** The moments a replay steps through: each note's creation time, oldest first. */
+export function replayTimes(graph: Graph): number[] {
+  return graph.nodes
+    .filter((n) => n.kind === "note")
+    .map((n) => n.createdMs)
+    .sort((a, b) => a - b);
+}
