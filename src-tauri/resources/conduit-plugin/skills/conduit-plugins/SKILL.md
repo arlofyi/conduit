@@ -12,8 +12,11 @@ commands and a theme. Everything it adds goes away when it is turned off.
 
 You write the folder. The person turns it on. You never approve it yourself (see the end).
 
-If you have Conduit's source, `examples/plugins/hello-views` uses every extension point
-below and is the model to copy.
+If you have Conduit's source, `examples/plugins/hello-views` is the model to copy. It adds
+a page, a sidebar row that opens it, a right-column tab, a Settings page, a session menu
+entry, a theme, and two status items, one of which throws on purpose to show that a broken
+component only empties its own slot. It adds no command; `examples/plugins/hello-app`
+shows `addCommand`.
 
 ## Where a plugin lives
 
@@ -51,8 +54,10 @@ Conduit writes a fourth, `data.json`, when the plugin saves data. Do not ship on
 }
 ```
 
-- `id`: letters, digits, `.`, `_`, `-`. It is the folder name and prefixes everything the
-  plugin registers.
+- `id`: lowercase letters, digits, `.` and `-` only, starting and ending with a letter or
+  digit. `my-notes` is valid; `My_Notes` is not. It is the folder name and prefixes
+  everything the plugin registers. A folder whose id breaks this rule is skipped without
+  an error: the plugin does not appear in Settings, Plugins.
 - `version` and `minAppVersion` are `X.Y.Z`. `minAppVersion` must not be newer than the
   Conduit the person runs (Settings, About shows it), or the plugin will not load.
 - `"runtime": "app"` and `"apiVersion": 1` are required. Without `"runtime": "app"` the
@@ -94,9 +99,15 @@ module.exports = class MyNotes extends Plugin {
 ## Adding to the app
 
 Ids you pass are local to the plugin; Conduit prefixes them with the plugin id. A component
-that throws hides itself and is reported; the rest of the app keeps running.
+that throws hides itself and is reported; the rest of the app keeps running. Every `add…`
+call checks its argument first (an `id` or `label` that is not a non-empty string, a
+`component` or `run` that is not a function, an unknown `zone`, `target` or `appearance`)
+and throws a `TypeError` naming the method and the field, so `onload` fails and the Plugins
+page shows why.
 
-`addPage` adds a full page. Open it with `openPage`:
+`addPage` adds a full page. Open it with `openPage`. A page `id` appears in the page's
+address, so it must be letters, digits, `.`, `_` or `-`, starting with a letter or digit
+(`home`, `notes.list`); `addPage` refuses any other, and so fails `onload`:
 
 ```js
 this.addPage({ id: "home", title: "My notes", component: () => h("div", { className: "my-notes-page" }, "Notes") });

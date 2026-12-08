@@ -92,4 +92,15 @@ describe("the conduit-plugins manual", () => {
     const unnamed = events.filter((e) => !spans.includes(e));
     expect(unnamed).toEqual([]);
   });
+
+  it("states the plugin id rule that plugins.rs enforces, with examples the rule agrees with", () => {
+    // A TS mirror of `is_valid_id` (src-tauri/src/plugins.rs): lowercase letters, digits,
+    // `.` and `-`, first and last character a letter or digit. A folder that fails it is
+    // silently not listed, so the manual must state it exactly.
+    const isValidId = (id: string): boolean => /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(id);
+    expect(skill).toContain("`my-notes` is valid; `My_Notes` is not");
+    expect(isValidId("my-notes")).toBe(true);
+    expect(isValidId("My_Notes")).toBe(false);
+    expect(skill).toContain("does not appear in Settings, Plugins");
+  });
 });

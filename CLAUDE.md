@@ -2231,8 +2231,11 @@ base class, `host.ts` the loader, `boot.ts` the pure boot rules), wired in
   may only name its own id), never `state.json`: an unparseable `state.json` is an empty
   store and the startup orphan sweep kills every live session.
 - **No plugin view may be mounted under `.term-stack`** (the keep-alive rule): remounting
-  or reparenting a terminal kills its PTY. Views are a later stage; when they arrive they
-  mount beside it.
+  or reparenting a terminal kills its PTY. Plugin views (pages, tabs, status items,
+  Settings pages) mount beside `.term-stack`, never under it.
+- **Plugin arguments are validated at the `add…` call** (`plugin.ts`), so a malformed value
+  (a missing label, a non-function component, a non-string CSS variable) fails the plugin's
+  `onload` with a `TypeError` instead of throwing later in a core surface with no boundary.
 - **Seven points add UI, and the built-ins are not registry entries.** Beside `commands`,
   `src/extensions/points.ts` has `pages`, `sidebarItems`, `rightTabs`, `settingsPages`,
   `statusItems`, `contextMenuItems` and `themes`, each with a `Plugin.add…` method that
@@ -2274,7 +2277,8 @@ base class, `host.ts` the loader, `boot.ts` the pure boot rules), wired in
   registers (at boot no plugin is loaded yet, so the default shows until then).
 - **The manual agents follow is `conduit-plugin`'s `skills/conduit-plugins/SKILL.md`**,
   shipped with every real Claude session's bundled plugin; `examples/plugins/hello-views`
-  is its model and uses every point. `src/plugins/app/skill.test.ts` ties it to
+  is its model and uses every UI point but `commands` (pages, sidebarItems, rightTabs,
+  settingsPages, statusItems -- one of them broken on purpose -- contextMenuItems, themes). `src/plugins/app/skill.test.ts` ties it to
   `conduit.d.ts`: every API name it shows must be declared there, and every `add…` method and
   every `AppEventName` must be taught. An agent follows a manual literally, so a change to
   `conduit.d.ts` updates the manual in the same commit. `e2e/plugin-views.e2e.ts` drives the
