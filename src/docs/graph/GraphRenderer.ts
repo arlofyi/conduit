@@ -12,6 +12,8 @@ export interface Palette {
   attachment: string;
   edge: string;
   text: string;
+  /** Behind a label, so it reads over links and nodes. */
+  halo: string;
   accent: string;
 }
 
@@ -24,8 +26,11 @@ export interface DrawOptions {
   centre: number;
 }
 
-/** Past this many nodes, labels are drawn only for the hovered node and its neighbours. */
-const LABELS_MAX = 1500;
+const LABEL_PX = 11;
+/** A longer name is cut: a label is a hint, and the full name is one hover away. */
+const LABEL_CHARS = 26;
+/** The grid the label overlap check sorts boxes into, in screen pixels. */
+const CELL = 96;
 
 export class GraphRenderer {
   private ctx: CanvasRenderingContext2D;
@@ -33,6 +38,9 @@ export class GraphRenderer {
   private colours: (string | null)[] = [];
   private positions = new Float32Array();
   private neighbours: Set<number>[] = [];
+  /** Node indexes, most linked first: the order labels are given room in. */
+  private byDegree: number[] = [];
+  private widths: number[] = [];
   private w = 0;
   private h = 0;
   private dpr = 1;
@@ -68,6 +76,8 @@ export class GraphRenderer {
       this.neighbours[e.source].add(e.target);
       this.neighbours[e.target].add(e.source);
     }
+    this.byDegree = graph.nodes.map((_, i) => i).sort((a, b) => graph.nodes[b].degree - graph.nodes[a].degree || a - b);
+    this.widths = new Array(graph.nodes.length).fill(-1);
     if (this.hover >= graph.nodes.length) this.hover = -1;
   }
 
@@ -164,25 +174,92 @@ export class GraphRenderer {
       ctx.fill();
     }
 
-    // Labels keep one size on screen whatever the zoom.
-    const base = labelAlpha(view.k, options.textFade);
-    const many = graph.nodes.length > LABELS_MAX;
-    if (base > 0 || near !== null) {
-      ctx.font = `${11 / view.k}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "top";
-      ctx.fillStyle = palette.text;
-      for (let i = 0; i < graph.nodes.length; i++) {
-        if (!seen(i)) continue;
-        const focus = near !== null && (i === hover || near.has(i));
-        const alpha = focus ? 1 : near !== null ? base * 0.2 : many ? 0 : base;
-        if (alpha <= 0.02) continue;
-        ctx.globalAlpha = alpha;
-        ctx.fillText(graph.nodes[i].label, pos[i * 2], pos[i * 2 + 1] + this.radius(i) + 3 / view.k);
-      }
-    }
+    this.labels(near, seen);
     ctx.globalAlpha = 1;
   }
+
+  /**
+   * Names, drawn in screen pixels so they keep one size at any zoom. A name is drawn only
+   * where it covers no other: the most linked notes are placed first, and the rest appear
+   * as zooming in makes room. The hovered note, its neighbours and a local graph's own
+   * note are placed before everything else.
+   */
+  private labels(near: Set<number> | null, seen: (i: number) => boolean): void {
+    const { ctx, positions: pos, view, hover, palette, options } = this;
+    const base = labelAlpha(view.k, options.textFade);
+    if (base <= 0.02 && near === null && options.centre < 0) return;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.font = `${LABEL_PX}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = palette.halo;
+    ctx.fillStyle = palette.text;
+
+    const taken = new Map<number, number[]>(); // grid cell -> boxes (x0, y0, x1, y1, …)
+    const cells = (x0: number, y0: number, x1: number, y1: number, each: (key: number) => boolean): boolean => {
+      for (let cx = Math.floor(x0 / CELL); cx <= Math.floor(x1 / CELL); cx++) {
+        for (let cy = Math.floor(y0 / CELL); cy <= Math.floor(y1 / CELL); cy++) {
+          if (each(cx * 4096 + cy)) return true;
+        }
+      }
+      return false;
+    };
+    const place = (i: number, alpha: number, force: boolean): void => {
+      if (alpha <= 0.02 || !seen(i)) return;
+      const text = this.labelOf(i);
+      const sx = pos[i * 2] * view.k + view.x;
+      const sy = pos[i * 2 + 1] * view.k + view.y + this.radius(i) * view.k + 3;
+      const half = this.widthOf(i, text) / 2 + 3;
+      const x0 = sx - half;
+      const x1 = sx + half;
+      const y1 = sy + LABEL_PX + 3;
+      if (x1 < 0 || x0 > this.w || y1 < 0 || sy > this.h) return;
+      const hit = cells(x0, sy, x1, y1, (key) => {
+        const boxes = taken.get(key);
+        if (!boxes) return false;
+        for (let b = 0; b < boxes.length; b += 4) {
+          if (x0 < boxes[b + 2] && x1 > boxes[b] && sy < boxes[b + 3] && y1 > boxes[b + 1]) return true;
+        }
+        return false;
+      });
+      if (hit && !force) return;
+      cells(x0, sy, x1, y1, (key) => {
+        const boxes = taken.get(key);
+        if (boxes) boxes.push(x0, sy, x1, y1);
+        else taken.set(key, [x0, sy, x1, y1]);
+        return false;
+      });
+      ctx.globalAlpha = alpha;
+      ctx.strokeText(text, sx, sy);
+      ctx.fillText(text, sx, sy);
+    };
+
+    if (hover >= 0) place(hover, 1, true);
+    if (options.centre >= 0 && options.centre !== hover) place(options.centre, 1, true);
+    if (near !== null) for (const i of this.byDegree) if (near.has(i)) place(i, 1, false);
+    const rest = near !== null ? base * 0.25 : base;
+    for (const i of this.byDegree) {
+      if (i === hover || i === options.centre || (near !== null && near.has(i))) continue;
+      place(i, rest, false);
+    }
+  }
+
+  private labelOf(i: number): string {
+    const label = this.graph.nodes[i].label;
+    return label.length > LABEL_CHARS ? `${label.slice(0, LABEL_CHARS - 1).trimEnd()}…` : label;
+  }
+
+  private widthOf(i: number, text: string): number {
+    let w = this.widths[i];
+    if (w === undefined || w < 0) {
+      w = this.ctx.measureText(text).width;
+      this.widths[i] = w;
+    }
+    return w;
+  }
+
 
   /** An arrowhead on the edge from a to b, at b's rim. */
   private arrow(a: number, b: number, size: number): void {

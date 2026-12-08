@@ -30,6 +30,7 @@ function paletteOf(el: HTMLElement): Palette {
     attachment: v("--amber", "#c2a063"),
     edge: v("--text-dim", "#5e574f"),
     text: v("--text-bright", "#ece8e4"),
+    halo: v("--panel-bg", "#151110"),
     accent: v("--accent", "#ce8a6e"),
   };
 }
@@ -171,7 +172,8 @@ export function GraphView({ note, visible, compact = false }: { note: string | n
       arrows: settings.arrows,
       nodeSize: settings.nodeSize,
       linkThickness: settings.linkThickness,
-      textFade: compact ? 1 : settings.textFade,
+      // The small graph beside a note is always zoomed out; its names show regardless.
+      textFade: compact ? 3 : settings.textFade,
       centre: note === null ? -1 : shownRef.current.nodes.findIndex((n) => n.id === note),
     };
     invalidate();
