@@ -1,6 +1,6 @@
 # Real routing, with terminals that survive a page change
 
-Date: 2026-12-08. Branch: `feat/routing`. Status: design, awaiting approval.
+Date: 2026-12-08. Branch: `feat/routing`. Status: approved by the founder 2026-12-08.
 
 ## Intent
 
@@ -254,8 +254,11 @@ Steps 1 and 2 are shippable alone and change no visible behaviour.
 - **Parallel branches.** `feat/right-column`, `feat/docs-vault`, `feat/agents`,
   `feat/settings-rooms` and `feat/welcome` all edit `App.tsx` and assume the overlay
   shell. `feat/docs-vault` and `feat/agents` replace `StubView` at `App.tsx:1299`, which
-  becomes `DocsPage` / an agents page. Step 4 should land after those merge, or they
-  should be told the page slots are coming.
+  becomes `DocsPage` / an agents page. **Decided by the founder (2026-12-08): routing
+  lands in `main` first, and those branches rebase onto the page slots afterwards.** So
+  each page must be an obvious place to put a view: one file per page under
+  `src/pages/`, and a new page is one `Route` member, one row in the route table and one
+  case in the page switch.
 - **Windows.** No tmux, so correctness there rests on the ring replay. It can only be
   checked on the Windows CI leg and by hand.
 
