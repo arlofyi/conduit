@@ -15,6 +15,8 @@ const CLICK_SLOP = 4;
 /** A replay takes about this many steps, however many notes there are. */
 const REPLAY_STEPS = 140;
 const REPLAY_STEP_MS = 45;
+/** The longest a change waits to be drawn when the webview is giving no frames. */
+const DRAW_LATEST_MS = 120;
 
 function fail(e: unknown): void {
   useStore.getState().pushToast(String(e), "error");
@@ -66,6 +68,7 @@ export function GraphView({ note, visible, compact = false }: { note: string | n
   const touchedRef = useRef(false);
   const pressRef = useRef<Press | null>(null);
   const frameRef = useRef(0);
+  const lateRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const sizeRef = useRef({ w: 0, h: 0 });
 
   const graph = useMemo(() => {
@@ -90,10 +93,18 @@ export function GraphView({ note, visible, compact = false }: { note: string | n
 
   const invalidate = useCallback(() => {
     if (frameRef.current) return;
-    frameRef.current = requestAnimationFrame(() => {
+    // Drawn on the next frame, or shortly after if no frame comes: a webview that is
+    // covered by another window stops giving frames, and the graph must not stay blank
+    // (or stale) until it is uncovered.
+    const run = () => {
+      if (!frameRef.current) return;
+      cancelAnimationFrame(frameRef.current);
+      clearTimeout(lateRef.current);
       frameRef.current = 0;
       rendererRef.current?.draw();
-    });
+    };
+    frameRef.current = requestAnimationFrame(run);
+    lateRef.current = setTimeout(run, DRAW_LATEST_MS);
   }, []);
 
   // The canvas, the renderer and the worker live as long as this view does.
@@ -145,6 +156,7 @@ export function GraphView({ note, visible, compact = false }: { note: string | n
       workerRef.current = null;
       rendererRef.current = null;
       if (frameRef.current) cancelAnimationFrame(frameRef.current);
+      clearTimeout(lateRef.current);
       frameRef.current = 0;
     };
   }, [invalidate]);

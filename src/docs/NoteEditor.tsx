@@ -16,7 +16,8 @@ import { linkTextFor, pasteAsLink, wrapSelection } from "./editor/commands";
 import { completionAt, noteOptions, tagOptions } from "./editor/complete";
 import { livePreview, type PreviewContext } from "./editor/previewPlugin";
 import { encodeText } from "./editor/textCodec";
-import { followLink, loadVaultImage, NoteReader } from "./NoteReader";
+import { contextFor, followLink, loadVaultImage, NoteReader } from "./NoteReader";
+import { renderNote } from "./reading";
 import { createResolver, type LinkResolver } from "./syntax";
 import type { Mode } from "./tabs";
 import type { NoteRead, VaultIndex } from "./types";
@@ -94,6 +95,7 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
     openNote: () => undefined,
     openExternal: () => undefined,
     openTag: () => undefined,
+    renderTable: () => "",
   }));
   ctx.current = () => {
     const idx = useDocsStore.getState().index;
@@ -101,6 +103,7 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
     return {
       resolve: (target) => (resolve ? resolve(target, pathRef.current) : null),
       loadImage: loadVaultImage,
+      renderTable: (source) => (idx ? renderNote(source, contextFor(idx, pathRef.current)) : ""),
       openNote: (target, h, unresolved, newTab) => void followLink(target, h, unresolved, newTab),
       openExternal: (url) => void invoke("open_external", { url }).catch(fail),
       openTag: (tag) => useDocsStore.getState().search(`#${tag}`),

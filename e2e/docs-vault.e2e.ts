@@ -328,4 +328,42 @@ describe("Docs vault", () => {
     );
     await shot("6-local-graph");
   });
+
+  it("draws a table as a table in Live Preview, and shows its source when clicked", async () => {
+    writeFileSync(
+      join(vault, "Numbers.md"),
+      "## Key Numbers\n\n| Metric | Value |\n|--------|-------|\n| Billing rate | **$325**/hr |\n| Sees | [[Alpha]] |\n\nAfter the table.\n",
+    );
+    await waitFor(async () => (await treeNames()).includes("Numbers"), "the new note never appeared", 20_000);
+    await domClick(".docs-tree-row", "Numbers");
+    await waitFor(async () => (await textOf(".docs-crumb-name")) === "Numbers", "Numbers did not open");
+    await setMode("Live Preview");
+    const table = ".docs-editor:not([style*='display: none']) .cm-docs-table table";
+    await waitFor(async () => (await count(table)) === 1, "the table was not drawn");
+    const drawn = await browser.execute((sel: string) => {
+      const t = document.querySelector(sel) as HTMLTableElement;
+      return {
+        head: Array.from(t.querySelectorAll("th")).map((c) => c.textContent),
+        rows: t.querySelectorAll("tbody tr").length,
+        bold: t.querySelector("td strong")?.textContent ?? null,
+        link: t.querySelector("td a.docs-link")?.getAttribute("data-vault-target") ?? null,
+      };
+    }, table);
+    expect(drawn).toEqual({ head: ["Metric", "Value"], rows: 2, bold: "$325", link: "Alpha.md" });
+    // The raw pipes are not on screen while the table is drawn.
+    expect(await editorText()).not.toContain("|--------|");
+    await shot("7-table");
+    // Clicking a cell is how the table is edited: the source comes back.
+    await browser.execute((sel: string) => {
+      const cell = document.querySelector(`${sel} tbody tr td`) as HTMLElement;
+      cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    }, table);
+    await waitFor(async () => (await count(table)) === 0, "clicking the table did not show its source");
+    // (Bold and link marks stay hidden on the rows the cursor is not on, as everywhere.)
+    const source = await editorText();
+    expect(source).toContain("|--------|-------|");
+    expect(source).toContain("| Billing rate |");
+    // Nothing was written by looking.
+    expect(readFileSync(join(vault, "Numbers.md"), "utf8")).toContain("|--------|-------|");
+  });
 });

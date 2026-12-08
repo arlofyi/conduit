@@ -1335,3 +1335,21 @@ button.docs-mode:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- Live Preview: a table drawn as a table ---------- */
+
+.docs-cm .cm-docs-table {
+  padding: 4px 0 6px;
+  cursor: text;
+}
+.docs-cm .cm-docs-table table {
+  display: table;
+  margin: 0;
+  font-size: 0.95em;
+}
+.docs-cm .cm-docs-table tr:hover td {
+  background: var(--hover);
+}
+.docs-cm .cm-docs-table p {
+  margin: 0;
+}

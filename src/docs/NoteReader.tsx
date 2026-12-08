@@ -23,7 +23,7 @@ function fail(e: unknown): void {
 // link resolver per index.
 const shared = new WeakMap<VaultIndex, { files: string[]; aliases: Record<string, string[]> }>();
 
-function contextFor(index: VaultIndex, path: string): ReadingContext {
+export function contextFor(index: VaultIndex, path: string): ReadingContext {
   let base = shared.get(index);
   if (!base) {
     const aliases: Record<string, string[]> = {};

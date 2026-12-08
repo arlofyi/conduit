@@ -5,7 +5,7 @@ import { syntaxTree } from "@codemirror/language";
 import { StateField, type EditorState, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { toggleTask } from "./commands";
-import { previewMarks, type Mark } from "./preview";
+import { previewMarks, tableBlocks, tableRowLine, type Mark } from "./preview";
 
 /** What the preview needs from the note it is drawing. Read fresh on every use. */
 export interface PreviewContext {
@@ -15,6 +15,8 @@ export interface PreviewContext {
   openNote(target: string, heading: string | null, unresolved: boolean, newTab: boolean): void;
   openExternal(url: string): void;
   openTag(tag: string): void;
+  /** A table's markdown as safe HTML: the Reading view's own renderer, so the two agree. */
+  renderTable(source: string): string;
 }
 
 class CheckboxWidget extends WidgetType {
@@ -246,7 +248,86 @@ function imageField(ctx: () => PreviewContext) {
   });
 }
 
+/** A table, drawn. Clicking a cell puts the cursor on that row's source, which shows it. */
+class TableWidget extends WidgetType {
+  constructor(
+    readonly source: string,
+    readonly from: number,
+    readonly ctx: () => PreviewContext,
+  ) {
+    super();
+  }
+  eq(other: TableWidget): boolean {
+    return other.source === this.source && other.from === this.from;
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "cm-docs-table docs-note";
+    // Sanitized by the renderer (reading.ts): a note may have been written by an agent.
+    box.innerHTML = this.ctx().renderTable(this.source);
+    box.addEventListener("mousedown", (e) => {
+      const target = e.target as HTMLElement;
+      const link = target.closest("a");
+      e.preventDefault();
+      if (link) {
+        const c = this.ctx();
+        if (link.classList.contains("docs-tag")) c.openTag(link.getAttribute("data-tag") ?? "");
+        else if (link.classList.contains("docs-link")) {
+          c.openNote(
+            link.getAttribute("data-vault-target") ?? "",
+            link.getAttribute("data-heading"),
+            link.getAttribute("data-unresolved") === "true",
+            e.metaKey || e.ctrlKey,
+          );
+        } else {
+          const href = link.getAttribute("href");
+          if (href && /^https?:\/\//i.test(href)) c.openExternal(href);
+        }
+        return;
+      }
+      // Anywhere else: edit the table, with the cursor on the row that was clicked.
+      const row = target.closest("tr");
+      const rows = row ? Array.from(box.querySelectorAll("tr")) : [];
+      const first = view.state.doc.lineAt(Math.min(this.from, view.state.doc.length));
+      const line = view.state.doc.line(Math.min(first.number + tableRowLine(Math.max(0, rows.indexOf(row as HTMLTableRowElement))), view.state.doc.lines));
+      view.dispatch({ selection: { anchor: line.to }, scrollIntoView: true });
+      view.focus();
+    });
+    return box;
+  }
+  get estimatedHeight(): number {
+    return 34 * Math.max(2, this.source.split("\n").length - 1);
+  }
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+/**
+ * Tables. A block that replaces lines must come from a state field, so this looks at the
+ * whole note: on an edit, and when the selection moves into or out of a table.
+ */
+function tableField(ctx: () => PreviewContext) {
+  const compute = (state: EditorState): DecorationSet => {
+    const selection = state.selection.ranges.map((r) => ({ from: r.from, to: r.to }));
+    const blocks = tableBlocks(state.doc.toString(), syntaxTree(state), selection);
+    return Decoration.set(
+      blocks.map((b) => Decoration.replace({ widget: new TableWidget(b.source, b.from, ctx), block: true }).range(b.from, b.to)),
+      true,
+    );
+  };
+  return StateField.define<DecorationSet>({
+    create: compute,
+    update(value, tr) {
+      // A note with no `|` has no table and none is being typed.
+      if (tr.docChanged) return tr.state.doc.length < 3 ? Decoration.none : compute(tr.state);
+      return tr.selection || syntaxTree(tr.state) !== syntaxTree(tr.startState) ? compute(tr.state) : value;
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+}
+
 /** The Live Preview extension. `ctx` is called at use, so it may change between renders. */
 export function livePreview(ctx: () => PreviewContext): Extension {
-  return [inlinePlugin(ctx), imageField(ctx)];
+  return [inlinePlugin(ctx), imageField(ctx), tableField(ctx)];
 }

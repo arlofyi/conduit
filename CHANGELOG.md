@@ -5,6 +5,13 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — tables in Live Preview.** A markdown table in a note is drawn as a table,
+  with bold, links and tags inside its cells, instead of rows of pipes. Click a cell to
+  edit: the table's source appears with the cursor on that row, and it is drawn again
+  when you move out of it. Cells are not yet edited in place.
+- **Fixed — the graph could stay blank behind another window.** It is now drawn shortly
+  after a change even when the window is covered.
+
 - **Added — agents can search and read your notes.** Settings → Docs → Agents lets
   coding sessions (Claude and Command Code, per project or every project) and root chats
   use the vault through the same index Docs keeps: search, list a folder, read a note,
