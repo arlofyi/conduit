@@ -3,7 +3,7 @@ import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { installGlobalErrorHandlers } from "./reportError";
 import { useStore } from "./store";
-import { applyTheme, resolveThemeId, readStoredPref, systemPrefersDark, watchSystemTheme } from "./themes";
+import { applyTheme, resolveActiveTheme, readStoredPref, systemPrefersDark, watchSystemTheme } from "./themes";
 import { initMonaco } from "./monaco/setup";
 import "@xterm/xterm/css/xterm.css";
 import "./theme.css";
@@ -16,7 +16,8 @@ installGlobalErrorHandlers();
 
 // Apply the saved theme BEFORE the first paint so there is no flash of the
 // default palette when launching into a non-default theme.
-applyTheme(resolveThemeId(readStoredPref(), systemPrefersDark()));
+// A stored plugin theme shows the default until its plugin loads (store.ts re-applies it then).
+applyTheme(resolveActiveTheme(readStoredPref(), systemPrefersDark(), []).theme);
 
 // Boot Monaco once: worker wiring, Monarch languages, themes, model factory.
 // (applyTheme above ran first; its Monaco recolor was a no-op until this registers the setter.)

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "../confirmDialog";
+import { menuItemsFor } from "../extensions/select";
+import { PluginMenuItems } from "../plugins/app/menuItems";
 import { invoke } from "@tauri-apps/api/core";
 import {
   useStore,
@@ -57,6 +59,11 @@ import { Dropdown } from "./Dropdown";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { ClaudeStatusPill } from "./ClaudeStatusPill";
 import { UsagePanel } from "./UsagePanel";
+import { usePoint } from "../extensions/usePoint";
+import { sidebarItemSelected } from "../extensions/select";
+import { PluginSlot } from "../plugins/app/PluginSlot";
+import { reportPluginError } from "../plugins/app/host";
+import { useRoute } from "../router/useRoute";
 import { ClaudeStatusWarning } from "./ClaudeStatusWarning";
 import { needsLabel, type NeedsKind } from "../statusRules";
 
@@ -249,6 +256,9 @@ export function Sidebar() {
   }, [addMenu]);
   const needYou = useMemo(() => needsYouCount(visibleProjects, live), [visibleProjects, live]);
   const globalView = useStore((s) => s.globalView);
+  const pluginRows = usePoint("sidebarItems");
+  const pluginStatus = usePoint("statusItems");
+  const route = useRoute();
   const openGlobalView = useStore((s) => s.openGlobalView);
   const setPalette = useStore((s) => s.setPalette);
   const [quietOpen, setQuietOpen] = useState(readQuietOpen);
@@ -327,6 +337,29 @@ export function Sidebar() {
             selected={globalView === "docs"}
             onSelect={() => openGlobalView("docs")}
           />
+          {pluginRows.map((entry) => (
+            <NavRow
+              key={entry.id}
+              label={entry.label}
+              icon={
+                entry.icon ? (
+                  <PluginSlot pluginId={entry.pluginId} what={"sidebar-icon:" + entry.id}>
+                    {entry.icon}
+                  </PluginSlot>
+                ) : (
+                  <FileIcon size={13} />
+                )
+              }
+              selected={sidebarItemSelected(entry, route)}
+              onSelect={() => {
+                try {
+                  entry.onSelect();
+                } catch (e) {
+                  reportPluginError(entry.pluginId, "sidebar:" + entry.id, e);
+                }
+              }}
+            />
+          ))}
         </div>
         <SectionLabel addTitle="New room" onAdd={() => void addRootChat()}>
           Rooms
@@ -398,6 +431,15 @@ export function Sidebar() {
         )}
       </div>
       <UsagePanel />
+      {pluginStatus.length > 0 && (
+        <div className="plugin-status tw:flex tw:flex-wrap tw:gap-2 tw:px-3 tw:py-1">
+          {pluginStatus.map((entry) => (
+            <PluginSlot key={entry.id} pluginId={entry.pluginId} what={"status:" + entry.id}>
+              <entry.component />
+            </PluginSlot>
+          ))}
+        </div>
+      )}
       <div className="add-bar">
         <button onClick={pickProject}>
           <FolderPlusIcon size={12} />
@@ -1447,6 +1489,7 @@ function StatusAccessory({
 
 function SessionContextMenu() {
   const menu = useStore((s) => s.menu);
+  const pluginMenuEntries = usePoint("contextMenuItems");
   const projects = useStore((s) => s.projects);
   const rootChats = useStore((s) => s.rootChats);
   const closeMenu = useStore((s) => s.closeMenu);
@@ -1645,6 +1688,11 @@ function SessionContextMenu() {
             )}
           </>
         )}
+        <PluginMenuItems
+          items={menuItemsFor(pluginMenuEntries, { kind: "project", projectId: menu.projectId })}
+          target={{ kind: "project", projectId: menu.projectId }}
+          close={closeMenu}
+        />
         <div className="context-menu-sep" />
         <button
           className="danger"
@@ -1899,6 +1947,11 @@ function SessionContextMenu() {
       >
         Open in VS Code
       </button>
+      <PluginMenuItems
+        items={menuItemsFor(pluginMenuEntries, { kind: "session", projectId: menu.projectId, sessionId: sid })}
+        target={{ kind: "session", projectId: menu.projectId, sessionId: sid }}
+        close={closeMenu}
+      />
       <button
         className="danger"
         onClick={() => {

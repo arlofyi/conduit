@@ -6,6 +6,9 @@
 export type TopTab = "files" | "changes" | "history";
 export type BottomTab = "terminals" | "session" | "activity";
 
+/** A plugin tab in the store: `plugin:` plus the registry id (`<pluginId>:<localId>`). */
+export type PluginTabId = `plugin:${string}`;
+
 export type ActivitySegment = "jobs" | "decisions" | "messages";
 
 /** The Activity tab's segments, in order. Empty means the tab does not exist. */
@@ -23,6 +26,17 @@ export function pickSegment(
 ): ActivitySegment | null {
   if (current && available.includes(current)) return current;
   return available[0] ?? null;
+}
+
+/**
+ * Whether the bottom panel's companion shell takes focus on this render: only when the
+ * Terminals tab has just become active (`prev` was another tab) AND a person clicked it.
+ * Reaching Terminals as a FALLBACK -- a plugin tab whose plugin unloaded (developer mode does
+ * that on every edit), or the Activity tab vanishing -- must not move focus, because the
+ * person may be typing somewhere else.
+ */
+export function shouldFocusShell(prev: string, next: string, byClick: boolean): boolean {
+  return byClick && next === "terminals" && prev !== "terminals";
 }
 
 export type SessionSection = "model" | "subagents" | "profile";

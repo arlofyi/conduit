@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useStore } from "../store";
-import { THEMES } from "../themes";
+import { DEFAULT_THEME_ID, THEMES, themeById } from "../themes";
+import { usePoint } from "../extensions/usePoint";
 
 export interface GraphCommit {
   hash: string;
@@ -156,7 +157,9 @@ function refBadges(refs: string) {
 }
 
 export function GitGraph({ commits }: { commits: GraphCommit[] }) {
-  const laneColors = THEMES[useStore((s) => s.activeThemeId)].gitLanes;
+  const activeThemeId = useStore((s) => s.activeThemeId);
+  const pluginThemes = usePoint("themes");
+  const laneColors = (themeById(activeThemeId, pluginThemes) ?? THEMES[DEFAULT_THEME_ID]).gitLanes;
   const laneColor = (i: number) =>
     laneColors[((i % laneColors.length) + laneColors.length) % laneColors.length];
   const { rows, lanes } = useMemo(() => buildRows(commits), [commits]);

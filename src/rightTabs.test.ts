@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SECTION_CAPTIONS, activitySegments, pickSegment, readCollapsed } from "./rightTabs";
+import { SECTION_CAPTIONS, activitySegments, pickSegment, readCollapsed, shouldFocusShell } from "./rightTabs";
 
 describe("activity segments", () => {
   it("lists only what has content", () => {
@@ -26,5 +26,19 @@ describe("session sections", () => {
     expect(readCollapsed("not json")).toEqual([]);
     expect(readCollapsed(null)).toEqual([]);
     expect(readCollapsed('["model","bogus"]')).toEqual(["model"]);
+  });
+});
+
+describe("shouldFocusShell", () => {
+  it("focuses the shell when a click opens Terminals from another tab", () => {
+    expect(shouldFocusShell("session", "terminals", true)).toBe(true);
+  });
+  it("does not when Terminals is reached by a fallback (a plugin tab unloaded, Activity vanished)", () => {
+    expect(shouldFocusShell("plugin:hello:tab", "terminals", false)).toBe(false);
+    expect(shouldFocusShell("activity", "terminals", false)).toBe(false);
+  });
+  it("does not when Terminals was already showing, or another tab was clicked", () => {
+    expect(shouldFocusShell("terminals", "terminals", true)).toBe(false);
+    expect(shouldFocusShell("terminals", "session", true)).toBe(false);
   });
 });

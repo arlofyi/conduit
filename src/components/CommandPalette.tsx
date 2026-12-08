@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { type Command, rankCommands } from "../commands";
 import { activeGroup, findSession, liveState, useStore } from "../store";
 import type { SettingsTab } from "./Settings";
+import { list as listExtensions } from "../extensions/registry";
 
 const RESULT_LIMIT = 60;
 /** Past conversations are a slower, wider search — fewer rows, and only once typing settles. */
@@ -192,6 +193,25 @@ function buildCommands(close: () => void): Command[] {
       },
       { section: "Settings" },
     );
+  }
+
+  for (const page of listExtensions("settingsPages")) {
+    const tab = `plugin:${page.id}` as const;
+    act(
+      `settings:${tab}`,
+      `Settings: ${page.label.trim() || page.id}`,
+      () => {
+        st.setSettingsTab(tab);
+        st.setShowSettings(true);
+      },
+      { section: "Settings" },
+    );
+  }
+
+  // --- Contributions from the extension registry, after the built-ins.
+  for (const e of listExtensions("commands")) {
+    const { run, order: _order, hotkey: _hotkey, ...rest } = e;
+    out.push({ ...rest, section: e.section ?? "Plugins", run: () => { close(); run(); } });
   }
 
   return out;

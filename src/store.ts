@@ -5,13 +5,18 @@ import type { PairRequest } from "./mobilePairing";
 import type { PendingPermission, ResolvedBy } from "./permissionView";
 import { invoke } from "@tauri-apps/api/core";
 import { homeDir as getHomeDir } from "@tauri-apps/api/path";
+import { emit as emitTauriEvent } from "@tauri-apps/api/event";
 import {
-  type ThemeId,
+  type AnyThemeId,
   type ThemePref,
   applyTheme,
+  currentThemeSignature,
+  isPluginThemeId,
+  resolveActiveTheme,
   resolveThemeId,
   systemPrefersDark,
   readStoredPref,
+  themeSignature,
   writeStoredPref,
 } from "./themes";
 import type { TerminalRenderer } from "./terminalRenderer";
@@ -28,6 +33,7 @@ import {
 import {
   coverExit,
   coverExitRoute,
+  existsForApply,
   followActiveTab,
   isWorkspaceRoute,
   mirrorOf,
@@ -67,6 +73,7 @@ import {
   readWelcomeState,
 } from "./welcome/welcomeState";
 import * as registry from "./monaco/registry";
+import { list as listExtensions, subscribe as subscribeExtensions } from "./extensions/registry";
 import {
   cycleTabRef,
   moveTab as reduceMoveTab,
@@ -98,10 +105,12 @@ import {
   type ViewPrefs,
 } from "./centerViews";
 import type * as Monaco from "monaco-editor";
-import type { SettingsTab } from "./components/Settings";
-import type { PluginDescriptor, PluginPermission } from "./plugins/types";
+import type { AnySettingsTab } from "./settingsNav";
+import { runtimeOf, type PluginDescriptor, type PluginPermission } from "./plugins/types";
 import { pluginHost } from "./plugins/host";
-import { feedSession } from "./plugins";
+import { appPluginHost } from "./plugins/app/host";
+import type { BootState } from "./plugins/app/boot";
+import { feedSession, syncAppPlugins } from "./plugins";
 import {
   DEFAULT_FORMAT_CONFIG,
   mergeFormatOptions,
@@ -515,8 +524,8 @@ export interface ContextMenuState {
   productId?: string;
 }
 
-import type { TopTab, BottomTab } from "./rightTabs";
-export type { TopTab, BottomTab };
+import type { TopTab, BottomTab, PluginTabId } from "./rightTabs";
+export type { TopTab, BottomTab, PluginTabId };
 
 // ---- Claude ambient (status + usage) — mirror Rust serde camelCase ----
 export interface StatusComponent { name: string; status: string; }
@@ -1571,10 +1580,10 @@ interface AppState {
   editingSessionId: string | null;
   editingProjectId: string | null;
   homeDir: string | null;
-  topTab: TopTab;
-  bottomTab: BottomTab;
+  topTab: TopTab | PluginTabId;
+  bottomTab: BottomTab | PluginTabId;
   themePref: ThemePref;
-  activeThemeId: ThemeId;
+  activeThemeId: AnyThemeId;
 
   claudeStatus: ClaudeStatus | null;
   /** Claude usage per account (env default + every registered Claude account). */
@@ -1825,8 +1834,8 @@ interface AppState {
    *  opens when the sidebar is collapsed. */
   showSettings: boolean;
   setShowSettings: (v: boolean) => void;
-  settingsTab: SettingsTab;
-  setSettingsTab: (t: SettingsTab) => void;
+  settingsTab: AnySettingsTab;
+  setSettingsTab: (t: AnySettingsTab) => void;
   /** New Project / Clone Repository dialog — in the store (not App state) because the
    *  native menu, the command palette and the dialog itself all reach for it. */
   newProjectDialog: "create" | "clone" | null;
@@ -2006,6 +2015,12 @@ interface AppState {
   disablePlugin: (id: string) => Promise<void>;
   removePlugin: (id: string) => Promise<void>;
   setAllPluginsEnabled: (enabled: boolean) => Promise<void>;
+  /** This window's plugin boot verdict (safe mode, the plugin that crashed last start). */
+  pluginBoot: BootState | null;
+  setPluginBoot: (boot: BootState) => void;
+  /** Approve an app plugin's files as shown (its `contentHash`), enable it and start it. */
+  approveAppPlugin: (id: string) => Promise<void>;
+  setPluginDev: (id: string, dev: boolean) => Promise<void>;
 
   addProject: (path: string) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
@@ -2194,8 +2209,8 @@ interface AppState {
   pendingReveal: { path: string; line: number; col: number } | null;
   clearPendingReveal: () => void;
 
-  setTopTab: (t: TopTab) => void;
-  setBottomTab: (t: BottomTab) => void;
+  setTopTab: (t: TopTab | PluginTabId) => void;
+  setBottomTab: (t: BottomTab | PluginTabId) => void;
   // ---- products: sidebar groups of projects (stored in Rust; see store.rs) ----
   products: Product[];
   loadProducts: () => Promise<void>;
@@ -2321,6 +2336,22 @@ interface AppState {
   setBoard: (projectId: string, snapshot: BoardSnapshot) => void;
   setContinuity: (projectId: string, view: ContinuityView) => void;
   setContinuityFeed: (projectId: string, feed: ContinuityFeed) => void;
+}
+
+/** Stop a plugin through the host its runtime names. An id with no descriptor is stopped
+ *  in both: each host treats an id it is not running as a no-op. */
+async function stopPluginById(plugins: PluginDescriptor[], id: string): Promise<void> {
+  const desc = plugins.find((p) => p.id === id);
+  if (!desc || runtimeOf(desc) === "worker") pluginHost.stop(id);
+  if (!desc || runtimeOf(desc) === "app") await appPluginHost.stop(id);
+}
+
+/** Tell the other windows a plugin was turned on, off, approved or changed, so each one
+ *  brings its own app plugins in step (`plugins-changed`, handled in plugins/index.ts).
+ *  Sent after the change and this window's own start/stop. */
+export const PLUGINS_CHANGED = "plugins-changed";
+export function announcePluginsChanged(from: string): void {
+  void emitTauriEvent(PLUGINS_CHANGED, { from }).catch(() => {});
 }
 
 export const useStore = create<AppState>((set, get) => {
@@ -2609,11 +2640,12 @@ export const useStore = create<AppState>((set, get) => {
     mcpBusy: {},
 
     plugins: [],
+    pluginBoot: null,
 
     topTab: "files",
     bottomTab: "terminals",
     themePref: readStoredPref(),
-    activeThemeId: resolveThemeId(readStoredPref(), systemPrefersDark()),
+    activeThemeId: resolveActiveTheme(readStoredPref(), systemPrefersDark(), listExtensions("themes")).id,
     closedTabs: [],
     maximized: {},
     wordWrap: readWordWrap(),
@@ -2695,6 +2727,8 @@ export const useStore = create<AppState>((set, get) => {
           agentsEnabled: get().agentsEnabled,
         }),
         project: (id) => visibleIds.has(id),
+        // No plugin is loaded yet at launch, and only project routes are remembered.
+        pluginPage: () => false,
       };
       // The launch rule, decided ONCE per app run (a later load must not re-park a session
       // the user has since opened). `working`: only agents that were mid-task when Conduit
@@ -2763,8 +2797,9 @@ export const useStore = create<AppState>((set, get) => {
         go(launch, true);
       }
       // Navigating to the route already in the address bar is a no-op, so mirror it
-      // explicitly; a later `load` (e.g. after removing an account) only re-resolves.
-      applyRoute();
+      // explicitly; a later `load` (e.g. after removing an account) only re-resolves, so it
+      // is a re-apply (the launch route itself is never a plugin page: see `launchExists`).
+      applyRoute(true);
       // One-time move of this machine's legacy "keep running" pins into the store. Main
       // window only (one writer). The localStorage key is removed once every copy landed;
       // a failure keeps it, and the next launch tries again.
@@ -3386,31 +3421,64 @@ export const useStore = create<AppState>((set, get) => {
       const plugins = await invoke<PluginDescriptor[]>("list_plugins");
       set({ plugins });
     },
+    // Worker plugins only: an app plugin is enabled by `approveAppPlugin`.
     enablePlugin: async (id, grants, version) => {
       await invoke("set_plugin_grants", { id, permissions: grants, consentedVersion: version });
       await invoke("set_plugin_enabled", { id, enabled: true });
       await get().refreshPlugins();
       const desc = get().plugins.find((p) => p.id === id);
-      if (desc) await pluginHost.start(desc);
+      if (desc && runtimeOf(desc) === "worker") await pluginHost.start(desc);
+      announcePluginsChanged(get().windowProfile.label);
     },
     disablePlugin: async (id) => {
-      pluginHost.stop(id);
+      await stopPluginById(get().plugins, id);
       await invoke("set_plugin_enabled", { id, enabled: false });
       await get().refreshPlugins();
+      announcePluginsChanged(get().windowProfile.label);
     },
     removePlugin: async (id) => {
-      pluginHost.stop(id);
+      await stopPluginById(get().plugins, id);
       await invoke("remove_plugin", { id });
       await get().refreshPlugins();
+      announcePluginsChanged(get().windowProfile.label);
+    },
+    setPluginBoot: (boot) => set({ pluginBoot: boot }),
+    approveAppPlugin: async (id) => {
+      const before = get().plugins.find((p) => p.id === id);
+      if (!before || runtimeOf(before) !== "app") throw new Error(`${id} is not an app plugin`);
+      await invoke("approve_app_plugin", { id, expectedHash: before.contentHash });
+      await get().refreshPlugins();
+      const desc = get().plugins.find((p) => p.id === id);
+      if (desc) {
+        // A plugin already running (re-approved after an edit, or running in developer mode)
+        // would keep its OLD code under the new approval: stop it, then load the new files.
+        await appPluginHost.stop(id);
+        await appPluginHost.start(desc, { marker: get().windowProfile.isMain });
+      }
+      announcePluginsChanged(get().windowProfile.label);
+    },
+    setPluginDev: async (id, dev) => {
+      await invoke("set_plugin_dev", { id, dev });
+      await get().refreshPlugins();
+      // Developer mode changes what may run with edited files: off stops such a plugin, on
+      // starts it. Reconcile THIS window too; the announcement only reaches the others.
+      await syncAppPlugins();
+      announcePluginsChanged(get().windowProfile.label);
     },
     setAllPluginsEnabled: async (enabled) => {
-      if (!enabled) pluginHost.stopAll();
+      if (!enabled) {
+        pluginHost.stopAll();
+        await appPluginHost.stopAll();
+      }
       for (const p of get().plugins) {
         if (p.manifest && p.problems.length === 0) {
           await invoke("set_plugin_enabled", { id: p.id, enabled });
         }
       }
       await get().refreshPlugins();
+      // Turning everything on enables approved app plugins: start them here too.
+      if (enabled) await syncAppPlugins();
+      announcePluginsChanged(get().windowProfile.label);
     },
 
     addProject: async (path) => {
@@ -3811,14 +3879,14 @@ export const useStore = create<AppState>((set, get) => {
       set((st) => ({ rootChatItems: { ...st.rootChatItems, [id]: items } }));
     },
 
-    // Leaves a room, a Now/Work/Docs view, an agent's chat or a Lead for the workspace under
-    // it (else home), as clearing both cover fields did before routes. It never closed the
-    // canvas, and still does not.
+    // Leaves a room, a Now/Work/Docs view, an agent's chat, a Lead or a plugin's page for
+    // the workspace under it (else home), as clearing both cover fields did before routes.
+    // It never closed the canvas, and still does not.
     closeRootChat: () => {
       const here = router.current().name;
       if (
         here === "room" || here === "now" || here === "work" || here === "docs" ||
-        here === "agent" || here === "lead"
+        here === "agent" || here === "lead" || here === "plugin"
       )
         go(leaveCover());
     },
@@ -4958,8 +5026,8 @@ export const useStore = create<AppState>((set, get) => {
 
     setThemePref: (pref) => {
       writeStoredPref(pref);
-      const id = resolveThemeId(pref, systemPrefersDark());
-      applyTheme(id);
+      const { id, theme } = resolveActiveTheme(pref, systemPrefersDark(), listExtensions("themes"));
+      applyTheme(theme);
       set({ themePref: pref, activeThemeId: id });
     },
 
@@ -5451,6 +5519,8 @@ function existsIn(
       WINDOWED && !s.windowProfile.isMain,
     ),
     agentsEnabled: s.agentsEnabled,
+    pluginPage: (pluginId, viewId) =>
+      listExtensions("pages").some((e) => e.pluginId === pluginId && e.viewId === viewId),
   };
 }
 
@@ -5499,13 +5569,20 @@ function mirrorFieldsOf(s: AppState): Mirror {
  * A project route's session id is NOT applied here: arriving at `/project/p/s/x` from
  * history (back/forward) selects p in the mode the route names, and opening and focusing
  * x's tab from the URL is the page's job (the next routing task), not the mirror's.
+ *
+ * `reapply` is true when the store changed under a route that was already applied (not a
+ * navigation). A plugin page the person is ON is then left alone: the registry is not
+ * watched, so a plugin that unloaded leaves its route standing and `PluginPage` says so,
+ * rather than an unrelated store change (a project added, a pref flipped) sending the
+ * person home at some later moment. A NAVIGATION to an unregistered page still goes home.
  */
-function applyRoute(): void {
+function applyRoute(reapply = false): void {
   const s = useStore.getState();
   const route = router.current();
+  const e = existsForApply(route, existsIn(s), reapply);
   // Before `load` has chosen the launch route nothing is resolved: no project is loaded
   // yet, so every project route would read as gone (see `routeReady`).
-  const resolved = routeReady ? resolveRoute(route, existsIn(s)) : route;
+  const resolved = routeReady ? resolveRoute(route, e) : route;
   if (!sameRoute(resolved, route)) {
     router.navigate(resolved, { replace: true });
     return;
@@ -5555,7 +5632,7 @@ useStore.subscribe((s, prev) => {
     s.canvasEnabled !== prev.canvasEnabled ||
     s.agentsEnabled !== prev.agentsEnabled
   )
-    applyRoute();
+    applyRoute(true);
 });
 // route-mirror:end
 
@@ -5575,6 +5652,19 @@ router.setAlive((r) => {
 useStore.subscribe((s, prev) => {
   if (s.projects !== prev.projects)
     chatDrafts.prune(s.projects.flatMap((p) => p.sessions.map((x) => x.id)));
+});
+
+// A stored plugin theme cannot apply at boot (no plugin is loaded yet), so it shows the
+// default until its plugin registers it, and falls back when the plugin is turned off. The
+// stored pref is never rewritten here. A registration that changes nothing on screen (another
+// plugin's theme) is skipped, so it does not recolour every terminal.
+subscribeExtensions("themes", () => {
+  const pref = useStore.getState().themePref;
+  if (!isPluginThemeId(pref)) return;
+  const { id, theme } = resolveActiveTheme(pref, systemPrefersDark(), listExtensions("themes"));
+  if (themeSignature(theme) === currentThemeSignature()) return;
+  applyTheme(theme);
+  useStore.setState({ activeThemeId: id });
 });
 
 // ---- selectors / helpers ----

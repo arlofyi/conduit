@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { Exists, Route } from "./router/routes";
+import { resolveRoute, type Exists, type Route } from "./router/routes";
 import {
   coverExit,
+  existsForApply,
   coverExitRoute,
   followActiveTab,
   isWorkspaceRoute,
@@ -105,6 +106,16 @@ describe("mirrorOf", () => {
       canvasOpen: false,
       centerMode: {},
     });
+  });
+
+  it("a plugin page keeps the last project and clears the covers", () => {
+    const prev = base();
+    const out = mirrorOf({ name: "plugin", pluginId: "a", viewId: "x" }, { ...prev, selectedProjectId: "p1", globalView: "now", selectedRootChatId: "c", canvasOpen: true });
+    expect(out).toMatchObject({ selectedProjectId: "p1", globalView: null, selectedRootChatId: null, canvasOpen: false });
+  });
+
+  it("a plugin page is not a workspace route", () => {
+    expect(isWorkspaceRoute({ name: "plugin", pluginId: "a", viewId: "x" })).toBe(false);
   });
 
   it("a cover moves a kept project that is gone to the first one left", () => {
@@ -235,6 +246,7 @@ describe("coverExit (leaving a room or Now/Work/Docs)", () => {
     continuityEnabled: true,
     canvasEnabled: true,
     agentsEnabled: true,
+    pluginPage: () => false,
     ...over,
   });
   const active = (pid: string) => (pid === "p1" ? "s1" : null);
@@ -310,6 +322,7 @@ describe("coverExit never lands on a project the profile hides", () => {
     continuityEnabled: true,
     canvasEnabled: true,
     agentsEnabled: true,
+    pluginPage: () => false,
   };
   const none = () => null;
   const hidden: Route = { name: "project", projectId: "p1", mode: "board" };
@@ -402,5 +415,33 @@ describe("routeOfGlobalView (what openGlobalView navigates to)", () => {
   });
   it("an empty agent id names nothing either: home (it would have no URL)", () => {
     expect(routeOfGlobalView("agent:")).toEqual({ name: "home" });
+  });
+});
+
+describe("existsForApply (what applyRoute resolves against)", () => {
+  const ex: Exists = {
+    project: (id) => id === "p1",
+    session: () => true,
+    room: () => true,
+    boardEnabled: true,
+    continuityEnabled: true,
+    canvasEnabled: true,
+    agentsEnabled: true,
+    pluginPage: () => false,
+  };
+  const page: Route = { name: "plugin", pluginId: "hello", viewId: "home" };
+
+  it("a plugin page already showing stays itself on a re-apply, though its plugin is gone", () => {
+    expect(resolveRoute(page, existsForApply(page, ex, true))).toBe(page);
+  });
+
+  it("a navigation to that unregistered page still goes home", () => {
+    expect(resolveRoute(page, existsForApply(page, ex, false))).toEqual({ name: "home" });
+  });
+
+  it("a project route whose project is gone still resolves away on a re-apply", () => {
+    const gone: Route = { name: "project", projectId: "p9", mode: "panes" };
+    expect(existsForApply(gone, ex, true)).toBe(ex);
+    expect(resolveRoute(gone, existsForApply(gone, ex, true))).toEqual({ name: "home" });
   });
 });

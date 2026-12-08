@@ -1,12 +1,16 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { CloseIcon, SearchIcon } from "./Icons";
 import {
+  SECTIONS,
   groupSections,
   matchSections,
-  sectionLabel,
+  withPluginSections,
+  type AnySettingsTab,
   type SettingsSection,
-  type SettingsTab,
 } from "../settingsNav";
+import { usePoint } from "../extensions/usePoint";
+import { activeTabOr } from "../extensions/select";
+import { PluginSlot } from "../plugins/app/PluginSlot";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { AgentList } from "./AgentList";
 import { McpMatrix } from "./McpMatrix";
@@ -42,15 +46,25 @@ export function Settings({
   initialTab,
 }: {
   onClose: () => void;
-  initialTab?: SettingsTab;
+  initialTab?: AnySettingsTab;
 }) {
-  const [tab, setTab] = useState<SettingsTab>(initialTab ?? "agents");
+  const [tabState, setTab] = useState<AnySettingsTab>(initialTab ?? "agents");
+  const pages = usePoint("settingsPages");
+  const sections = useMemo(() => withPluginSections(pages), [pages]);
+  // A stored tab naming a plugin page that is gone falls back to the default.
+  const tab = activeTabOr(tabState, SECTIONS.map((s) => s.id), pages, "agents") as AnySettingsTab;
+  useEffect(() => {
+    if (tab !== tabState) setTab(tab);
+  }, [tab, tabState]);
+  const pluginPage = tab.startsWith("plugin:")
+    ? pages.find((p) => `plugin:${p.id}` === tab)
+    : undefined;
   const [typed, setTyped] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const typedRef = useRef(typed);
   typedRef.current = typed;
 
-  const shown = matchSections(typed);
+  const shown = matchSections(typed, sections);
   const searching = typed.trim().length > 0;
 
   useEffect(() => {
@@ -73,7 +87,7 @@ export function Settings({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const pick = (id: SettingsTab) => {
+  const pick = (id: AnySettingsTab) => {
     setTyped("");
     setTab(id);
   };
@@ -103,7 +117,7 @@ export function Settings({
         <div className="tw:flex tw:min-w-0 tw:flex-1 tw:flex-col">
           <header className="tw:flex tw:h-12 tw:shrink-0 tw:items-center tw:gap-3 tw:border-b tw:border-line/70 tw:pl-6 tw:pr-3">
             <h2 className="tw:truncate tw:text-heading tw:font-semibold tw:text-bright">
-              {sectionLabel(tab)}
+              {sections.find((s) => s.id === tab)?.label ?? "Settings"}
             </h2>
             <button
               type="button"
@@ -235,6 +249,11 @@ export function Settings({
               </>
             )}
             {tab === "about" && <AboutPanel />}
+            {pluginPage && (
+              <PluginSlot pluginId={pluginPage.pluginId} what={"settings:" + pluginPage.id}>
+                <pluginPage.component />
+              </PluginSlot>
+            )}
             </ErrorBoundary>
           </div>
         </div>
@@ -287,11 +306,11 @@ function NavList({
   typed,
   onPick,
 }: {
-  sections: readonly SettingsSection[];
-  current: SettingsTab;
+  sections: readonly SettingsSection<AnySettingsTab>[];
+  current: AnySettingsTab;
   searching: boolean;
   typed: string;
-  onPick: (id: SettingsTab) => void;
+  onPick: (id: AnySettingsTab) => void;
 }) {
   const step = (e: KeyboardEvent<HTMLElement>) => {
     const by = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;

@@ -34,6 +34,17 @@ export function routeOfGlobalView(view: GlobalView): Route {
   return pid !== null ? { name: "lead", projectId: pid } : { name: "home" };
 }
 
+/**
+ * What `applyRoute` resolves the current route against. `reapply` is true when the store
+ * changed under a route that was already applied (not a navigation): a plugin page then
+ * counts as existing, because the registry is not watched and an unrelated store change must
+ * not send the person home from a page whose plugin just unloaded (`PluginPage` says so
+ * instead). A navigation, and every other kind of route, is resolved against `exists` as is.
+ */
+export function existsForApply(route: Route, exists: Exists, reapply: boolean): Exists {
+  return reapply && route.name === "plugin" ? { ...exists, pluginPage: () => true } : exists;
+}
+
 export type Mirror = {
   selectedProjectId: string | null;
   selectedRootChatId: string | null;
@@ -60,6 +71,7 @@ export function projectModeOf(mode: CenterMode): ProjectMode {
  *   cleared, `selectedProjectId` KEPT. It is the "last project": the sidebar, the
  *   cover-exit route and several helpers read it while a cover is up. No `centerMode`
  *   entry changes. `globalView` is the spelling main's readers expect (`agent:<id>`).
+ * - `plugin`: a cover with no field of its own: every cover cleared, `selectedProjectId` KEPT.
  * - `lead`: as a cover, `globalView` = `lead:<project id>`, but `selectedProjectId` is the
  *   Lead's project (when the profile shows it), as `openLead` did before routes.
  *
@@ -128,6 +140,15 @@ export function mirrorOf(route: Route, prev: Mirror, keep?: readonly string[]): 
         selectedProjectId: kept(),
         selectedRootChatId: null,
         globalView: `${AGENT_PREFIX}${route.agentId}`,
+        canvasOpen: false,
+        centerMode: prev.centerMode,
+      };
+    case "plugin":
+      // A plugin's page is a cover like Now: the last project is kept for the way back.
+      return {
+        selectedProjectId: kept(),
+        selectedRootChatId: null,
+        globalView: null,
         canvasOpen: false,
         centerMode: prev.centerMode,
       };

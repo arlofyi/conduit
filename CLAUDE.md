@@ -1872,7 +1872,8 @@ the store**; the store tells it what exists through `Exists` and `router.setAliv
 - **The table.** `/` home; `/project/:pid` panes; `/project/:pid/s/:sid`;
   `/project/:pid/board`; `/project/:pid/continuity`; `/canvas`; `/rooms/:chatId`; `/now`;
   `/work`; `/docs`; `/agents/:agentId` (a hired agent's or a service's chat);
-  `/lead/:projectId` (a project's Lead). Strict: an unknown path or a trailing slash is
+  `/lead/:projectId` (a project's Lead); `/plugin/:pluginId/:viewId` (a running plugin's
+  page). Strict: an unknown path or a trailing slash is
   home. `resolveRoute` degrades a route whose project, room or session is gone, or whose
   view is switched off (agents off ends both of the last two), to what still exists.
 - **The store MIRRORS the route.** `selectedProjectId`, `selectedRootChatId`, `globalView`,
@@ -1912,7 +1913,7 @@ the store**; the store tells it what exists through `Exists` and `router.setAliv
 - **One page is mounted.** `src/pages/PageSwitch.tsx` is an exhaustive switch over the
   route; `App.tsx` no longer keeps a workspace under `display: none`. Pages: `HomePage`,
   `WorkspacePage` (keyed by `projectId`), `CanvasPage`, `RoomPage`, `NowPage`, `WorkPage`,
-  `DocsPage` (main's `DocsView`), `AgentPage` (`AgentView`), `LeadPage` (`LeadPanel`). The pieces `WorkspaceCenter` used to hold are
+  `DocsPage` (main's `DocsView`), `AgentPage` (`AgentView`), `LeadPage` (`LeadPanel`), `PluginPage`. The pieces `WorkspaceCenter` used to hold are
   `src/components/workspaceParts.tsx`, `TerminalStack.tsx`, `src/placement.ts` and
   `PageRightColumn.tsx`. Pages without terminals sit in an `ErrorBoundary` keyed by route;
   the two terminal pages do not (see "Where diagnostics live").
@@ -2181,6 +2182,108 @@ left, right, up or down to any depth. `layout.ts` and the store only call it.
 - **Pane shortcuts are `paneKey.ts`** (pure, tested). Never Ctrl+\ alone on Windows or
   Linux: that is SIGQUIT to the program in the terminal.
 - Design: `docs/superpowers/specs/2026-12-09-ide-grid-and-editor-design.md` (stage 1 of 5).
+
+## Where app plugins live
+
+A plugin folder in `<dataDir>/plugins/<id>/` runs in one of two runtimes, named by
+`"runtime"` in its manifest: `worker` (the default; a sandboxed Worker holding only the
+permissions the user granted) or `app` (trusted CommonJS evaluated inside the app window).
+Code: `src/plugins/app/` (`api.ts` builds the `app` object, `plugin.ts` is the `Plugin`
+base class, `host.ts` the loader, `boot.ts` the pure boot rules), wired in
+`src/plugins/index.ts`; Rust gate in `plugin_app.rs` and `plugins.rs`; UI in
+`PluginsPanel.tsx` + `AppPluginConsentDialog.tsx`. Author types: `src/plugins/app/conduit.d.ts`
+(mirror `api.ts`/`plugin.ts` when either changes); example: `examples/plugins/hello-app`.
+
+- **Approval is pinned to `consentedHash` and computed ONLY in Rust**
+  (`plugin_app::may_run`, `content_hash`). The plugins folder is writable by every agent
+  session, so an agent could edit a plugin the user already approved; trusting a hash the
+  frontend sends (or a flag) would let it. The frontend passes the hash it showed
+  (`expectedHash`) and Rust refuses if the files moved during review. Developer mode is the
+  one deliberate bypass, per plugin, and is visibly badged.
+  **What the pin does not stop:** `consentedHash` and `dev` live in `state.json`, in the
+  same data directory, and a process running as this user can rewrite them while Conduit is
+  closed. The pin catches an edit made by something that only writes the plugin folder (and
+  accidental edits), not a hostile process that also rewrites `state.json` -- the same limit
+  as "Where the local trust boundary lives".
+- **The loader imports a Blob URL** (`wrapSource` makes an ES module that exports a
+  CommonJS-shaped function; `makeRequire` reaches only `HOST_MODULES`, the app's own
+  React, zustand and Tauri instances). That is a CSP-sensitive path and **`tauri dev` does
+  not apply the CSP**: a loader change is proven only by the bundled e2e build
+  (`e2e/app-plugin.e2e.ts` reads `logs/conduit.log` for a violation), never by dev.
+- **Everything a plugin adds goes through a disposer** (`Plugin.register`, `addCommand`,
+  `registerEvent`). Stopping runs them all, and one that throws must not strand the rest. A
+  new extension point that does not return a disposer cannot be unloaded.
+- **Crash marker and safe mode.** `plugins/.loading` holds the id of the plugin being
+  started and is removed when it finishes; one left over at the next launch means Conduit
+  died while loading it, so that plugin is turned off and named on the page. The marker is
+  written by the MAIN window only (other windows start plugins with `marker: false`), and a
+  normal exit removes it (`plugin_app::clear_loading_marker`, on `RunEvent::Exit` and in
+  `prepare_for_update`); only a crash leaves it. `.safe-once`
+  (written by "Restart without plugins") and the env switch start a launch with no plugins;
+  nothing may be approved in safe mode (`canApprove`).
+- **Worker plugins start in the main window only; app plugins in every window**, because an
+  app plugin adds to the window it is in. A window re-syncs when another announces
+  `PLUGINS_CHANGED` (`syncAppPlugins`). The Plugins page re-lists AND reconciles this window
+  (`refreshAndSyncPlugins`, on mount and Rescan): it stops a running plugin whose files no
+  longer match its approval and announces the change if the running set changed.
+  `approveAppPlugin` stops, then starts, so a re-approval reloads the new files.
+- **Plugin data is `data.json` in the plugin's own folder** (`loadData`/`saveData`, a plugin
+  may only name its own id), never `state.json`: an unparseable `state.json` is an empty
+  store and the startup orphan sweep kills every live session.
+- **No plugin view may be mounted under `.term-stack`** (the keep-alive rule): remounting
+  or reparenting a terminal kills its PTY. Plugin views (pages, tabs, status items,
+  Settings pages) mount beside `.term-stack`, never under it.
+- **Plugin arguments are validated at the `add…` call** (`plugin.ts`), so a malformed value
+  (a missing label, a non-function component, a non-string CSS variable) fails the plugin's
+  `onload` with a `TypeError` instead of throwing later in a core surface with no boundary.
+- **Seven points add UI, and the built-ins are not registry entries.** Beside `commands`,
+  `src/extensions/points.ts` has `pages`, `sidebarItems`, `rightTabs`, `settingsPages`,
+  `statusItems`, `contextMenuItems` and `themes`, each with a `Plugin.add…` method that
+  returns its disposer to `register`. Every surface draws its own built-ins first, exactly as
+  before (Now/Work/Docs, Files/Changes/History, Terminals/Session/Activity, the three
+  built-in themes, each menu's own items), then the plugin entries after them; Settings
+  inserts plugin pages right after its Plugins section (`withPluginSections`). Converting the
+  built-ins into entries is a later stage, left out so every built-in keeps its order and
+  behaviour exactly. `points.ts`, `registry.ts` and `select.ts` must not import the
+  store or Tauri; registry ids are `<pluginId>:<localId>`.
+- **Every plugin component renders inside `PluginSlot`** (`src/plugins/app/PluginSlot.tsx`:
+  the sidebar icon, a status item, a right-column tab, a Settings page) or, for a page, the
+  `ErrorBoundary` `PageSwitch` keys by route. A throw hides that one component and is
+  reported once per `pluginId:what` (`reportPluginError`); the slot clears when its key
+  changes. A menu entry's `run` is caught the same way (`menuItems.tsx`), and a `when` that
+  throws reads as false (`menuItemsFor`). **Never put `PluginSlot` (or any boundary) around
+  `TerminalsTab`, `WorkspacePage` or `CanvasPage`**: a failed boundary renders null, which
+  unmounts the terminals under it and kills their PTYs (the keep-alive rule).
+- **A plugin page is the `plugin` route, `/plugin/:pluginId/:viewId`**, a cover like Now:
+  `mirrorOf` keeps the last project for the way back. Whether it exists is
+  `Exists.pluginPage`, which the store answers from the registry (`src/router/*` never reads
+  it). A NAVIGATION to an unregistered page goes home. A store change under a plugin page
+  already showing does not re-resolve it: `applyRoute(reapply)` answers `pluginPage` true for
+  the current plugin route, because the registry is not watched and an unrelated change (a
+  project added, a pref flipped) would otherwise send the person home at a random later
+  moment. So a plugin turned off while its page shows leaves the route standing and
+  `PluginPage` says "This page's plugin is not running." with Go back.
+- **A stored tab naming a plugin entry falls back through `activeTabOr`** (`select.ts`,
+  pure): `plugin:<registry id>` is kept only while that entry is registered, else the
+  surface default -- Files (right column top), Terminals (bottom), Agents (Settings). The
+  right column writes the fallback back to the store, so a tab never renders headless.
+- **A plugin theme is composed over a built-in** (`composeTheme`, `src/themes.ts`): only the
+  variables its base defines are taken, so an unknown variable is dropped and applying any
+  other theme afterwards resets everything it set. `data-theme` on the root stays the BASE
+  id (CSS keyed on it, such as the warm-light rule, keeps working) and `data-plugin-theme`
+  carries `plugin:<registry id>` beside it. The stored pref (`plugin:<registry id>`) is
+  never rewritten when its plugin is missing: `resolveActiveTheme` shows the default, and
+  the `subscribeExtensions("themes")` listener applies the plugin theme again once it
+  registers (at boot no plugin is loaded yet, so the default shows until then).
+- **The manual agents follow is `conduit-plugin`'s `skills/conduit-plugins/SKILL.md`**,
+  shipped with every real Claude session's bundled plugin; `examples/plugins/hello-views`
+  is its model and uses every UI point but `commands` (pages, sidebarItems, rightTabs,
+  settingsPages, statusItems -- one of them broken on purpose -- contextMenuItems, themes). `src/plugins/app/skill.test.ts` ties it to
+  `conduit.d.ts`: every API name it shows must be declared there, and every `add…` method and
+  every `AppEventName` must be taught. An agent follows a manual literally, so a change to
+  `conduit.d.ts` updates the manual in the same commit. `e2e/plugin-views.e2e.ts` drives the
+  example in the real window.
+- Design: `docs/superpowers/specs/2026-12-09-app-plugins-design.md`.
 
 ## Where the continuity panels live
 

@@ -3,6 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useStore, activeGroup, baseName, parentDir } from "../store";
 import { FolderIcon, FileIcon, ChevronRightIcon } from "./Icons";
+import { usePoint } from "../extensions/usePoint";
+import { menuItemsFor } from "../extensions/select";
+import { PluginMenuItems } from "../plugins/app/menuItems";
 import { desktopOs, revealLabel } from "../platform";
 
 export interface DirEntry {
@@ -295,7 +298,9 @@ export function FileTree({
       {menu && (
         <FileTreeMenu
           menu={menu}
+          projectId={projectId}
           rootDir={rootDir}
+          onClose={() => setMenu(null)}
           onNewFile={(parent) => startCreate(parent, "file")}
           onNewFolder={(parent) => startCreate(parent, "dir")}
           onRename={(entry) => {
@@ -471,22 +476,30 @@ function InlineRow({
 
 function FileTreeMenu({
   menu,
+  projectId,
   rootDir,
   onNewFile,
   onNewFolder,
   onRename,
   onDelete,
   onRevealFinder,
+  onClose,
 }: {
   menu: NonNullable<Menu>;
+  projectId: string;
   rootDir: string;
   onNewFile: (parent: string) => void;
   onNewFolder: (parent: string) => void;
   onRename: (entry: DirEntry) => void;
   onDelete: (entry: DirEntry) => void;
   onRevealFinder: (path: string) => void;
+  onClose: () => void;
 }) {
   const entry = menu.entry;
+  const pluginMenuEntries = usePoint("contextMenuItems");
+  const pluginTarget = entry
+    ? ({ kind: "file", projectId, rootDir, path: entry.path, isDir: entry.isDir } as const)
+    : null;
   // Folder -> create inside it; file -> create as sibling; empty area -> root.
   const parent = !entry ? rootDir : entry.isDir ? entry.path : parentDir(entry.path);
   // The file tree sits at the right edge, so a rightward/downward menu would spill
@@ -518,6 +531,13 @@ function FileTreeMenu({
       <button onClick={() => onNewFolder(parent)}>New Folder</button>
       <button onClick={() => onRevealFinder(entry?.path ?? rootDir)}>{revealLabel(desktopOs(navigator.userAgent))}</button>
       {entry && <button onClick={() => onRename(entry)}>Rename</button>}
+      {pluginTarget && (
+        <PluginMenuItems
+          items={menuItemsFor(pluginMenuEntries, pluginTarget)}
+          target={pluginTarget}
+          close={() => onClose()}
+        />
+      )}
       {entry && (
         <button className="danger" onClick={() => onDelete(entry)}>
           Delete

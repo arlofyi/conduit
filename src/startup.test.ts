@@ -12,6 +12,7 @@ const exists = (over: Partial<Exists> = {}, ids: string[] = IDS): Exists => ({
   continuityEnabled: true,
   canvasEnabled: true,
   agentsEnabled: true,
+  pluginPage: () => false,
   ...over,
 });
 

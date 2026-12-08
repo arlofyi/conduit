@@ -2,12 +2,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { WorkerSandbox, type SandboxHost, type FromWorker } from "./sandbox";
 import { checkGrant, checkEventGrant } from "./gate";
 import type { PluginDescriptor, PluginPermission } from "./types";
+import { WorkerCommands } from "./workerCommands";
 
 interface Loaded {
   id: string;
   grants: PluginPermission[];
   sandbox: SandboxHost;
   hookEvents: Set<string>; // plugin-facing events it subscribed via manifest
+  commands: WorkerCommands;
+  stopped: boolean;
 }
 
 class PluginHostImpl {
@@ -27,7 +30,13 @@ class PluginHostImpl {
       const source = await invoke<string>("read_plugin_source", { id: desc.id });
       const sandbox = new WorkerSandbox();
       const hookEvents = new Set(desc.manifest.contributes?.hooks ?? []);
-      const entry: Loaded = { id: desc.id, grants, sandbox, hookEvents };
+      const declaredCommands = desc.manifest.contributes?.commands ?? [];
+      const entry: Loaded = {
+        id: desc.id, grants, sandbox, hookEvents, stopped: false,
+        commands: new WorkerCommands(desc.id, declaredCommands, (id) =>
+          sandbox.send({ type: "event", event: "command.run", payload: { id } }),
+        ),
+      };
       this.loaded.set(desc.id, entry);
       sandbox.start(source, (m) => this.onMessage(entry, m));
     } finally {
@@ -38,6 +47,8 @@ class PluginHostImpl {
   stop(id: string): void {
     const e = this.loaded.get(id);
     if (!e) return;
+    e.stopped = true;
+    e.commands.stop();
     e.sandbox.send({ type: "unload" });
     e.sandbox.terminate();
     this.loaded.delete(id);
@@ -58,6 +69,7 @@ class PluginHostImpl {
   }
 
   private async onMessage(e: Loaded, m: FromWorker): Promise<void> {
+    if (e.stopped) return;
     if (m.type === "request") {
       const ok = checkGrant(e.grants, m.method);
       if (!ok) {
@@ -65,7 +77,7 @@ class PluginHostImpl {
         return;
       }
       try {
-        const value = await this.forward(m.method, m.params);
+        const value = await this.forward(e, m.method, m.params);
         e.sandbox.send({ type: "response", rid: m.rid, ok: true, value });
       } catch (err) {
         e.sandbox.send({ type: "response", rid: m.rid, ok: false, error: String(err) });
@@ -76,14 +88,18 @@ class PluginHostImpl {
   }
 
   /** Map a granted host method to a real app action. Only methods reachable in Plan 1. */
-  private async forward(method: string, params: any): Promise<unknown> {
+  private async forward(e: Loaded, method: string, params: any): Promise<unknown> {
     switch (method) {
       case "notify":
         await invoke("notify_user", { title: params?.title ?? "", subtitle: null, body: params?.body ?? "" });
         return null;
       case "commands.register":
+        if (e.stopped) return null;
+        e.commands.register(String(params?.id ?? ""));
+        return null;
       case "commands.unregister":
-        return null; // registry wired in Plan 2
+        e.commands.unregister(String(params?.id ?? ""));
+        return null;
       default:
         throw new Error(`method not available: ${method}`);
     }

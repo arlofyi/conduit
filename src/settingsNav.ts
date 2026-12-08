@@ -26,8 +26,12 @@ export type SettingsTab =
   | "machines"
   | "about";
 
-export interface SettingsSection {
-  id: SettingsTab;
+/** A page a plugin added: `plugin:<registry id>`. */
+export type PluginSettingsTab = `plugin:${string}`;
+export type AnySettingsTab = SettingsTab | PluginSettingsTab;
+
+export interface SettingsSection<Id extends string = SettingsTab> {
+  id: Id;
   label: string;
   /** The heading it is listed under. Null comes under no heading. */
   group: string | null;
@@ -134,7 +138,7 @@ export const SECTIONS: readonly SettingsSection[] = [
     group: "Privacy & security",
     keywords: "telemetry anonymous usage statistics opt out do not track",
   },
-  { id: "plugins", label: "Plugins", group: "Extensions", keywords: "community extensions install" },
+  { id: "plugins", label: "Plugins", group: "Extensions", keywords: "community extensions install safe mode developer trusted" },
   {
     id: "mobile",
     label: "Mobile",
@@ -155,6 +159,24 @@ export const SECTIONS: readonly SettingsSection[] = [
   },
 ];
 
+/** SECTIONS with one section per plugin page, right after the built-in Plugins section. */
+export function withPluginSections(
+  pages: readonly { id: string; label: string; keywords: string }[],
+): SettingsSection<AnySettingsTab>[] {
+  const added: SettingsSection<AnySettingsTab>[] = pages.map((p) => ({
+    id: `plugin:${p.id}` as PluginSettingsTab,
+    label: p.label.trim() || p.id,
+    group: "Extensions",
+    keywords: p.keywords,
+  }));
+  const out: SettingsSection<AnySettingsTab>[] = [];
+  for (const s of SECTIONS) {
+    out.push(s);
+    if (s.id === "plugins") out.push(...added);
+  }
+  return out;
+}
+
 export const sectionLabel = (id: SettingsTab): string =>
   SECTIONS.find((s) => s.id === id)?.label ?? "Settings";
 
@@ -163,14 +185,14 @@ export const sectionLabel = (id: SettingsTab): string =>
  * the section's label, heading or keywords, so "model key" finds Model endpoints.
  * Label matches come first: typing "agents" should not put Routing above Agents.
  */
-export function matchSections(
+export function matchSections<Id extends string = SettingsTab>(
   typed: string,
-  sections: readonly SettingsSection[] = SECTIONS,
-): readonly SettingsSection[] {
+  sections: readonly SettingsSection<Id>[] = SECTIONS as unknown as readonly SettingsSection<Id>[],
+): readonly SettingsSection<Id>[] {
   const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return sections;
-  const inLabel: SettingsSection[] = [];
-  const elsewhere: SettingsSection[] = [];
+  const inLabel: SettingsSection<Id>[] = [];
+  const elsewhere: SettingsSection<Id>[] = [];
   for (const s of sections) {
     const label = s.label.toLowerCase();
     const all = `${label} ${(s.group ?? "").toLowerCase()} ${s.keywords}`;
@@ -181,10 +203,10 @@ export function matchSections(
 }
 
 /** Sections under their headings, in the order given. Neighbours with one heading share it. */
-export function groupSections(
-  sections: readonly SettingsSection[],
-): Array<{ title: string | null; items: SettingsSection[] }> {
-  const groups: Array<{ title: string | null; items: SettingsSection[] }> = [];
+export function groupSections<Id extends string = SettingsTab>(
+  sections: readonly SettingsSection<Id>[],
+): Array<{ title: string | null; items: SettingsSection<Id>[] }> {
+  const groups: Array<{ title: string | null; items: SettingsSection<Id>[] }> = [];
   for (const s of sections) {
     const last = groups[groups.length - 1];
     if (last && last.title === s.group) last.items.push(s);

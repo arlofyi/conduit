@@ -1,13 +1,23 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store";
-import { THEMES, type ThemeId, type ThemePref } from "../themes";
+import {
+  DEFAULT_THEME_ID,
+  THEMES,
+  composeTheme,
+  themeById,
+  type PluginThemeId,
+  type Theme,
+  type ThemeId,
+  type ThemePref,
+} from "../themes";
+import { usePoint } from "../extensions/usePoint";
 import { autoThemeLabel, desktopOs } from "../platform";
 
 const ORDER: ThemeId[] = ["warm-light", "warm-dim", "warm-near-black"];
 
 /** Small swatch trio: panel bg / sidebar bg / accent. */
-function Swatches({ id }: { id: ThemeId }) {
-  const v = THEMES[id].cssVars;
+function Swatches({ theme }: { theme: Theme }) {
+  const v = theme.cssVars;
   return (
     <span className="theme-swatches">
       <span style={{ background: v["--panel-bg"] }} />
@@ -21,6 +31,13 @@ export function ThemeSwitcher() {
   const themePref = useStore((s) => s.themePref);
   const activeThemeId = useStore((s) => s.activeThemeId);
   const setThemePref = useStore((s) => s.setThemePref);
+  const pluginEntries = usePoint("themes");
+  // Built-ins first in ORDER, then plugin themes by label.
+  const pluginThemes = useMemo(
+    () => [...pluginEntries].sort((a, b) => a.label.localeCompare(b.label)).map(composeTheme),
+    [pluginEntries],
+  );
+  const activeTheme = themeById(activeThemeId, pluginEntries) ?? THEMES[DEFAULT_THEME_ID];
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -52,14 +69,21 @@ export function ThemeSwitcher() {
           <div className="theme-popover-title">Theme</div>
           {ORDER.map((id) => (
             <button key={id} className="theme-row" onClick={() => pick(id)}>
-              <Swatches id={id} />
+              <Swatches theme={THEMES[id]} />
               <span className="theme-row-label">{THEMES[id].label}</span>
               {themePref === id && <span className="theme-check">✓</span>}
             </button>
           ))}
+          {pluginThemes.map((t) => (
+            <button key={t.id} className="theme-row" onClick={() => pick(t.id as PluginThemeId)}>
+              <Swatches theme={t} />
+              <span className="theme-row-label">{t.label}</span>
+              {themePref === t.id && <span className="theme-check">✓</span>}
+            </button>
+          ))}
           <div className="theme-popover-divider" />
           <button className="theme-row" onClick={() => pick("auto")}>
-            <Swatches id={activeThemeId} />
+            <Swatches theme={activeTheme} />
             <span className="theme-row-label">{autoThemeLabel(desktopOs(navigator.userAgent))}</span>
             {themePref === "auto" && <span className="theme-check">✓</span>}
           </button>

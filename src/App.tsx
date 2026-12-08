@@ -78,6 +78,7 @@ import { useHotExit } from "./hooks/useHotExit";
 import { useStoreSync } from "./hooks/useStoreSync";
 import { initPlugins, feedHook, feedFleet } from "./plugins";
 import { Lightbox } from "./components/Lightbox";
+import { reportError } from "./reportError";
 
 /** How long an answered question card stays up showing its done state. */
 const ASK_DONE_HOLD_MS = 1600;
@@ -196,7 +197,7 @@ export default function App() {
   const setPalette = useStore((s) => s.setPalette);
 
   useEffect(() => {
-    // Discover + start enabled plugins, but only on the main window. `windowProfile`
+    // Discover + start enabled plugins (worker plugins on the main window only). `windowProfile`
     // resolves async inside `load()` (the `window_profile` IPC round trip) and is not
     // known yet on this first render — it starts at its main/Default default (see
     // `windowProfile`'s initial state in store.ts) — so this reads the store's verdict
@@ -218,7 +219,11 @@ export default function App() {
     void invoke("set_profile_window_mode", { windowed: WINDOWED }).catch(() => {});
     void load().then(
       () => {
-        if (useStore.getState().windowProfile.isMain) void initPlugins();
+        // Every window: app plugins run in each one, worker plugins only in the main
+        // window (`bootPlan` decides). The boot verdict is kept for Settings.
+        void initPlugins(useStore.getState().windowProfile.isMain)
+          .then((boot) => useStore.getState().setPluginBoot(boot))
+          .catch((e) => reportError("rejection", e, "plugins:init"));
         // Finding 1's pending-open queue: drain whatever `conduit <path> [--agent <id>]
         // [--worktree <slug>] [--name <text>] [--prompt-file <file>]` invocations (each a
         // resolved payload carrying the prompt text) the Rust cli-open sink queued for THIS window's label while it had
@@ -406,7 +411,8 @@ export default function App() {
       const { session, event, body } = payload;
       const st = useStore.getState();
       // The UI-state feed below applies only for sessions whose project is in THIS
-      // window (plugin feed above is already main-only via initPlugins). A session not
+      // window (worker plugins run only in the main window; app plugins see every hook,
+      // as received, in every window). A session not
       // found locally normalizes to Default, same as everywhere else in profiles.ts.
       if (
         !inThisWindow(
