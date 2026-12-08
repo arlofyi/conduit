@@ -10,8 +10,9 @@ import * as TauriEvent from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore, type ToastKind } from "../../store";
 import { router, type Router } from "../../router/history";
-import type { Route } from "../../router/routes";
+import { formatRoute, parseRoute, type Route } from "../../router/routes";
 import { AppEvents } from "./events";
+import { reportPluginError } from "./host";
 import { Plugin, type PluginApp } from "./plugin";
 import { HOST_MODULES, makeRequire } from "./requireShim";
 
@@ -54,6 +55,23 @@ export function pluginRequire(): (name: string) => unknown {
   return makeRequire(hostModules());
 }
 
+/**
+ * A route from untyped plugin code, rebuilt through its own URL so the router only ever sees
+ * a route it could have parsed. An object that is not a route (`{ name: "bogus" }` formats
+ * to nothing; one with a bad id parses back as home) is an error, never a navigation.
+ */
+function normaliseRoute(route: unknown): { route: Route } | { error: unknown } {
+  try {
+    const path: unknown = formatRoute(route as Route);
+    if (typeof path !== "string") return { error: new Error("not a route") };
+    const r = parseRoute(path);
+    if (r.name === "home" && path !== "/") return { error: new Error("not a route") };
+    return { route: r };
+  } catch (e) {
+    return { error: e };
+  }
+}
+
 /** A plugin's data is its own: a call naming another plugin's id is refused. */
 function ownId(own: string, asked: string): string {
   if (asked !== own) throw new Error(`plugin ${own} cannot reach the data of ${asked}`);
@@ -66,7 +84,11 @@ export function buildApp(id: string): ConduitApp {
     invoke,
     router,
     // `unknown` for plugin authors; a plugin's own page is `Plugin.openPage`.
-    navigate: (route) => router.navigate(route as Route),
+    navigate: (route) => {
+      const r = normaliseRoute(route);
+      if ("error" in r) reportPluginError(id, "navigate", r.error);
+      else router.navigate(r.route);
+    },
     React,
     events: appEvents,
     toast: (body, kind) => useStore.getState().pushToast(body, kind),

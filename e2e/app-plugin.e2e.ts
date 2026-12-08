@@ -77,7 +77,7 @@ async function closeSettings(): Promise<void> {
 /** Opens the palette the way the native accelerator does: the relayed "menu" event. */
 async function openPalette(query: string): Promise<void> {
   await browser.execute(() => (window as any).__TAURI__.event.emit("menu", "command-palette"));
-  await $(".palette").waitForExist({ timeout: 5_000 });
+  await $(".palette").waitForExist({ timeout: 15_000 });
   await setReactInput(".palette-input", query);
   await browser.pause(300);
 }

@@ -1,11 +1,16 @@
 # hello-views
 
-A full-access ("app runtime") plugin that adds one of everything a plugin can add:
+A full-access ("app runtime") plugin that adds one of each kind of UI a plugin can add,
+through `addPage`, `addSidebarItem`, `addRightTab`, `addSettingsPage`, `addStatusItem`,
+`addContextMenuItem` and `addTheme` (it adds no palette command; `examples/plugins/hello-app`
+shows `addCommand`):
 
 - a page, `Hello from a plugin page`, and a sidebar row `Hello` that opens it;
 - a tab `Hello` in the right column's top strip, showing the open project's id;
 - a Settings page `Hello`;
-- a status item, `hello`, above the sidebar's footer;
+- a status item, `hello`, above the sidebar's footer, and a second status item, `broken`,
+  whose component throws on purpose: its slot stays empty and the failure is reported once,
+  while `hello` and the rest of the sidebar keep working;
 - `Say hello` in a session's right-click menu, which shows a toast with the session's id;
 - a theme, `Hello Red`: the default dark theme with a red accent.
 

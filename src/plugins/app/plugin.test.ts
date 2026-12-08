@@ -132,4 +132,55 @@ describe("Plugin extension points", () => {
     p.addTheme({ id: "x", label: "X", appearance: "dark", base: "warm-dim", cssVars: {} });
     expect(list("themes").map((t) => t.base)).toEqual(["warm-near-black", "warm-light", "warm-dim"]);
   });
+
+  it("rejects a malformed argument with a TypeError naming the method, and registers nothing", () => {
+    const C = () => null;
+    const run = () => {};
+    // Each row is one bad value from untyped plugin code; the rest of the argument is valid.
+    const cases: [string, (p: any) => void][] = [
+      ["addCommand", (p) => p.addCommand(null)],
+      ["addCommand", (p) => p.addCommand({ id: "", label: "A", run })],
+      ["addCommand", (p) => p.addCommand({ id: "a", label: 3, run })],
+      ["addCommand", (p) => p.addCommand({ id: "a", label: "A", run: "no" })],
+      ["addPage", (p) => p.addPage({ id: "v", title: "", component: C })],
+      ["addPage", (p) => p.addPage({ id: "v", title: "V", component: {} })],
+      ["addPage", (p) => p.addPage({ id: "has space", title: "V", component: C })],
+      ["addPage", (p) => p.addPage({ id: "-v", title: "V", component: C })],
+      ["addSidebarItem", (p) => p.addSidebarItem({ id: "s", label: null, run })],
+      ["addSidebarItem", (p) => p.addSidebarItem({ id: "s", label: "S", page: "", run: null })],
+      ["addSidebarItem", (p) => p.addSidebarItem({ id: "s", label: "S", page: null })],
+      ["addSidebarItem", (p) => p.addSidebarItem({ id: "s", label: "S", run, order: NaN })],
+      ["addRightTab", (p) => p.addRightTab({ id: "t", label: "T", zone: "left", component: C })],
+      ["addRightTab", (p) => p.addRightTab({ id: "t", label: "T", zone: "top" })],
+      ["addSettingsPage", (p) => p.addSettingsPage({ id: "g", label: "G", keywords: 5, component: C })],
+      ["addSettingsPage", (p) => p.addSettingsPage({ id: "g", component: C })],
+      ["addStatusItem", (p) => p.addStatusItem({ id: 7, component: C })],
+      ["addStatusItem", (p) => p.addStatusItem({ id: "i", component: C, order: "1" })],
+      ["addContextMenuItem", (p) => p.addContextMenuItem({ id: "c", target: "tab", label: "C", run })],
+      ["addContextMenuItem", (p) => p.addContextMenuItem({ id: "c", target: "session", label: "C", when: true, run })],
+      ["addContextMenuItem", (p) => p.addContextMenuItem({ id: "c", target: "session", label: "C" })],
+      ["addTheme", (p) => p.addTheme({ id: "t", label: "T", appearance: "dim", cssVars: {} })],
+      ["addTheme", (p) => p.addTheme({ id: "t", label: "T", appearance: "dark", cssVars: [] })],
+      ["addTheme", (p) => p.addTheme({ id: "t", label: "T", appearance: "dark", cssVars: { "--accent": 1 } })],
+      ["addTheme", (p) => p.addTheme({ id: "t", label: "T", appearance: "dark" })],
+    ];
+    for (const [method, call] of cases) {
+      const p = new Plugin(fakeApp(), m);
+      let err: unknown;
+      try { call(p); } catch (e) { err = e; }
+      expect(err, method).toBeInstanceOf(TypeError);
+      expect((err as Error).message, method).toContain(method);
+      for (const pt of ["commands","pages","sidebarItems","rightTabs","settingsPages","statusItems","contextMenuItems","themes"] as const) {
+        expect(list(pt), `${method} -> ${pt}`).toEqual([]);
+      }
+    }
+  });
+  it("copies a theme's cssVars, so a later change by the plugin does not reach it", () => {
+    const p = new Plugin(fakeApp(), m);
+    const vars: Record<string, string> = { "--accent": "#f00" };
+    p.addTheme({ id: "t", label: "T", appearance: "dark", cssVars: vars });
+    vars["--accent"] = "#0f0";
+    vars["--panel-bg"] = "#000";
+    expect(list("themes")[0].cssVars).toEqual({ "--accent": "#f00" });
+  });
 });

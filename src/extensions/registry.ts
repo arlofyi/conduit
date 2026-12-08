@@ -38,7 +38,15 @@ function sortEntries<P extends Point>(entries: Points[P][]): Points[P][] {
 function rebuild(point: Point): void {
   const slot = slots[point] as Slot<Point>;
   slot.sorted = sortEntries(slot.entries);
-  for (const fn of [...slot.listeners]) fn();
+  // A throwing listener must not stop the others, nor keep `register` from returning its
+  // disposer or a disposer from finishing. Store-free, so the console is all there is.
+  for (const fn of [...slot.listeners]) {
+    try {
+      fn();
+    } catch (e) {
+      console.error(`extension registry: a ${point} listener threw`, e);
+    }
+  }
 }
 
 export function register<P extends Point>(point: P, entry: Points[P]): () => void {

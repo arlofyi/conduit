@@ -34,6 +34,17 @@ export function routeOfGlobalView(view: GlobalView): Route {
   return pid !== null ? { name: "lead", projectId: pid } : { name: "home" };
 }
 
+/**
+ * What `applyRoute` resolves the current route against. `reapply` is true when the store
+ * changed under a route that was already applied (not a navigation): a plugin page then
+ * counts as existing, because the registry is not watched and an unrelated store change must
+ * not send the person home from a page whose plugin just unloaded (`PluginPage` says so
+ * instead). A navigation, and every other kind of route, is resolved against `exists` as is.
+ */
+export function existsForApply(route: Route, exists: Exists, reapply: boolean): Exists {
+  return reapply && route.name === "plugin" ? { ...exists, pluginPage: () => true } : exists;
+}
+
 export type Mirror = {
   selectedProjectId: string | null;
   selectedRootChatId: string | null;

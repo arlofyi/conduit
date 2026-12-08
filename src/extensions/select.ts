@@ -47,6 +47,23 @@ export function slotErrorKey(pluginId: string, what: string): string {
   return `${pluginId}:${what}`;
 }
 
+// The slot keys already reported, for the life of the page -- until the plugin is stopped.
+const reportedSlots = new Set<string>();
+
+/** True the first time a key is seen (report it), false after that (stay quiet). */
+export function firstSlotReport(key: string): boolean {
+  if (reportedSlots.has(key)) return false;
+  reportedSlots.add(key);
+  return true;
+}
+
+/** Forget every key of one plugin, so a fixed and restarted plugin is reported again. Only
+ *  keys of THIS plugin: `a` does not clear `ab:…`. */
+export function clearSlotReports(pluginId: string): void {
+  const prefix = `${pluginId}:`;
+  for (const k of [...reportedSlots]) if (k.startsWith(prefix)) reportedSlots.delete(k);
+}
+
 /** A plugin sidebar row is selected only on the plugin page it points at. */
 export function sidebarItemSelected(entry: SidebarItemEntry, route: Route): boolean {
   return (

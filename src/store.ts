@@ -33,6 +33,7 @@ import {
 import {
   coverExit,
   coverExitRoute,
+  existsForApply,
   followActiveTab,
   isWorkspaceRoute,
   mirrorOf,
@@ -5578,9 +5579,7 @@ function mirrorFieldsOf(s: AppState): Mirror {
 function applyRoute(reapply = false): void {
   const s = useStore.getState();
   const route = router.current();
-  const exists = existsIn(s);
-  const e: Exists =
-    reapply && route.name === "plugin" ? { ...exists, pluginPage: () => true } : exists;
+  const e = existsForApply(route, existsIn(s), reapply);
   // Before `load` has chosen the launch route nothing is resolved: no project is loaded
   // yet, so every project route would read as gone (see `routeReady`).
   const resolved = routeReady ? resolveRoute(route, e) : route;

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { activeTabOr, menuItemsFor, pluginPageState, sidebarItemSelected, slotErrorKey } from "./select";
+import {
+  activeTabOr,
+  clearSlotReports,
+  firstSlotReport,
+  menuItemsFor,
+  pluginPageState,
+  sidebarItemSelected,
+  slotErrorKey,
+} from "./select";
 
 describe("plugin selection rules", () => {
   it("activeTabOr keeps a known tab and falls back from a gone plugin tab", () => {
@@ -41,5 +49,18 @@ describe("plugin selection rules", () => {
     expect(sidebarItemSelected(e, { name: "plugin", pluginId: "a", viewId: "y" })).toBe(false);
     expect(sidebarItemSelected(e, { name: "now" })).toBe(false);
     expect(sidebarItemSelected({ ...e, pageViewId: undefined }, { name: "plugin", pluginId: "a", viewId: "x" })).toBe(false);
+  });
+});
+
+describe("slot error reports", () => {
+  it("reports a key once, and again after its plugin's reports are cleared, but not a sibling's", () => {
+    const a = slotErrorKey("a", "status:a:x");
+    const ab = slotErrorKey("ab", "status:ab:x");
+    expect(firstSlotReport(a)).toBe(true);
+    expect(firstSlotReport(a)).toBe(false);
+    expect(firstSlotReport(ab)).toBe(true);
+    clearSlotReports("a");
+    expect(firstSlotReport(a)).toBe(true);
+    expect(firstSlotReport(ab)).toBe(false);
   });
 });

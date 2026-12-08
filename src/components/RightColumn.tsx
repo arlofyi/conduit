@@ -19,7 +19,7 @@ import { ContinuityDetail, type ContinuityRow } from "./ContinuityPanels";
 import { supersededMap } from "../continuityFeed";
 import { useJobs } from "../hooks/useJobs";
 import { jobsForProject, runningJobCount } from "../jobs";
-import { activitySegments, type TopTab, type BottomTab } from "../rightTabs";
+import { activitySegments, shouldFocusShell, type TopTab, type BottomTab, type PluginTabId } from "../rightTabs";
 import { branchBarLabel } from "../sessionDirRule";
 import { projectSubOf } from "../hooks/useSessionDirs";
 import { useContinuityFeed } from "../hooks/useContinuityFeed";
@@ -91,14 +91,26 @@ export function RightColumn({
 
   // Focus the bottom shell only when the user deliberately opens the Terminal tab —
   // never when it's merely revealed by switching sessions (that focus belongs to the
-  // agent terminal in the center). Otherwise switching Claude tabs lands the cursor in
-  // this shell. `prevBottomTab` lags one render behind, so this is true on exactly the
-  // render where bottomTab flips to "terminals".
+  // agent terminal in the center), and never when Terminals is a FALLBACK (a plugin tab
+  // whose plugin unloaded, or the Activity tab vanishing): focus must not move with no
+  // user action. `prevBottomTab` lags one render behind, so this is true on exactly the
+  // render where bottomTab flips to "terminals"; `clickedBottomTab` is the tab the last
+  // click asked for, cleared once the tab it named has been reached.
   const prevBottomTab = useRef(bottomTab);
-  const focusShellOnReveal = bottomTab === "terminals" && prevBottomTab.current !== "terminals";
+  const clickedBottomTab = useRef<string | null>(null);
+  const focusShellOnReveal = shouldFocusShell(
+    prevBottomTab.current,
+    bottomTab,
+    clickedBottomTab.current === bottomTab,
+  );
   useEffect(() => {
     prevBottomTab.current = bottomTab;
+    clickedBottomTab.current = null;
   }, [bottomTab]);
+  const pickBottomTab = (t: BottomTab | PluginTabId) => {
+    clickedBottomTab.current = t;
+    setBottomTab(t);
+  };
 
   const layout = useStore((s) => (projectId ? s.layouts[projectId] : undefined));
   const sessionDirs = useStore((s) => s.sessionDirs);
@@ -341,13 +353,13 @@ export function RightColumn({
       {/* BOTTOM PANEL */}
       <div className="panel bottom-panel">
         <div className="panel-tabs">
-          <PanelTab label="Terminals" active={bottomTab === "terminals"} onClick={() => setBottomTab("terminals")} />
-          <PanelTab label="Session" active={bottomTab === "session"} onClick={() => setBottomTab("session")} />
+          <PanelTab label="Terminals" active={bottomTab === "terminals"} onClick={() => pickBottomTab("terminals")} />
+          <PanelTab label="Session" active={bottomTab === "session"} onClick={() => pickBottomTab("session")} />
           {hasActivity && (
             <PanelTab
               label={runningJobs > 0 ? `Activity ${runningJobs}` : "Activity"}
               active={bottomTab === "activity"}
-              onClick={() => setBottomTab("activity")}
+              onClick={() => pickBottomTab("activity")}
             />
           )}
           {bottomPluginTabs.map((t) => (
@@ -355,7 +367,7 @@ export function RightColumn({
               key={t.id}
               label={t.label}
               active={bottomTab === `plugin:${t.id}`}
-              onClick={() => setBottomTab(`plugin:${t.id}`)}
+              onClick={() => pickBottomTab(`plugin:${t.id}`)}
             />
           ))}
           <div className="tab-strip-fill" data-tauri-drag-region />

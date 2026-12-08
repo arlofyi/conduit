@@ -42,4 +42,17 @@ describe("extension registry", () => {
     expect(() => register("statusItems", { id: "a:x", pluginId: "a", component: C })).not.toThrow();
     expect(() => register("pages", { id: "a:x", pluginId: "a", viewId: "x", title: "X", component: C })).toThrow(/already registered/);
   });
+  it("a throwing subscriber does not stop the next one, and register still returns a disposer", () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const second = vi.fn();
+    subscribe("commands", () => { throw new Error("listener boom"); });
+    subscribe("commands", second);
+    const off = register("commands", { id: "a", label: "A", run() {} });
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(typeof off).toBe("function");
+    off();
+    expect(second).toHaveBeenCalledTimes(2);
+    expect(list("commands")).toEqual([]);
+    err.mockRestore();
+  });
 });

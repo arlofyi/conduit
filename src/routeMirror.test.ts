@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { Exists, Route } from "./router/routes";
+import { resolveRoute, type Exists, type Route } from "./router/routes";
 import {
   coverExit,
+  existsForApply,
   coverExitRoute,
   followActiveTab,
   isWorkspaceRoute,
@@ -414,5 +415,33 @@ describe("routeOfGlobalView (what openGlobalView navigates to)", () => {
   });
   it("an empty agent id names nothing either: home (it would have no URL)", () => {
     expect(routeOfGlobalView("agent:")).toEqual({ name: "home" });
+  });
+});
+
+describe("existsForApply (what applyRoute resolves against)", () => {
+  const ex: Exists = {
+    project: (id) => id === "p1",
+    session: () => true,
+    room: () => true,
+    boardEnabled: true,
+    continuityEnabled: true,
+    canvasEnabled: true,
+    agentsEnabled: true,
+    pluginPage: () => false,
+  };
+  const page: Route = { name: "plugin", pluginId: "hello", viewId: "home" };
+
+  it("a plugin page already showing stays itself on a re-apply, though its plugin is gone", () => {
+    expect(resolveRoute(page, existsForApply(page, ex, true))).toBe(page);
+  });
+
+  it("a navigation to that unregistered page still goes home", () => {
+    expect(resolveRoute(page, existsForApply(page, ex, false))).toEqual({ name: "home" });
+  });
+
+  it("a project route whose project is gone still resolves away on a re-apply", () => {
+    const gone: Route = { name: "project", projectId: "p9", mode: "panes" };
+    expect(existsForApply(gone, ex, true)).toBe(ex);
+    expect(resolveRoute(gone, existsForApply(gone, ex, true))).toEqual({ name: "home" });
   });
 });

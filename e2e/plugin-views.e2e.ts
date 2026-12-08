@@ -193,8 +193,13 @@ describe("a plugin that adds to the app", () => {
       "the plugin page did not show",
     );
     expect(await browser.execute(() => window.location.hash)).toBe(`#/plugin/${PLUGIN}/home`);
-    // The status item is up while the plugin runs.
+    // The status item is up while the plugin runs. Its sibling `broken` throws on purpose:
+    // that empties only its own slot, so `hello` shows and the sidebar survived, with its
+    // built-in Now row and the plugin's Hello row.
     expect(await text(".plugin-status .hello-views-status")).toEqual(["hello"]);
+    const rows = await navRowNames();
+    expect(rows).toContain("Now");
+    expect(rows).toContain("Hello");
   });
 
   it("lists its Settings page under a search, and opens it", async () => {

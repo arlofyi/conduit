@@ -5,6 +5,7 @@
 // `document.head`. Nothing is mounted near `.term-stack` or `RightColumn`.
 import { invoke } from "@tauri-apps/api/core";
 import { reportError } from "../../reportError";
+import { clearSlotReports } from "../../extensions/select";
 import { runtimeOf, type PluginDescriptor } from "../types";
 import { buildApp, pluginRequire } from "./api";
 import { Plugin, disposeAll, runOnload } from "./plugin";
@@ -130,6 +131,8 @@ class AppPluginHostImpl {
 
   /** Stops a plugin and forgets its last error: turned off, it reads "stopped". */
   async stop(id: string): Promise<void> {
+    // Its slots may report again once it is fixed and started (developer mode iterates).
+    clearSlotReports(id);
     const e = this.running.get(id);
     if (!e) {
       if (this.starting.has(id)) {
@@ -157,6 +160,7 @@ class AppPluginHostImpl {
 
   /** Stops every running plugin, last started first. */
   async stopAll(): Promise<void> {
+    // `stop` clears each plugin's slot reports (a starting one's when its start finishes).
     for (const id of [...this.running.keys()].reverse()) await this.stop(id);
     for (const id of this.starting) this.stopAfterStart.add(id);
     if (this.errors.size || this.attempted.size) {

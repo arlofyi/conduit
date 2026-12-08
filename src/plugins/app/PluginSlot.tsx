@@ -1,9 +1,10 @@
 import { Component, type ReactNode } from "react";
-import { slotErrorKey } from "../../extensions/select";
+import { firstSlotReport, slotErrorKey } from "../../extensions/select";
 import { reportPluginError } from "./host";
 
-// Reported once per key for the life of the page, however often the slot re-renders.
-const reported = new Set<string>();
+// Reported once per key however often the slot re-renders, until the plugin is stopped
+// (`clearSlotReports`, called by the host), so a fixed plugin's next failure is reported.
+export { clearSlotReports } from "../../extensions/select";
 
 interface Props {
   pluginId: string;
@@ -31,8 +32,7 @@ export class PluginSlot extends Component<Props, State> {
 
   componentDidCatch(error: unknown): void {
     const key = slotErrorKey(this.props.pluginId, this.props.what);
-    if (reported.has(key)) return;
-    reported.add(key);
+    if (!firstSlotReport(key)) return;
     reportPluginError(this.props.pluginId, this.props.what, error);
   }
 

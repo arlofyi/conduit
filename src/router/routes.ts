@@ -17,8 +17,9 @@ export type Route =
 
 const HOME: Route = { name: "home" };
 
-/** A plugin id or a plugin's page id, as it may appear in `/plugin/<pluginId>/<viewId>`. */
-const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]*$/i;
+/** A plugin id or a plugin's page id, as it may appear in `/plugin/<pluginId>/<viewId>`.
+ *  `Plugin.addPage` checks a page id against it, so Back/Forward can parse the page's URL. */
+export const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]*$/i;
 
 export function parseRoute(path: string): Route {
   try {
