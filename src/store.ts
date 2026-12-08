@@ -1433,6 +1433,7 @@ interface AppState {
    *  rebuilt by useSessionDirs; never persisted. */
   sessionDirs: Record<string, string>;
   setSessionDir: (sessionId: string, dir: string) => void;
+  clearSessionDir: (sessionId: string) => void;
   pruneSessionDirs: (liveIds: Set<string>) => void;
   /** Last cwd an agent hook reported per session (raw, unresolved). Runtime only. */
   observedCwd: Record<string, string>;
@@ -4595,6 +4596,14 @@ export const useStore = create<AppState>((set, get) => {
           ? s
           : { shellBaseDirs: { ...s.shellBaseDirs, [sessionId]: dir } },
       ),
+
+    clearSessionDir: (sessionId) =>
+      set((s) => {
+        if (!(sessionId in s.sessionDirs)) return s;
+        const next = { ...s.sessionDirs };
+        delete next[sessionId];
+        return { sessionDirs: next };
+      }),
 
     pruneSessionDirs: (liveIds) =>
       set((s) => {

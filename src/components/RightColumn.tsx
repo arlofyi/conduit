@@ -20,6 +20,7 @@ import { useJobs } from "../hooks/useJobs";
 import { jobsForProject, runningJobCount } from "../jobs";
 import { activitySegments } from "../rightTabs";
 import { branchBarLabel } from "../sessionDirRule";
+import { projectSubOf } from "../hooks/useSessionDirs";
 import { useContinuityFeed } from "../hooks/useContinuityFeed";
 import {
   RefreshIcon,
@@ -239,6 +240,7 @@ export function RightColumn({
         selected.session.worktreePath ?? null,
         selected.session.branch ?? null,
         branch,
+        projectSubOf(selected.project.path),
       )
     : branch ?? "no branch";
 

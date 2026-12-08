@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { branchBarLabel, decideDirs, type DirFacts } from "./sessionDirRule";
+import { branchBarLabel, decideDirs, relativeSub, type DirFacts } from "./sessionDirRule";
 
 const base: DirFacts = {
   projectPath: "/p",
@@ -7,6 +7,9 @@ const base: DirFacts = {
   worktreeExists: null,
   observedRoot: null,
   observedExists: false,
+  baseRoot: "/p",
+  projectSub: "",
+  observedSubExists: false,
   prevBase: undefined,
 };
 const f = (o: Partial<DirFacts>): DirFacts => ({ ...base, ...o });
@@ -68,5 +71,53 @@ describe("branchBarLabel", () => {
   it("an observed worktree shows its folder name", () => {
     expect(branchBarLabel("/p/.claude/worktrees/x", "/p", null, null, "x-branch")).toBe("worktree · x");
     expect(branchBarLabel("C:\\p\\.claude\\worktrees\\x\\", "C:\\p", null, null, null)).toBe("worktree · x");
+  });
+});
+
+describe("drift in git coordinates", () => {
+  const obs = { observedRoot: "/p/.claude/worktrees/x", observedExists: true };
+  it("subfolder project with cwd inside it is no drift", () => {
+    expect(
+      decideDirs(f({ projectPath: "/repo/sub", baseRoot: "/repo", observedRoot: "/repo", observedExists: true,
+        projectSub: "sub", prevBase: "/repo/sub" })).panel,
+    ).toBe("/repo/sub");
+  });
+  it("symlink-spelled base is no drift", () => {
+    expect(
+      decideDirs(f({ projectPath: "/tmp/p", baseRoot: "/private/tmp/p", observedRoot: "/private/tmp/p/",
+        observedExists: true, prevBase: "/tmp/p" })).panel,
+    ).toBe("/tmp/p");
+  });
+  it("confirmed worktree plus drift: panel observed, shell stays on worktree", () => {
+    expect(
+      decideDirs(f({ worktreePath: "/p/wt", worktreeExists: true, baseRoot: "/p/wt", ...obs, prevBase: "/p/wt" })),
+    ).toEqual({ panel: "/p/.claude/worktrees/x", shellBase: "/p/wt" });
+  });
+  it("confirmed worktree observed at the project root is drift", () => {
+    expect(
+      decideDirs(f({ worktreePath: "/p/wt", worktreeExists: true, baseRoot: "/p/wt", observedRoot: "/p",
+        observedExists: true, prevBase: "/p/wt" })),
+    ).toEqual({ panel: "/p", shellBase: "/p/wt" });
+  });
+  it("unknown base root means no drift", () => {
+    expect(decideDirs(f({ baseRoot: null, ...obs, prevBase: "/p" })).panel).toBe("/p");
+  });
+  it("pending worktree gives panel undefined", () => {
+    expect(decideDirs(f({ worktreePath: "/p/wt", worktreeExists: false })).panel).toBeUndefined();
+  });
+  it("maps a subfolder project into the observed worktree when it exists, else its root", () => {
+    const sub = f({ projectPath: "/repo/sub", baseRoot: "/repo", projectSub: "sub",
+      observedRoot: "/repo/.claude/worktrees/x", observedExists: true, prevBase: "/repo/sub" });
+    expect(decideDirs({ ...sub, observedSubExists: true }).panel).toBe("/repo/.claude/worktrees/x/sub");
+    expect(decideDirs({ ...sub, observedSubExists: false }).panel).toBe("/repo/.claude/worktrees/x");
+  });
+  it("relativeSub", () => {
+    expect(relativeSub("/repo/sub/a", "/repo")).toBe("sub/a");
+    expect(relativeSub("/repo", "/repo")).toBe("");
+    expect(relativeSub("/tmp/p", "/private/tmp/p")).toBe("");
+    expect(relativeSub("/repo", null)).toBe("");
+  });
+  it("label for a subfolder-mapped dir names the worktree, not the subfolder", () => {
+    expect(branchBarLabel("/repo/.claude/worktrees/x/sub", "/repo/sub", null, null, "main", "sub")).toBe("worktree · x");
   });
 });

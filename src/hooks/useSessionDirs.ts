@@ -1,18 +1,40 @@
 import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
-import { decideDirs } from "../sessionDirRule";
+import { decideDirs, joinDir, relativeSub, sameDir } from "../sessionDirRule";
 
 const FAST_POLL_MS = 1000;
 /** Confirmed worktrees are re-checked only every Nth tick (the deletion sweep). */
 const SWEEP_EVERY_TICKS = 5;
 
-const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
-
-/** worktree_root answers, keyed projectPath + "\n" + cwd. Failures are cached as null. */
+/** worktree_root answers, keyed projectPath + "\n" + cwd. */
 const rootCache = new Map<string, string | null>();
-/** The cache key each session last used, so a changed cwd drops its stale entry. */
+/** The observed-cwd cache key each session last used, so a changed cwd drops its stale entry. */
 const keyBySession = new Map<string, string>();
+/** project path -> its path relative to its repo root, for the branch bar's label. */
+const subByProject = new Map<string, string>();
+
+/** The subfolder a project sits in within its repo ("" if none or not yet known). */
+export function projectSubOf(projectPath: string): string {
+  return subByProject.get(projectPath) ?? "";
+}
+
+/** Resolve git's root for `cwd`. A failure is cached as null only when `cacheFailure`. */
+async function resolveRoot(
+  projectPath: string,
+  cwd: string,
+  cacheFailure: boolean,
+): Promise<string | null> {
+  const key = projectPath + "\n" + cwd;
+  if (rootCache.has(key)) return rootCache.get(key) ?? null;
+  let failed = false;
+  const root = await invoke<string | null>("worktree_root", { projectPath, cwd }).catch(() => {
+    failed = true;
+    return null;
+  });
+  if (!failed || cacheFailure) rootCache.set(key, root);
+  return root;
+}
 
 async function resolveObservedRoot(
   sessionId: string,
@@ -30,10 +52,7 @@ async function resolveObservedRoot(
   const key = projectPath + "\n" + cwd;
   if (old && old !== key) rootCache.delete(old);
   keyBySession.set(sessionId, key);
-  if (rootCache.has(key)) return rootCache.get(key) ?? null;
-  const root = await invoke<string | null>("worktree_root", { projectPath, cwd }).catch(() => null);
-  rootCache.set(key, root);
-  return root;
+  return resolveRoot(projectPath, cwd, true);
 }
 
 /**
@@ -64,7 +83,7 @@ export function useSessionDirs(): void {
       tickCount++;
       const sweep = tickCount % SWEEP_EVERY_TICKS === 0;
       try {
-        const { projects, setSessionDir, setShellBaseDir, pruneSessionDirs } =
+        const { projects, setSessionDir, clearSessionDir, setShellBaseDir, pruneSessionDirs } =
           useStore.getState();
         const liveIds = new Set<string>();
         for (const project of projects) {
@@ -89,20 +108,17 @@ export function useSessionDirs(): void {
               }
             }
 
-            let observedRoot = await resolveObservedRoot(
+            const observedRoot = await resolveObservedRoot(
               session.id,
               project.path,
               useStore.getState().observedCwd[session.id],
             );
             if (cancelled) return;
-            if (
-              observedRoot &&
-              (norm(observedRoot) === norm(project.path) ||
-                (wt && norm(observedRoot) === norm(wt)))
-            ) {
-              observedRoot = null;
-            }
+
             let observedExists = false;
+            let baseRoot: string | null = null;
+            let projectSub = "";
+            let observedSubExists = false;
             if (observedRoot) {
               const confirmed = prevPanel === observedRoot;
               if (confirmed && !sweep) {
@@ -113,6 +129,26 @@ export function useSessionDirs(): void {
                 );
                 if (cancelled) return;
               }
+              const baseDir = wt && (worktreeExists ?? prevBase === wt) ? wt : project.path;
+              baseRoot = await resolveRoot(project.path, baseDir, false);
+              if (cancelled) return;
+              if (baseRoot && !sameDir(observedRoot, baseRoot)) {
+                const projectRoot = await resolveRoot(project.path, project.path, false);
+                if (cancelled) return;
+                projectSub = relativeSub(project.path, projectRoot);
+                subByProject.set(project.path, projectSub);
+                if (projectSub) {
+                  const cand = joinDir(observedRoot, projectSub);
+                  if (prevPanel === cand && !sweep) {
+                    observedSubExists = true;
+                  } else {
+                    observedSubExists = await invoke<boolean>("dir_exists", { path: cand }).catch(
+                      () => prevPanel === cand,
+                    );
+                    if (cancelled) return;
+                  }
+                }
+              }
             }
 
             const d = decideDirs({
@@ -121,10 +157,14 @@ export function useSessionDirs(): void {
               worktreeExists,
               observedRoot,
               observedExists,
+              baseRoot,
+              projectSub,
+              observedSubExists,
               prevBase,
             });
             if (d.shellBase !== undefined) setShellBaseDir(session.id, d.shellBase);
             if (d.panel !== undefined) setSessionDir(session.id, d.panel);
+            else if (prevPanel !== undefined) clearSessionDir(session.id);
           }
         }
         // Prune entries for sessions that were deleted; the maps must not grow forever.

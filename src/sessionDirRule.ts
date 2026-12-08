@@ -7,9 +7,15 @@ export interface DirFacts {
   worktreePath: string | null;
   /** null = not checked this tick */
   worktreeExists: boolean | null;
-  /** Resolved root of the hook cwd; null if none or foreign. */
+  /** Git toplevel of the hook cwd; null if none or foreign. */
   observedRoot: string | null;
   observedExists: boolean;
+  /** Git toplevel of the session's BASE directory (worktree or project path); null = unknown. */
+  baseRoot: string | null;
+  /** Project path relative to its own repo root ("" when it is the root). */
+  projectSub: string;
+  /** Whether `<observedRoot>/<projectSub>` exists (ignored when projectSub is ""). */
+  observedSubExists: boolean;
   /** Current shellBaseDirs entry. */
   prevBase: string | undefined;
 }
@@ -34,11 +40,25 @@ export function decideDirs(f: DirFacts): DirDecision {
     // Pending (never confirmed): keep what we have, else no entry.
     shellBase = f.prevBase;
   }
-  const panel = f.observedRoot && f.observedExists ? f.observedRoot : shellBase;
+  let panel = shellBase;
+  if (f.observedRoot && f.baseRoot && f.observedExists && !sameDir(f.observedRoot, f.baseRoot)) {
+    panel =
+      f.projectSub && f.observedSubExists ? joinDir(f.observedRoot, f.projectSub) : f.observedRoot;
+  }
   return { panel, shellBase };
 }
 
-const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+export const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+export const sameDir = (a: string, b: string) => norm(a) === norm(b);
+export const joinDir = (root: string, sub: string) => norm(root) + "/" + sub;
+
+/** Path of `projectPath` relative to its repo root ("" if equal or not beneath it). */
+export function relativeSub(projectPath: string, projectRoot: string | null): string {
+  if (!projectRoot) return "";
+  const p = norm(projectPath);
+  const r = norm(projectRoot);
+  return p.startsWith(r + "/") ? p.slice(r.length + 1) : "";
+}
 
 export function branchBarLabel(
   effective: string,
@@ -46,8 +66,14 @@ export function branchBarLabel(
   worktreePath: string | null,
   sessionBranch: string | null,
   gitBranch: string | null,
+  /** Subfolder the effective dir was mapped into (see relativeSub); named by its repo root. */
+  sub = "",
 ): string {
-  const e = norm(effective);
+  let e = norm(effective);
+  if (sub && e.endsWith("/" + sub) && e !== norm(projectPath) &&
+    !(worktreePath && e === norm(worktreePath))) {
+    e = e.slice(0, e.length - sub.length - 1);
+  }
   if (worktreePath && e === norm(worktreePath)) return `worktree · ${sessionBranch ?? "session"}`;
   if (e !== norm(projectPath)) {
     const last = e.split("/").pop();
