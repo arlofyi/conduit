@@ -7,6 +7,7 @@ import { AGENTS } from "../agents";
 import { modeLabel, nextMode } from "../permissionMode";
 import { renderMarkdown, splitInsights } from "../markdown";
 import { pasteAndSubmit } from "../terminalInput";
+import { chatDrafts } from "../drafts";
 import { ArrowUpIcon } from "./Icons";
 
 /**
@@ -313,7 +314,20 @@ export function SessionChat({
   const agentId = useStore((s) => findSession(s.projects, sessionId)?.session.agent ?? "claude");
   const live = useStore((s) => s.live[sessionId]);
   const rows: ChatRow[] = useMemo(() => groupTools(items ?? []), [items]);
-  const [draft, setDraft] = useState("");
+  // The unsent text outlives this view (it unmounts with its page): read back on mount,
+  // kept on unmount, pruned with the session (`chatDrafts`, store.ts).
+  const [draft, setDraft] = useState(() => (readOnly ? "" : chatDrafts.get(sessionId) ?? ""));
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  useEffect(() => {
+    if (readOnly) return;
+    return () => {
+      chatDrafts.save(sessionId, draftRef.current, {
+        live: !!findSession(useStore.getState().projects, sessionId),
+        unchanged: "",
+      });
+    };
+  }, [sessionId, readOnly]);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const [pinned, setPinned] = useState(true);

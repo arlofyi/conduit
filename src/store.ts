@@ -37,7 +37,8 @@ import {
   type Mirror,
 } from "./routeMirror";
 import { insertTabAt, repairLayout } from "./layout";
-import { pushDiff, popDiff, closeDiffs, pruneHidden, type PendingDiff } from "./ideBridge";
+import { pushDiff, popDiff, closeDiffs, diffKey, pruneHidden, type PendingDiff } from "./ideBridge";
+import { chatDrafts, diffDrafts } from "./drafts";
 import { mergeSlices } from "./storeSync";
 import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
@@ -4362,24 +4363,15 @@ export const useStore = create<AppState>((set, get) => {
       set({ announceAsIde: v });
     },
 
-    // Every queue change prunes `hiddenDiffs` to what is still queued: diff ids restart
-    // at d0 per IDE connection, so a stale key would hide a reconnected session's
-    // first new review.
+    // Every queue change prunes `hiddenDiffs` and the reviews' edited drafts to what is
+    // still queued: diff ids restart at d0 per IDE connection, so a stale key would hide a
+    // reconnected session's first new review, or hand it the old review's edits.
     ideDiffArrived: (d) =>
-      set((s) => {
-        const pendingDiffs = pushDiff(s.pendingDiffs, d);
-        return { pendingDiffs, hiddenDiffs: pruneHidden(s.hiddenDiffs, pendingDiffs) };
-      }),
+      set((s) => diffQueueState(s.hiddenDiffs, pushDiff(s.pendingDiffs, d))),
     ideDiffResolved: (sessionId, diffId) =>
-      set((s) => {
-        const pendingDiffs = popDiff(s.pendingDiffs, sessionId, diffId);
-        return { pendingDiffs, hiddenDiffs: pruneHidden(s.hiddenDiffs, pendingDiffs) };
-      }),
+      set((s) => diffQueueState(s.hiddenDiffs, popDiff(s.pendingDiffs, sessionId, diffId))),
     ideDiffsClosed: (sessionId, tabName) =>
-      set((s) => {
-        const pendingDiffs = closeDiffs(s.pendingDiffs, sessionId, tabName);
-        return { pendingDiffs, hiddenDiffs: pruneHidden(s.hiddenDiffs, pendingDiffs) };
-      }),
+      set((s) => diffQueueState(s.hiddenDiffs, closeDiffs(s.pendingDiffs, sessionId, tabName))),
     setDiffHidden: (key, hidden) =>
       set((s) => {
         const hiddenDiffs = { ...s.hiddenDiffs };
@@ -5172,6 +5164,20 @@ useStore.subscribe((s, prev) => {
     applyRoute();
 });
 // route-mirror:end
+
+// The rich session view's unsent drafts live outside the component (it unmounts with its
+// page); a removed session's draft goes with it.
+useStore.subscribe((s, prev) => {
+  if (s.projects !== prev.projects)
+    chatDrafts.prune(s.projects.flatMap((p) => p.sessions.map((x) => x.id)));
+});
+
+/** The IDE diff queue after a change, with what is keyed to it pruned to match:
+ *  `hiddenDiffs` and the reviews' edited drafts (`diffDrafts`). */
+function diffQueueState(hidden: Record<string, true>, pendingDiffs: PendingDiff[]) {
+  diffDrafts.prune(pendingDiffs.map(diffKey));
+  return { pendingDiffs, hiddenDiffs: pruneHidden(hidden, pendingDiffs) };
+}
 
 // ---- selectors / helpers ----
 export function liveState(live: Record<string, LiveState>, id: string): LiveState {
