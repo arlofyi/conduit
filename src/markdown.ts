@@ -12,8 +12,11 @@
 
 import { Marked } from "marked";
 
+/** A sanitizer policy: tag -> the attributes it may keep. */
+export type AllowList = Readonly<Record<string, readonly string[]>>;
+
 /** Per-tag attribute whitelist. A tag's presence makes the tag itself allowed. */
-export const ALLOWED: Readonly<Record<string, readonly string[]>> = {
+export const ALLOWED: AllowList = {
   a: ["href", "title"],
   blockquote: [],
   br: [],
@@ -99,9 +102,9 @@ const URL_ATTRS: Readonly<Record<string, (v: string) => boolean>> = {
   src: isSafeImageSrc,
 };
 
-function filterAttrs(el: Element): void {
+function filterAttrs(el: Element, policy: AllowList): void {
   const tag = el.tagName.toLowerCase();
-  const allowed = ALLOWED[tag] ?? [];
+  const allowed = policy[tag] ?? [];
   for (const attr of Array.from(el.attributes)) {
     const name = attr.name.toLowerCase();
     const urlCheck = URL_ATTRS[name];
@@ -116,7 +119,7 @@ function filterAttrs(el: Element): void {
   }
 }
 
-function sanitizeChildren(parent: Node): void {
+function sanitizeChildren(parent: Node, policy: AllowList): void {
   for (const child of Array.from(parent.childNodes)) {
     if (child.nodeType === 8 /* comment */) {
       parent.removeChild(child);
@@ -129,9 +132,9 @@ function sanitizeChildren(parent: Node): void {
       parent.removeChild(el);
       continue;
     }
-    sanitizeChildren(el);
-    if (tag in ALLOWED) {
-      filterAttrs(el);
+    sanitizeChildren(el, policy);
+    if (Object.prototype.hasOwnProperty.call(policy, tag)) {
+      filterAttrs(el, policy);
     } else {
       // Unwrap: promote the (already sanitized) children, drop the tag itself.
       while (el.firstChild) parent.insertBefore(el.firstChild, el);
@@ -140,10 +143,12 @@ function sanitizeChildren(parent: Node): void {
   }
 }
 
-/** Browser-only: whitelist-sanitize an HTML fragment. Exported for the renderer. */
-export function sanitizeHtml(html: string): string {
+/** Browser-only: whitelist-sanitize an HTML fragment. Exported for the renderer.
+ *  `policy` defaults to ALLOWED; a caller that draws more (the Docs reader) passes its
+ *  own table rather than widening the one every other view relies on. */
+export function sanitizeHtml(html: string, policy: AllowList = ALLOWED): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
-  sanitizeChildren(doc.body);
+  sanitizeChildren(doc.body, policy);
   return doc.body.innerHTML;
 }
 

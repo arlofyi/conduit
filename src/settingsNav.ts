@@ -18,6 +18,7 @@ export type SettingsTab =
   | "routing"
   | "orchestration"
   | "formatting"
+  | "docs"
   | "security"
   | "privacy"
   | "plugins"
@@ -114,6 +115,12 @@ export const SECTIONS: readonly SettingsSection[] = [
     label: "Formatting",
     group: "Editor",
     keywords: "format on save prettier editor indent",
+  },
+  {
+    id: "docs",
+    label: "Docs",
+    group: "Editor",
+    keywords: "obsidian vault notes markdown folder wikilinks",
   },
   {
     id: "security",

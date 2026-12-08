@@ -5,6 +5,20 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — Docs opens your Obsidian vault.** The Docs view finds the vault Obsidian already
+  uses, asks which one when there are several, and offers to create one when there is none.
+  Notes stay plain markdown files in your own folder, and Conduit never changes Obsidian's
+  settings. Pick a different vault under Settings → Docs.
+- **Added — Vault files and folders.** Browse the vault as a tree; create, rename, move (by
+  dragging) and delete notes and folders. Deleted items go to the vault's own trash folder,
+  where both apps can get them back. Renaming a note does not yet update links that point to it.
+- **Added — Notes drawn with Obsidian syntax.** Wikilinks, embedded images and notes, callouts,
+  tags, highlights, task lists and properties are drawn as in Obsidian's reading view. A link
+  opens the note it points to, and each note lists the notes that link to it. Notes are
+  read-only for now; editing comes next.
+- **Added — Vault search, tags and quick switcher.** Search every note, browse by tag, and
+  jump to a note by name with ⌘O. A note changed in Obsidian or any other app shows up within
+  a couple of seconds.
 - **Changed — Settings has a new, wider look.** The Settings window is larger, with every
   section visible in the list at once, a bigger title and more room for each page. It
   follows the design of Conduit Rooms.
