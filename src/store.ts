@@ -388,6 +388,8 @@ export type { ContinuityFeed, FeedDecision, FeedMessage } from "./continuityFeed
  *  still-mounted terminals — none of them may unmount or reparent a TerminalView. */
 export type { CenterMode } from "./centerViews";
 
+export type GlobalView = "now" | "work" | "docs";
+export type PaletteKind = "quickopen" | "search" | "commands";
 export type SessionStatus = "idle" | "running" | "needsInput" | "done";
 export type TodoStatus = "pending" | "in_progress" | "completed";
 
@@ -1461,6 +1463,14 @@ interface AppState {
   rootChats: RootChat[];
   /** Non-null while the chat view overlays the (still-mounted) terminal workspace. */
   selectedRootChatId: string | null;
+  /** Now / Work / Docs: a global view covering the workspace exactly as a root chat does
+   *  (CSS only; every terminal stays mounted). Runtime only, never persisted, and
+   *  mutually exclusive with `selectedRootChatId`. */
+  globalView: GlobalView | null;
+  openGlobalView: (view: GlobalView) => void;
+  /** Which palette overlay is open. Lives here so the sidebar's "Find or jump" can open it. */
+  palette: PaletteKind | null;
+  setPalette: (palette: PaletteKind | null) => void;
   /** Chat id → rendered items. History replaces; live stream appends. Runtime-only —
    *  the transcript on disk is the source of truth, never persisted here. */
   rootChatItems: Record<string, ChatItem[]>;
@@ -2111,6 +2121,10 @@ export const useStore = create<AppState>((set, get) => {
     profileWindowMode: readProfileWindowMode(),
     rootChats: [],
     selectedRootChatId: null,
+    globalView: null,
+    openGlobalView: (view) => set({ globalView: view, selectedRootChatId: null }),
+    palette: null,
+    setPalette: (palette) => set({ palette }),
     rootChatItems: {},
     rootChatRunning: {},
     workspaceRoot: readWorkspaceRoot(),
@@ -3198,7 +3212,7 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     selectProject: (projectId) =>
-      set({ selectedProjectId: projectId, selectedRootChatId: null }),
+      set({ selectedProjectId: projectId, selectedRootChatId: null, globalView: null }),
 
     // ---- root chat (HQ) ----
 
@@ -3215,6 +3229,7 @@ export const useStore = create<AppState>((set, get) => {
       set((st) => ({
         rootChats: [...st.rootChats, chat],
         selectedRootChatId: chat.id,
+        globalView: null,
         rootChatItems: { ...st.rootChatItems, [chat.id]: [] },
       }));
     },
@@ -3247,7 +3262,7 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     openRootChat: async (id) => {
-      set({ selectedRootChatId: id });
+      set({ selectedRootChatId: id, globalView: null });
       const items = await invoke<ChatItem[]>("root_chat_history", { chatId: id }).catch(
         () => [] as ChatItem[],
       );
@@ -3256,7 +3271,7 @@ export const useStore = create<AppState>((set, get) => {
       set((st) => ({ rootChatItems: { ...st.rootChatItems, [id]: items } }));
     },
 
-    closeRootChat: () => set({ selectedRootChatId: null }),
+    closeRootChat: () => set({ selectedRootChatId: null, globalView: null }),
 
     sendRootChat: async (id, text) => {
       if (get().rootChatRunning[id]) return;
@@ -3365,7 +3380,7 @@ export const useStore = create<AppState>((set, get) => {
         // session is not in the store yet.
         if (before) {
           const focus = approvalFocus(before);
-          set({ selectedProjectId: focus.projectId, selectedRootChatId: null });
+          set({ selectedProjectId: focus.projectId, selectedRootChatId: null, globalView: null });
           get().pushToast(focus.toast);
         }
       } catch (e) {
@@ -3393,13 +3408,13 @@ export const useStore = create<AppState>((set, get) => {
         const hosted = get().layouts[host];
         const g = hosted?.groups.find((x) => x.tabs.some((t) => t.ref === sessionId));
         if (g) {
-          set({ selectedRootChatId: null });
+          set({ selectedRootChatId: null, globalView: null });
           get().setActiveTab(host, g.id, sessionId);
           clearNeeds(sessionId);
           return;
         }
       }
-      set({ selectedProjectId: projectId, selectedRootChatId: null });
+      set({ selectedProjectId: projectId, selectedRootChatId: null, globalView: null });
       applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: sessionId }));
       clearNeeds(sessionId);
       // Opening a hibernated session is what un-hibernates it — that's the promise the
@@ -3411,12 +3426,12 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     openTab: (projectId, tab) => {
-      set({ selectedRootChatId: null });
+      set({ selectedRootChatId: null, globalView: null });
       if (tab.kind === "session") get().unparkSession(tab.ref);
       applyLayout(projectId, (l) => rOpenTab(l, tab));
     },
     openToSide: (projectId, tab) => {
-      set({ selectedProjectId: projectId, selectedRootChatId: null });
+      set({ selectedProjectId: projectId, selectedRootChatId: null, globalView: null });
       applyLayout(projectId, (l) => rOpenToSide(l, tab));
       if (tab.kind === "session") {
         clearNeeds(tab.ref);
@@ -3427,7 +3442,7 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
     openFile: (projectId, path, opts) => {
-      set({ selectedRootChatId: null });
+      set({ selectedRootChatId: null, globalView: null });
       const l = get().layouts[projectId];
       // Only a genuinely new tab bumps the ref (rOpenTab just re-activates an existing one).
       const already = !!l && l.groups.some((g) => g.tabs.some((t) => t.ref === path));
