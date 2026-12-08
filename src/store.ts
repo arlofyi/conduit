@@ -1875,14 +1875,14 @@ interface AppState {
   selectProject: (projectId: string) => void;
   selectSession: (projectId: string, sessionId: string) => void;
   /**
-   * `selectSession`'s body for a project page that is ALREADY on screen: opens or focuses
-   * the session's tab in `projectId`'s layout, clears its "needs you", unparks it and starts
-   * it if stopped, WITHOUT navigating (the route is already there; this is how a page
-   * applies `/project/p/s/x` on entry and on back/forward). A session borrowed into the
-   * layout is focused where it sits. Returns false, and does nothing, when the session is
-   * neither the project's own nor in its layout (deleted, or never opened here).
+   * What a project page does with its route's session id: open or focus that session's tab
+   * in `projectId`'s layout and clear its "needs you", WITHOUT navigating (the route is
+   * already there) and WITHOUT starting or unparking it -- arriving at a URL is not an act
+   * on a session; `selectSession` is. A session borrowed into the layout is focused where
+   * it sits. Returns false, and does nothing, when the session is neither the project's own
+   * nor in its layout (deleted, or never opened here).
    */
-  focusSessionInPlace: (projectId: string, sessionId: string) => boolean;
+  focusSessionTab: (projectId: string, sessionId: string) => boolean;
 
   openTab: (projectId: string, tab: WsTab) => void;
   openToSide: (projectId: string, tab: WsTab) => void;
@@ -2258,23 +2258,31 @@ export const useStore = create<AppState>((set, get) => {
     });
   };
 
-  // The two halves of `selectSession` after its navigation, shared with
-  // `focusSessionInPlace`, which is the same thing without the navigation.
-  /** Open (or re-activate) a session's tab in its own project's layout. */
-  const openSessionHere = (projectId: string, sessionId: string) => {
+  /** Can `projectId`'s layout show this session: its own, or already borrowed into it. */
+  const showableIn = (projectId: string, sessionId: string): boolean => {
+    const s = get();
+    const project = s.projects.find((p) => p.id === projectId);
+    if (!project) return false;
+    if (project.sessions.some((x) => x.id === sessionId)) return true;
+    return !!s.layouts[projectId]?.groups.some((g) =>
+      g.tabs.some((t) => t.kind === "session" && t.ref === sessionId),
+    );
+  };
+  /** Open (or re-activate, in the first group holding it) a session's tab in `projectId`'s
+   *  layout and clear its "needs you". Shared by `selectSession`, which adds start and
+   *  unpark on top, and `focusSessionTab`, which must not. */
+  const focusTabHere = (projectId: string, sessionId: string) => {
     applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: sessionId }));
     clearNeeds(sessionId);
-    // Opening a hibernated session is what un-hibernates it — that's the promise the
-    // stop toast and the dimmed sidebar row both make ("reopen it to resume"). Without
-    // this, the tab would reopen onto a terminal whose PTY was killed and never respawn.
+  };
+  /** `selectSession`'s explicit-act half: an opened session runs. Opening a hibernated
+   *  session is what un-hibernates it — that's the promise the stop toast and the dimmed
+   *  sidebar row both make ("reopen it to resume"). Without this, the tab would reopen
+   *  onto a terminal whose PTY was killed and never respawn. */
+  const startAndUnpark = (projectId: string, sessionId: string) => {
     const session = findSession(get().projects, sessionId)?.session;
     if (session?.stopped) void get().startSession(projectId, sessionId);
     get().unparkSession(sessionId);
-  };
-  /** Focus a session borrowed into `host`'s layout, in the group that holds it. */
-  const focusBorrowedHere = (host: string, groupId: string, sessionId: string) => {
-    get().setActiveTab(host, groupId, sessionId);
-    clearNeeds(sessionId);
   };
 
   return {
@@ -3668,27 +3676,20 @@ export const useStore = create<AppState>((set, get) => {
           // The HOST project's panes, not the session's own project: only the cover is
           // dropped. (If a later navigation finds the route already here, it is a no-op.)
           go({ name: "project", projectId: host, mode: "panes", sessionId });
-          focusBorrowedHere(host, g.id, sessionId);
+          // rOpenTab activates the first group holding the tab, which is `g`.
+          focusTabHere(host, sessionId);
+          get().unparkSession(sessionId);
           return;
         }
       }
       go({ name: "project", projectId, mode: "panes", sessionId });
-      openSessionHere(projectId, sessionId);
+      focusTabHere(projectId, sessionId);
+      startAndUnpark(projectId, sessionId);
     },
 
-    focusSessionInPlace: (projectId, sessionId) => {
-      const s = get();
-      const project = s.projects.find((p) => p.id === projectId);
-      if (!project) return false;
-      if (project.sessions.some((x) => x.id === sessionId)) {
-        openSessionHere(projectId, sessionId);
-        return true;
-      }
-      const g = s.layouts[projectId]?.groups.find((x) =>
-        x.tabs.some((t) => t.kind === "session" && t.ref === sessionId),
-      );
-      if (!g) return false;
-      focusBorrowedHere(projectId, g.id, sessionId);
+    focusSessionTab: (projectId, sessionId) => {
+      if (!showableIn(projectId, sessionId)) return false;
+      focusTabHere(projectId, sessionId);
       return true;
     },
 

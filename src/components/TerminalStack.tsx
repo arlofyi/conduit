@@ -26,9 +26,10 @@ export interface StackEntry {
  *   (absolute positioning), so DOM order is visually irrelevant; if it followed the sidebar,
  *   a drag-reorder there would make React physically move every terminal node (detach +
  *   reattach), blurring the focused xterm and dropping selections.
- * - A terminal is mounted the first time it is WANTED and then kept for as long as this
- *   stack is mounted. Hidden ones stay mounted; nothing here ever unmounts a terminal
- *   while its session is still in `sessions`, and adding a keyed node does not move its
+ * - A terminal is mounted the first time it is WANTED and then kept for as long as its
+ *   session is in `sessions` (and this stack is mounted). Hidden ones stay mounted;
+ *   nothing here ever unmounts a terminal while its session is still in `sessions`, and
+ *   adding a keyed node does not move its
  *   siblings.
  *
  * `wanted` decides "first needed" and is asked only until the terminal is mounted. Absent,

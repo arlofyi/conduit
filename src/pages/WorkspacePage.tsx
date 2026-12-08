@@ -8,7 +8,7 @@ import {
 import type { ProjectMode } from "../router/routes";
 import { isMixedLayout } from "../layout";
 import { mountedInWindow } from "../profiles";
-import { workspaceSessionIds } from "../pageSessions";
+import { entryFocus, workspaceSessionIds } from "../pageSessions";
 import { placePaneSession } from "../placement";
 import { TerminalStack, type StackEntry } from "../components/TerminalStack";
 import { RightColumn } from "../components/RightColumn";
@@ -52,7 +52,7 @@ export function WorkspacePage({
   const profiles = useStore((s) => s.profiles);
   const windowProfile = useStore((s) => s.windowProfile);
   const knownProfileIds = useMemo(() => new Set(profiles.map((p) => p.id)), [profiles]);
-  const focusSessionInPlace = useStore((s) => s.focusSessionInPlace);
+  const focusSessionTab = useStore((s) => s.focusSessionTab);
 
   const pane = usePaneGeometry(projectId);
   const { layout, ag, maxIdx } = pane;
@@ -63,24 +63,29 @@ export function WorkspacePage({
 
   const activeProject = projects.find((p) => p.id === projectId) ?? null;
 
-  // Apply the route's session once on entry and again whenever it changes (back/forward
-  // to /project/p/s/x is how x gets focused): open/focus its tab, clear "needs you",
-  // unpark, start if stopped -- selectSession's body, without navigating, since the route
-  // is already here. Waits for the layout to exist. A later change to the session the
-  // layout already has active (the URL following a tab click) is not re-applied.
+  // The route's session, on entry and whenever it changes (back/forward to
+  // /project/p/s/x is how x gets focused). Every panes route already names the layout's
+  // active session, so arriving is normally a no-op; only a DIFFERENT session this layout
+  // can show (its own, or one already borrowed into it) has its tab opened/focused and its
+  // "needs you" cleared. Arriving at a URL never starts or unparks a session -- that is an
+  // explicit act (selectSession, openTab, a click or key in the pane). Never navigates.
+  // Waits for the layout to exist; a deleted or foreign session is ignored.
   const hasLayout = !!layout;
-  const applied = useRef<string | null>(null);
   useEffect(() => {
     if (!hasLayout) return;
-    const key = `${projectId}\u0000${sessionId ?? ""}`;
-    const first = applied.current === null;
-    if (applied.current === key) return;
-    applied.current = key;
-    if (!sessionId) return;
-    if (!first && activeSessionIdOf(useStore.getState().layouts[projectId]) === sessionId) return;
-    // A session neither in this project nor in its layout (deleted) is ignored.
-    focusSessionInPlace(projectId, sessionId);
-  }, [projectId, sessionId, hasLayout, focusSessionInPlace]);
+    const st = useStore.getState();
+    const l = st.layouts[projectId];
+    const own = st.projects.find((p) => p.id === projectId)?.sessions ?? [];
+    const showable =
+      !!sessionId &&
+      (own.some((x) => x.id === sessionId) || workspaceSessionIds(l).includes(sessionId));
+    const decision = entryFocus({
+      routeSessionId: sessionId,
+      activeSessionId: activeSessionIdOf(l),
+      showable,
+    });
+    if (decision === "focus" && sessionId) focusSessionTab(projectId, sessionId);
+  }, [projectId, sessionId, hasLayout, focusSessionTab]);
 
   const placeSession = (id: string) =>
     placePaneSession(id, { layout, activeGroupId: ag?.id, maxIdx, geom: pane.geom });

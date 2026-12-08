@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectLayout } from "./store";
 import type { CanvasNode } from "./canvas";
-import { canvasSessionIds, workspaceSessionIds } from "./pageSessions";
+import { canvasSessionIds, entryFocus, workspaceSessionIds } from "./pageSessions";
 
 const layout = (groups: ProjectLayout["groups"]): ProjectLayout => ({
   groups,
@@ -86,5 +86,23 @@ describe("canvasSessionIds", () => {
       "s2",
       "s3",
     ]);
+  });
+});
+
+describe("entryFocus", () => {
+  it("does nothing with no session in the route", () => {
+    expect(entryFocus({ routeSessionId: undefined, activeSessionId: "a", showable: false })).toBe("none");
+    expect(entryFocus({ routeSessionId: undefined, activeSessionId: null, showable: true })).toBe("none");
+  });
+  it("does nothing when the route names the session already active", () => {
+    // Every panes route carries the active session: arriving must not touch it.
+    expect(entryFocus({ routeSessionId: "a", activeSessionId: "a", showable: true })).toBe("none");
+  });
+  it("focuses a different session this layout can show", () => {
+    expect(entryFocus({ routeSessionId: "b", activeSessionId: "a", showable: true })).toBe("focus");
+    expect(entryFocus({ routeSessionId: "b", activeSessionId: null, showable: true })).toBe("focus");
+  });
+  it("ignores a different session this layout cannot show", () => {
+    expect(entryFocus({ routeSessionId: "gone", activeSessionId: "a", showable: false })).toBe("none");
   });
 });

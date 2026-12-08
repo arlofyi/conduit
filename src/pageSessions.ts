@@ -24,3 +24,20 @@ export function workspaceSessionIds(layout: ProjectLayout | undefined): string[]
 export function canvasSessionIds(nodes: CanvasNode[]): string[] {
   return [...new Set(nodes.map((n) => n.ref))].sort(byId);
 }
+
+/**
+ * What a project page does with its route's session id, on entry and when it changes.
+ *
+ * Every panes route already names the layout's active session, so arriving at one must be a
+ * no-op: arriving at a URL never starts or unparks anything (that belongs to an explicit act
+ * on a session, e.g. `selectSession`). Only a DIFFERENT session this layout can show (the
+ * project's own, or one already borrowed into it) is focused; anything else is ignored.
+ */
+export function entryFocus(i: {
+  routeSessionId: string | undefined;
+  activeSessionId: string | null;
+  showable: boolean;
+}): "none" | "focus" {
+  if (!i.routeSessionId || i.routeSessionId === i.activeSessionId) return "none";
+  return i.showable ? "focus" : "none";
+}

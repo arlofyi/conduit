@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectLayout } from "./store";
 import { canvasStackStyle, geometry, placeCanvasSession, placePaneSession } from "./placement";
-import { LIVE_ZOOM_MIN } from "./canvas";
+import { CARD_H, CARD_W, FOOTER_H, HEADER_H, LIVE_ZOOM_MIN } from "./canvas";
 
 const layout: ProjectLayout = {
   groups: [
@@ -47,6 +47,20 @@ describe("placeCanvasSession", () => {
     expect(placeCanvasSession("a", { ...base, zooming: true }).visible).toBe(false);
     expect(placeCanvasSession("a", { ...base, pan: { x: 5000, y: 0 }, viewport: { clientWidth: 800, clientHeight: 600 } }).visible).toBe(false);
     expect(placeCanvasSession("b", base).style).toEqual({ display: "none" });
+  });
+  it("scales position, size and padding by the zoom and leaves the pan to the stack", () => {
+    const z = 1.5;
+    const p = placeCanvasSession("a", { ...base, zoom: z, pan: { x: 120, y: -40 } });
+    expect(p.visible).toBe(true);
+    expect(p.style).toEqual({
+      left: 10 * z, // node.x * zoom: the pan is NOT added here, the stack's translate carries it
+      top: (20 + HEADER_H) * z,
+      width: CARD_W * z,
+      height: (CARD_H - HEADER_H - FOOTER_H) * z,
+      right: "auto",
+      bottom: "auto",
+      padding: `${6 * z}px ${8 * z}px`,
+    });
   });
   it("moves the stack by translate only", () => {
     expect(canvasStackStyle({ x: 3, y: 4 }).transform).toBe("translate(3px, 4px)");
