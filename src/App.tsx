@@ -49,6 +49,7 @@ import { PageSwitch } from "./pages/PageSwitch";
 import { useRoute } from "./router/useRoute";
 import { router } from "./router/history";
 import { navKey } from "./navKey";
+import { paneKey } from "./paneKey";
 // "./agents/index", not "./agents": that name is src/agents.ts, the agent CLI list.
 import { AgentsProvider } from "./agents/index";
 import { Welcome } from "./welcome/Welcome";
@@ -72,6 +73,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useTelemetry } from "./hooks/useTelemetry";
 import { useUpdater } from "./hooks/useUpdater";
 import { useFileWatch } from "./hooks/useFileWatch";
+import { useAutoSave } from "./hooks/useAutoSave";
 import { useHotExit } from "./hooks/useHotExit";
 import { useStoreSync } from "./hooks/useStoreSync";
 import { initPlugins, feedHook, feedFleet } from "./plugins";
@@ -168,6 +170,7 @@ export default function App() {
 
   // Single app-level poll: silently reload clean open files an agent edits on disk.
   useFileWatch();
+  useAutoSave();
 
   // Hot exit's crash net: debounced backups of dirty buffers to the app-data dir.
   useHotExit();
@@ -284,6 +287,19 @@ export default function App() {
       if (digit !== null) {
         e.preventDefault();
         useStore.getState().activateTabAt(digit);
+        return;
+      }
+      // Split the active pane, or move focus to the pane beside it (`paneKey`). Only on a
+      // project's panes page: anywhere else there are no panes on screen to act on.
+      const pk = paneKey(e, isMacPlatform(navigator.platform || navigator.userAgent));
+      if (pk) {
+        const r = router.current();
+        if (r.name !== "project" || r.mode !== "panes") return;
+        e.preventDefault();
+        e.stopPropagation();
+        const st = useStore.getState();
+        if (pk.kind === "split") st.splitActiveTab(r.projectId, pk.side);
+        else st.focusPaneToward(r.projectId, pk.side);
         return;
       }
       // ⇧⌘B: toggle the task board overlay for the selected project (no native menu
@@ -734,6 +750,11 @@ export default function App() {
           break;
         case "toggle-word-wrap":
           st.toggleWordWrap();
+          break;
+        case "toggle-auto-save":
+          // Off <-> after a pause. The third mode (on focus change) is chosen in Settings
+          // and also counts as on, so the item turns it off.
+          st.setAutoSave(st.autoSave === "off" ? "afterDelay" : "off");
           break;
         case "toggle-trim-on-save":
           st.toggleTrimOnSave();

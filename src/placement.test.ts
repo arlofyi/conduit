@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectLayout } from "./store";
-import { canvasStackStyle, geometry, placeCanvasSession, placePaneSession } from "./placement";
+import { bodyStyle, canvasStackStyle, chromeStyle, paneRects, placeCanvasSession, placePaneSession } from "./placement";
 import { CARD_H, CARD_W, FOOTER_H, HEADER_H, LIVE_ZOOM_MIN } from "./canvas";
 
 const layout: ProjectLayout = {
@@ -15,7 +15,44 @@ const pane = (maxIdx = -1) => ({
   layout,
   activeGroupId: "g2",
   maxIdx,
-  geom: maxIdx === -1 ? geometry(layout.weights) : [{ left: 0, width: 100 }, { left: 50, width: 50 }],
+  geom: paneRects(layout, maxIdx),
+});
+
+describe("paneRects", () => {
+  const stacked: ProjectLayout = {
+    ...layout,
+    grid: { dir: "col", children: [{ group: "g1" }, { group: "g2" }], weights: [0.25, 0.75] },
+  };
+  it("is one row of columns for a layout with no grid", () => {
+    expect(paneRects(layout)).toEqual([
+      { left: 0, top: 0, width: 50, height: 100 },
+      { left: 50, top: 0, width: 50, height: 100 },
+    ]);
+  });
+  it("follows the grid, parallel to the groups", () => {
+    expect(paneRects(stacked)).toEqual([
+      { left: 0, top: 0, width: 100, height: 25 },
+      { left: 0, top: 25, width: 100, height: 75 },
+    ]);
+  });
+  it("gives a maximized group the whole workspace and leaves the others where they were", () => {
+    expect(paneRects(stacked, 1)).toEqual([
+      { left: 0, top: 0, width: 100, height: 25 },
+      { left: 0, top: 0, width: 100, height: 100 },
+    ]);
+  });
+  it("puts the header at the top of the box and the body under it", () => {
+    const r = paneRects(stacked)[1];
+    expect(chromeStyle(r)).toEqual({ left: "0%", width: "100%", top: "25%" });
+    expect(bodyStyle(r)).toEqual({
+      left: "0%",
+      width: "100%",
+      top: "calc(25% + var(--tabstrip-h))",
+      height: "calc(75% - var(--tabstrip-h))",
+      right: "auto",
+      bottom: "auto",
+    });
+  });
 });
 
 describe("placePaneSession", () => {

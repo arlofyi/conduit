@@ -114,7 +114,7 @@ export const SECTIONS: readonly SettingsSection[] = [
     id: "formatting",
     label: "Formatting",
     group: "Editor",
-    keywords: "format on save prettier editor indent",
+    keywords: "format on save prettier editor indent autosave auto save automatically",
   },
   {
     id: "docs",

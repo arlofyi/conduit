@@ -19,8 +19,10 @@ import {
   splitTab,
   tabProjectId,
   type LayoutProject,
+  joinGroup,
 } from "./layout";
 import type { ProjectLayout } from "./store";
+import { rects, treeOf } from "./grid";
 
 const L = (): ProjectLayout => ({
   groups: [
@@ -391,5 +393,145 @@ describe("insertTabAt", () => {
 describe("the shared palette file", () => {
   it("the palette file Rust reads is the palette the UI draws", () => {
     expect(sharedPalette).toEqual(PROJECT_PALETTE);
+  });
+});
+
+describe("the pane grid in layout operations", () => {
+  const f = (ref: string) => ({ kind: "file" as const, ref });
+  const two: ProjectLayout = {
+    groups: [
+      { id: "g1", tabs: [f("a"), f("b")], activeRef: "a" },
+      { id: "g2", tabs: [f("c")], activeRef: "c" },
+    ],
+    activeGroupId: "g1",
+    weights: [0.5, 0.5],
+  };
+  const all = [{ id: "p", sessions: [] }];
+
+  it("splits a tab down into a new pane under its own", () => {
+    const l = splitTab(two, "b", "g1", "bottom", "n");
+    expect(l.groups.map((g) => g.id)).toEqual(["g1", "n", "g2"]);
+    expect(l.activeGroupId).toBe("n");
+    expect(l.grid).toEqual({
+      dir: "row",
+      children: [
+        { dir: "col", children: [{ group: "g1" }, { group: "n" }], weights: [0.5, 0.5] },
+        { group: "g2" },
+      ],
+      weights: [0.5, 0.5],
+    });
+  });
+
+  it("splits up and left as well, with the new pane first", () => {
+    expect(splitTab(two, "b", "g1", "top", "n").groups.map((g) => g.id)).toEqual(["n", "g1", "g2"]);
+    expect(splitTab(two, "b", "g2", "left", "n").groups.map((g) => g.id)).toEqual(["g1", "n", "g2"]);
+  });
+
+  it("still writes no grid for a sideways split", () => {
+    const l = splitTab(two, "b", "g1", "right", "n");
+    expect("grid" in l).toBe(false);
+    expect(l.weights).toEqual([0.25, 0.25, 0.5]);
+  });
+
+  it("keeps the grid through a tab move", () => {
+    const stacked = splitTab(two, "b", "g1", "bottom", "n");
+    const moved = moveTab(stacked, "g2", "c", "g1", 0);
+    expect(moved.grid).toEqual(stacked.grid);
+  });
+
+  it("collapses the split when a pane's last tab leaves, and drops the grid once flat", () => {
+    const stacked = splitTab(two, "b", "g1", "bottom", "n");
+    const emptied = moveTab(stacked, "n", "b", "g1", 0);
+    const fixed = repairLayout(emptied, "p", all, "e");
+    expect(fixed.groups.map((g) => g.id)).toEqual(["g1", "g2"]);
+    expect("grid" in fixed).toBe(false);
+    expect(fixed.weights).toEqual([0.5, 0.5]);
+  });
+
+  it("splitting a pane's only tab off leaves the new pane where the old one was", () => {
+    const fixed = repairLayout(splitTab(two, "c", "g2", "bottom", "n"), "p", all, "e");
+    expect(fixed.groups.map((g) => g.id)).toEqual(["g1", "n"]);
+    expect("grid" in fixed).toBe(false);
+  });
+
+  it("throws a grid that is not a tree away and keeps every tab", () => {
+    const fixed = repairLayout({ ...two, grid: 7 as never }, "p", all, "e");
+    expect(fixed.groups.map((g) => g.tabs.length)).toEqual([2, 1]);
+    expect("grid" in fixed).toBe(false);
+  });
+
+  it("is stable: repairing a repaired grid layout changes nothing", () => {
+    const once = repairLayout(splitTab(two, "b", "g1", "bottom", "n"), "p", all, "e");
+    expect(repairLayout(once, "p", all, "e")).toEqual(once);
+  });
+});
+
+describe("joinGroup", () => {
+  const f = (ref: string) => ({ kind: "file" as const, ref });
+  const two: ProjectLayout = {
+    groups: [
+      { id: "g1", tabs: [f("a")], activeRef: "a" },
+      { id: "g2", tabs: [f("b"), f("c")], activeRef: "c" },
+    ],
+    activeGroupId: "g2",
+    weights: [0.5, 0.5],
+  };
+  it("moves every tab across, shows the one that was in front, and the repair drops the pane", () => {
+    const joined = repairLayout(joinGroup(two, "g2", "g1"), "p", [{ id: "p", sessions: [] }], "e");
+    expect(joined.groups).toEqual([{ id: "g1", tabs: [f("a"), f("b"), f("c")], activeRef: "c" }]);
+    expect(joined.activeGroupId).toBe("g1");
+    expect(joined.weights).toEqual([1]);
+  });
+  it("undoes a split down, leaving no grid behind", () => {
+    const split = splitTab(two, "c", "g2", "bottom", "n");
+    const back = repairLayout(joinGroup(split, "n", "g2"), "p", [{ id: "p", sessions: [] }], "e");
+    expect(back.groups.map((g) => g.id)).toEqual(["g1", "g2"]);
+    expect("grid" in back).toBe(false);
+  });
+  it("changes nothing for an unknown pane or the same pane", () => {
+    expect(joinGroup(two, "zz", "g1")).toBe(two);
+    expect(joinGroup(two, "g1", "g1")).toBe(two);
+  });
+});
+
+describe("openBeside in a grid", () => {
+  const f = (ref: string) => ({ kind: "file" as const, ref });
+  const s = (ref: string) => ({ kind: "session" as const, ref });
+  // A terminal on top, a file pane below it, in one column; a second column of sessions.
+  const stacked: ProjectLayout = {
+    groups: [
+      { id: "top", tabs: [s("t1")], activeRef: "t1" },
+      { id: "below", tabs: [f("old.ts")], activeRef: "old.ts" },
+      { id: "side", tabs: [s("t2")], activeRef: "t2" },
+    ],
+    activeGroupId: "top",
+    weights: [0.5, 0.5, 0.5],
+    grid: {
+      dir: "row",
+      weights: [0.5, 0.5],
+      children: [
+        { dir: "col", weights: [0.5, 0.5], children: [{ group: "top" }, { group: "below" }] },
+        { group: "side" },
+      ],
+    },
+  };
+  it("does not take the pane BELOW for the pane to the right", () => {
+    const next = openBeside(stacked, f("new.ts"), "t1", "n");
+    // The file pane is below the terminal, not right of it, and the pane to the right
+    // holds only a session: a new pane is made.
+    expect(next.groups.find((g) => g.id === "below")?.tabs).toHaveLength(1);
+    expect(next.groups.find((g) => g.id === "n")?.tabs).toEqual([f("new.ts")]);
+    expect(next.activeGroupId).toBe("n");
+  });
+  it("puts the new pane right of the source inside its own split", () => {
+    const next = repairLayout(openBeside(stacked, f("new.ts"), "t1", "n"), "p", [
+      { id: "p", sessions: [{ id: "t1" }, { id: "t2" }] as never },
+    ], "e");
+    const all = rects(treeOf(next)!);
+    const box = { n: all.get("n")!, top: all.get("top")!, side: all.get("side")!, below: all.get("below")! };
+    expect(box.n.top).toBeCloseTo(box.top.top);
+    expect(box.n.left).toBeCloseTo(box.top.left + box.top.width);
+    expect(box.n.left + box.n.width).toBeLessThanOrEqual(box.side.left + 1e-6);
+    expect(box.below.width).toBeCloseTo(box.top.width + box.n.width);
   });
 });

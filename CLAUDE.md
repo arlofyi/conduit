@@ -2101,6 +2101,87 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
 - The pill beside the status is the session's agent. Rooms shows "in Conduit" there, which
   says nothing inside Conduit.
 
+## Where editor saving lives
+
+`fsops::write_file_checked` + `src/autoSave.ts` (pure, tested) + `hooks/useAutoSave.ts`;
+the buffers themselves are `src/monaco/registry.ts`.
+
+- **Every save carries the stat the buffer was read at** (`registry.baseline`), and Rust
+  refuses a file that is no longer that one (`SAVE_CONFLICT`, `SAVE_MISSING`; a vitest
+  compares the strings with `fsops.rs`). The watcher polls every 1.5 s, so without the
+  check a save inside that window replaced an agent's write. A refusal is not an error: the
+  store raises the same banner the watcher would. "Keep mine" moves the baseline, which is
+  the only way a save replaces a changed file; there is no force flag. Both zero means
+  "kept the buffer of a deleted file", and a save then recreates it.
+- **The mtime comparison has slack (`MTIME_SLACK_MS`, 0.01 ms), and it is not optional.**
+  The stat goes to the window and back as JSON, and `serde_json` without `float_roundtrip`
+  parses some floats one unit in the last place off. Compared exactly, a file whose mtime
+  was one of those was refused on EVERY save (the same number mis-parses the same way each
+  time). A test runs 200 real saves through JSON.
+- **The diff overlay hides with `display: none`**, not `visibility`: Monaco sets
+  `visibility` on the diff editor's own parts, which beats a hidden parent, and the centre
+  sash stayed drawn over the plain editor.
+- **The whole save is one try/finally around `registry.saving`.** Anything that throws
+  between adding the path and the `finally` used to leave it set, and every later save of
+  that file returned at the guard in silence.
+- **Autosave is `saveFile(path, { auto: true })`**: no whitespace cleanup and no formatter
+  (they move text under someone still typing), and no toast on a refusal. It never runs
+  over an open conflict (`mayAutoSave`). An unknown stored mode reads as off.
+- **`registry.onEdit` fires per edit; the store's `dirty` map only on the first.** Edits
+  made inside a `saving` window (a save's cleanup, a reload from disk) are not reported.
+- **Crash recovery is hot exit** (`hotexit.rs`, `useHotExit`), not a second store. Do not
+  add one: `editor-backups` was written beside it by mistake and removed.
+- **Large-file options are set on every model attach, both ways** (`isLargeFile`): one
+  editor instance swaps models, so reduced options would stick to the next small file.
+
+## Where the pane grid lives
+
+A project's panes are a tree of splits (`src/grid.ts`, pure, tested), so a pane can be split
+left, right, up or down to any depth. `layout.ts` and the store only call it.
+
+- **Absent `grid` means one row of `groups` with `weights`**, which is every layout written
+  before the grid. Read a layout's tree through `treeOf`, never off the object, and write
+  it only through `withTree`, the one writer of `groups` order, `weights` and `grid`.
+- **`groups` is always in leaf order and `weights` is each group's share of the width.** A
+  build from before the grid ignores `grid` and draws every pane as a column: it loses the
+  vertical arrangement and nothing else.
+- **A flat layout stores no `grid`** (a single pane, or one row). In Rust the field is
+  `Option<serde_json::Value>`, skipped when `None`, and deliberately untyped: only the
+  frontend walks the tree, and a typed recursive enum would be one more way for
+  `state.json` to fail to parse (the orphan-sweep rule). Two Rust tests pin it: an old
+  layout loads and grows no key, and ANY value under `grid` loads.
+- **`normalizeGrid` is the repair and runs on every layout write** (inside `repairLayout`):
+  a dead leaf goes, a one-child split becomes its child, a row inside a row is absorbed, a
+  group in no leaf is appended to the root. A `grid` that is not a tree is ignored, never
+  an error: a bad tree must not cost the tabs.
+- **`layout.ts`'s `clone` carries `grid`.** It once copied three fields by name; a tab move
+  would then have flattened the grid.
+- **Placement is still CSS on mounted elements.** `placement.ts paneRects` gives each group
+  a box in percent of the workspace; `chromeStyle` puts the header at its top and
+  `bodyStyle` puts the terminal, editor or placeholder under it. The workspace's stack is
+  `.term-stack.panes` (`top: 0`): headers are no longer one band, so the header's height is
+  taken off per pane. Nothing is reparented or reordered when the grid changes.
+- **Dividers come from the tree** (`dividers`): one per boundary of every split, bounded by
+  that split. A drag is measured against the split's own length (`span`), with a minimum
+  in pixels, and changes only the two panes beside the bar (`movedBoundary`).
+- **The drop layer is one invisible target per pane and one preview.** `dropZoneAt` picks
+  left, right, top, bottom or center from where the pointer is; `zonePreview` is the box
+  drawn, and it must agree with `splitLeaf`'s even halves. Headers sit above the stack, so
+  a pointer over a tab row reaches the tab row (insert at the caret), not the drop layer.
+- **The drop layer covers a pane's BODY, never its header** (`bodyStyle`). The stack starts
+  at the top of the workspace now and the layer's z-index is above the headers'. Covering
+  them put a new element under the pointer the instant a tab drag began, which cancels the
+  drag, and hid the tab rows from reordering. A tab drag whose `dragend` never arrives is
+  cleared by the next mouse press (`usePaneDrag`), or the layer would sit over every pane.
+- **A split is undone by `joinGroup`** (layout.ts): the pane's tabs move to the pane beside
+  it and the repair prunes the empty group. There is no stored "previous layout".
+- **Under the board or the Continuity view only the top headers are drawn** and the
+  dividers are hidden: both sit above the view in z-order and a lower pane's would paint
+  through it.
+- **Pane shortcuts are `paneKey.ts`** (pure, tested). Never Ctrl+\ alone on Windows or
+  Linux: that is SIGQUIT to the program in the terminal.
+- Design: `docs/superpowers/specs/2026-12-09-ide-grid-and-editor-design.md` (stage 1 of 5).
+
 ## Where the continuity panels live
 
 Two READ-ONLY Activity segments (Decisions, Messages) mirror continuity's running memory

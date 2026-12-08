@@ -1,6 +1,7 @@
 import { useStore } from "../store";
 import type { PrettierOptions } from "../format/options";
 import { Dropdown } from "./Dropdown";
+import { AUTO_SAVE_LABEL, AUTO_SAVE_MODES, type AutoSaveMode } from "../autoSave";
 import { SettingRow, SettingsSection } from "./ui";
 
 /** Settings → Formatting: global prettier config for the bundled fallback + the two
@@ -10,6 +11,8 @@ export function FormatPrefsPanel() {
   const setCfg = useStore((s) => s.setFormatConfig);
   const trimOnSave = useStore((s) => s.trimOnSave);
   const toggleTrim = useStore((s) => s.toggleTrimOnSave);
+  const autoSave = useStore((s) => s.autoSave);
+  const setAutoSave = useStore((s) => s.setAutoSave);
   const formatOnSave = useStore((s) => s.formatOnSave);
   const toggleFormat = useStore((s) => s.toggleFormatOnSave);
 
@@ -28,6 +31,22 @@ export function FormatPrefsPanel() {
         bundled formatter using these global rules — a project's <code>.prettierrc</code>{" "}
         still wins.
       </p>
+
+      <SettingsSection title="Saving">
+        <SettingRow
+          id="auto-save"
+          title="Save automatically"
+          detail="An automatic save skips formatting and whitespace cleanup, and never replaces a file that changed on disk."
+          trailing={
+            <Dropdown
+              className="dd-settings"
+              value={autoSave}
+              onChange={(v) => setAutoSave(v as AutoSaveMode)}
+              options={AUTO_SAVE_MODES.map((m) => ({ value: m, label: AUTO_SAVE_LABEL[m] }))}
+            />
+          }
+        />
+      </SettingsSection>
 
       <SettingsSection title="On save">
         <SettingRow

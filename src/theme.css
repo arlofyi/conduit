@@ -137,7 +137,7 @@ button {
   overflow: hidden;
 }
 
-/* A group's tab strip, positioned by percentage across the top. */
+/* A pane's header, placed at the top of its box in the grid (inline left/top/width). */
 .group-chrome {
   position: absolute;
   top: 0;
@@ -151,59 +151,93 @@ button {
   z-index: 4;
 }
 
-/* Draggable boundary between two groups (spans full workspace height). */
+/* Draggable boundary between two panes of a split: a vertical bar inside a row, a
+   horizontal one inside a column. Its extent is the split's own (inline), so a bar inside
+   a nested split stops where that split does. */
 .group-divider {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  z-index: 6;
+}
+.group-divider.vertical {
   width: 7px;
   transform: translateX(-3.5px);
   cursor: col-resize;
-  z-index: 6;
+}
+.group-divider.horizontal {
+  height: 7px;
+  transform: translateY(-3.5px);
+  cursor: row-resize;
 }
 .group-divider::after {
   content: "";
   position: absolute;
+  background: var(--border);
+}
+.group-divider.vertical::after {
   left: 3px;
   top: 0;
   bottom: 0;
   width: 1px;
-  background: var(--border);
 }
-.group-divider:hover::after {
-  left: 2.5px;
-  width: 2px;
+.group-divider.horizontal::after {
+  top: 3px;
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+.group-divider:hover::after,
+.group-divider:active::after {
   background: var(--accent);
 }
+.group-divider.vertical:hover::after,
+.group-divider.vertical:active::after {
+  left: 2.5px;
+  width: 2px;
+}
+.group-divider.horizontal:hover::after,
+.group-divider.horizontal:active::after {
+  top: 2.5px;
+  height: 2px;
+}
 
-/* Directional drop overlay over a pane's body while a tab is being dragged. It is a
-   separate absolutely-positioned sibling layer inside .term-stack (rendered only mid-drag)
-   and NEVER wraps/reparents the panes it sits over — keep-alive is preserved. Each overlay
-   is positioned per-group by inline left/width; .term-stack already starts below the tab
-   strips, so top:0 here spans the pane body. Left/right thirds split into a new column;
-   the center moves the tab into the group. */
-.pane-dropzones {
+/* The drop layer over a pane while a tab or a sidebar session is dragged. A sibling inside
+   .term-stack that exists only mid-drag and NEVER wraps or reparents the panes it sits
+   over (keep-alive). The target itself is invisible; the one thing drawn is the preview,
+   which covers exactly the area the dropped tab will take. Headers sit above the stack, so
+   a pointer over a tab row reaches the tab row (insert at the caret), not this. */
+.pane-drop {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  display: flex;
   z-index: 30;
 }
-.pane-dropzone {
-  height: 100%;
+.pane-drop-preview {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 60%, transparent);
+  border-radius: 6px;
+  transition:
+    left 90ms ease-out,
+    top 90ms ease-out,
+    width 90ms ease-out,
+    height 90ms ease-out;
 }
-.pane-dropzone.left {
-  flex: 3;
+.pane-drop-preview span {
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-bright);
+  background: color-mix(in srgb, var(--panel-bg) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: 999px;
+  white-space: nowrap;
 }
-.pane-dropzone.center {
-  flex: 4;
-}
-.pane-dropzone.right {
-  flex: 3;
-}
-.pane-dropzone.active {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+@media (prefers-reduced-motion: reduce) {
+  .pane-drop-preview {
+    transition: none;
+  }
 }
 
 .right-panel {
@@ -792,6 +826,12 @@ button {
   right: 0;
   bottom: 0;
   background: var(--panel-bg);
+}
+/* A project's panes: the stack covers the whole workspace, because pane headers are no
+   longer one band along the top. Each pane's body is placed below ITS header instead
+   (`bodyStyle` in placement.ts). */
+.term-stack.panes {
+  top: 0;
 }
 
 .term-host {
@@ -5222,9 +5262,12 @@ input[type="number"]:focus {
   background: var(--panel-bg);
 }
 
+/* `display`, not `visibility`: Monaco's diff editor sets `visibility` on its own parts
+   (the centre sash and its shadows), and a child's explicit value beats a hidden parent,
+   so they stayed drawn over the plain editor after a diff was closed. The editor is laid
+   out again each time the overlay is shown. */
 .diff-host.hidden {
-  visibility: hidden;
-  pointer-events: none;
+  display: none;
 }
 
 /* VS Code's gutter language: green = added, accent/blue = modified, red = deleted.

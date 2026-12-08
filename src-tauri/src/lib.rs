@@ -3460,9 +3460,24 @@ fn read_file(path: String) -> fsops::FileContent {
     fsops::read_file(&path)
 }
 
+/// `expected` is the stat the editor read the buffer at; absent means the person chose to
+/// write over whatever is there. Async: it fsyncs, and the main thread carries keystrokes.
+#[tauri::command(async)]
+fn write_file(
+    path: String,
+    content: String,
+    expected: Option<fsops::ExpectedStat>,
+) -> Result<fsops::FileStat, String> {
+    fsops::write_file_checked(&path, &content, expected)
+}
+
+/// Tick or untick File → Auto Save. The operating system flips the tick by itself when
+/// the item is clicked; the window then says what the setting really is.
 #[tauri::command]
-fn write_file(path: String, content: String) -> Result<fsops::FileStat, String> {
-    fsops::write_file(&path, &content)
+fn set_auto_save_menu(app: tauri::AppHandle, checked: bool) {
+    if let Some(item) = app.try_state::<menu::AutoSaveItem<tauri::Wry>>() {
+        let _ = item.0.set_checked(checked);
+    }
 }
 
 #[tauri::command(async)]
@@ -4534,6 +4549,7 @@ pub fn run() {
             dir_exists,
             read_file,
             write_file,
+            set_auto_save_menu,
             stat_file,
             create_file,
             create_dir,

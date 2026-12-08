@@ -37,7 +37,19 @@ import {
   sameMirror,
   type Mirror,
 } from "./routeMirror";
-import { insertTabAt, openBeside, repairLayout } from "./layout";
+import { parseAutoSaveMode, saveRefusal, type AutoSaveMode } from "./autoSave";
+import { insertTabAt, joinGroup, openBeside, repairLayout } from "./layout";
+import {
+  evened,
+  neighbour,
+  rects,
+  setWeightsAt,
+  treeOf,
+  withTree,
+  type DropZone,
+  type GridNode,
+  type Side,
+} from "./grid";
 import { nearestOnRef } from "./sessionHeader";
 import { pushDiff, popDiff, closeDiffs, diffQueueState, type PendingDiff } from "./ideBridge";
 import { chatDrafts, diffDrafts } from "./drafts";
@@ -362,6 +374,10 @@ export interface ProjectLayout {
   groups: EditorGroup[];
   activeGroupId: string | null;
   weights: number[]; // parallel to groups[], normalized to sum ~1
+  /** The pane grid: a tree of splits whose leaves are group ids. ABSENT means one row of
+   *  `groups` with `weights`, which is every layout written before the grid. Read it
+   *  through `treeOf` (grid.ts), never off the object, and write it only via `withTree`. */
+  grid?: GridNode | null;
 }
 
 export interface Project {
@@ -1191,6 +1207,13 @@ function readTrimOnSave(): boolean {
 function writeTrimOnSave(v: boolean): void {
   try { localStorage.setItem(TRIM_ON_SAVE_KEY, v ? "1" : "0"); } catch { /* quota — non-fatal */ }
 }
+const AUTO_SAVE_KEY = "conduit.autoSave";
+function readAutoSave(): AutoSaveMode {
+  try { return parseAutoSaveMode(localStorage.getItem(AUTO_SAVE_KEY)); } catch { return "off"; }
+}
+function writeAutoSave(v: AutoSaveMode): void {
+  try { localStorage.setItem(AUTO_SAVE_KEY, v); } catch { /* quota — non-fatal */ }
+}
 const FORMAT_CONFIG_KEY = "conduit.formatConfig";
 const FORMAT_ON_SAVE_KEY = "conduit.formatOnSave";
 function readFormatConfig(): PrettierOptions {
@@ -1323,7 +1346,9 @@ function sameLayout(a: ProjectLayout, b: ProjectLayout): boolean {
         g.activeRef === b.groups[i].activeRef &&
         g.tabs.length === b.groups[i].tabs.length &&
         g.tabs.every((t, j) => t.ref === b.groups[i].tabs[j].ref),
-    )
+    ) &&
+    // The arrangement too: a repair that only collapsed a split changes no group.
+    JSON.stringify(a.grid ?? null) === JSON.stringify(b.grid ?? null)
   );
 }
 
@@ -2040,17 +2065,28 @@ interface AppState {
     toGroupId: string,
     toIndex: number,
   ) => void;
-  splitTab: (projectId: string, ref: string, targetGroupId: string, side: "left" | "right") => void;
+  splitTab: (projectId: string, ref: string, targetGroupId: string, side: Side) => void;
+  /** Split the active pane's active tab off to one side (the split commands). Does nothing
+   *  for a pane with a single tab: there would be nothing left to split from. */
+  splitActiveTab: (projectId: string, side: Side) => void;
+  /** Move focus to the pane on that side of the active one, if there is one. */
+  focusPaneToward: (projectId: string, side: Side) => void;
+  /** Every split with equal shares. */
+  evenPanes: (projectId: string) => void;
+  /** Undo a split: the pane's tabs join the pane beside it (left, above, right, below, in
+   *  that order of preference). `groupId` defaults to the active pane. */
+  joinPane: (projectId: string, groupId?: string) => void;
   /** Drop a session (possibly from ANOTHER project) onto a pane: into the group, or split
    *  beside it. The one entry point for the sidebar-to-pane drag. */
   dropSessionIntoPane: (
     hostProjectId: string,
     groupId: string,
-    zone: "left" | "center" | "right",
+    zone: DropZone,
     ownerProjectId: string,
     sessionId: string,
   ) => void;
-  setGroupWeights: (projectId: string, weights: number[]) => void;
+  /** New shares for the children of the split at `path` (child indexes from the root). */
+  setSplitWeights: (projectId: string, path: number[], weights: number[]) => void;
   /** Open a file tab. `preview: true` opens transiently: it replaces the active
    *  group's current preview tab; a later explicit open (or an edit) pins it.
    *  `reveal` is a one-shot scroll target (terminal path-click's :line:col).
@@ -2082,6 +2118,9 @@ interface AppState {
   toggleWordWrap: () => void;
   trimOnSave: boolean;
   toggleTrimOnSave: () => void;
+  /** When the editor saves by itself (Settings → Formatting). Off by default. */
+  autoSave: AutoSaveMode;
+  setAutoSave: (mode: AutoSaveMode) => void;
   /** Global prettier config for the bundled fallback (Settings → Formatting). A project's
    *  own .prettierrc overrides these; see format/options.ts mergeFormatOptions. */
   formatConfig: PrettierOptions;
@@ -2145,7 +2184,11 @@ interface AppState {
   setDirty: (path: string, dirty: boolean) => void;
   clearConflict: (path: string) => void;
   setConflict: (path: string, c: { mtimeMs: number; size: number } | "deleted") => void;
-  saveFile: (path: string) => Promise<void>;
+  /** `auto`: the machine's save (autosave). It skips the whitespace cleanup and the
+   *  formatter, which would move text under a person who is still typing, and it says
+   *  nothing when the file changed on disk: the banner does. Every save is checked
+   *  against the stat the buffer was read at; the banner's "Keep mine" moves that stat. */
+  saveFile: (path: string, opts?: { auto?: boolean }) => Promise<void>;
   requestCloseTab: (projectId: string, groupId: string, ref: string) => Promise<void>;
   /** One-shot editor reveal target set by a terminal path Cmd+Click; consumed by CodeEditorPane. */
   pendingReveal: { path: string; line: number; col: number } | null;
@@ -2575,6 +2618,7 @@ export const useStore = create<AppState>((set, get) => {
     maximized: {},
     wordWrap: readWordWrap(),
     trimOnSave: readTrimOnSave(),
+    autoSave: readAutoSave(),
     formatConfig: readFormatConfig(),
     formatOnSave: readFormatOnSave(),
     fontZoom: readFontZoom(),
@@ -4115,7 +4159,7 @@ export const useStore = create<AppState>((set, get) => {
 
     clearPendingReveal: () => set((s) => (s.pendingReveal ? { pendingReveal: null } : {})),
 
-    saveFile: async (path) => {
+    saveFile: async (path, opts) => {
       const entry = registry.model(path);
       // Hard guard: no model, read-only buffer, or unrevealed => never write.
       // The saving.has guard also makes the window re-entrancy-safe: a second ⌘S
@@ -4126,49 +4170,77 @@ export const useStore = create<AppState>((set, get) => {
       // watcher and the pane's dirty dispatch for these transitional events — the
       // store is settled explicitly in the finally below.
       registry.saving.add(path);
-      if (get().trimOnSave) {
-        applyWhitespaceCleanup(entry.model as unknown as Monaco.editor.ITextModel);
-      }
-      // Format-on-save (opt-in, off by default). Runs INSIDE the saving window so its
-      // model edit is covered by the same watcher/dirty suppression. Skips instantly for
-      // non-formattable files. Must NOT block the save: on error we toast and write the
-      // un-formatted buffer. `writtenVersion` below is snapshotted AFTER this edit.
-      if (get().formatOnSave && !entry.readOnly && hasFormatter(path)) {
-        const dir = path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/";
-        try {
-          const outcome = await formatBuffer(
-            path,
-            dir,
-            entry.model as unknown as Monaco.editor.ITextModel,
-            get().formatConfig,
-          );
-          if (outcome.kind === "error") {
-            get().pushToast(`Format on save skipped: ${outcome.message}`, "error");
-          }
-        } catch (e) {
-          get().pushToast(`Format on save skipped: ${String(e)}`, "error");
-        }
-      }
-      // The tab may have been closed (model disposed → entries.delete) while the async
-      // formatter ran. Touching entry.model then throws 'Model is disposed!' below —
-      // outside the write's try/finally — leaking this path in registry.saving forever.
-      if (!registry.model(path)?.model) {
-        registry.saving.delete(path);
-        return;
-      }
-      const value = entry.model.getValue();
-      // The version whose content is being written — snapshotted NEXT TO getValue().
-      // setSaved must record this, not the post-write current id: a keystroke landing
-      // during the awaited write would otherwise be absorbed into the saved point and
-      // the buffer would read clean while differing from disk.
-      const writtenVersion = entry.model.getAlternativeVersionId();
+      // EVERYTHING after this line is inside one try/finally. The cleanup and the
+      // formatter run before the write, and one that threw used to leave the path in
+      // `saving` for good: every later save of that file then returned at the guard above
+      // without a word, and the buffer could never be written again.
       try {
-        const stat = await invoke<FileStat>("write_file", { path, content: value });
+        if (get().trimOnSave && !opts?.auto) {
+          applyWhitespaceCleanup(entry.model as unknown as Monaco.editor.ITextModel);
+        }
+        // Format-on-save (opt-in, off by default). Runs INSIDE the saving window so its
+        // model edit is covered by the same watcher/dirty suppression. Skips instantly for
+        // non-formattable files. Must NOT block the save: on error we toast and write the
+        // un-formatted buffer. `writtenVersion` below is snapshotted AFTER this edit.
+        if (get().formatOnSave && !opts?.auto && !entry.readOnly && hasFormatter(path)) {
+          const dir = path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/";
+          try {
+            const outcome = await formatBuffer(
+              path,
+              dir,
+              entry.model as unknown as Monaco.editor.ITextModel,
+              get().formatConfig,
+            );
+            if (outcome.kind === "error") {
+              get().pushToast(`Format on save skipped: ${outcome.message}`, "error");
+            }
+          } catch (e) {
+            get().pushToast(`Format on save skipped: ${String(e)}`, "error");
+          }
+        }
+        // The tab may have been closed (model disposed → entries.delete) while the async
+        // formatter ran; touching the model then throws 'Model is disposed!'.
+        const live = registry.model(path)?.model;
+        if (!live) return;
+        const value = live.getValue();
+        // The version whose content is being written — snapshotted NEXT TO getValue().
+        // setSaved must record this, not the post-write current id: a keystroke landing
+        // during the awaited write would otherwise be absorbed into the saved point and
+        // the buffer would read clean while differing from disk.
+        const writtenVersion = live.getAlternativeVersionId();
+        // The stat this buffer was read at goes with the write: Rust refuses when the
+        // file on disk is no longer that one (an agent, a formatter or a checkout wrote
+        // it between two polls of the watcher). Read AFTER the formatter's await.
+        const expected = registry.baseline(path) ?? null;
+        const stat = await invoke<FileStat>("write_file", { path, content: value, expected });
         registry.setSaved(path, { mtimeMs: stat.mtimeMs, size: stat.size }, writtenVersion);
         get().clearConflict(path);
         // A hand edit changes what the diagnostics checkers would say; re-check.
         void invoke("ide_file_saved", { path }).catch(() => {});
       } catch (e) {
+        const refusal = saveRefusal(e);
+        if (refusal) {
+          // Not a failure: the file changed under the buffer. Raise the same banner the
+          // watcher would have on its next poll, and leave the file alone.
+          if (refusal === "missing") {
+            get().setConflict(path, "deleted");
+          } else {
+            const now = await invoke<FileStat>("stat_file", { path }).catch(() => null);
+            if (now?.exists) get().setConflict(path, { mtimeMs: now.mtimeMs, size: now.size });
+          }
+          if (!opts?.auto) {
+            get().pushToast(
+              refusal === "missing"
+                ? `${baseName(path)} was deleted on disk. Not saved.`
+                : `${baseName(path)} changed on disk. Not saved: choose in the banner.`,
+              "error",
+            );
+          }
+          return;
+        }
+        // In the window as well as a system notification: the notification is not shown
+        // when the app has no permission for them, and a save that failed must be seen.
+        get().pushToast(`Could not save ${baseName(path)}: ${String(e)}`, "error");
         void invoke("notify_user", { title: "Conduit", body: `Save failed: ${String(e)}` }).catch(
           () => {},
         );
@@ -4176,7 +4248,8 @@ export const useStore = create<AppState>((set, get) => {
         registry.saving.delete(path);
         // Settle the store on BOTH outcomes: success leaves it clean unless a
         // keystroke landed mid-write; a failed write after suppressed trim edits
-        // must re-arm the dirty dot / Save All / quit guard.
+        // must re-arm the dirty dot / Save All / quit guard. A closed tab has no entry
+        // and reads clean.
         get().setDirty(path, registry.dirtyOf(path));
       }
     },
@@ -4295,6 +4368,11 @@ export const useStore = create<AppState>((set, get) => {
         writeWordWrap(next);
         return { wordWrap: next };
       }),
+
+    setAutoSave: (mode) => {
+      writeAutoSave(mode);
+      set({ autoSave: mode });
+    },
 
     toggleTrimOnSave: () =>
       set((s) => {
@@ -4530,10 +4608,41 @@ export const useStore = create<AppState>((set, get) => {
       clearNeeds(sessionId);
     },
 
-    setGroupWeights: (projectId, weights) =>
+    setSplitWeights: (projectId, path, weights) =>
       applyLayout(projectId, (l) => {
-        l.weights = weights;
-        return l;
+        const tree = treeOf(l);
+        return tree ? withTree(l, setWeightsAt(tree, path, weights)) : l;
+      }),
+
+    splitActiveTab: (projectId, side) => {
+      const g = activeGroup(get().layouts[projectId]);
+      if (!g || !g.activeRef || g.tabs.length < 2) return;
+      get().splitTab(projectId, g.activeRef, g.id, side);
+    },
+
+    focusPaneToward: (projectId, side) => {
+      const l = get().layouts[projectId];
+      const g = activeGroup(l);
+      if (!l || !g) return;
+      const to = neighbour(rects(treeOf(l)), g.id, side);
+      if (to) get().setActiveGroup(projectId, to);
+    },
+
+    joinPane: (projectId, groupId) => {
+      const l = get().layouts[projectId];
+      const from = groupId ?? activeGroup(l)?.id;
+      if (!l || !from) return;
+      const rs = rects(treeOf(l));
+      const into = (["left", "top", "right", "bottom"] as Side[])
+        .map((side) => neighbour(rs, from, side))
+        .find((id) => !!id);
+      if (into) applyLayout(projectId, (cur) => joinGroup(cur, from, into));
+    },
+
+    evenPanes: (projectId) =>
+      applyLayout(projectId, (l) => {
+        const tree = treeOf(l);
+        return tree ? withTree(l, evened(tree)) : l;
       }),
 
     setTopTab: (t) => set({ topTab: t }),

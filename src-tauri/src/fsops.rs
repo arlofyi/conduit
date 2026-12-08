@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -114,6 +114,15 @@ pub(crate) fn mtime_ms_of(meta: &fs::Metadata) -> f64 {
         Some(d) => d.as_secs() as f64 * 1000.0 + d.subsec_nanos() as f64 / 1_000_000.0,
         None => 0.0,
     }
+}
+
+/// A number no other caller in this process gets. Test directories were named by the
+/// clock alone; macOS reports it in microseconds, so two tests starting together shared a
+/// directory and one removed it under the other (about one run in three failed).
+#[cfg(test)]
+pub(crate) fn test_serial() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(crate) struct Classified {
@@ -260,6 +269,64 @@ pub struct FileStat {
     pub mtime_ms: f64,
     pub size: u64,
     pub exists: bool,
+}
+
+/// What the editor believes is on disk: the stat it read the buffer at. Both zero means
+/// "no file" (the person chose to keep the buffer of a deleted file; a save recreates it).
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedStat {
+    pub mtime_ms: f64,
+    pub size: u64,
+}
+
+/// The file is not the one the editor read. The frontend matches these exact strings.
+pub const SAVE_CONFLICT: &str = "CONDUIT_SAVE_CONFLICT";
+/// The file the editor read is gone.
+pub const SAVE_MISSING: &str = "CONDUIT_SAVE_MISSING";
+
+/// How far two readings of one modification time may differ and still be the same file,
+/// in milliseconds. The expected stat makes a round trip through JSON, and `serde_json`
+/// (without its `float_roundtrip` feature) may parse a float one unit in the last place
+/// off: about 0.0002 ms at today's epoch. Compared exactly, EVERY save was refused as a
+/// conflict. Ten microseconds is far above that error and far below any real rewrite.
+pub(crate) const MTIME_SLACK_MS: f64 = 0.01;
+
+fn same_mtime(a: f64, b: f64) -> bool {
+    (a - b).abs() < MTIME_SLACK_MS
+}
+
+/// May a save that expects `expected` replace a file whose stat is `current`? Pure, so the
+/// rule is tested without a filesystem. `None` is the person's explicit "write mine".
+pub(crate) fn save_allowed(
+    current: FileStat,
+    expected: Option<ExpectedStat>,
+) -> Result<(), &'static str> {
+    let Some(e) = expected else { return Ok(()) };
+    let expects_none = e.mtime_ms == 0.0 && e.size == 0;
+    match (current.exists, expects_none) {
+        (false, true) => Ok(()),
+        (false, false) => Err(SAVE_MISSING),
+        (true, true) => Err(SAVE_CONFLICT),
+        (true, false) if same_mtime(current.mtime_ms, e.mtime_ms) && current.size == e.size => {
+            Ok(())
+        }
+        (true, false) => Err(SAVE_CONFLICT),
+    }
+}
+
+/// `write_file`, refused when the file is no longer the one the editor read. An agent, a
+/// formatter or a `git checkout` can rewrite an open file between two polls of the
+/// watcher; without this a save (and above all an autosave) silently replaced their work.
+/// The check and the rename are not one atomic step: a write landing in between is still
+/// lost. It closes the seconds-wide window, not the microseconds-wide one.
+pub fn write_file_checked(
+    path: &str,
+    content: &str,
+    expected: Option<ExpectedStat>,
+) -> Result<FileStat, String> {
+    save_allowed(stat_file(path), expected).map_err(str::to_string)?;
+    write_file(path, content)
 }
 
 /// Atomically overwrite `path` with `content`. std::fs only. Rejects a missing parent dir
@@ -639,8 +706,9 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "conduit-fsops-{tag}-{}-{nanos}",
-            std::process::id()
+            "conduit-fsops-{tag}-{}-{nanos}-{}",
+            std::process::id(),
+            crate::fsops::test_serial()
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -710,6 +778,126 @@ mod tests {
         let fc = read_file("/no/such/conduit/path/file-xyz.txt");
         assert!(fc.error.is_some());
         assert_eq!(fc.content, "");
+    }
+
+    #[test]
+    fn a_save_is_refused_when_the_file_is_not_the_one_that_was_read() {
+        let on_disk = FileStat {
+            mtime_ms: 5.5,
+            size: 10,
+            exists: true,
+        };
+        let gone = FileStat {
+            mtime_ms: 0.0,
+            size: 0,
+            exists: false,
+        };
+        let read = |mtime_ms, size| Some(ExpectedStat { mtime_ms, size });
+        assert_eq!(save_allowed(on_disk, read(5.5, 10)), Ok(()));
+        assert_eq!(save_allowed(on_disk, read(5.4, 10)), Err(SAVE_CONFLICT));
+        assert_eq!(save_allowed(on_disk, read(5.5, 11)), Err(SAVE_CONFLICT));
+        assert_eq!(save_allowed(gone, read(5.5, 10)), Err(SAVE_MISSING));
+        // One unit in the last place off, as a JSON round trip can leave it: the same file.
+        let real = FileStat {
+            mtime_ms: 1_765_232_000_123.456_7,
+            size: 10,
+            exists: true,
+        };
+        let nudged = f64::from_bits(real.mtime_ms.to_bits() + 1);
+        assert_ne!(nudged, real.mtime_ms);
+        assert_eq!(save_allowed(real, read(nudged, 10)), Ok(()));
+        assert_eq!(
+            save_allowed(real, read(real.mtime_ms + 1.0, 10)),
+            Err(SAVE_CONFLICT)
+        );
+        // "Keep buffer" of a deleted file: a save recreates it, unless it came back.
+        assert_eq!(save_allowed(gone, read(0.0, 0)), Ok(()));
+        assert_eq!(save_allowed(on_disk, read(0.0, 0)), Err(SAVE_CONFLICT));
+        // No expectation is the person's own "write mine".
+        assert_eq!(save_allowed(on_disk, None), Ok(()));
+        assert_eq!(save_allowed(gone, None), Ok(()));
+    }
+
+    /// The path the editor's stat really takes: Rust to JSON to the window and back. Counts
+    /// how often it comes back as a different float, so the slack is a measured need.
+    #[test]
+    fn a_stat_survives_the_trip_through_json() {
+        let mut inexact = 0;
+        for i in 0..2000u64 {
+            let mtime_ms = 1_765_232_000_000.0 + i as f64 * 7.123_456_789;
+            let sent = serde_json::to_string(&FileStat {
+                mtime_ms,
+                size: 3,
+                exists: true,
+            })
+            .unwrap();
+            let back: ExpectedStat = serde_json::from_str(&sent).unwrap();
+            if back.mtime_ms != mtime_ms {
+                inexact += 1;
+            }
+            let current = FileStat {
+                mtime_ms,
+                size: 3,
+                exists: true,
+            };
+            assert_eq!(save_allowed(current, Some(back)), Ok(()), "refused {sent}");
+        }
+        eprintln!("inexact round trips: {inexact} of 2000");
+    }
+
+    /// The editor's own loop on a real file: read, save with that stat, save again with the
+    /// stat the save returned, each stat going through JSON as it does on its way to the
+    /// window and back. No save of a file nobody else touched may be refused.
+    #[test]
+    fn saving_the_same_file_again_and_again_is_never_a_conflict() {
+        fn through_json<T: Serialize>(v: &T) -> Option<ExpectedStat> {
+            Some(serde_json::from_str(&serde_json::to_string(v).unwrap()).unwrap())
+        }
+        let dir = unique_temp_dir("write-loop");
+        let p = dir.join("loop.php");
+        fs::write(&p, b"<?php\n").unwrap();
+        let path = p.to_str().unwrap();
+        let fc = read_file(path);
+        let mut expected =
+            through_json(&serde_json::json!({ "mtimeMs": fc.mtime_ms, "size": fc.size }));
+        for i in 0..200 {
+            let stat = write_file_checked(path, &format!("<?php // {i}\n"), expected)
+                .unwrap_or_else(|e| panic!("save {i} refused: {e}"));
+            expected =
+                through_json(&serde_json::json!({ "mtimeMs": stat.mtime_ms, "size": stat.size }));
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_checked_write_leaves_a_changed_file_alone() {
+        let dir = unique_temp_dir("write-checked");
+        let p = dir.join("note.txt");
+        fs::write(&p, b"theirs").unwrap();
+        let path = p.to_str().unwrap();
+        let read = stat_file(path);
+        let stale = Some(ExpectedStat {
+            mtime_ms: read.mtime_ms,
+            size: read.size + 1,
+        });
+        assert_eq!(
+            write_file_checked(path, "mine", stale),
+            Err(SAVE_CONFLICT.to_string())
+        );
+        assert_eq!(fs::read_to_string(&p).unwrap(), "theirs");
+        let fresh = Some(ExpectedStat {
+            mtime_ms: read.mtime_ms,
+            size: read.size,
+        });
+        assert!(write_file_checked(path, "mine", fresh).is_ok());
+        assert_eq!(fs::read_to_string(&p).unwrap(), "mine");
+        fs::remove_file(&p).unwrap();
+        assert_eq!(
+            write_file_checked(path, "x", fresh),
+            Err(SAVE_MISSING.to_string())
+        );
+        assert!(!p.exists());
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -802,8 +990,11 @@ mod crud_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("conduit-fsops-crud-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "conduit-fsops-crud-{}-{nanos}-{}",
+            std::process::id(),
+            crate::fsops::test_serial()
+        ));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -891,8 +1082,9 @@ mod resolve_tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "conduit-fsops-resolve-{}-{nanos}",
-            std::process::id()
+            "conduit-fsops-resolve-{}-{nanos}-{}",
+            std::process::id(),
+            crate::fsops::test_serial()
         ));
         fs::create_dir_all(&dir).unwrap();
         dir

@@ -9,6 +9,32 @@ All notable changes to Conduit are documented here. This project uses
   path in a terminal now opens the file in a pane to the right of that terminal instead of
   as a tab over it, so the agent and the file are on screen together. Further files join
   that pane as tabs; a file that is already open is brought to the front where it is.
+- **Added — save automatically.** Settings → Formatting → "Save automatically": off, after
+  a pause in typing, or when the editor loses focus. An automatic save skips formatting and
+  whitespace cleanup. File → Auto Save turns it on and off, with a tick while it is on.
+- **Added — compare before choosing.** When a file you are editing changes on disk, the
+  banner offers Compare (the file on disk beside your unsaved text), Take theirs and Keep
+  mine.
+- **Fixed — a save could replace a file that had just changed on disk.** If an agent or a
+  tool rewrote an open file and you saved within a second or two, your text silently
+  replaced theirs. A save now leaves a changed file alone and shows the banner.
+- **Changed — large files stay responsive.** Above 1 MB or 20,000 lines the editor turns
+  off folding, bracket colouring, sticky scroll and word highlighting for that file.
+- **Added — join a pane back.** "Join With Neighbouring Pane" on a tab's right-click menu
+  (and "Join pane with the one beside it" in the command palette) moves a pane's tabs into
+  the pane beside it, undoing a split.
+- **Fixed — a save that could never happen again.** If cleaning up or formatting a file
+  failed during a save, every later save of that file did nothing and said nothing. A save
+  can no longer block itself, and one that fails says so in the window.
+- **Added — panes split up and down, not only sideways.** Drag a tab or a session to any
+  edge of a pane to split it that way, as deep as you like; drop in the middle to add it
+  as a tab. A box shows exactly where it will land before you let go. Each pane has its own
+  header, and the bars between panes drag in both directions (double-click one to even the
+  two panes beside it).
+- **Added — split and move between panes from the keyboard.** Cmd+\ splits the active tab
+  to the right and Shift+Cmd+\ splits it down; Opt+Cmd+Arrow moves to the pane on that
+  side (Ctrl+Alt in place of Cmd on Windows and Linux). "Split Right" and "Split Down" are
+  in a tab's right-click menu, and the command palette adds "Even out all panes".
 - **Added — tables in Live Preview.** A markdown table in a note is drawn as a table,
   with bold, links and tags inside its cells, instead of rows of pipes. Click a cell to
   edit: the table's source appears with the cursor on that row, and it is drawn again
