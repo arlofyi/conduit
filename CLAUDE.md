@@ -608,9 +608,11 @@ themselves; prefs are Settings → Sessions (`SessionSettings.tsx`, stored as
   count. **A command in one of the session's SHELLS counts too** (`has_running_command`
   over `PtyManager::shell_root_pids`): stopping a session retires every shell with it, so
   a dev server there died five minutes after the agent's turn ended. A shell's root IS the
-  interactive shell, so any child is a command, except prompt helpers that live as long as
-  the shell (`is_shell_helper`: gitstatusd, conhost) -- counting those would make every
-  such session impossible to auto-stop. **Subagents are invisible to that check** -- background ones run inside the
+  interactive shell, so any PROGRAM below it is a command. Prompt helpers
+  (`is_shell_helper`: gitstatusd, conhost) and forks of a shell are not: powerlevel10k and
+  zsh-async keep those alive as long as the shell, and counting them would make every such
+  session impossible to auto-stop. A shell fork is looked through, so `sh -c "npm run dev"`
+  is busy because of the node under it; a script of pure shell builtins reads as idle. **Subagents are invisible to that check** -- background ones run inside the
   `claude` process -- so `busy_sessions` also asks `subagents::has_running_subagent`: a
   `subagents/agent-*.meta.json` without `"finished": true` whose files moved in the last
   30 min. The bound matters: a subagent killed with its process never gets `finished`, and
@@ -1488,9 +1490,11 @@ writes them, which is also why it may prune them.
   moved" and sent the panels to the repo root. Drift is `observedRoot` != the BASE
   directory's own toplevel, both from git. A project that is a repo subfolder maps into the
   followed worktree (`relativeSub`, `joinDir`) when that subfolder exists there; the branch
-  bar label takes the same `sub`. "Already showing it" is a directory compare too
-  (`observedConfirmed`): as a string compare it never matched on Windows or for a mapped
-  subfolder, and `dir_exists` then ran every second for every such session.
+  bar label takes the same `sub`. With NO drift the observed root's existence is not checked
+  at all: it decides nothing, and checking it ran `dir_exists` every second for every
+  session whose project path is not git's own spelling (Windows, symlinks, subfolders).
+  With drift, "already showing it" is `observedConfirmed`, which also knows the mapped
+  subfolder, so a confirmed directory falls back to the sweep cadence.
 - Design: `docs/superpowers/specs/2026-07-18-unified-session-directory-design.md`,
   `2026-12-08-right-column-design.md`.
 

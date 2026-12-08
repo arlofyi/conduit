@@ -86,7 +86,7 @@ export function TerminalsTab({
   // the old rows would show a dead terminal. Remounting them (a new generation key) lets each
   // spawn or re-attach on its next reveal. Fires only on a stopped -> started TRANSITION
   // (`shellsToRemount`), never on first sight of a session and never for another session's
-  // rows: a remount of a live shell kills it.
+  // rows: a remount of a live shell throws away its terminal and scrollback.
   const prevStopped = useRef<Record<string, boolean> | null>(null);
   useEffect(() => {
     const next: Record<string, boolean> = {};

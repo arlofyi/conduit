@@ -83,9 +83,15 @@ fn is_shell_helper(name: &str) -> bool {
 ///
 /// Depth means something different here than in `has_background_work`. A shell's root IS
 /// the interactive shell (the tmux pane's process, the login shell of a direct POSIX spawn,
-/// cmd.exe on Windows), so at its prompt it has no children at all, and any process below it
-/// is something the person started: a dev server, a watcher, a build. So every descendant
-/// counts except the shell's own helpers (`is_shell_helper`).
+/// cmd.exe on Windows), so anything below it that is a PROGRAM is something the person
+/// started: a dev server, a watcher, a build.
+///
+/// What does not count is the shell's own furniture: its helpers (`is_shell_helper`) and
+/// forks of a shell. Prompt frameworks keep those alive for as long as the shell lives
+/// (powerlevel10k starts gitstatusd under a forked zsh; zsh-async and pure keep zsh workers),
+/// so counting them would make every such session impossible to auto-stop. A fork of a shell
+/// is looked THROUGH rather than skipped: `sh -c "npm run dev"` is busy because of the node
+/// under it. The cost is that a script written entirely in shell builtins reads as idle.
 pub fn has_running_command(procs: &[ProcRow], root: u32) -> bool {
     let mut children: HashMap<u32, Vec<&ProcRow>> = HashMap::new();
     for p in procs {
@@ -100,7 +106,7 @@ pub fn has_running_command(procs: &[ProcRow], root: u32) -> bool {
             continue;
         }
         for child in children.get(&pid).into_iter().flatten() {
-            if !is_shell_helper(&child.2) {
+            if !is_shell_helper(&child.2) && !is_work_shell(&child.2) {
                 return true;
             }
             pending.push(child.0);
@@ -290,6 +296,22 @@ mod tests {
             row(32, 30, "conhost.exe"),
         ];
         assert!(!has_running_command(&procs, 30));
+    }
+
+    /// powerlevel10k starts gitstatusd under a FORKED zsh, and zsh-async / pure keep plain
+    /// zsh workers for the life of the shell. None of that is a command; a program under a
+    /// shell fork is.
+    #[test]
+    fn forks_of_a_shell_are_looked_through_not_counted() {
+        let p10k = vec![
+            row(30, 1, "-zsh"),
+            row(31, 30, "zsh"),
+            row(32, 31, "gitstatusd-darwin-arm64"),
+            row(33, 30, "/bin/zsh"),
+        ];
+        assert!(!has_running_command(&p10k, 30));
+        let script = vec![row(30, 1, "-zsh"), row(31, 30, "sh"), row(32, 31, "node")];
+        assert!(has_running_command(&script, 30));
     }
 
     #[test]

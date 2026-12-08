@@ -66,7 +66,7 @@ export function shellRowKey(shellId: string, generation: number | undefined): st
  * shell pane by itself, so a row left mounted after a restart would show a dead terminal.
  * Only a session whose `stopped` flag went from true to false counts: one seen for the first
  * time (absent from `prev`), one never stopped, and one being stopped are left alone, because
- * remounting a live shell kills it (the keep-alive rule).
+ * remounting a live shell throws away its terminal and scrollback (the keep-alive rule).
  */
 export function shellsToRemount(
   prev: Record<string, boolean>,
