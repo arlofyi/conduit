@@ -1,0 +1,11 @@
+{
+  "id": "hello-app",
+  "name": "Hello",
+  "version": "1.0.0",
+  "author": "Conduit",
+  "description": "Adds one palette command that counts how often you run it. The smallest full-access plugin.",
+  "minAppVersion": "0.59.0",
+  "main": "main.js",
+  "runtime": "app",
+  "apiVersion": 1
+}

@@ -1,0 +1,3 @@
+/* Plugin CSS shares the page with the app, so every rule is namespaced. */
+.hello-app-marker {
+}

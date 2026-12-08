@@ -91,6 +91,13 @@ All notable changes to Conduit are documented here. This project uses
   change which conversation a session resumes, and is ignored entirely once the session has
   shown its key. Sessions already running when you update keep working as before until
   they are restarted.
+- **Added — full-access plugins.** A plugin folder can now ask to run as part of Conduit
+  instead of in the sandbox. It can add commands to the palette, react to what sessions do
+  and keep its own data. Conduit asks before turning one on, and asks again if its files
+  change afterwards. Settings -> Plugins has a developer mode that reloads a plugin as you
+  edit it, and "Restart without plugins" for when one misbehaves.
+- **Fixed — sandboxed plugins' commands.** A sandboxed plugin's commands now appear in the
+  palette and run. They were accepted and then ignored.
 - **Added — the graph in Docs.** The button beside the vault's name opens the whole vault
   as a graph in a tab: every note, the notes that are linked to but not written yet, and
   (when switched on) tags and attachments. Drag to move around, scroll or pinch to zoom,

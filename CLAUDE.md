@@ -2182,6 +2182,48 @@ left, right, up or down to any depth. `layout.ts` and the store only call it.
   Linux: that is SIGQUIT to the program in the terminal.
 - Design: `docs/superpowers/specs/2026-12-09-ide-grid-and-editor-design.md` (stage 1 of 5).
 
+## Where app plugins live
+
+A plugin folder in `<dataDir>/plugins/<id>/` runs in one of two runtimes, named by
+`"runtime"` in its manifest: `worker` (the default; a sandboxed Worker holding only the
+permissions the user granted) or `app` (trusted CommonJS evaluated inside the app window).
+Code: `src/plugins/app/` (`api.ts` builds the `app` object, `plugin.ts` is the `Plugin`
+base class, `host.ts` the loader, `boot.ts` the pure boot rules), wired in
+`src/plugins/index.ts`; Rust gate in `plugin_app.rs` and `plugins.rs`; UI in
+`PluginsPanel.tsx` + `AppPluginConsentDialog.tsx`. Author types: `src/plugins/app/conduit.d.ts`
+(mirror `api.ts`/`plugin.ts` when either changes); example: `examples/plugins/hello-app`.
+
+- **Approval is pinned to `consentedHash` and computed ONLY in Rust**
+  (`plugin_app::may_run`, `content_hash`). The plugins folder is writable by every agent
+  session, so an agent could edit a plugin the user already approved; trusting a hash the
+  frontend sends (or a flag) would let it. The frontend passes the hash it showed
+  (`expectedHash`) and Rust refuses if the files moved during review. Developer mode is the
+  one deliberate bypass, per plugin, and is visibly badged.
+- **The loader imports a Blob URL** (`wrapSource` makes an ES module that exports a
+  CommonJS-shaped function; `makeRequire` reaches only `HOST_MODULES`, the app's own
+  React, zustand and Tauri instances). That is a CSP-sensitive path and **`tauri dev` does
+  not apply the CSP**: a loader change is proven only by the bundled e2e build
+  (`e2e/app-plugin.e2e.ts` reads `logs/conduit.log` for a violation), never by dev.
+- **Everything a plugin adds goes through a disposer** (`Plugin.register`, `addCommand`,
+  `registerEvent`). Stopping runs them all, and one that throws must not strand the rest. A
+  new extension point that does not return a disposer cannot be unloaded.
+- **Crash marker and safe mode.** `plugins/.loading` holds the id of the plugin being
+  started and is removed when it finishes; one left over at the next launch means Conduit
+  died while loading it, so that plugin is turned off and named on the page. `.safe-once`
+  (written by "Restart without plugins") and the env switch start a launch with no plugins;
+  nothing may be approved in safe mode (`canApprove`).
+- **Worker plugins start in the main window only; app plugins in every window**, because an
+  app plugin adds to the window it is in. A window re-syncs when another announces
+  `PLUGINS_CHANGED` (`syncAppPlugins`); a plain page refresh only re-lists, it does not stop
+  a running plugin.
+- **Plugin data is `data.json` in the plugin's own folder** (`loadData`/`saveData`, a plugin
+  may only name its own id), never `state.json`: an unparseable `state.json` is an empty
+  store and the startup orphan sweep kills every live session.
+- **No plugin view may be mounted under `.term-stack`** (the keep-alive rule): remounting
+  or reparenting a terminal kills its PTY. Views are a later stage; when they arrive they
+  mount beside it.
+- Design: `docs/superpowers/specs/2026-12-09-app-plugins-design.md`.
+
 ## Where the continuity panels live
 
 Two READ-ONLY Activity segments (Decisions, Messages) mirror continuity's running memory
