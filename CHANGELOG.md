@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — a session you cannot see no longer counts as the one in front of you.** On Now, Work, Docs or in a room, the last session's sidebar row stayed highlighted, its questions were sent to a terminal that was not on screen, and returning to the window cleared its "needs you".
+
 - **Added — a project row says what the project is doing.** Each project in the sidebar now
   shows "needs you", "done" or "working" beside its name, also while it is collapsed, so a
   busy project no longer looks like an idle one.

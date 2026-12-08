@@ -1263,11 +1263,19 @@ export function activeSessionIdOf(layout: ProjectLayout | undefined): string | n
   return tab?.kind === "session" ? tab.ref : null;
 }
 
+/** The session in front of the user, or null. A room or a Now/Work/Docs view covers the
+ *  workspace, and `selectedProjectId` stays set underneath it (it is the "last project"),
+ *  so without the cover check a session nobody can see read as selected: its sidebar row
+ *  stayed highlighted, its questions were handed to a terminal that was not on screen,
+ *  and returning to the window cleared its "needs you". */
 export function globalSelectedSessionId(state: {
   selectedProjectId: string | null;
   layouts: Record<string, ProjectLayout>;
+  selectedRootChatId?: string | null;
+  globalView?: GlobalView | null;
 }): string | null {
   if (!state.selectedProjectId) return null;
+  if (state.selectedRootChatId || state.globalView) return null;
   return activeSessionIdOf(state.layouts[state.selectedProjectId]);
 }
 
