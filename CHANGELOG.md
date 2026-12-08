@@ -5,6 +5,11 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — talk to a connected service (macOS).** A service you connected appears under
+  Services in the sidebar and has a chat of its own: ask it what is going on there, or to
+  do something, and it answers through the service's own tools. The "+" beside Services
+  opens the same "Connect a service" catalogue. Servers you add by hand are no longer
+  listed there; they are under Settings → MCP servers.
 - **Added — connect a service, with sign-in (macOS).** Settings → MCP servers has a "Connect a
   service" button: pick from a catalogue of services run by the companies behind them (Sentry,
   Linear, Notion, Stripe and more), or add one by its address, and sign in on the service's

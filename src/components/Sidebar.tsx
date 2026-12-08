@@ -32,7 +32,7 @@ import {
   type ProductEntry,
 } from "../sidebarArrange";
 import { ProductDialog } from "./ProductDialog";
-import { AgentsSection, useHireAgent } from "../agents/index";
+import { AgentsSection, ConnectDialog, ServicesSection, useHireAgent } from "../agents/index";
 import { needsYouCount } from "../nowList";
 import { isMacPlatform } from "../keyboardGuards";
 import {
@@ -227,12 +227,7 @@ export function Sidebar() {
   );
   const openStart = useMemo(() => openReposStart(entries), [entries]);
   const hireAgent = useHireAgent();
-  const mcpServers = useStore((s) => s.mcpServers);
-  const setSettingsTab = useStore((s) => s.setSettingsTab);
-  const openSettingsAt = (tab: "mcp") => {
-    setSettingsTab(tab);
-    setShowSettings(true);
-  };
+  const [connecting, setConnecting] = useState(false);
   const openProductDialog = useStore((s) => s.openProductDialog);
   // The Projects "+" asks which: a project or a product.
   const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
@@ -343,17 +338,13 @@ export function Sidebar() {
           Agents
         </SectionLabel>
         <AgentsSection />
-        <SectionLabel addTitle="Connect a service" onAdd={() => openSettingsAt("mcp")}>
+        {/* Services you connected (Sentry, Linear, ...): each is a chat, as an agent is.
+            The same services are switched on for coding agents under Settings, MCP
+            servers; servers you add by hand live only there. */}
+        <SectionLabel addTitle="Connect a service" onAdd={() => setConnecting(true)}>
           Services
         </SectionLabel>
-        <div className="hq-list">
-          {mcpServers.length === 0 && (
-            <div className="section-hint">None connected. Add an MCP server.</div>
-          )}
-          {mcpServers.map((m) => (
-            <BadgeRow key={m.name} name={m.name} onSelect={() => openSettingsAt("mcp")} />
-          ))}
-        </div>
+        <ServicesSection />
         <SectionLabel
           addTitle="Add a project or a product"
           onAdd={(e) => {
@@ -410,6 +401,14 @@ export function Sidebar() {
       <ProfileBar />
       <SessionContextMenu />
       <ProductDialog />
+      <ConnectDialog
+        open={connecting}
+        onClose={() => setConnecting(false)}
+        onConnected={(service) => {
+          setConnecting(false);
+          openGlobalView(`agent:${service.id}`);
+        }}
+      />
       {addMenu && (
         <div
           className="context-menu"
@@ -482,19 +481,6 @@ function NavRow({
       <span className="nav-icon">{icon}</span>
       <span className="name">{label}</span>
       {trailing}
-    </button>
-  );
-}
-
-/** A row led by a lettered square: the name's first letter, as Rooms marks an agent or a
- *  service that has no logo of its own. */
-function BadgeRow({ name, onSelect }: { name: string; onSelect: () => void }) {
-  return (
-    <button className="nav-row badge-row" onClick={onSelect} title={`${name}: open in Settings`}>
-      <span className="letter-badge" aria-hidden>
-        {(name.trim()[0] ?? "?").toUpperCase()}
-      </span>
-      <span className="name">{name}</span>
     </button>
   );
 }

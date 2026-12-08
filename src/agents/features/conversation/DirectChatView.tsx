@@ -25,10 +25,15 @@ export function DirectChatView({ contact }: { contact: Contact }) {
         title={project.displayName}
         status={chat.leadStatus}
         actions={
-          <>
-            <Button onClick={() => setAbout("schedules")}>Schedules</Button>
-            <Button onClick={() => setAbout("persona")}>Persona</Button>
-          </>
+          // An agent you hired has schedules and a persona. A connected service has
+          // neither here: its own details (sign in again, disconnect) are on Settings,
+          // MCP servers, and the pane's tabs would be asking the engine for an agent's.
+          project.kind === "hired" && (
+            <>
+              <Button onClick={() => setAbout("schedules")}>Schedules</Button>
+              <Button onClick={() => setAbout("persona")}>Persona</Button>
+            </>
+          )
         }
       />
 
@@ -50,5 +55,8 @@ export function DirectChatView({ contact }: { contact: Contact }) {
 
 /** What an empty conversation says, so you know who is on the other end. */
 function welcome(project: Project): string {
+  if (project.kind === "connector") {
+    return `This is ${project.displayName}. Ask it what is going on there, or to do something, and it works through the service's own tools.`;
+  }
   return `This is your direct line to ${project.displayName}. Give it a schedule and it works on its own.`;
 }

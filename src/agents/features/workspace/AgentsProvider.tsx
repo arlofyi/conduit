@@ -14,7 +14,8 @@ import type { View } from "./view";
  * the app is Conduit's, so this one answers only what the agent screens ask of
  * `useWorkspace()`:
  *
- *   contacts   the agents you hired, read from the engine as Rooms reads them
+ *   contacts   the agents you hired and the services you connected, read from the engine
+ *              as Rooms reads them. Each sidebar section takes its own kind.
  *   view       the agent Conduit says is open, as the "room" view Rooms' rows compare with
  *   open       a row asking to be opened: handed to Conduit. Any other view is not Conduit's
  *              to show (rooms, work, docs), and asking for one does nothing.
@@ -71,7 +72,7 @@ function Loaded({ selectedAgentId, onOpenAgent, children }: AgentsProviderProps)
   const [hiring, setHiring] = useState(false);
 
   const contacts = useMemo(
-    () => joinHired(projects.data?.projects, directChats.data?.directChats),
+    () => joinPeople(projects.data?.projects, directChats.data?.directChats),
     [projects.data, directChats.data],
   );
 
@@ -132,12 +133,17 @@ function Loaded({ selectedAgentId, onOpenAgent, children }: AgentsProviderProps)
   );
 }
 
-/** The agents you hired, each with its chat. Projects, products and services are not Conduit's to list here. */
-function joinHired(projects: Project[] = [], chats: DirectChat[] = []): Contact[] {
+/**
+ * The agents you hired and the services you connected, each with its chat. The engine also
+ * mirrors Conduit's projects and has products of its own; neither is listed from here,
+ * because Conduit's sidebar draws its own.
+ */
+function joinPeople(projects: Project[] = [], chats: DirectChat[] = []): Contact[] {
   const chatByProject = new Map(chats.map((chat) => [chat.projectId, chat]));
 
   return projects.flatMap((project) => {
     const chat = chatByProject.get(project.id);
-    return project.kind === "hired" && chat ? [{ project, chat }] : [];
+    const listed = project.kind === "hired" || project.kind === "connector";
+    return listed && chat ? [{ project, chat }] : [];
   });
 }

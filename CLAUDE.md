@@ -526,8 +526,12 @@ Conduit adds is making a connected service usable by the coding agents.
   are services (`mcpServices` on `pty_spawn`); Rust decides whether the session is private.
   Claude only: no other agent has a measured way to deny a server, so a private Codex,
   Gemini, Command Code or Hermes session CAN still call a service switched on for it.
-- NOT done yet: services as chats in the sidebar (part 2); the live check of streaming
-  against a real service; the private rule for agents other than Claude.
+- **A connected service is also a chat** (`ServicesSection`, the same `agent:<id>` view as
+  a hired agent; `AgentsProvider` lists both kinds and each section takes its own). A
+  service row has no menu and its chat has no Schedules/Persona buttons: those ask the
+  engine for a hired agent's, and disconnecting lives in ONE place, the MCP page.
+- NOT done yet: the live check of streaming against a real service; the private rule for
+  agents other than Claude; the service-details tab in the pane.
 - Design: `docs/superpowers/specs/2026-12-08-services-design.md`.
 
 ## Where the sidebar's order and products live
