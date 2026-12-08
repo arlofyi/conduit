@@ -213,7 +213,10 @@ export function DocView({
       allowsBackForwardNavigationGestures={false}
       allowsLinkPreview={false}
       dataDetectorTypes="none"
-      decelerationRate="normal"
+      // iOS only. WebView.ios.tsx turns "normal" into a number; Android hands the prop to its
+      // native view as-is, where it is a Double, and a string there is a ClassCastException
+      // that kills the app the moment a document opens (0.60.0, measured on a phone).
+      decelerationRate={Platform.OS === "ios" ? "normal" : undefined}
     />
   );
 }
