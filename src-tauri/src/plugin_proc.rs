@@ -11,7 +11,12 @@
 //! Pid reuse: a child is reaped ONLY under the registry lock, and its entry is removed
 //! in the same critical section. Every signal is also sent under that lock, to an entry
 //! that is still present, so a signal can never reach a pid that was already reaped and
-//! handed to another process.
+//! handed to another process. (On Windows the `taskkill` itself runs after the lock is
+//! released, so a kill of many processes does not stall every waiter; see `Deferred`.)
+//!
+//! Accepted limit: a child that a FINISHED program left running in the background
+//! (`sh -c 'x &'` returning at once) is no longer tracked once its parent is reaped, and is
+//! not killed when the plugin stops or the app quits. Only programs still running are.
 //!
 //! Nothing here logs a command line, an argument, an environment value or output.
 
@@ -22,6 +27,8 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+#[cfg(unix)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -84,8 +91,18 @@ struct Entry {
     kind: Kind,
     /// Reaped only under the registry lock (see the module note).
     child: Child,
-    /// `spawn` only: what `plugin_proc_write` writes to.
-    stdin: Option<Arc<Mutex<ChildStdin>>>,
+    stdin: StdinState,
+}
+
+/// A process's stdin as `plugin_proc_write` sees it.
+enum StdinState {
+    /// An `exec` (its input is written by `exec` itself) or a spawn without a pipe.
+    None,
+    /// A `spawn`'s pipe. The `Arc` lets a write run outside the registry lock.
+    Open(Arc<Mutex<ChildStdin>>),
+    /// Closed by `plugin_proc_close_stdin`. The pipe itself closes when the last
+    /// in-flight write lets go of it.
+    Closed,
 }
 
 type Registry = Arc<Mutex<HashMap<String, Entry>>>;
@@ -114,18 +131,26 @@ impl PluginProcs {
 
     /// Ends every exec and spawn of `plugin`, with everything they started.
     pub fn kill_all_for(&self, plugin: &str) {
-        let map = lock(&self.procs);
-        for (key, entry) in map.iter().filter(|(_, e)| e.plugin == plugin) {
-            signal(&self.procs, key, entry);
+        let mut later = Deferred::default();
+        {
+            let map = lock(&self.procs);
+            for (key, entry) in map.iter().filter(|(_, e)| e.plugin == plugin) {
+                signal(&self.procs, key, entry, &mut later);
+            }
         }
+        later.run();
     }
 
     /// Ends every plugin's processes. Called on quit and before an update.
     pub fn kill_all(&self) {
-        let map = lock(&self.procs);
-        for (key, entry) in map.iter() {
-            signal(&self.procs, key, entry);
+        let mut later = Deferred::default();
+        {
+            let map = lock(&self.procs);
+            for (key, entry) in map.iter() {
+                signal(&self.procs, key, entry, &mut later);
+            }
         }
+        later.run();
     }
 
     /// How many processes `plugin` has running (exec and spawn). Read by the tests; part
@@ -139,10 +164,29 @@ impl PluginProcs {
     }
 }
 
+/// Kills that `signal` leaves for after the registry lock is released. Empty on unix,
+/// where the signal is sent under the lock; on Windows it holds pids for `taskkill`,
+/// which is a process spawn and must not run while every waiter waits on the lock.
+#[derive(Default)]
+struct Deferred {
+    #[cfg(windows)]
+    pids: Vec<u32>,
+}
+
+impl Deferred {
+    /// Call with the registry lock RELEASED.
+    fn run(self) {
+        #[cfg(windows)]
+        for pid in self.pids {
+            crate::jobs::kill_tree(pid);
+        }
+    }
+}
+
 /// Ends one registered process and its tree. Called with the registry lock held, on an
 /// entry that is present, so the child has not been reaped and its pid is still its own.
 #[cfg(unix)]
-fn signal(reg: &Registry, key: &str, entry: &Entry) {
+fn signal(reg: &Registry, key: &str, entry: &Entry, _later: &mut Deferred) {
     let pid = entry.child.id() as libc::pid_t;
     // SAFETY: kill(2) on our own child's process group (`process_group(0)` at spawn made
     // the group id the child's pid); a group that is already empty answers ESRCH.
@@ -165,11 +209,13 @@ fn signal(reg: &Registry, key: &str, entry: &Entry) {
     });
 }
 
-/// Windows: the `Child` handle held in the entry keeps the pid from being reused, and
-/// `taskkill /T /F` is already forceful, so there is no second step.
+/// Windows: only records the pid; `Deferred::run` runs `taskkill /T /F` (already
+/// forceful, so no second step) once the lock is released. Between the two the child may
+/// be reaped and its handle closed, so the pid-reuse guarantee is weaker here than on
+/// unix: a window of milliseconds, accepted to keep `taskkill` off the lock.
 #[cfg(windows)]
-fn signal(_reg: &Registry, _key: &str, entry: &Entry) {
-    crate::jobs::kill_tree(entry.child.id());
+fn signal(_reg: &Registry, _key: &str, entry: &Entry, later: &mut Deferred) {
+    later.pids.push(entry.child.id());
 }
 
 /// Default 60 s, at most 10 minutes, at least 100 ms.
@@ -196,6 +242,10 @@ fn path_from_shell_output(out: &str) -> Option<String> {
 
 #[cfg(unix)]
 const PATH_TTL: Duration = Duration::from_secs(5 * 60);
+/// A failed resolve is retried sooner: one slow or odd shell start must not leave every
+/// program without the user's PATH for five minutes.
+#[cfg(unix)]
+const PATH_FAILURE_TTL: Duration = Duration::from_secs(30);
 #[cfg(unix)]
 const PATH_SHELL_LIMIT: Duration = Duration::from_secs(10);
 
@@ -204,17 +254,44 @@ const PATH_SHELL_LIMIT: Duration = Duration::from_secs(10);
 #[cfg(unix)]
 pub fn user_path() -> Option<String> {
     static CACHE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
-    // Held while the shell runs, so concurrent callers share one shell.
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let fresh = match cache.as_ref() {
-        Some((at, path)) if at.elapsed() < PATH_TTL => path.clone(),
-        _ => {
-            let path = login_shell_path();
-            *cache = Some((Instant::now(), path.clone()));
-            path
+    static REFRESHING: AtomicBool = AtomicBool::new(false);
+    let or_env = |p: Option<String>| p.or_else(|| std::env::var("PATH").ok());
+    // The lock is never held across the shell: only to read and to store.
+    let cached = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some((at, path)) = &cached {
+        if path_cache_fresh(at.elapsed(), path) {
+            return or_env(path.clone());
         }
-    };
-    fresh.or_else(|| std::env::var("PATH").ok())
+    }
+    let owner = !REFRESHING.swap(true, Ordering::SeqCst);
+    if !owner {
+        // Someone else is resolving: the stale value, if any, will do until they finish.
+        if let Some((_, path)) = cached {
+            return or_env(path);
+        }
+    }
+    struct Release(bool);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            if self.0 {
+                REFRESHING.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+    let _release = Release(owner);
+    let path = login_shell_path();
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), path.clone()));
+    or_env(path)
+}
+
+/// A resolved PATH is good for 5 minutes, a failure for 30 s.
+#[cfg(unix)]
+fn path_cache_fresh(age: Duration, path: &Option<String>) -> bool {
+    age < if path.is_some() {
+        PATH_TTL
+    } else {
+        PATH_FAILURE_TTL
+    }
 }
 
 #[cfg(unix)]
@@ -368,21 +445,24 @@ fn start(
     kind: Kind,
     mut cmd: Command,
     command: &str,
-    limit: Option<usize>,
 ) -> Result<(String, Pipes), String> {
     let mut map = lock(&procs.procs);
-    if let Some(limit) = limit {
-        if map.values().filter(|e| e.plugin == plugin).count() >= limit {
-            return Err(format!("too many running processes ({limit})"));
-        }
+    // One limit for exec and spawn together: an exec holds a thread for its whole run.
+    if map.values().filter(|e| e.plugin == plugin).count() >= MAX_RUNNING_PER_PLUGIN {
+        return Err(format!(
+            "too many running processes ({MAX_RUNNING_PER_PLUGIN})"
+        ));
     }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("could not start {command}: {e}"))?;
     let key = format!("p{}", NEXT_PROC.fetch_add(1, Ordering::Relaxed));
-    let stdin = match kind {
-        Kind::Spawn => child.stdin.take().map(|s| Arc::new(Mutex::new(s))),
-        Kind::Exec => None,
+    let stdin = match (kind, child.stdin.take()) {
+        (Kind::Spawn, Some(pipe)) => StdinState::Open(Arc::new(Mutex::new(pipe))),
+        (_, pipe) => {
+            child.stdin = pipe; // exec's input goes to the caller below
+            StdinState::None
+        }
     };
     // The entry owns the `Child`; the caller gets the output pipes (and exec's stdin).
     let pipes = Pipes {
@@ -407,6 +487,7 @@ fn start(
 fn wait_reaped(reg: &Registry, key: &str, deadline: Option<Instant>) -> (Option<ExitStatus>, bool) {
     let mut timed_out = false;
     loop {
+        let mut later = Deferred::default();
         {
             let mut map = lock(reg);
             let Some(entry) = map.get_mut(key) else {
@@ -420,7 +501,7 @@ fn wait_reaped(reg: &Registry, key: &str, deadline: Option<Instant>) -> (Option<
                 Ok(None) => {
                     if !timed_out && deadline.is_some_and(|d| Instant::now() >= d) {
                         timed_out = true;
-                        signal(reg, key, entry);
+                        signal(reg, key, entry, &mut later);
                     }
                 }
                 Err(_) => {
@@ -429,7 +510,36 @@ fn wait_reaped(reg: &Registry, key: &str, deadline: Option<Instant>) -> (Option<
                 }
             }
         }
+        later.run();
         std::thread::sleep(POLL);
+    }
+}
+
+/// Kills, reaps and forgets a registered child whose waiter could not be started, so it
+/// does not hold a slot for ever. The kill is sent under the lock while the entry is
+/// present; the reap waits outside it on the `Child` it now owns.
+fn abandon(reg: &Registry, key: &str) {
+    let removed = {
+        let mut map = lock(reg);
+        #[allow(unused_mut)] // only Windows defers a kill
+        let mut later = Deferred::default();
+        if let Some(entry) = map.get(key) {
+            #[cfg(unix)]
+            // SAFETY: our own unreaped child's process group.
+            unsafe {
+                libc::kill(-(entry.child.id() as libc::pid_t), libc::SIGKILL);
+            }
+            #[cfg(windows)]
+            signal(reg, key, entry, &mut later);
+        }
+        let removed = map.remove(key);
+        drop(map);
+        later.run();
+        removed
+    };
+    if let Some(mut entry) = removed {
+        let _ = entry.child.kill();
+        let _ = entry.child.wait();
     }
 }
 
@@ -478,7 +588,7 @@ pub fn exec_with(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
     let timeout = Duration::from_millis(clamp_timeout(opts.timeout_ms));
-    let (key, mut pipes) = start(procs, plugin, Kind::Exec, cmd, command, None)?;
+    let (key, mut pipes) = start(procs, plugin, Kind::Exec, cmd, command)?;
     let deadline = Instant::now() + timeout;
 
     let (done_tx, done_rx) = mpsc::channel::<()>();
@@ -610,14 +720,7 @@ pub fn spawn_with(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let (key, mut pipes) = start(
-        procs,
-        plugin,
-        Kind::Spawn,
-        cmd,
-        command,
-        Some(MAX_RUNNING_PER_PLUGIN),
-    )?;
+    let (key, mut pipes) = start(procs, plugin, Kind::Spawn, cmd, command)?;
     let closed = Arc::new(Mutex::new(false));
     let (done_tx, done_rx) = mpsc::channel::<()>();
     let mut pumps = 0;
@@ -655,7 +758,7 @@ pub fn spawn_with(
 
     let reg = procs.procs.clone();
     let (plugin, waited) = (plugin.to_string(), key.clone());
-    std::thread::Builder::new()
+    let watcher = std::thread::Builder::new()
         .name(format!("plugin-{waited}"))
         .spawn(move || {
             let (status, _) = wait_reaped(&reg, &waited, None);
@@ -675,8 +778,11 @@ pub fn spawn_with(
                 "kind": "exit",
                 "code": status.and_then(|s| s.code()),
             }));
-        })
-        .map_err(|e| format!("could not watch {command}: {e}"))?;
+        });
+    if let Err(e) = watcher {
+        abandon(&procs.procs, &key);
+        return Err(format!("could not watch {command}: {e}"));
+    }
     Ok(key)
 }
 
@@ -689,10 +795,26 @@ fn stdin_of(
 ) -> Result<Arc<Mutex<ChildStdin>>, String> {
     let map = lock(&procs.procs);
     match map.get(proc) {
-        Some(e) if e.plugin == plugin && e.kind == Kind::Spawn => e
-            .stdin
-            .clone()
-            .ok_or_else(|| format!("no such process: {proc}")),
+        Some(e) if e.plugin == plugin && e.kind == Kind::Spawn => match &e.stdin {
+            StdinState::Open(pipe) => Ok(pipe.clone()),
+            StdinState::Closed => Err("stdin is closed".into()),
+            StdinState::None => Err(format!("no such process: {proc}")),
+        },
+        _ => Err(format!("no such process: {proc}")),
+    }
+}
+
+/// Closes a spawned process's stdin, so a filter (`cat`, `jq`) sees end of input and
+/// finishes. Does not block: a write still in flight keeps the pipe until it returns.
+pub fn close_stdin(procs: &PluginProcs, plugin: &str, proc: &str) -> Result<(), String> {
+    let mut map = lock(&procs.procs);
+    match map.get_mut(proc) {
+        Some(e) if e.plugin == plugin && e.kind == Kind::Spawn => {
+            if let StdinState::Open(_) = e.stdin {
+                e.stdin = StdinState::Closed;
+            }
+            Ok(())
+        }
         _ => Err(format!("no such process: {proc}")),
     }
 }
@@ -709,20 +831,32 @@ pub fn write_proc(procs: &PluginProcs, plugin: &str, proc: &str, data: &str) -> 
 
 /// Ends one process of `plugin` and its tree.
 pub fn kill_proc(procs: &PluginProcs, plugin: &str, proc: &str) -> Result<(), String> {
-    let map = lock(&procs.procs);
-    match map.get(proc) {
-        Some(e) if e.plugin == plugin => {
-            signal(&procs.procs, proc, e);
-            Ok(())
+    let mut later = Deferred::default();
+    let found = {
+        let map = lock(&procs.procs);
+        match map.get(proc) {
+            Some(e) if e.plugin == plugin => {
+                signal(&procs.procs, proc, e, &mut later);
+                true
+            }
+            _ => false,
         }
-        _ => Err(format!("no such process: {proc}")),
+    };
+    later.run();
+    if found {
+        Ok(())
+    } else {
+        Err(format!("no such process: {proc}"))
     }
 }
 
 // ---- commands ----
 
-#[tauri::command(async)]
-pub fn plugin_exec(
+/// `async fn` + `spawn_blocking`, not `#[tauri::command(async)]`: the latter runs a sync
+/// body on a Tokio WORKER thread (one per core), and an exec may wait 10 minutes. A few
+/// at once would stall every async command and event in the app.
+#[tauri::command]
+pub async fn plugin_exec(
     id: String,
     command: String,
     args: Option<Vec<String>>,
@@ -730,18 +864,24 @@ pub fn plugin_exec(
     store: State<'_, Arc<Store>>,
     procs: State<'_, Arc<PluginProcs>>,
 ) -> Result<ExecResult, String> {
-    let own = crate::plugin_native::gate(&id, &store)?;
-    let opts = opts.unwrap_or_default();
-    let path = child_path(&opts);
-    exec_with(
-        &procs,
-        &id,
-        &own,
-        &command,
-        &args.unwrap_or_default(),
-        &opts,
-        path,
-    )
+    let store = store.inner().clone();
+    let procs = procs.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let own = crate::plugin_native::gate(&id, &store)?;
+        let opts = opts.unwrap_or_default();
+        let path = child_path(&opts);
+        exec_with(
+            &procs,
+            &id,
+            &own,
+            &command,
+            &args.unwrap_or_default(),
+            &opts,
+            path,
+        )
+    })
+    .await
+    .map_err(|e| format!("exec task failed: {e}"))?
 }
 
 #[tauri::command(async)]
@@ -772,16 +912,35 @@ pub fn plugin_spawn(
     )
 }
 
-#[tauri::command(async)]
-pub fn plugin_proc_write(
+/// Off the async workers for the same reason as `plugin_exec`: a child that never reads
+/// its input blocks the write for as long as it likes.
+#[tauri::command]
+pub async fn plugin_proc_write(
     id: String,
     proc: String,
     data: String,
     store: State<'_, Arc<Store>>,
     procs: State<'_, Arc<PluginProcs>>,
 ) -> Result<(), String> {
+    let store = store.inner().clone();
+    let procs = procs.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugin_native::gate(&id, &store)?;
+        write_proc(&procs, &id, &proc, &data)
+    })
+    .await
+    .map_err(|e| format!("write task failed: {e}"))?
+}
+
+#[tauri::command(async)]
+pub fn plugin_proc_close_stdin(
+    id: String,
+    proc: String,
+    store: State<'_, Arc<Store>>,
+    procs: State<'_, Arc<PluginProcs>>,
+) -> Result<(), String> {
     crate::plugin_native::gate(&id, &store)?;
-    write_proc(&procs, &id, &proc, &data)
+    close_stdin(&procs, &id, &proc)
 }
 
 #[tauri::command(async)]
@@ -1234,5 +1393,122 @@ mod tests {
         kill_proc(&procs, "p", &id).unwrap();
         assert!(eventually(5, || procs.running("p") == 0));
         assert!(write_proc(&procs, "p", &id, "x").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_path_is_cached_briefly_and_a_good_one_for_five_minutes() {
+        let good = Some("/bin".to_string());
+        assert!(path_cache_fresh(Duration::from_secs(29), &None));
+        assert!(!path_cache_fresh(Duration::from_secs(31), &None));
+        assert!(path_cache_fresh(Duration::from_secs(299), &good));
+        assert!(!path_cache_fresh(Duration::from_secs(301), &good));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_counts_against_the_same_limit_as_spawn() {
+        let _one = serial();
+        let procs = Arc::new(PluginProcs::new());
+        let mut runs = Vec::new();
+        for _ in 0..MAX_RUNNING_PER_PLUGIN {
+            let procs = procs.clone();
+            runs.push(std::thread::spawn(move || {
+                exec_with(
+                    &procs,
+                    "p",
+                    &own(),
+                    "/bin/sleep",
+                    &args(&["1"]),
+                    &opts_ms(10_000),
+                    None,
+                )
+            }));
+        }
+        assert!(eventually(5, || procs.running("p") == MAX_RUNNING_PER_PLUGIN));
+        let err = exec_with(
+            &procs,
+            "p",
+            &own(),
+            "/bin/sleep",
+            &args(&["1"]),
+            &opts_ms(10_000),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err, "too many running processes (8)");
+        let (emit, _) = recorder();
+        let err = spawn(&procs, "p", "/bin/sleep", &["1"], emit).unwrap_err();
+        assert_eq!(err, "too many running processes (8)");
+        for run in runs {
+            assert_eq!(run.join().unwrap().unwrap().code, Some(0));
+        }
+        assert_eq!(procs.running("p"), 0);
+        let r = exec_with(
+            &procs,
+            "p",
+            &own(),
+            "/bin/echo",
+            &args(&["again"]),
+            &opts_ms(10_000),
+            None,
+        )
+        .unwrap();
+        assert_eq!(r.stdout, "again\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_stdin_lets_a_filter_finish() {
+        let _one = serial();
+        let procs = PluginProcs::new();
+        let (emit, events) = recorder();
+        let id = spawn(&procs, "p", "/bin/cat", &[], emit).unwrap();
+        write_proc(&procs, "p", &id, "hi\n").unwrap();
+        assert_eq!(
+            close_stdin(&procs, "q", &id).unwrap_err(),
+            format!("no such process: {id}")
+        );
+        close_stdin(&procs, "p", &id).unwrap();
+        assert_eq!(
+            write_proc(&procs, "p", &id, "x").unwrap_err(),
+            "stdin is closed"
+        );
+        assert!(eventually(5, || events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "exit")));
+        assert_eq!(stream_text(&events, &id, "stdout"), "hi\n");
+        let last = events.lock().unwrap().last().unwrap().clone();
+        assert_eq!(last["kind"], "exit");
+        assert_eq!(last["code"], 0);
+        assert_eq!(procs.running("p"), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_abandoned_child_is_killed_reaped_and_frees_its_slot() {
+        let _one = serial();
+        let procs = PluginProcs::new();
+        let mut cmd = build_command(
+            "/bin/sleep",
+            &args(&["30"]),
+            &RunOpts::default(),
+            &own(),
+            None,
+        )
+        .unwrap();
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (key, _pipes) = start(&procs, "p", Kind::Spawn, cmd, "/bin/sleep").unwrap();
+        let pid = lock(&procs.procs)[&key].child.id() as libc::pid_t;
+        assert_eq!(procs.running("p"), 1);
+        abandon(&procs.procs, &key);
+        assert_eq!(procs.running("p"), 0);
+        // Reaped by `abandon` itself, so the pid is gone at once (no zombie left).
+        // SAFETY: kill(pid, 0) only asks whether the pid exists.
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
     }
 }

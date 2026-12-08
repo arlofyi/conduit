@@ -4681,6 +4681,7 @@ pub fn run() {
             plugin_proc::plugin_exec,
             plugin_proc::plugin_spawn,
             plugin_proc::plugin_proc_write,
+            plugin_proc::plugin_proc_close_stdin,
             plugin_proc::plugin_proc_kill,
             plugin_proc::plugin_kill_all,
         ])
