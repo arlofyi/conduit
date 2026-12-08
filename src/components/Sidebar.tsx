@@ -225,14 +225,13 @@ export function Sidebar() {
     [visibleProjects, live, selectedProjectId, shownProducts],
   );
   const openStart = useMemo(() => openReposStart(entries), [entries]);
-  const agents = useStore((s) => s.agents);
+  const pushToast = useStore((s) => s.pushToast);
   const mcpServers = useStore((s) => s.mcpServers);
   const setSettingsTab = useStore((s) => s.setSettingsTab);
-  const openSettingsAt = (tab: "agents" | "mcp") => {
+  const openSettingsAt = (tab: "mcp") => {
     setSettingsTab(tab);
     setShowSettings(true);
   };
-  const installedAgents = (agents ?? []).filter((a) => a.found);
   const openProductDialog = useStore((s) => s.openProductDialog);
   // The Projects "+" asks which: a project or a product.
   const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
@@ -326,19 +325,17 @@ export function Sidebar() {
             <RootChatRow key={c.id} chat={c} />
           ))}
         </div>
-        {/* Agents and Services are stubs: they list what Conduit already knows (the agent
-            CLIs it found, the MCP servers in its registry) and open the Settings page that
-            manages each. Nothing new is stored. */}
-        <SectionLabel addTitle="Set up an agent" onAdd={() => openSettingsAt("agents")}>
+        {/* Agents is a stub: hired agents (their own chats, with schedules) are being
+            ported from Conduit Rooms. Services lists the MCP servers in Conduit's registry
+            and opens the Settings page that manages them. */}
+        <SectionLabel
+          addTitle="Hire an agent"
+          onAdd={() => pushToast("Hiring agents is not built yet.")}
+        >
           Agents
         </SectionLabel>
         <div className="hq-list">
-          {installedAgents.length === 0 && (
-            <div className="section-hint">None found. An agent works across every project.</div>
-          )}
-          {installedAgents.map((a) => (
-            <BadgeRow key={a.id} name={a.label} onSelect={() => openSettingsAt("agents")} />
-          ))}
+          <div className="section-hint">None hired. An agent works across every project.</div>
         </div>
         <SectionLabel addTitle="Connect a service" onAdd={() => openSettingsAt("mcp")}>
           Services
