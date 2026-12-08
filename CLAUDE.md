@@ -517,9 +517,27 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   numbers from the constants and a test pins them.
 - The first call loads the saved vault (`root_or_load`), so an agent can use the vault in
   a run where Docs was never opened.
-- Design: `docs/superpowers/specs/2026-12-09-docs-for-agents-design.md`. Built so far:
-  read tools for sessions and root chats. Not yet: write tools with history and restore,
-  and the hired agents' document tools.
+- **An agent's write is the editor's save** (`vault_ops::write_note` with the stat the
+  agent's `vault_read` returned): a note that changed since is refused whole
+  (`CHANGED_SINCE`), never merged and never overwritten. `vault_append` retries one
+  conflict because it does not depend on what the note says. `vault_create` never
+  replaces. A note longer than `READ_MAX_BYTES` cannot be rewritten: the agent saw only
+  part of it.
+- **The agent sends plain text; the server puts the note's own shape back**
+  (`vault_ops::text_shape` / `in_shape`, the Rust twin of `textCodec.ts`, same cases).
+- **Every agent write is journalled before anyone is told** (`docs_journal.rs`):
+  `docs-agent-log.json` (last 500) and the replaced text in `<dataDir>/docs-history/`
+  (200 copies, 50 MB), both 0600, never in the vault, never in `diag`. Two of the three
+  caller kinds write with nobody watching; the journal and `restore` are what stand in
+  for an approval. A restore is itself journalled, so it can be undone, and never brings
+  back a note that was deleted. A copy is found by an id that must be hex: the id names
+  a file.
+- After a write the server refreshes the index and emits `vault-changed` (the open note
+  follows as for any outside change) and `docs-agent-wrote` (the toast).
+- Design: `docs/superpowers/specs/2026-12-09-docs-for-agents-design.md`. Built: read and
+  write tools for sessions and root chats. Not yet: the hired agents' document tools
+  (the engine's key scope and the `hiredAgents` switch exist; the Settings control is
+  off until the sidecar uses them).
 
 ## Where the agents engine lives
 

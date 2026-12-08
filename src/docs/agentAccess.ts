@@ -63,3 +63,36 @@ export function accessSummary(access: AgentAccess, projectCount: number): string
   if (access.hiredAgents !== "off") parts.push(access.hiredAgents === "write" ? "hired agents (read and write)" : "hired agents (read)");
   return parts.length === 0 ? "No agent can use your notes." : `Can use your notes: ${parts.join(", ")}.`;
 }
+
+/** One agent write, as Rust's journal lists it (`docs_journal.rs`). */
+export interface AgentWrite {
+  id: string;
+  atMs: number;
+  who: string;
+  tool: string;
+  path: string;
+  hasCopy: boolean;
+}
+
+const VERBS: Record<string, string> = {
+  vault_create: "created",
+  vault_write: "rewrote",
+  vault_append: "added to",
+  restore: "restored",
+};
+
+/** "Planner rewrote Roadmap": the line a toast and the list show. */
+export function writeLine(w: { who: string; tool: string; path: string }): string {
+  const who = w.who.replace(/^(agent|chat): /, "") || "An agent";
+  const file = w.path.slice(w.path.lastIndexOf("/") + 1).replace(/\.md$/i, "");
+  return `${who === "you" ? "You" : who} ${VERBS[w.tool] ?? "changed"} ${file}`;
+}
+
+/** "2 min ago", "3 h ago", or the date for anything older than a day. */
+export function ago(atMs: number, nowMs: number): string {
+  const s = Math.max(0, Math.round((nowMs - atMs) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(atMs).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}

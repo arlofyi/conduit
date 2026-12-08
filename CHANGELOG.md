@@ -12,7 +12,14 @@ All notable changes to Conduit are documented here. This project uses
   you switch it on. A session still asks you before each call until you allow it there;
   private sessions never can; `.obsidian` and the vault's trash are out of reach. This
   is not a wall around the folder: a session with a shell can read any file you can.
-  Changing notes, and hired agents, come next.
+- **Added — agents can write notes, and you can undo it.** An agent that may use the
+  vault can create a note, add to the end of one, or rewrite one it has just read. A
+  rewrite is refused if the note changed since the agent read it, so it never overwrites
+  what you or Obsidian wrote in between; a note keeps its line endings. Root chats get a
+  third setting, "Read and write" (a chat you can reach from your phone still only
+  reads). Docs shows a notice when an agent changes a note, and Settings → Docs → Agents
+  lists what agents changed, each with "Restore the text from before". Agents cannot
+  delete or rename notes. Hired agents come next.
 
 - **Added — the graph in Docs.** The button beside the vault's name opens the whole vault
   as a graph in a tab: every note, the notes that are linked to but not written yet, and

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accessSummary, NO_ACCESS, projectAllowed, pruned, readAccess, withAllProjects, withProject } from "./agentAccess";
+import { accessSummary, ago, writeLine, NO_ACCESS, projectAllowed, pruned, readAccess, withAllProjects, withProject } from "./agentAccess";
 
 describe("agent access", () => {
   it("reads anything unexpected as off", () => {
@@ -42,5 +42,21 @@ describe("agent access", () => {
       "Can use your notes: sessions in 1 project, root chats (read), hired agents (read and write).",
     );
     expect(accessSummary({ ...NO_ACCESS, allProjects: true }, 4)).toBe("Can use your notes: sessions in every project.");
+  });
+
+  it("words an agent's write", () => {
+    expect(writeLine({ who: "agent: Planner", tool: "vault_write", path: "Plans/Roadmap.md" })).toBe("Planner rewrote Roadmap");
+    expect(writeLine({ who: "chat: Research", tool: "vault_create", path: "New.md" })).toBe("Research created New");
+    expect(writeLine({ who: "Fix login (Conduit)", tool: "vault_append", path: "Log.md" })).toBe("Fix login (Conduit) added to Log");
+    expect(writeLine({ who: "you", tool: "restore", path: "Log.md" })).toBe("You restored Log");
+    expect(writeLine({ who: "", tool: "other", path: "x.md" })).toBe("An agent changed x");
+  });
+
+  it("says how long ago", () => {
+    const now = 10_000_000_000;
+    expect(ago(now - 5_000, now)).toBe("just now");
+    expect(ago(now - 125_000, now)).toBe("2 min ago");
+    expect(ago(now - 3 * 3600_000, now)).toBe("3 h ago");
+    expect(ago(now + 5_000, now)).toBe("just now");
   });
 });

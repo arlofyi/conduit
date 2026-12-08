@@ -186,6 +186,29 @@ impl Journal {
     }
 }
 
+/// Put back the text a note had before the write `id`, in the vault at `root`. The text
+/// there now is kept in turn, so a restore can itself be undone. Returns the note's path.
+pub fn restore(root: &Path, journal: &Journal, id: &str) -> Result<String, String> {
+    use crate::vault_ops::{self, NoteRead, WriteOutcome};
+    let (entry, bytes) = journal
+        .copy(id)
+        .ok_or("The text from before that change is no longer kept.")?;
+    if entry.vault != root.to_string_lossy() {
+        return Err("That change was made in another vault.".into());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "That copy is not text.".to_string())?;
+    let now = match vault_ops::read_note(root, &entry.path).map_err(|e| e.message())? {
+        NoteRead::Text { text, .. } => text,
+        _ => return Err("That note cannot be read right now.".into()),
+    };
+    match vault_ops::write_note(root, &entry.path, &text, None).map_err(|e| e.message())? {
+        WriteOutcome::Saved { .. } => {}
+        _ => return Err("That note is no longer there.".into()),
+    }
+    journal.record("you", "restore", root, &entry.path, Some(now.as_bytes()));
+    Ok(entry.path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +270,38 @@ mod tests {
         assert_eq!(list.iter().filter(|e| e.has_copy).count(), COPIES_MAX);
         let files = fs::read_dir(dir.join("docs-history")).unwrap().count();
         assert_eq!(files, COPIES_MAX);
+    }
+
+    #[test]
+    fn a_restore_puts_the_old_text_back_and_can_be_undone() {
+        let (dir, j) = journal();
+        let root = dir.join("vault");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("n.md"), "what the agent wrote\r\n").unwrap();
+        let wrote = j.record("agent: A", "vault_write", &root, "n.md", Some(b"mine\r\n"));
+        assert_eq!(restore(&root, &j, &wrote.id).unwrap(), "n.md");
+        // Byte for byte, line endings included.
+        assert_eq!(fs::read(root.join("n.md")).unwrap(), b"mine\r\n");
+        let list = j.list(&root);
+        assert_eq!(list[0].tool, "restore");
+        assert_eq!(list[0].who, "you");
+        // Undo the restore.
+        restore(&root, &j, &list[0].id).unwrap();
+        assert_eq!(
+            fs::read(root.join("n.md")).unwrap(),
+            b"what the agent wrote\r\n"
+        );
+
+        // Another vault's change, a write with no copy, and a note that is gone.
+        assert!(restore(&dir.join("other"), &j, &wrote.id).is_err());
+        let made = j.record("agent: A", "vault_create", &root, "new.md", None);
+        assert!(restore(&root, &j, &made.id).is_err());
+        fs::remove_file(root.join("n.md")).unwrap();
+        assert!(restore(&root, &j, &wrote.id).is_err());
+        assert!(
+            !root.join("n.md").exists(),
+            "a restore never brings a deleted note back"
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { desktopOs, revealLabel } from "../platform";
 import { useStore } from "../store";
+import { ago, writeLine, type AgentWrite } from "../docs/agentAccess";
 import { accessSummary, NO_ACCESS, projectAllowed, pruned, readAccess, withAllProjects, withProject, type AccessLevel, type AgentAccess } from "../docs/agentAccess";
 import { useDocsStore } from "../docs/docsStore";
 import { Notice, Segmented, SettingRow, SettingsSection } from "./ui";
@@ -61,7 +62,7 @@ function AgentAccessSection() {
       <SettingRow
         title="Root chats"
         detail="A root chat cannot ask you before each call, so this switch is the permission. A chat you can reach from your phone only ever reads."
-        trailing={<Segmented value={access.rootChat === "write" ? "read" : access.rootChat} options={LEVELS.slice(0, 2)} onChange={(rootChat) => save({ ...access, rootChat })} label="Root chats and your notes" />}
+        trailing={<Segmented value={access.rootChat} options={LEVELS} onChange={(rootChat) => save({ ...access, rootChat })} label="Root chats and your notes" />}
       />
       <SettingRow
         title="Hired agents"
@@ -69,7 +70,72 @@ function AgentAccessSection() {
         trailing={<Segmented value="off" options={[{ ...LEVELS[0] }, { ...LEVELS[1], disabled: true }]} onChange={() => undefined} label="Hired agents and your notes" />}
       />
       {error && <Notice tone="error">{error}</Notice>}
+      <AgentWrites />
     </SettingsSection>
+  );
+}
+
+/** What agents changed in the vault, newest first, each with a way back. */
+function AgentWrites() {
+  const [writes, setWrites] = useState<AgentWrite[]>([]);
+  const [shown, setShown] = useState(8);
+  const [note, setNote] = useState<string | null>(null);
+  const lastDiff = useDocsStore((s) => s.lastDiff);
+
+  const load = () =>
+    invoke<AgentWrite[]>("vault_agent_log")
+      .then(setWrites)
+      .catch(() => setWrites([]));
+  // Again whenever the vault changes: a write that just happened belongs in the list.
+  useEffect(() => {
+    void load();
+  }, [lastDiff]);
+
+  if (writes.length === 0) return null;
+  const now = Date.now();
+  return (
+    <div className="docs-writes">
+      <div className="docs-settings-label">Changed by agents</div>
+      {writes.slice(0, shown).map((w) => (
+        <div className="docs-write" key={w.id}>
+          <div className="docs-write-text">
+            <span className="docs-write-line">{writeLine(w)}</span>
+            <span className="docs-write-meta" title={w.path}>
+              {ago(w.atMs, now)} · {w.path}
+            </span>
+          </div>
+          <button
+            className="docs-btn"
+            onClick={() => {
+              useDocsStore.getState().open(w.path);
+              useStore.getState().openGlobalView("docs");
+              useStore.getState().setShowSettings(false);
+            }}
+          >
+            Open
+          </button>
+          {w.hasCopy && (
+            <button
+              className="docs-btn"
+              title="Put back the text this note had before this change"
+              onClick={() =>
+                invoke<string>("vault_agent_restore", { id: w.id })
+                  .then(() => (setNote(`Put back the earlier text of ${w.path}.`), load()))
+                  .catch((e) => setNote(String(e)))
+              }
+            >
+              Restore the text from before
+            </button>
+          )}
+        </div>
+      ))}
+      {writes.length > shown && (
+        <button className="docs-btn" onClick={() => setShown(shown + 20)}>
+          Show more
+        </button>
+      )}
+      {note && <Notice tone="info">{note}</Notice>}
+    </div>
   );
 }
 

@@ -1304,3 +1304,34 @@ button.docs-mode:hover {
     transition: none;
   }
 }
+
+/* ---------- Settings: what agents changed ---------- */
+
+.docs-writes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+.docs-write {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.docs-write-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.docs-write-line {
+  font-size: 12.5px;
+  color: var(--text-bright);
+}
+.docs-write-meta {
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

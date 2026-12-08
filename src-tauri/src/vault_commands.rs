@@ -92,25 +92,9 @@ pub fn vault_agent_restore(
     journal: State<Arc<crate::docs_journal::Journal>>,
     app: AppHandle,
 ) -> Result<String, String> {
-    let root = vault.root()?;
-    let (entry, bytes) = journal
-        .copy(&id)
-        .ok_or("The text from before that change is no longer kept.")?;
-    if entry.vault != root.to_string_lossy() {
-        return Err("That change was made in another vault.".into());
-    }
-    let text = String::from_utf8(bytes).map_err(|_| "That copy is not text.".to_string())?;
-    let now = match vault_ops::read_note(&root, &entry.path).map_err(|e| e.message())? {
-        NoteRead::Text { text, .. } => text,
-        _ => return Err("That note cannot be read right now.".into()),
-    };
-    match vault_ops::write_note(&root, &entry.path, &text, None).map_err(|e| e.message())? {
-        vault_ops::WriteOutcome::Saved { .. } => {}
-        _ => return Err("That note is no longer there.".into()),
-    }
-    journal.record("you", "restore", &root, &entry.path, Some(now.as_bytes()));
+    let path = crate::docs_journal::restore(&vault.root()?, &journal, &id)?;
     changed(&app, &vault);
-    Ok(entry.path)
+    Ok(path)
 }
 
 #[tauri::command(async)]
