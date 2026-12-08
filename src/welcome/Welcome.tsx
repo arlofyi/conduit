@@ -1,11 +1,17 @@
 import { useState } from "react";
 import { useStore } from "../store";
 import { HelloStep } from "./HelloStep";
+import { LookStep } from "./LookStep";
+import { MachineStep } from "./MachineStep";
+import { ProjectStep } from "./ProjectStep";
 import { ReadyStep } from "./ReadyStep";
 import { Btn } from "./StepParts";
 
 const STEPS = [
   { id: "hello", name: "Welcome" },
+  { id: "machine", name: "This computer" },
+  { id: "project", name: "Your project" },
+  { id: "look", name: "Look and notifications" },
   { id: "ready", name: "Ready" },
 ] as const;
 
@@ -31,10 +37,12 @@ export function Welcome() {
   const projects = useStore((s) => s.projects);
   const leaveWelcome = useStore((s) => s.leaveWelcome);
   const selectProject = useStore((s) => s.selectProject);
+  const setSettingsTab = useStore((s) => s.setSettingsTab);
+  const setShowSettings = useStore((s) => s.setShowSettings);
 
   const [at, setAt] = useState(0);
   const [heading, setHeading] = useState<"forward" | "back">("forward");
-  const [addedId] = useState<string | null>(null);
+  const [addedId, setAddedId] = useState<string | null>(null);
 
   // The project you just added is the one to open. Failing that, the first one here.
   const project = projects.find((p) => p.id === addedId) ?? projects[0] ?? null;
@@ -50,6 +58,13 @@ export function Welcome() {
   const finish = () => {
     if (project) selectProject(project.id);
     leaveWelcome();
+  };
+
+  /** The full list of agents lives in Settings; the welcome only names what it found. */
+  const moreAgents = () => {
+    leaveWelcome();
+    setSettingsTab("agents");
+    setShowSettings(true);
   };
 
   const step = STEPS[at];
@@ -82,6 +97,13 @@ export function Welcome() {
           {/* Keyed by step, so each one arrives as itself and takes the keyboard. */}
           <div key={step.id} className={`welcome-step ${heading}`}>
             {step.id === "hello" && <HelloStep onNext={next} />}
+            {step.id === "machine" && (
+              <MachineStep onBack={back} onNext={next} onMoreAgents={moreAgents} />
+            )}
+            {step.id === "project" && (
+              <ProjectStep onBack={back} onNext={next} onAdded={setAddedId} />
+            )}
+            {step.id === "look" && <LookStep onBack={back} onNext={next} />}
             {step.id === "ready" && (
               <ReadyStep project={project} onBack={back} onFinish={finish} />
             )}
