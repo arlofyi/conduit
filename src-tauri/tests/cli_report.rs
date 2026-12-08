@@ -62,6 +62,8 @@ impl Fixture {
             .env("XDG_DATA_HOME", self.home.join(".local/share"))
             .env("CONDUIT_DATA_DIR_NAME", "ConduitTauri-e2e")
             .env_remove("CONDUIT_SESSION_ID")
+            // The session's hook key rides every report; fixed here so the address is known.
+            .env("CONDUIT_HOOK_KEY", "key-1")
             .env_remove("CONDUIT_HOOK_PORT");
         c
     }
@@ -102,7 +104,7 @@ fn a_report_reaches_the_hook_endpoint_as_the_sessions_own() {
     let o = f.report(Some("sess-1"), &["--state", "working"]);
     assert_eq!(o.status.code(), Some(0));
     let (url, body) = f.arrived();
-    assert_eq!(url, "/hook?session=sess-1&event=report");
+    assert_eq!(url, "/hook?session=sess-1&event=report&key=key-1");
     assert_eq!(body, serde_json::json!({"state": "working"}));
 }
 
@@ -154,6 +156,7 @@ fn the_sessions_own_port_wins_over_the_published_one() {
         .command()
         .env("CONDUIT_SESSION_ID", "sess-1")
         .env("CONDUIT_HOOK_PORT", other_port.to_string())
+        .env("CONDUIT_HOOK_KEY", "key-1")
         .args(["report", "--state", "idle"])
         .run()
         .unwrap();
@@ -162,7 +165,7 @@ fn the_sessions_own_port_wins_over_the_published_one() {
         .recv_timeout(Duration::from_secs(10))
         .unwrap()
         .expect("the report went to the session's own port");
-    assert_eq!(req.url(), "/hook?session=sess-1&event=report");
+    assert_eq!(req.url(), "/hook?session=sess-1&event=report&key=key-1");
     let _ = req.respond(tiny_http::Response::from_string("ok"));
     f.nothing_arrived();
     assert_ne!(other_port, f.port);

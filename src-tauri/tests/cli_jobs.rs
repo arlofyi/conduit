@@ -259,6 +259,38 @@ fn an_unknown_job_and_bad_options_are_plain_errors() {
     );
 }
 
+/// Every user of the computer can list a process's arguments, and the token is what lets
+/// `/job` run a command. It used to ride curl's `-H`, where `ps` showed it for as long as
+/// a `conduit wait` lasted.
+#[test]
+fn the_token_never_appears_in_a_process_argument() {
+    let f = fixture();
+    let token = std::fs::read_to_string(f.data_dir.join("cli-token")).unwrap();
+    let token = token.trim();
+    assert!(token.len() >= 32);
+    let started = f.run(&["run", "--bg", "--", "sleep 4"]);
+    let id = out(&started).trim().to_string();
+    let mut waiter = f.command().args(["wait", &id]).spawn().unwrap();
+    let mut saw_curl = false;
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let ps = Command::new("ps").args(["-axo", "args"]).output().unwrap();
+        let listing = String::from_utf8_lossy(&ps.stdout);
+        saw_curl |= listing
+            .lines()
+            .any(|l| l.contains("curl") && l.contains("/job"));
+        assert!(
+            !listing.contains(token),
+            "the token is in a process's arguments"
+        );
+    }
+    assert!(
+        saw_curl,
+        "the check never saw the shim's curl, so it proved nothing"
+    );
+    let _ = waiter.wait();
+}
+
 #[test]
 fn a_wrong_token_is_refused_and_starts_nothing() {
     let f = fixture();

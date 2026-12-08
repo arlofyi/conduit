@@ -14,7 +14,7 @@ use serde::Serialize;
 /// Present in every generated shim. `remove` refuses to delete a file without it (or a
 /// legacy marker), so it can never destroy an unrelated `conduit` the user put on PATH
 /// themselves.
-pub const SHIM_MARKER: &str = "conduit-cli-shim-v5";
+pub const SHIM_MARKER: &str = "conduit-cli-shim-v6";
 
 /// Markers of shims earlier Conduit versions wrote. Still ours: `install` replaces them
 /// and `remove` deletes them; `status` reports them as installed but outdated.
@@ -220,6 +220,8 @@ is_number() {{
   case "$1" in ''|*[!0123456789]*) return 1 ;; *) return 0 ;; esac
 }}
 
+# The token goes to curl on its standard input (-K -), never as an argument: every user of
+# the computer can list a process's arguments, and the token is what lets /job run a command.
 # POSTs $1 to /job, waiting at most $2 seconds. Sets `code` (HTTP status, 000 when nothing
 # answered) and leaves the reply in $reply_file.
 job_post() {{
@@ -230,9 +232,12 @@ job_post() {{
   token=$(cat "$dir/cli-token")
   code=$(curl -s -o "$reply_file" -w '%{{http_code}}' -m "$2" -X POST \
     -H "Content-Type: application/json" \
-    -H "X-Conduit-Token: $token" \
+    -K - \
     --data "$1" \
-    "http://127.0.0.1:$CONDUIT_HOOK_PORT/job" 2>/dev/null) || true
+    "http://127.0.0.1:$CONDUIT_HOOK_PORT/job" 2>/dev/null <<CONDUIT_TOKEN
+header = "X-Conduit-Token: $token"
+CONDUIT_TOKEN
+) || true
   [ -n "$code" ] || code=000
 }}
 
@@ -393,7 +398,7 @@ report_main() {{
   [ -z "$seq" ] || body="$body,\"seq\":$seq"
   curl -s -o /dev/null -m 2 -X POST -H "Content-Type: application/json" \
     --data "{{$body}}" \
-    "http://127.0.0.1:$port/hook?session=$CONDUIT_SESSION_ID&event=report" 2>/dev/null || true
+    "http://127.0.0.1:$port/hook?session=$CONDUIT_SESSION_ID&event=report&key=${{CONDUIT_HOOK_KEY:-}}" 2>/dev/null || true
   exit 0
 }}
 
@@ -527,9 +532,12 @@ post() {{
   token=$(cat "$dir/cli-token")
   code=$(curl -s -o /dev/null -w '%{{http_code}}' -m 5 -X POST \
     -H "Content-Type: application/json" \
-    -H "X-Conduit-Token: $token" \
+    -K - \
     --data "$body" \
-    "http://127.0.0.1:$CONDUIT_HOOK_PORT/open" 2>/dev/null) || true
+    "http://127.0.0.1:$CONDUIT_HOOK_PORT/open" 2>/dev/null <<CONDUIT_TOKEN
+header = "X-Conduit-Token: $token"
+CONDUIT_TOKEN
+) || true
   [ -n "$code" ] || code=000
 }}
 
@@ -1335,7 +1343,7 @@ mod tests {
     fn shims_carry_the_current_marker_and_new_flags() {
         for t in [shim_sh(), shim_cmd()] {
             assert!(t.contains(SHIM_MARKER));
-            assert!(t.contains("conduit-cli-shim-v5"));
+            assert!(t.contains("conduit-cli-shim-v6"));
             for f in ["--worktree", "--name", "--prompt-file"] {
                 assert!(t.contains(f), "{f}");
             }

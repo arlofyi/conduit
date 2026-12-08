@@ -876,6 +876,10 @@ impl PtyManager {
         if !shell_only {
             cmd.env("CONDUIT_SESSION_ID", &session_id);
             cmd.env("CONDUIT_HOOK_PORT", hook_port.to_string());
+            cmd.env(
+                "CONDUIT_HOOK_KEY",
+                crate::url_key::key(crate::url_key::HOOK, &session_id),
+            );
             // IDE announce. On Windows this is the real delivery path (no tmux). On
             // POSIX it only reaches the tmux CLIENT — the copy that matters rides
             // build_script's export line — but setting it here too keeps the direct
@@ -2277,7 +2281,10 @@ fn build_script(
         )
     };
     format!(
-        "export CONDUIT_SESSION_ID={sid} CONDUIT_HOOK_PORT={port} CONDUIT_HOOK_ENDPOINT={endpoint}{relay}{ide}; cd {dir} && {invocation}; exec {shell} -i -l",
+        "export CONDUIT_SESSION_ID={sid} CONDUIT_HOOK_PORT={port} CONDUIT_HOOK_KEY={key} CONDUIT_HOOK_ENDPOINT={endpoint}{relay}{ide}; cd {dir} && {invocation}; exec {shell} -i -l",
+        // The session's proof to the hook server that a post is its own (`hooks.rs`,
+        // `hook_post_admitted`). Hex, so it needs no quoting.
+        key = crate::url_key::key(crate::url_key::HOOK, session_id),
         sid = shell_quote(session_id),
         port = port,
         // The hook command SOURCES this file before posting, and the file's port wins over
@@ -2874,7 +2881,8 @@ mod tests {
         // Conduit instance hands its sessions that instance's hook port.
         let endpoint = shell_quote(&crate::hooks::endpoint_file_path().to_string_lossy());
         assert!(script.contains(&format!(
-            "CONDUIT_HOOK_PORT=7777 CONDUIT_HOOK_ENDPOINT={endpoint}"
+            "CONDUIT_HOOK_PORT=7777 CONDUIT_HOOK_KEY={key} CONDUIT_HOOK_ENDPOINT={endpoint}",
+            key = crate::url_key::key(crate::url_key::HOOK, "sid-1")
         )));
         assert!(script.contains("claude --session-id 'sid-1' || claude"));
         assert!(script.contains("cd '/repo' &&"));
@@ -2968,8 +2976,9 @@ mod tests {
         );
         let endpoint = shell_quote(&crate::hooks::endpoint_file_path().to_string_lossy());
         assert!(script.contains(&format!(
-            "export CONDUIT_SESSION_ID='sid-1' CONDUIT_HOOK_PORT=7777 \
-             CONDUIT_HOOK_ENDPOINT={endpoint} CLAUDE_CODE_SSE_PORT=61234 ENABLE_IDE_INTEGRATION=true;"
+            "export CONDUIT_SESSION_ID='sid-1' CONDUIT_HOOK_PORT=7777 CONDUIT_HOOK_KEY={key} \
+             CONDUIT_HOOK_ENDPOINT={endpoint} CLAUDE_CODE_SSE_PORT=61234 ENABLE_IDE_INTEGRATION=true;",
+            key = crate::url_key::key(crate::url_key::HOOK, "sid-1")
         )));
     }
 

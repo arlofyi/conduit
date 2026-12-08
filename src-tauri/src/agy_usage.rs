@@ -561,14 +561,14 @@ fn helper_script() -> &'static str {
         "@echo off\r\n\
 if not defined CONDUIT_HOOK_PORT exit /b 0\r\n\
 curl -s -m 2 --data-binary @- \
-\"http://127.0.0.1:%CONDUIT_HOOK_PORT%/hook?session=%CONDUIT_SESSION_ID%&event=agyusage\"\r\n"
+\"http://127.0.0.1:%CONDUIT_HOOK_PORT%/hook?session=%CONDUIT_SESSION_ID%&event=agyusage&key=%CONDUIT_HOOK_KEY%\"\r\n"
     }
     #[cfg(not(windows))]
     {
         "#!/bin/sh\n\
 [ -n \"$CONDUIT_HOOK_PORT\" ] || exit 0\n\
 curl -s -m 2 --data-binary @- \
-\"http://127.0.0.1:$CONDUIT_HOOK_PORT/hook?session=$CONDUIT_SESSION_ID&event=agyusage\"\n"
+\"http://127.0.0.1:$CONDUIT_HOOK_PORT/hook?session=$CONDUIT_SESSION_ID&event=agyusage&key=$CONDUIT_HOOK_KEY\"\n"
     }
 }
 
