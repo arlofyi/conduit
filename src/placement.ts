@@ -70,11 +70,22 @@ export function placePaneSession(sessionId: string, p: PaneGeometry): TerminalPl
   };
 }
 
+/** The window's size, as the viewport before the canvas element exists. A fixed typical
+ *  window where there is no `window` (the node-env tests). */
+function windowViewport(): { clientWidth: number; clientHeight: number } {
+  const w = globalThis as { innerWidth?: number; innerHeight?: number };
+  return {
+    clientWidth: typeof w.innerWidth === "number" ? w.innerWidth : 1280,
+    clientHeight: typeof w.innerHeight === "number" ? w.innerHeight : 800,
+  };
+}
+
 export interface CanvasGeometry {
   nodes: CanvasNode[];
   zoom: number;
   pan: { x: number; y: number };
-  /** The canvas viewport element, read at call time; null before first paint. */
+  /** The canvas viewport element, read at call time; null before first paint (the window
+   *  stands in). */
   viewport: { clientWidth: number; clientHeight: number } | null;
   /** A pinch/wheel zoom is in flight. */
   zooming: boolean;
@@ -97,17 +108,20 @@ export function placeCanvasSession(sessionId: string, c: CanvasGeometry): Termin
   if (!node) return hidden();
   const z = c.zoom;
   // The stack carries translate(pan), so a node's screen position is its scaled
-  // coordinate plus the pan. No viewport yet (first paint) counts as on-screen -- a
-  // terminal that never went live would never spawn its PTY.
-  const vp = c.viewport;
+  // coordinate plus the pan. With no viewport element yet (the page's first render) the
+  // window stands in for it: the stack fills most of the window. This used to count every
+  // node as on-screen so that a terminal which never went live would still spawn its PTY;
+  // sessions now start headless (`useSessionStarter`), so that is no longer needed, and
+  // since a canvas visit remounts its terminals it cost an xterm and a re-attach per node
+  // on every visit.
+  const vp = c.viewport ?? windowViewport();
   const sx = node.x * z + c.pan.x;
   const sy = node.y * z + c.pan.y;
   const onScreen =
-    !vp ||
-    (sx + nodeW(node) * z > -CULL_MARGIN &&
-      sx < vp.clientWidth + CULL_MARGIN &&
-      sy + nodeH(node) * z > -CULL_MARGIN &&
-      sy < vp.clientHeight + CULL_MARGIN);
+    sx + nodeW(node) * z > -CULL_MARGIN &&
+    sx < vp.clientWidth + CULL_MARGIN &&
+    sy + nodeH(node) * z > -CULL_MARGIN &&
+    sy < vp.clientHeight + CULL_MARGIN;
   return {
     // Hidden below the legibility threshold, during a zoom gesture, or far enough
     // off-screen to be culled -- the card renders instead in every case. Hidden is

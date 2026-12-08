@@ -48,6 +48,14 @@ describe("placeCanvasSession", () => {
     expect(placeCanvasSession("a", { ...base, pan: { x: 5000, y: 0 }, viewport: { clientWidth: 800, clientHeight: 600 } }).visible).toBe(false);
     expect(placeCanvasSession("b", base).style).toEqual({ display: "none" });
   });
+  it("with no viewport yet, culls against the window instead of mounting every node", () => {
+    // The page's first render has no viewport element; every node counting as on-screen
+    // mounted (and re-attached) every board terminal on every canvas visit.
+    const far = { ...base, nodes: [{ ref: "a", projectId: "p", x: 20000, y: 20000 }] };
+    expect(placeCanvasSession("a", far).visible).toBe(false);
+    const origin = { ...base, nodes: [{ ref: "a", projectId: "p", x: 0, y: 0 }] };
+    expect(placeCanvasSession("a", origin).visible).toBe(true);
+  });
   it("scales position, size and padding by the zoom and leaves the pan to the stack", () => {
     const z = 1.5;
     const p = placeCanvasSession("a", { ...base, zoom: z, pan: { x: 120, y: -40 } });
