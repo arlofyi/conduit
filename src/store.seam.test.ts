@@ -28,9 +28,9 @@ import { join } from "node:path";
 const ALLOWED = new Map<string, string>([
   ["src/store.ts", "defines it, and documents the restriction in the comment above it"],
   [
-    "src/components/WorkspaceCenter.tsx",
-    "the agent-terminal spawn — the one sanctioned consumer, since a spawn must " +
-      "create the worktree it is about to run in",
+    "src/components/TerminalStack.tsx",
+    "the agent terminal's workingDirectory (moved here from WorkspaceCenter) — the one " +
+      "sanctioned consumer, since a spawn must create the worktree it is about to run in",
   ],
   [
     "src/sessionSpawn.ts",

@@ -5,7 +5,6 @@ import {
   useStore,
   activeGroup,
   findSession,
-  workingDirOf,
   effectiveDirOf,
   prettyPath,
   openInVscode,
@@ -23,7 +22,7 @@ import {
   tabProjectId,
 } from "../layout";
 import { mountedInWindow, normalizeProfileId } from "../profiles";
-import { TerminalView } from "./Terminal";
+import { TerminalStack } from "./TerminalStack";
 import { CodeEditorPane } from "./CodeEditorPane";
 import { BoardView } from "./BoardView";
 import { ContinuityView } from "./ContinuityView";
@@ -111,8 +110,6 @@ export function WorkspaceCenter({
   const launchResume = useStore((s) => s.launchResume);
   const launchSessionIds = useStore((s) => s.launchSessionIds);
   const launchMode = useStore((s) => s.sessionLifecycle.launchRestore);
-  /** Sessions whose terminal has been mounted this run (see `allSessions`). */
-  const mountedTerminals = useRef<Set<string>>(new Set());
   const wsRef = useRef<HTMLDivElement>(null);
 
   // drag-to-split / move-between-groups
@@ -330,29 +327,35 @@ export function WorkspaceCenter({
     document.body.style.userSelect = "none";
   };
 
-  // Stable id order, deliberately decoupled from sidebar order: layout is pure CSS
-  // (absolute positioning), so DOM order is visually irrelevant — but if it followed the
-  // sidebar, a drag-reorder there would make React physically move every keep-alive
-  // terminal node (detach + reattach), blurring the focused xterm and dropping selections.
+  // Every session of every project mounted in this window. The stack renders them in
+  // stable id order and mounts each one the first time it is needed (see TerminalStack).
   const allSessions = projects
     .filter((p) => mountedInWindow(p, WINDOWED, windowProfile.profileId, knownProfileIds))
-    .flatMap((p) => p.sessions.map((s) => ({ project: p, session: s })))
-    .sort((a, b) => a.session.id.localeCompare(b.session.id))
-    // Mount a terminal the first time it is needed, then keep it for good. Every session
-    // used to get a mounted xterm (5,000-line buffer, a renderer context) at launch,
-    // whether it ever ran or not: 79 of them on one machine. The keep-alive rule is about
-    // LIVE terminals and still holds: nothing here ever unmounts, and adding a keyed node
-    // does not move its siblings.
-    .filter(({ project, session }) => {
-      if (mountedTerminals.current.has(session.id)) return true;
-      const wanted =
-        placeSession(session.id).visible ||
-        launchResume[session.id] === true ||
-        launchSessionIds[session.id] !== true || // created this run (fleet workers too)
-        (launchMode === "project" && project.id === projectId);
-      if (wanted) mountedTerminals.current.add(session.id);
-      return wanted;
-    });
+    .flatMap((p) => p.sessions.map((s) => ({ project: p, session: s })));
+  // Mount a terminal the first time it is needed, then keep it for good. Every session
+  // used to get a mounted xterm (5,000-line buffer, a renderer context) at launch,
+  // whether it ever ran or not: 79 of them on one machine. The keep-alive rule is about
+  // LIVE terminals and still holds: nothing here ever unmounts, and adding a keyed node
+  // does not move its siblings.
+  const wantedTerminal = (id: string, project: Project) =>
+    placeSession(id).visible ||
+    launchResume[id] === true ||
+    launchSessionIds[id] !== true || // created this run (fleet workers too)
+    (launchMode === "project" && project.id === projectId);
+  // By ref alone, not by ownership: a borrowed session sits in the active layout's groups
+  // too, and clicking into its terminal must activate that group.
+  const focusGroupFor = (id: string) => {
+    const gi = groupIndexOfRef(id);
+    const gid = gi !== -1 ? layout?.groups[gi]?.id : undefined;
+    return gid && projectId
+      ? () => {
+          const st = useStore.getState();
+          if (activeGroup(st.layouts[projectId])?.id !== gid) {
+            st.setActiveGroup(projectId, gid);
+          }
+        }
+      : undefined;
+  };
 
   return (
     <div className="center">
@@ -468,8 +471,12 @@ export function WorkspaceCenter({
           />
         )}
 
-        <div
-          className={`term-stack ${canvasMode ? "canvas-mode" : ""}`}
+        <TerminalStack
+          sessions={allSessions}
+          place={placeSession}
+          wanted={wantedTerminal}
+          canvasScale={canvasMode ? canvas.zoom : undefined}
+          className={canvasMode ? "canvas-mode" : ""}
           style={
             canvasMode
               ? {
@@ -482,46 +489,8 @@ export function WorkspaceCenter({
                 }
               : undefined
           }
+          onFocusGroupFor={focusGroupFor}
         >
-          {allSessions.map(({ project, session }) => {
-            const pl = placeSession(session.id);
-            // By ref alone, not by ownership: a borrowed session sits in the active
-            // layout's groups too, and clicking into its terminal must activate that group.
-            const gi = groupIndexOfRef(session.id);
-            const gid = gi !== -1 ? layout?.groups[gi]?.id : undefined;
-            return (
-              <TerminalView
-                key={session.id}
-                sessionId={session.id}
-                projectId={project.id}
-                workingDirectory={session.useWorktree ? project.path : workingDirOf(project, session)}
-                // Re-extract the slug Claude was given at create time (last path segment).
-                worktreeName={
-                  session.useWorktree && session.worktreePath
-                    ? baseName(session.worktreePath)
-                    : undefined
-                }
-                role={session.role}
-                stopped={session.stopped ?? false}
-                canvasScale={canvasMode ? canvas.zoom : undefined}
-                visible={pl.visible}
-                focusOnReveal={pl.inActiveGroup}
-                // Clicking into the terminal body activates its group, like the editor
-                // — keeps ⌃Tab/⌘1-9/⇧⌘M/File▸Save targeting where the user works.
-                onFocusGroup={
-                  gid && projectId
-                    ? () => {
-                        const st = useStore.getState();
-                        if (activeGroup(st.layouts[projectId])?.id !== gid) {
-                          st.setActiveGroup(projectId, gid);
-                        }
-                      }
-                    : undefined
-                }
-                style={pl.style}
-              />
-            );
-          })}
           {layout &&
             projectId &&
             layout.groups.map((g, gi) => {
@@ -628,7 +597,7 @@ export function WorkspaceCenter({
                 ))}
               </div>
             ))}
-        </div>
+        </TerminalStack>
 
         {/* The rail and edge pips are siblings of .term-stack, mounted here rather than
             inside CanvasUnderlay — see CanvasRail's own doc comment for why nesting them
