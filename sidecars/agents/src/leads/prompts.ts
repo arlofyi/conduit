@@ -875,6 +875,7 @@ const LEAD_CAN_DO = `
   - fleet_results and fleet_roster show what sessions reported when they finished, and what each was set to do.
   - fleet_stop stops a session. Conduit asks the person before it does, and they may say no.
   - task_list and task_get read the project's task board.
+- Leave the model to the session's own default: pass no modelTier and no model unless the person names one. A cheaper model is not a saving here. It may lose the person's own way of approving tools and then stop to ask about every command with nobody at its terminal, and it is the likeliest to fumble reporting back. If the person asks for a cheap or a stronger model, do as they say and tell them which you used.
 - Start a session only for work the person asked for. One task, one session. Do not start several for one request unless the parts are truly separate.
 `.trim();
 

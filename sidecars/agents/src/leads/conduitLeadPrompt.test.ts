@@ -26,6 +26,11 @@ describe("the Lead's prompt", () => {
     expect(prompt).toMatch(/Never wait for a session/);
   });
 
+  it("leaves a session's model to its default unless the person names one", () => {
+    // A cheap-tier Claude session lost auto mode and asked about every command (2026-12-08).
+    expect(prompt).toMatch(/pass no modelTier and no model unless the person names one/);
+  });
+
   it("says a Conductor runs the project when one does, and names only tools it may still call", () => {
     const reading = conduitLeadSystemPrompt(project, knowledge, { orchestrating: false });
 
