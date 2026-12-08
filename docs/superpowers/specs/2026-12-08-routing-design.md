@@ -262,6 +262,16 @@ Steps 1 and 2 are shippable alone and change no visible behaviour.
 - **Windows.** No tmux, so correctness there rests on the ring replay. It can only be
   checked on the Windows CI leg and by hand.
 
+## Spike result (2026-12-08)
+
+Branch `spike/terminal-remount` (deleted): a key destroyed and recreated every mounted
+terminal, agent and companion shell, against the unchanged Rust re-attach path.
+
+The founder ran it by hand in two repositories and reported the redraw as fast and
+correct. **Go**, on that report. Not recorded: the measured median, a wheel-scrollback
+check, and whether the renderer was still WebGL after 20 rounds. Task 8's manual check
+and the e2e spec in Task 10 are where those get a second look.
+
 ## Left to the builder
 
 File names inside `src/router/`, the exact shape of `sessionRuntime` entries, how the
