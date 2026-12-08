@@ -16,6 +16,7 @@ import {
 } from "./themes";
 import type { TerminalRenderer } from "./terminalRenderer";
 import { initialProjectSelection, type OpenBehavior } from "./startup";
+import { leadProjectOf, leadView, viewAfterProjectRemoved } from "./leadClick";
 import { insertTabAt, repairLayout } from "./layout";
 import { pushDiff, popDiff, closeDiffs, pruneHidden, type PendingDiff } from "./ideBridge";
 import { mergeSlices } from "./storeSync";
@@ -411,8 +412,9 @@ export type { ContinuityFeed, FeedDecision, FeedMessage } from "./continuityFeed
  *  still-mounted terminals — none of them may unmount or reparent a TerminalView. */
 export type { CenterMode } from "./centerViews";
 
-/** Now, Work, Docs, or one hired agent's chat (`agent:<id>`; see src/agents). */
-export type GlobalView = "now" | "work" | "docs" | `agent:${string}`;
+/** Now, Work, Docs, one hired agent's chat (`agent:<id>`; see src/agents), or one
+ *  project's Lead (`lead:<project id>`; spelled and read by src/leadClick.ts). */
+export type GlobalView = "now" | "work" | "docs" | `agent:${string}` | `lead:${string}`;
 export type PaletteKind = "quickopen" | "search" | "commands";
 export type SessionStatus = "idle" | "running" | "needsInput" | "done";
 
@@ -1549,6 +1551,9 @@ interface AppState {
    *  mutually exclusive with `selectedRootChatId`. */
   globalView: GlobalView | null;
   openGlobalView: (view: GlobalView) => void;
+  /** Show a project's Lead (its chat on the agents engine). Selects the project too, so
+   *  the workspace behind the cover is the one the Lead talks about. */
+  openLead: (projectId: string) => void;
   /** Which palette overlay is open. Lives here so the sidebar's "Find or jump" can open it. */
   palette: PaletteKind | null;
   setPalette: (palette: PaletteKind | null) => void;
@@ -2243,6 +2248,8 @@ export const useStore = create<AppState>((set, get) => {
     selectedRootChatId: null,
     globalView: null,
     openGlobalView: (view) => set({ globalView: view, selectedRootChatId: null }),
+    openLead: (projectId) =>
+      set({ globalView: leadView(projectId), selectedRootChatId: null, selectedProjectId: projectId }),
     palette: null,
     setPalette: (palette) => set({ palette }),
     rootChatItems: {},
@@ -2573,8 +2580,13 @@ export const useStore = create<AppState>((set, get) => {
     agentsEnabled: readAgentsEnabled(),
     setAgentsEnabled: (v) => {
       writeAgentsEnabled(v);
-      // Leaving an agent's chat on screen with nothing behind it would be a dead view.
-      set((s) => ({ agentsEnabled: v, globalView: !v && s.globalView?.startsWith("agent:") ? null : s.globalView }));
+      // Leaving an agent's chat on screen with nothing behind it would be a dead view. A
+      // project's Lead runs on the same engine, so its view goes too.
+      set((s) => ({
+        agentsEnabled: v,
+        globalView:
+          !v && (s.globalView?.startsWith("agent:") || leadProjectOf(s.globalView) !== null) ? null : s.globalView,
+      }));
       // Off means off now: the engine is stopped, and with it every schedule.
       if (!v) void invoke("agents_stop").catch(() => {});
     },
@@ -3121,7 +3133,9 @@ export const useStore = create<AppState>((set, get) => {
         );
         const selectedProjectId =
           st.selectedProjectId === id ? projects[0]?.id ?? null : st.selectedProjectId;
-        return { projects, layouts, selectedProjectId, maximized };
+        // A Lead's chat for a project that is gone would be a dead view.
+        const globalView = viewAfterProjectRemoved(st.globalView, id);
+        return { projects, layouts, selectedProjectId, maximized, globalView };
       });
     },
 

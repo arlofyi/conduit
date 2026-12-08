@@ -305,6 +305,37 @@ button {
   background: var(--hover);
 }
 
+/* The project whose Lead is on screen: the same mark a selected session row carries. */
+.project-head.selected {
+  background: var(--selection-bg);
+}
+
+/* The fold arrow is its own button so the name is free to open the Lead. The negative
+   margin gives it a hit area larger than the 12px glyph without moving the row's text. */
+.project-fold {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: -3px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.project-fold:hover {
+  background: var(--hover);
+}
+
+.project-fold:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .project-head .name {
   color: var(--text-bright);
   font-size: 12.5px;
