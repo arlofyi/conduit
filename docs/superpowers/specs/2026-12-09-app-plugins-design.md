@@ -179,7 +179,7 @@ makes "anything" true before a stable API exists for a given surface.
 
 Ids are namespaced by the host: a plugin's `open` command is `linear:open`.
 
-All seven events in the table are stage 1. They are fed from the same places that feed the
+All events in the table are stage 1. They are fed from the same places that feed the
 worker runtime today (`src/plugins/index.ts`: `feedHook`, `feedSession`, `feedFleet`), plus
 a store subscription for `session.status`, `project.change` and `layout.change`. An `app`
 plugin declares nothing in its manifest to receive them.
