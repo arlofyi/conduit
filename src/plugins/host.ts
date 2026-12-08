@@ -1,13 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { WorkerSandbox, type SandboxHost, type FromWorker } from "./sandbox";
 import { checkGrant, checkEventGrant } from "./gate";
-import type { PluginDescriptor, PluginPermission } from "./types";
+import type { PluginDescriptor, PluginPermission, CommandContribution } from "./types";
+import { register } from "../extensions/registry";
+import { workerCommandEntry } from "./workerCommands";
 
 interface Loaded {
   id: string;
   grants: PluginPermission[];
   sandbox: SandboxHost;
   hookEvents: Set<string>; // plugin-facing events it subscribed via manifest
+  declaredCommands: CommandContribution[];
+  commandDisposers: Map<string, () => void>; // command id -> registry disposer
 }
 
 class PluginHostImpl {
@@ -27,7 +31,8 @@ class PluginHostImpl {
       const source = await invoke<string>("read_plugin_source", { id: desc.id });
       const sandbox = new WorkerSandbox();
       const hookEvents = new Set(desc.manifest.contributes?.hooks ?? []);
-      const entry: Loaded = { id: desc.id, grants, sandbox, hookEvents };
+      const declaredCommands = desc.manifest.contributes?.commands ?? [];
+      const entry: Loaded = { id: desc.id, grants, sandbox, hookEvents, declaredCommands, commandDisposers: new Map() };
       this.loaded.set(desc.id, entry);
       sandbox.start(source, (m) => this.onMessage(entry, m));
     } finally {
@@ -38,6 +43,8 @@ class PluginHostImpl {
   stop(id: string): void {
     const e = this.loaded.get(id);
     if (!e) return;
+    for (const dispose of e.commandDisposers.values()) dispose();
+    e.commandDisposers.clear();
     e.sandbox.send({ type: "unload" });
     e.sandbox.terminate();
     this.loaded.delete(id);
@@ -65,7 +72,7 @@ class PluginHostImpl {
         return;
       }
       try {
-        const value = await this.forward(m.method, m.params);
+        const value = await this.forward(e, m.method, m.params);
         e.sandbox.send({ type: "response", rid: m.rid, ok: true, value });
       } catch (err) {
         e.sandbox.send({ type: "response", rid: m.rid, ok: false, error: String(err) });
@@ -76,14 +83,27 @@ class PluginHostImpl {
   }
 
   /** Map a granted host method to a real app action. Only methods reachable in Plan 1. */
-  private async forward(method: string, params: any): Promise<unknown> {
+  private async forward(e: Loaded, method: string, params: any): Promise<unknown> {
     switch (method) {
       case "notify":
         await invoke("notify_user", { title: params?.title ?? "", subtitle: null, body: params?.body ?? "" });
         return null;
-      case "commands.register":
-      case "commands.unregister":
-        return null; // registry wired in Plan 2
+      case "commands.register": {
+        const id = String(params?.id ?? "");
+        const entry = workerCommandEntry(e.id, e.declaredCommands, id, () =>
+          e.sandbox.send({ type: "event", event: "command.run", payload: { id } }),
+        );
+        if (!entry) throw new Error(`command not declared in manifest: ${id}`);
+        if (e.commandDisposers.has(id)) throw new Error(`command "${id}" is already registered`);
+        e.commandDisposers.set(id, register("commands", entry));
+        return null;
+      }
+      case "commands.unregister": {
+        const id = String(params?.id ?? "");
+        e.commandDisposers.get(id)?.();
+        e.commandDisposers.delete(id);
+        return null;
+      }
       default:
         throw new Error(`method not available: ${method}`);
     }

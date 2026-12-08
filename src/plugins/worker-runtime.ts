@@ -31,7 +31,14 @@ const conduit = {
     },
   },
   commands: {
-    register(id, fn) { commandHandlers.set(id, fn); return request("commands.register", { id }); },
+    register(id, fn) {
+      const prev = commandHandlers.get(id);
+      commandHandlers.set(id, fn);
+      return request("commands.register", { id }).catch((err) => {
+        if (prev) commandHandlers.set(id, prev); else commandHandlers.delete(id);
+        throw err;
+      });
+    },
     unregister(id) { commandHandlers.delete(id); return request("commands.unregister", { id }); },
   },
   notify(title, body) { return request("notify", { title, body }); },
@@ -51,6 +58,9 @@ self.onmessage = async (e) => {
       plugin = typeof Ctor === "function" ? new Ctor() : Ctor;
       if (plugin && typeof plugin.onload === "function") await plugin.onload(conduit);
       self.postMessage({ type: "ready" });
+    } else if (m.type === "event" && m.event === "command.run") {
+      const fn = commandHandlers.get(m.payload && m.payload.id);
+      if (fn) { try { await fn(); } catch (err) { self.postMessage({ type: "error", message: String(err) }); } }
     } else if (m.type === "event") {
       const hs = eventHandlers.get(m.event);
       if (hs) for (const fn of hs) { try { await fn(m.payload); } catch (err) { self.postMessage({ type: "error", message: String(err) }); } }
