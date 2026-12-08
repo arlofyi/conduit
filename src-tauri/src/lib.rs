@@ -83,6 +83,7 @@ mod root_mcp;
 mod routing;
 mod vault;
 mod vault_index;
+mod vault_ops;
 mod vault_paths;
 mod vault_scan;
 // tmux is the only source of a rendered screen, and tmux is not a Windows thing.
