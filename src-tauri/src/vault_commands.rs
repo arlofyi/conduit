@@ -57,6 +57,50 @@ pub fn vault_settings(vault: Vault) -> ObsidianSettings {
     vault.settings()
 }
 
+/// Which agents may use the vault (Settings → Docs → Agents).
+#[tauri::command(async)]
+pub fn vault_agent_access(vault: Vault) -> crate::docs_access::AgentAccess {
+    vault.agent_access()
+}
+
+#[tauri::command(async)]
+pub fn vault_set_agent_access(
+    access: crate::docs_access::AgentAccess,
+    vault: Vault,
+) -> Result<(), String> {
+    let hired = access.hired_agents;
+    vault.set_agent_access(access)?;
+    // The hired agents' engine reads what it may do from its endpoint file.
+    crate::docs_mcp::publish_endpoint(&crate::store::data_dir(), hired);
+    Ok(())
+}
+
+/// What agents wrote in this vault, newest first (Settings → Docs → Agents).
+#[tauri::command(async)]
+pub fn vault_agent_log(
+    vault: Vault,
+    journal: State<Arc<crate::docs_journal::Journal>>,
+) -> Vec<crate::docs_journal::Entry> {
+    match vault.root_or_load() {
+        Ok(root) => journal.list(&root),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Put back the text a note had before one agent write. The text there now is kept in
+/// turn, so a restore can itself be undone.
+#[tauri::command(async)]
+pub fn vault_agent_restore(
+    id: String,
+    vault: Vault,
+    journal: State<Arc<crate::docs_journal::Journal>>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let path = crate::docs_journal::restore(&vault.root()?, &journal, &id)?;
+    changed(&app, &vault);
+    Ok(path)
+}
+
 #[tauri::command(async)]
 pub fn vault_set_visible(visible: bool, vault: Vault) {
     vault.set_visible(visible);

@@ -120,7 +120,7 @@ export const SECTIONS: readonly SettingsSection[] = [
     id: "docs",
     label: "Docs",
     group: "Editor",
-    keywords: "obsidian vault notes markdown folder wikilinks",
+    keywords: "obsidian vault notes markdown folder wikilinks graph agents access tools",
   },
   {
     id: "security",

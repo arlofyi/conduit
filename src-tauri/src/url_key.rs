@@ -29,6 +29,12 @@ pub const ROOT_CHAT: &str = "rootchat";
 /// Scope of a project Lead's addresses (`?lead=<project id>`).
 pub const LEAD: &str = "lead";
 
+/// Scopes of the docs server's addresses (`docs_mcp.rs`): a coding session
+/// (`?session=`), a root chat (`?chat=`) and the hired agents' engine (`?engine=`).
+pub const DOCS: &str = "docs";
+pub const DOCS_CHAT: &str = "docs-chat";
+pub const DOCS_ENGINE: &str = "docs-engine";
+
 /// Scope of a session's hook key (`/hook?session=<id>&key=…`, `CONDUIT_HOOK_KEY`).
 pub const HOOK: &str = "hook";
 

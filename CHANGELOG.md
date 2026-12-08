@@ -5,6 +5,34 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — tables in Live Preview.** A markdown table in a note is drawn as a table,
+  with bold, links and tags inside its cells, instead of rows of pipes. Click a cell to
+  edit: the table's source appears with the cursor on that row, and it is drawn again
+  when you move out of it. Cells are not yet edited in place.
+- **Fixed — the graph could stay blank behind another window.** It is now drawn shortly
+  after a change even when the window is covered.
+
+- **Added — agents can search and read your notes.** Settings → Docs → Agents lets
+  coding sessions (Claude and Command Code, per project or every project) and root chats
+  use the vault through the same index Docs keeps: search, list a folder, read a note,
+  see what a note links to and what links to it, and list tags. Everything is off until
+  you switch it on. A session still asks you before each call until you allow it there;
+  private sessions never can; `.obsidian` and the vault's trash are out of reach. This
+  is not a wall around the folder: a session with a shell can read any file you can.
+- **Added — agents can write notes, and you can undo it.** An agent that may use the
+  vault can create a note, add to the end of one, or rewrite one it has just read. A
+  rewrite is refused if the note changed since the agent read it, so it never overwrites
+  what you or Obsidian wrote in between; a note keeps its line endings. Root chats get a
+  third setting, "Read and write" (a chat you can reach from your phone still only
+  reads). Docs shows a notice when an agent changes a note, and Settings → Docs → Agents
+  lists what agents changed, each with "Restore the text from before". Agents cannot
+  delete or rename notes.
+- **Changed — a hired agent's documents are your notes.** The agents you hire used to
+  write documents into a store Conduit has no screen for. Their document tools now read
+  and write your vault instead, so what an agent writes up is a note you can open in
+  Docs (and undo from Settings → Docs → Agents). Settings → Docs → Agents → Hired agents
+  is Off, Read, or Read and write; while it is off they have no document tools.
+
 - **Added — agents and services on Windows and Linux.** Hired agents, their schedules and
   connected services now come with Conduit on all three systems. On Windows, an unsigned
   build is stopped by Smart App Control where that is switched on.

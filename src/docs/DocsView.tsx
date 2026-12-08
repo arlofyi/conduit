@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useStore } from "../store";
+import { writeLine } from "./agentAccess";
 import { useDocsStore } from "./docsStore";
 import { NotePane } from "./NotePane";
 import { QuickSwitcher } from "./QuickSwitcher";
@@ -34,6 +36,10 @@ export function DocsView() {
     const unlistenStatus = listen("vault-status", () => {
       void useDocsStore.getState().load();
     });
+    // An agent changed a note: say so. (The open note follows through `vault-changed`.)
+    const unlistenWrote = listen<{ who: string; tool: string; path: string }>("docs-agent-wrote", (e) => {
+      useStore.getState().pushToast(`${writeLine(e.payload)}. Settings → Docs can put the earlier text back.`);
+    });
     const onFocus = () => void invoke("vault_refresh");
     window.addEventListener("focus", onFocus);
     return () => {
@@ -43,6 +49,7 @@ export function DocsView() {
       window.removeEventListener("focus", onFocus);
       void unlisten.then((off) => off());
       void unlistenStatus.then((off) => off());
+      void unlistenWrote.then((off) => off());
     };
   }, []);
 

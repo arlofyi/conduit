@@ -1,6 +1,6 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import { describe, expect, it } from "vitest";
-import { previewMarks, type Mark } from "./preview";
+import { allTables, previewMarks, tableBlocks, tableRowLine, tablesToDraw, type Mark } from "./preview";
 
 const FILES = ["Roadmap.md", "Notes/Other.md", "img/pic.png", "doc.pdf"];
 const resolve = (t: string): string | null => {
@@ -228,5 +228,53 @@ describe("cost", () => {
     for (const s of ["", "---", "---\n---", "[[", "![[", "> [!", "==", "`", "- [", "#", "> ", "```"]) {
       expect(() => marks(s)).not.toThrow();
     }
+  });
+});
+
+describe("tables", () => {
+  const TABLE = "| Metric | Value |\n|--------|-------|\n| Rate | $325/hr |\n| Users | A, B |";
+  const blocks = (doc: string, cursor?: number) =>
+    tableBlocks(doc, markdownLanguage.parser.parse(doc), cursor === undefined ? [] : [{ from: cursor, to: cursor }]);
+
+  it("draws a table the cursor is not in, as whole lines", () => {
+    const doc = `## Key Numbers\n\n${TABLE}\n\nAfter.`;
+    const found = blocks(doc);
+    expect(found).toHaveLength(1);
+    expect(found[0].source).toBe(TABLE);
+    expect(doc.slice(found[0].from, found[0].to)).toBe(TABLE);
+    expect(blocks(doc, 3)).toHaveLength(1);
+  });
+
+  it("shows the source of the table being edited, and still draws the others", () => {
+    const doc = `${TABLE}\n\ntext\n\n${TABLE}`;
+    expect(blocks(doc)).toHaveLength(2);
+    const inFirst = blocks(doc, 5);
+    expect(inFirst).toHaveLength(1);
+    expect(inFirst[0].from).toBeGreaterThan(TABLE.length);
+    // The very end of a table's last line still counts as in it.
+    expect(blocks(doc, TABLE.length)).toHaveLength(1);
+  });
+
+  it("is not fooled by pipes that are not a table", () => {
+    expect(blocks("a | b\nc | d")).toEqual([]);
+    expect(blocks("```\n" + TABLE + "\n```")).toEqual([]);
+    expect(blocks("no pipes here")).toEqual([]);
+    expect(blocks(`---\ntitle: x\n---\n${TABLE}`)).toHaveLength(1);
+  });
+
+  it("re-checks the cursor against tables already found, without reading the note again", () => {
+    const doc = `${TABLE}\n\ntext\n\n${TABLE}`;
+    const all = allTables(doc, markdownLanguage.parser.parse(doc));
+    expect(all).toHaveLength(2);
+    expect(tablesToDraw(all, [])).toHaveLength(2);
+    expect(tablesToDraw(all, [{ from: 5, to: 5 }]).map((t) => t.from)).toEqual([all[1].from]);
+    // A selection across both hides neither's source from being edited.
+    expect(tablesToDraw(all, [{ from: 0, to: doc.length }])).toEqual([]);
+  });
+
+  it("knows which source line a drawn row is", () => {
+    expect(tableRowLine(0)).toBe(0);
+    expect(tableRowLine(1)).toBe(2);
+    expect(tableRowLine(3)).toBe(4);
   });
 });

@@ -5,7 +5,7 @@ import { syntaxTree } from "@codemirror/language";
 import { StateField, type EditorState, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { toggleTask } from "./commands";
-import { previewMarks, type Mark } from "./preview";
+import { allTables, previewMarks, tableRowLine, tablesToDraw, type Mark, type TableBlock } from "./preview";
 
 /** What the preview needs from the note it is drawing. Read fresh on every use. */
 export interface PreviewContext {
@@ -15,6 +15,8 @@ export interface PreviewContext {
   openNote(target: string, heading: string | null, unresolved: boolean, newTab: boolean): void;
   openExternal(url: string): void;
   openTag(tag: string): void;
+  /** A table's markdown as safe HTML: the Reading view's own renderer, so the two agree. */
+  renderTable(source: string): string;
 }
 
 class CheckboxWidget extends WidgetType {
@@ -246,7 +248,105 @@ function imageField(ctx: () => PreviewContext) {
   });
 }
 
+/** A table, drawn. Clicking a cell puts the cursor on that row's source, which shows it. */
+class TableWidget extends WidgetType {
+  constructor(
+    readonly source: string,
+    readonly from: number,
+    readonly ctx: () => PreviewContext,
+  ) {
+    super();
+  }
+  eq(other: TableWidget): boolean {
+    return other.source === this.source && other.from === this.from;
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "cm-docs-table docs-note";
+    // Sanitized by the renderer (reading.ts): a note may have been written by an agent.
+    box.innerHTML = this.ctx().renderTable(this.source);
+    box.addEventListener("mousedown", (e) => {
+      const target = e.target as HTMLElement;
+      const link = target.closest("a");
+      e.preventDefault();
+      if (link) {
+        const c = this.ctx();
+        if (link.classList.contains("docs-tag")) c.openTag(link.getAttribute("data-tag") ?? "");
+        else if (link.classList.contains("docs-link")) {
+          c.openNote(
+            link.getAttribute("data-vault-target") ?? "",
+            link.getAttribute("data-heading"),
+            link.getAttribute("data-unresolved") === "true",
+            e.metaKey || e.ctrlKey,
+          );
+        } else {
+          const href = link.getAttribute("href");
+          if (href && /^https?:\/\//i.test(href)) c.openExternal(href);
+        }
+        return;
+      }
+      // Anywhere else: edit the table, with the cursor on the row that was clicked.
+      const row = target.closest("tr");
+      const rows = row ? Array.from(box.querySelectorAll("tr")) : [];
+      const first = view.state.doc.lineAt(Math.min(this.from, view.state.doc.length));
+      const line = view.state.doc.line(Math.min(first.number + tableRowLine(Math.max(0, rows.indexOf(row as HTMLTableRowElement))), view.state.doc.lines));
+      view.dispatch({ selection: { anchor: line.to }, scrollIntoView: true });
+      view.focus();
+    });
+    return box;
+  }
+  get estimatedHeight(): number {
+    return 34 * Math.max(2, this.source.split("\n").length - 1);
+  }
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+/**
+ * Tables. A block that replaces lines must come from a state field, which has no
+ * viewport, so finding the tables means walking the whole note. That is done only when
+ * it can matter: on an edit that touches a `|` (or when the note already has tables),
+ * and when the parser gets further. Moving the cursor only re-checks which of the tables
+ * already found it is in, so it costs the number of tables, not the length of the note.
+ */
+function tableField(ctx: () => PreviewContext) {
+  interface Value {
+    tables: TableBlock[];
+    deco: DecorationSet;
+  }
+  const draw = (state: EditorState, tables: TableBlock[]): Value => {
+    const selection = state.selection.ranges.map((r) => ({ from: r.from, to: r.to }));
+    const deco = Decoration.set(
+      tablesToDraw(tables, selection).map((b) =>
+        Decoration.replace({ widget: new TableWidget(b.source, b.from, ctx), block: true }).range(b.from, b.to),
+      ),
+      true,
+    );
+    return { tables, deco };
+  };
+  const find = (state: EditorState): Value => draw(state, allTables(state.doc.toString(), syntaxTree(state)));
+  return StateField.define<Value>({
+    create: find,
+    update(value, tr) {
+      if (tr.docChanged) {
+        let pipes = value.tables.length > 0;
+        if (!pipes) {
+          tr.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+            const doc = tr.state.doc;
+            if (doc.sliceString(doc.lineAt(fromB).from, doc.lineAt(toB).to).includes("|")) pipes = true;
+          });
+        }
+        return pipes ? find(tr.state) : value;
+      }
+      if (syntaxTree(tr.state) !== syntaxTree(tr.startState)) return find(tr.state);
+      return tr.selection ? draw(tr.state, value.tables) : value;
+    },
+    provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
+  });
+}
+
 /** The Live Preview extension. `ctx` is called at use, so it may change between renders. */
 export function livePreview(ctx: () => PreviewContext): Extension {
-  return [inlinePlugin(ctx), imageField(ctx)];
+  return [inlinePlugin(ctx), imageField(ctx), tableField(ctx)];
 }

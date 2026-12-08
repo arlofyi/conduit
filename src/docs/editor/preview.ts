@@ -311,3 +311,49 @@ export function previewMarks(input: PreviewInput): Mark[] {
   const order = (m: Mark) => ("at" in m ? m.at : m.from);
   return out.sort((a, b) => order(a) - order(b));
 }
+
+/** A table that Live Preview draws as a table: whole lines, `from` a line start, `to` a line end. */
+export interface TableBlock {
+  from: number;
+  to: number;
+  source: string;
+}
+
+/**
+ * The tables to draw: every one the selection does not touch (a table being edited shows
+ * its source, like any other construct). Unlike `previewMarks` this looks at the whole
+ * note, because a block that replaces lines must come from a state field, which has no
+ * viewport. It costs one walk of the syntax tree, and nothing when the note has no `|`.
+ */
+export function tableBlocks(doc: string, tree: Tree, selection: { from: number; to: number }[]): TableBlock[] {
+  return tablesToDraw(allTables(doc, tree), selection);
+}
+
+/** Every table in the note, drawn or not. */
+export function allTables(doc: string, tree: Tree): TableBlock[] {
+  if (!doc.includes("|")) return [];
+  const fmEnd = frontmatterEnd(doc);
+  const out: TableBlock[] = [];
+  tree.iterate({
+    enter(ref) {
+      if (ref.name !== "Table") return;
+      const from = doc.lastIndexOf("\n", ref.from - 1) + 1;
+      const end = doc.indexOf("\n", Math.max(ref.to - 1, ref.from));
+      const to = end < 0 ? doc.length : end;
+      if (from >= fmEnd) out.push({ from, to, source: doc.slice(from, to) });
+      return false;
+    },
+  });
+  return out;
+}
+
+/** Of those, the ones the selection does not touch. */
+export function tablesToDraw(tables: TableBlock[], selection: { from: number; to: number }[]): TableBlock[] {
+  return tables.filter((t) => !selection.some((s) => s.from <= t.to && s.to >= t.from));
+}
+
+/** The line of a table's source that row `row` of the drawn table came from (0 is the header). */
+export function tableRowLine(row: number): number {
+  // The line after the header is the `|---|---|` row, which draws nothing.
+  return row <= 0 ? 0 : row + 1;
+}

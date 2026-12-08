@@ -33,6 +33,7 @@ import type { Briefs } from "./briefs";
 import { knowledgeOf } from "./knowledge";
 import { askedPrompt, askedSystemPrompt } from "./prompts";
 import { collectText, WakeFailedError, type AppTool, type LeadRuntime } from "./runtime";
+import type { VaultDocs } from "../conduit/vaultDocs";
 import { docTools } from "./docTools";
 import { taskTools } from "./taskTools";
 import { DocsRefused, type Docs } from "../docs/docs";
@@ -104,6 +105,12 @@ interface Deps {
    * Conduit has its own rules for those, and these tools do not go through them.
    */
   embedded?: boolean;
+  /**
+   * Inside Conduit, the doc tools read and write the person's vault through Conduit
+   * (conduit/vaultDocs.ts) instead of this engine's own docs, which Conduit has no
+   * screen for. Left out, the doc tools are Rooms' own.
+   */
+  vault?: VaultDocs;
 }
 
 /** The most projects one write_briefs call may start. Each brief is a long model run. */
@@ -141,6 +148,7 @@ export function createAppTools({
   memory,
   browser,
   embedded = false,
+  vault,
 }: Deps): AppTools {
 
   /** The speaker hears how it went, in the conversation the work was asked for in. Outside a reply there is nowhere to report. */
@@ -550,7 +558,7 @@ export function createAppTools({
       const browsing = speaker.kind === "hired" && browser ? browserTools(browser, speaker) : [];
       const forSessions = embedded ? [] : [startSessionTool(speaker, reply), messageSessionTool(speaker, reply), readSessionTool(speaker)];
 
-      return [...own, ...remembering, ...browsing, ...forSessions, ...taskTools(db, work, speaker), ...docTools(db, docs, work, speaker), ...attached].map(answeringRefusals);
+      return [...own, ...remembering, ...browsing, ...forSessions, ...taskTools(db, work, speaker), ...(vault ? vault.toolsFor(speaker) : docTools(db, docs, work, speaker)), ...attached].map(answeringRefusals);
     },
   };
 }

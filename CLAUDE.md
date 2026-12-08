@@ -511,6 +511,64 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   creation time it is the modified time.
 - Design: `docs/superpowers/specs/2026-12-08-docs-obsidian-vault-design.md`.
 
+### Agents and the vault
+
+`docs_mcp.rs` (the `conduit-docs` MCP server) + `docs_access.rs` (who is let in, pure) +
+`src/docs/agentAccess.ts` and the Agents section of `DocsSettings.tsx`.
+
+- **A FIFTH server (`8444..=8454`, the last free range inside `CONDUIT_RESERVED`),
+  sharing no `authorize()` with the other four.** Three kinds of caller, each with its own
+  `url_key` scope so one's key is never another's: `docs` (`?session=`), `docs-chat`
+  (`?chat=`), `docs-engine` (`?engine=`). `Origin` is refused first.
+- **The address delivers; `docs_access` decides, on every call.** A session must exist,
+  not be private, and its project be switched on. `docs.json` holds the switches
+  (`agents`), everything off by default, and every `DocsConfig` write must carry them over
+  (`..config.clone()`): three call sites once rebuilt the struct from two fields.
+- **Refused and "no vault" are ONE sentence (`NO_VAULT`).** A caller that was not let in
+  must not learn that a vault exists.
+- **Never add it to a coding session's `--allowedTools`**: that session's own permission
+  prompt is the review. **A root chat is the opposite** (`-p` refuses what is not
+  allowed), so `root_chat.rs` allows the tools BY NAME at the chat's level
+  (`docs_mcp::allowed_tool_names`), never `mcp__conduit-docs` as a whole, which would
+  hand a read-only chat the write tools. A chat a phone can reach never gets above read.
+- **An agent may not name a path with a dot segment** (`agent_path`): `.obsidian`,
+  `.trash`. Every path still goes through `vault_paths` like any other vault command.
+- **There is no delete and no rename tool, and a test says so.**
+- Every answer carrying note text ends with `NOTE_TEXT_NOTICE`; tool text takes its
+  numbers from the constants and a test pins them.
+- The first call loads the saved vault (`root_or_load`), so an agent can use the vault in
+  a run where Docs was never opened.
+- **An agent's write is the editor's save** (`vault_ops::write_note` with the stat the
+  agent's `vault_read` returned): a note that changed since is refused whole
+  (`CHANGED_SINCE`), never merged and never overwritten. `vault_append` retries one
+  conflict because it does not depend on what the note says. `vault_create` never
+  replaces. A note longer than `READ_MAX_BYTES` cannot be rewritten: the agent saw only
+  part of it.
+- **The agent sends plain text; the server puts the note's own shape back**
+  (`vault_ops::text_shape` / `in_shape`, the Rust twin of `textCodec.ts`, same cases).
+- **Every agent write is journalled before anyone is told** (`docs_journal.rs`):
+  `docs-agent-log.json` (last 500) and the replaced text in `<dataDir>/docs-history/`
+  (200 copies, 50 MB), both 0600, never in the vault, never in `diag`. Two of the three
+  caller kinds write with nobody watching; the journal and `restore` are what stand in
+  for an approval. A restore is itself journalled, so it can be undone, and never brings
+  back a note that was deleted. A copy is found by an id that must be hex: the id names
+  a file.
+- After a write the server refreshes the index and emits `vault-changed` (the open note
+  follows as for any outside change) and `docs-agent-wrote` (the toast).
+- **Hired agents reach it from the sidecar, by file.** The server writes
+  `<dataDir>/docs-endpoint.json` (0600: the engine's address with its key, and the
+  `hiredAgents` level) when it binds and whenever the switches change
+  (`publish_endpoint`). `sidecars/agents/src/conduit/vaultDocs.ts` reads it on EVERY call
+  and serves Rooms' five doc tools (`list_docs` … `append_to_doc`, names unchanged) from
+  the vault; `off` offers none of them, rather than the engine's own docs, which no
+  Conduit screen shows. The level in the file only decides what is offered; the server
+  decides again. It accepts a loopback address only. `write_doc` on an existing note is
+  a read plus `vault_write` with that read's stat; `edit_doc` is `vault_edit`, done in
+  Rust under the same check.
+- The engine's binary is built, not committed: a change under `sidecars/agents` reaches
+  a running app only after `bun run build.ts` there.
+- Design: `docs/superpowers/specs/2026-12-09-docs-for-agents-design.md`.
+
 ## Where the agents engine lives
 
 Hired agents (their own chats, with schedules) run on **Conduit Rooms' sidecar**, copied

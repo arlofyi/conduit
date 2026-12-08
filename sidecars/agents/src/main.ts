@@ -1,4 +1,5 @@
 import { createChannelService } from "./chat/channelService";
+import { createVaultDocs } from "./conduit/vaultDocs";
 import { createConversationBus } from "./chat/conversationBus";
 import { createDirectChatService } from "./chat/directChatService";
 import { readConduitProjects } from "./conduit/readProjects";
@@ -152,6 +153,7 @@ async function main(): Promise<void> {
     memory,
     browser: config.embedded ? undefined : browser,
     embedded: config.embedded,
+    vault: config.embedded ? createVaultDocs(config.conduitDataDir) : undefined,
   });
   const turns = createLeadTurns({ db, ledger, runtime, briefs, accessOf, appTools, bus });
   watcher = createSessionWatcher({ db, turns, sessions });
