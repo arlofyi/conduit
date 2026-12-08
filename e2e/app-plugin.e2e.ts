@@ -146,8 +146,13 @@ describe("a full-access plugin", () => {
         ),
       "the changed-files notice never showed",
     );
-    // Not asserted: that the palette lost the command. Reopening the page only re-lists
-    // plugins; the running instance is stopped by a sync or at the next launch.
+    // Opening the page reconciles: the plugin whose files moved is stopped.
+    await closeSettings();
+    await waitFor(
+      async () => !(await paletteLabels("Hello")).includes("Hello: count"),
+      "Hello: count is still in the palette after the files changed",
+    );
+    await openPluginsPage();
   });
 
   it("re-approves, then switching it off removes the command", async () => {

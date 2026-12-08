@@ -4,6 +4,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { useStore } from "../store";
 import { PluginConsentDialog } from "./PluginConsentDialog";
 import { AppPluginConsentDialog } from "./AppPluginConsentDialog";
+import { refreshAndSyncPlugins } from "../plugins";
 import { appPluginHost } from "../plugins/app/host";
 import { canApprove, rowState } from "../plugins/app/boot";
 import { runtimeOf } from "../plugins/types";
@@ -50,7 +51,7 @@ export function PluginsPanel() {
     () => plugins.map((d) => `${d.id}:${appPluginHost.status(d.id)}:${appPluginHost.errorOf(d.id) ?? ""}`).join("|"),
   );
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void refreshAndSyncPlugins(); }, []);
 
   const safeMode = !!boot?.safeMode;
   const mayApprove = canApprove(boot);
@@ -110,7 +111,7 @@ export function PluginsPanel() {
         <Button variant="secondary" onClick={() => void invoke<string>("open_plugins_dir").then((p) => console.log("plugins dir:", p))}>
           Open plugins folder
         </Button>
-        <Button variant="secondary" onClick={() => void refresh()}>Rescan</Button>
+        <Button variant="secondary" onClick={() => void refreshAndSyncPlugins()}>Rescan</Button>
         <Button variant="danger" onClick={() => void setAll(false)}>Disable all</Button>
         <Button variant="secondary" disabled={restarting} onClick={() => void restartSafe()}>Restart without plugins</Button>
       </ButtonRow>

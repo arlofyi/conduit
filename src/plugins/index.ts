@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useStore, PLUGINS_CHANGED } from "../store";
+import { useStore, PLUGINS_CHANGED, announcePluginsChanged } from "../store";
 import { router } from "../router/history";
 import { list } from "../extensions/registry";
 import { isMacPlatform } from "../keyboardGuards";
@@ -113,6 +113,18 @@ let syncChain: Promise<void> = Promise.resolve();
 export function syncAppPlugins(): Promise<void> {
   syncChain = syncChain.then(syncOnce, syncOnce);
   return syncChain;
+}
+
+/** What the Plugins page does on mount and on Rescan: re-list, stop what no longer matches
+ *  its approval (files changed under a running plugin) in THIS window, and tell the other
+ *  windows when that changed what runs here. */
+export async function refreshAndSyncPlugins(): Promise<void> {
+  await useStore.getState().refreshPlugins();
+  const before = appPluginHost.runningIds().join(",");
+  await syncAppPlugins();
+  if (appPluginHost.runningIds().join(",") !== before) {
+    announcePluginsChanged(useStore.getState().windowProfile.label);
+  }
 }
 
 async function syncOnce(): Promise<void> {

@@ -2344,7 +2344,7 @@ async function stopPluginById(plugins: PluginDescriptor[], id: string): Promise<
  *  brings its own app plugins in step (`plugins-changed`, handled in plugins/index.ts).
  *  Sent after the change and this window's own start/stop. */
 export const PLUGINS_CHANGED = "plugins-changed";
-function announcePluginsChanged(from: string): void {
+export function announcePluginsChanged(from: string): void {
   void emitTauriEvent(PLUGINS_CHANGED, { from }).catch(() => {});
 }
 
@@ -3440,7 +3440,12 @@ export const useStore = create<AppState>((set, get) => {
       await invoke("approve_app_plugin", { id, expectedHash: before.contentHash });
       await get().refreshPlugins();
       const desc = get().plugins.find((p) => p.id === id);
-      if (desc) await appPluginHost.start(desc, { marker: get().windowProfile.isMain });
+      if (desc) {
+        // A plugin already running (re-approved after an edit, or running in developer mode)
+        // would keep its OLD code under the new approval: stop it, then load the new files.
+        await appPluginHost.stop(id);
+        await appPluginHost.start(desc, { marker: get().windowProfile.isMain });
+      }
       announcePluginsChanged(get().windowProfile.label);
     },
     setPluginDev: async (id, dev) => {
