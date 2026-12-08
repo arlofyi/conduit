@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import type { SessionMoved } from "./appControl";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -13,8 +13,6 @@ import {
   baseName,
   WINDOWED,
   type Session,
-  type TodoItem,
-  type TodoStatus,
   type AgyUsage,
 } from "./store";
 import { type AgentId } from "./agents";
@@ -34,6 +32,7 @@ import {
 import { type ChatItem } from "./rootChat";
 import { type PendingDecision } from "./rootProposals";
 import { awaitsUser, holdsOffWorking, needsKind, notificationStatus } from "./statusRules";
+import { hookCwd } from "./sessionDirRule";
 import { type ThemePref } from "./themes";
 import { useClaudeAmbient } from "./hooks/useClaudeAmbient";
 import { useDoneSeen } from "./hooks/useDoneSeen";
@@ -45,10 +44,13 @@ import { getLastFocusedEditor } from "./monaco/setup";
 import { Sidebar } from "./components/Sidebar";
 import { RootChatView } from "./components/RootChatView";
 import { NowView } from "./components/NowView";
+// "./agents/index", not "./agents": that name is src/agents.ts, the agent CLI list.
+import { AgentsProvider, AgentView } from "./agents/index";
 import { StubView } from "./components/StubView";
+import { DocsView } from "./docs/DocsView";
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
 import { RightColumn } from "./components/RightColumn";
-import { Onboarding } from "./components/Onboarding";
+import { Welcome } from "./welcome/Welcome";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { TmuxNotice } from "./components/TmuxNotice";
 import { ConversationRepairNotice } from "./components/ConversationRepairNotice";
@@ -139,7 +141,7 @@ export default function App() {
   const home = useStore((s) => s.homeDir);
   const load = useStore((s) => s.load);
   const loadAgents = useStore((s) => s.loadAgents);
-  const agentSetupComplete = useStore((s) => s.agentSetupComplete);
+  const welcomedAt = useStore((s) => s.welcomedAt);
   const telemetryOptOut = useStore((s) => s.telemetryOptOut);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
   const rightCollapsed = useStore((s) => s.rightCollapsed);
@@ -147,6 +149,11 @@ export default function App() {
   const globalView = useStore((s) => s.globalView);
   // A root chat and a global view (Now / Work / Docs) cover the workspace the same way.
   const coverActive = rootChatActive || globalView !== null;
+  // An agent's chat is a global view too: `agent:<id>`.
+  const openAgentId = globalView?.startsWith("agent:") ? globalView.slice("agent:".length) : null;
+  const openGlobalView = useStore((s) => s.openGlobalView);
+  const agentsEnabled = useStore((s) => s.agentsEnabled);
+  const openAgent = useCallback((id: string) => openGlobalView(`agent:${id}`), [openGlobalView]);
   const showSettings = useStore((s) => s.showSettings);
   const settingsTab = useStore((s) => s.settingsTab);
   const setShowSettings = useStore((s) => s.setShowSettings);
@@ -265,6 +272,8 @@ export default function App() {
   //   see `tabSwitchDigit`, which owns that decision and is tested.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // The welcome covers the app: its shortcuts would act on panes nobody can see.
+      if (!useStore.getState().welcomedAt) return;
       if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
         e.preventDefault();
         e.stopPropagation();
@@ -363,6 +372,9 @@ export default function App() {
       if (event === "prompt" || event === "tooluse" || event === "stop" || event === "stopfailure" || event === "sessionend") {
         awaiting.delete(session);
       }
+      // Where the agent is working, for the panels. A subagent's hooks are ignored (hookCwd).
+      const cwd = hookCwd(body);
+      if (cwd) st.noteSessionCwd(session, cwd);
       switch (event) {
         case "prompt":
           st.setStatus(session, "running");
@@ -370,15 +382,9 @@ export default function App() {
           st.setActivity(session, undefined);
           void maybeAutoName(session, body?.prompt);
           break;
-        case "todos":
-          applyTodos(body?.tool_input, session);
-          break;
-        case "tooluse":
-          if (body?.tool_name === "TodoWrite") applyTodos(body?.tool_input, session);
-          break;
         case "pretool": {
           // Fires before each tool runs: a more responsive "running" plus a
-          // live label of what it's doing. TodoWrite is shown in the To-dos panel.
+          // live label of what it's doing.
           //
           // Held off briefly after a turn ends: Claude runs hooks in parallel, so this can
           // arrive behind that turn's `stop` and would otherwise leave a finished session
@@ -1264,8 +1270,13 @@ export default function App() {
       className="app-root"
       style={{ ["--sidebar-w" as string]: `${sidebarWidth}px` }}
     >
+      {/* Hired agents (src/agents): one provider for the sidebar's rows and the chat.
+          Mounted ALWAYS and unconditionally. It sits above the terminal workspace, so
+          mounting or unmounting it on a condition would remount every terminal under
+          it and end their PTYs (the keep-alive rule). */}
+      <AgentsProvider selectedAgentId={openAgentId} onOpenAgent={openAgent} enabled={agentsEnabled}>
       {!sidebarCollapsed && <Sidebar />}
-      {!agentSetupComplete && <Onboarding />}
+      {!welcomedAt && <Welcome />}
       {!sidebarCollapsed && (
         <div
           className={`sidebar-resizer ${sidebarDragging ? "dragging" : ""}`}
@@ -1293,10 +1304,14 @@ export default function App() {
         )}
         {!rootChatActive && globalView !== null && (
           <ErrorBoundary name="global-view">
-            {globalView === "now" ? (
+            {openAgentId !== null ? (
+              <AgentView agentId={openAgentId} />
+            ) : globalView === "now" ? (
               <NowView />
+            ) : globalView === "docs" ? (
+              <DocsView />
             ) : (
-              <StubView name={globalView === "work" ? "Work" : "Docs"} />
+              <StubView name="Work" />
             )}
           </ErrorBoundary>
         )}
@@ -1363,6 +1378,7 @@ export default function App() {
           </ErrorBoundary>
         );
       })()}
+      </AgentsProvider>
     </div>
   );
 }
@@ -1434,7 +1450,7 @@ function toolActivity(agent: AgentId, toolName?: string, toolInput?: any): strin
       case "web_fetch":
         return "Browsing the web";
       case "write_todos":
-        return undefined; // surfaced in the To-dos panel instead
+        return undefined; // planning bookkeeping, not an activity
       default:
         return toolName;
     }
@@ -1461,7 +1477,7 @@ function toolActivity(agent: AgentId, toolName?: string, toolInput?: any): strin
         return "Browsing the web";
       case "todowrite":
       case "todoread":
-        return undefined; // surfaced in the To-dos panel instead (when present)
+        return undefined; // planning bookkeeping, not an activity (when present)
       case "task":
         return "Running a subagent";
       default:
@@ -1497,28 +1513,10 @@ function toolActivity(agent: AgentId, toolName?: string, toolInput?: any): strin
     case "WebSearch":
       return "Browsing the web";
     case "TodoWrite":
-      return undefined; // surfaced in the To-dos panel instead
+      return undefined; // planning bookkeeping, not an activity
     default:
       return toolName;
   }
-}
-
-function applyTodos(toolInput: any, sessionId: string) {
-  // Claude sends { todos: [...] }; Gemini may send { todo_list: [...] } or a bare array.
-  const raw =
-    toolInput?.todos ?? toolInput?.todo_list ?? (Array.isArray(toolInput) ? toolInput : undefined);
-  if (!Array.isArray(raw)) return;
-  const todos: TodoItem[] = raw
-    .filter((it) => typeof it?.content === "string")
-    .map((it) => ({
-      content: it.content as string,
-      status: (it.status as TodoStatus) ?? "pending",
-      activeForm: typeof it.activeForm === "string" ? (it.activeForm as string) : undefined,
-    }));
-  const st = useStore.getState();
-  st.setTodos(sessionId, todos);
-  if (todos.some((t) => t.status === "in_progress"))
-    st.setStatus(sessionId, "running");
 }
 
 function sessionName(sessionId: string): string {

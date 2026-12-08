@@ -12,4 +12,8 @@
  */
 export { AgentsProvider, useHireAgent } from "./features/workspace/AgentsProvider";
 export { AgentsSection } from "./features/shell/AgentsSection";
+export { ServicesSection } from "./features/shell/ServicesSection";
 export { AgentView } from "./features/conversation/AgentView";
+// Services: connecting one (the catalogue, sign-in), and the connected ones as the MCP page needs them.
+export { ConnectDialog } from "./features/connector/ConnectDialog";
+export { disconnectService, useConnectedServices, type ConnectedServiceView } from "./features/connector/useConnectedServices";

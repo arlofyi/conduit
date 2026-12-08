@@ -365,10 +365,31 @@ function failureFromApiError(error: SDKAssistantMessageError): LeadFailure {
   }
 }
 
-function failureFromError(error: unknown): LeadFailure {
+/** Exported for tests. */
+export function failureFromError(error: unknown): LeadFailure {
   const text = error instanceof Error ? error.message : String(error);
 
   if (/not logged in|invalid api key|authentication/i.test(text)) return AUTH_FAILURE;
+
+  // The Agent SDK refuses a Claude Code older than it needs once a wake carries a
+  // service's tools. Inside Conduit the `claude` is the user's own install, so this is
+  // theirs to fix, and only if they are told which version they have and which they need.
+  if (/too old to read MCP servers/i.test(text)) {
+    const has = /version (\d+\.\d+\.\d+)/.exec(text)?.[1];
+    const needs = /to (\d+\.\d+\.\d+) or newer/.exec(text)?.[1];
+    return {
+      code: "runtime_error",
+      message:
+        has && needs
+          ? `Claude Code ${has} is too old for this. Update Claude Code to ${needs} or newer, then try again.`
+          : "Claude Code is too old for this. Update Claude Code, then try again.",
+    };
+  }
+
+  // The screen gets one sentence for every way a start can fail. The log gets the
+  // runtime's own words, or there is nothing to tell a missing `claude` from a bad
+  // option. It is the runtime's error, never anything that was said in the conversation.
+  console.error("[sidecar] a wake could not start:", text.slice(0, 600));
   return { code: "runtime_error", message: "The lead could not start." };
 }
 

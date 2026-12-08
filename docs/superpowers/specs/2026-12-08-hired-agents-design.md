@@ -208,3 +208,13 @@ Phase 1 is first because everything else rests on it, and it is where the unknow
 - The shim's internals; the build script's language.
 - How `useWorkspace` is satisfied on Conduit's side.
 - Exact Tailwind token mapping, matched by eye to Rooms.
+
+## Changed after approval
+
+- **2026-12-08: `open-graph-memory` is vendored**, at the founder's suggestion. It was a
+  git dependency on a private repository (risk 3 above), which CI could not install
+  without a secret and no outside contributor could install at all. Its source (1,205
+  lines, Apache-2.0, no dependencies of its own) is now copied unmodified into
+  `sidecars/agents/vendor/open-graph-memory`. Every mention above of a private dependency,
+  a CI token, or a build that must skip the engine for lack of access is superseded: the
+  engine builds from this repository alone.

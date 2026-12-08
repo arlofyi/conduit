@@ -16,7 +16,7 @@ export const DIALOG_SCRIM =
   "tw:fixed tw:inset-0 tw:bg-scrim tw:backdrop-blur-[2px] tw:transition-opacity tw:duration-200 tw:ease-out tw:data-closed:opacity-0 tw:data-leave:duration-100";
 
 export const DIALOG_SURFACE =
-  "tw:rounded-modal tw:border tw:border-line-strong/60 tw:bg-panel tw:shadow-modal " +
+  "agents-root tw:rounded-modal tw:border tw:border-line-strong/60 tw:bg-panel tw:shadow-modal " +
   "tw:transition tw:duration-200 tw:ease-settle tw:data-closed:scale-[0.97] tw:data-closed:opacity-0 tw:data-leave:duration-100 tw:data-leave:ease-in";
 
 /** How wide a dialog may grow. `task` is the working size: a page with a column beside it. */

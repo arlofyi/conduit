@@ -32,6 +32,7 @@ import {
   type ProductEntry,
 } from "../sidebarArrange";
 import { ProductDialog } from "./ProductDialog";
+import { AgentsSection, ConnectDialog, ServicesSection, useHireAgent } from "../agents/index";
 import { needsYouCount } from "../nowList";
 import { isMacPlatform } from "../keyboardGuards";
 import {
@@ -172,7 +173,7 @@ export async function deleteSession(
     // remove` runs without --force, refuses ("contains modified or untracked files"), and
     // the session disappears while its worktree stays on disk.
     await invoke("pty_kill", { sessionId }).catch(() => {});
-    await invoke("pty_kill", { sessionId: `${sessionId}::term` }).catch(() => {});
+    await invoke("pty_kill_shells", { sessionId }).catch(() => {});
     const dirty = await worktreeIsDirty(session.worktreePath);
     const msg = dirty
       ? `Also remove its git worktree (${session.branch})?\n\nIt has uncommitted changes that will be permanently lost.`
@@ -225,13 +226,9 @@ export function Sidebar() {
     [visibleProjects, live, selectedProjectId, shownProducts],
   );
   const openStart = useMemo(() => openReposStart(entries), [entries]);
-  const pushToast = useStore((s) => s.pushToast);
-  const mcpServers = useStore((s) => s.mcpServers);
-  const setSettingsTab = useStore((s) => s.setSettingsTab);
-  const openSettingsAt = (tab: "mcp") => {
-    setSettingsTab(tab);
-    setShowSettings(true);
-  };
+  const hireAgent = useHireAgent();
+  const agentsEnabled = useStore((s) => s.agentsEnabled);
+  const [connecting, setConnecting] = useState(false);
   const openProductDialog = useStore((s) => s.openProductDialog);
   // The Projects "+" asks which: a project or a product.
   const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
@@ -277,6 +274,16 @@ export function Sidebar() {
     });
     if (typeof dir === "string") await addProject(dir);
   }
+
+  // The first-steps list on Now asks for the picker by name; it is owned here.
+  const addProjectAsked = useStore((s) => s.pendingCommand?.kind === "add-project");
+  const clearCommand = useStore((s) => s.clearCommand);
+  useEffect(() => {
+    if (!addProjectAsked) return;
+    clearCommand();
+    void pickProject();
+    // pickProject is recreated each render and reads only stable store actions.
+  }, [addProjectAsked, clearCommand]);
 
   return (
     <div className="sidebar">
@@ -325,29 +332,24 @@ export function Sidebar() {
             <RootChatRow key={c.id} chat={c} />
           ))}
         </div>
-        {/* Agents is a stub: hired agents (their own chats, with schedules) are being
-            ported from Conduit Rooms. Services lists the MCP servers in Conduit's registry
-            and opens the Settings page that manages them. */}
-        <SectionLabel
-          addTitle="Hire an agent"
-          onAdd={() => pushToast("Hiring agents is not built yet.")}
-        >
+        {/* Hired agents: their own chats, with schedules (src/agents, Rooms' screens on
+            Rooms' engine). Both sections go when agents are switched off (Settings,
+            General): nothing here then asks for the engine, so nothing starts it. */}
+        {agentsEnabled && (
+          <>
+        <SectionLabel addTitle="Hire an agent" onAdd={hireAgent}>
           Agents
         </SectionLabel>
-        <div className="hq-list">
-          <div className="section-hint">None hired. An agent works across every project.</div>
-        </div>
-        <SectionLabel addTitle="Connect a service" onAdd={() => openSettingsAt("mcp")}>
+        <AgentsSection />
+        {/* Services you connected (Sentry, Linear, ...): each is a chat, as an agent is.
+            The same services are switched on for coding agents under Settings, MCP
+            servers; servers you add by hand live only there. */}
+        <SectionLabel addTitle="Connect a service" onAdd={() => setConnecting(true)}>
           Services
         </SectionLabel>
-        <div className="hq-list">
-          {mcpServers.length === 0 && (
-            <div className="section-hint">None connected. Add an MCP server.</div>
-          )}
-          {mcpServers.map((m) => (
-            <BadgeRow key={m.name} name={m.name} onSelect={() => openSettingsAt("mcp")} />
-          ))}
-        </div>
+        <ServicesSection />
+          </>
+        )}
         <SectionLabel
           addTitle="Add a project or a product"
           onAdd={(e) => {
@@ -404,6 +406,14 @@ export function Sidebar() {
       <ProfileBar />
       <SessionContextMenu />
       <ProductDialog />
+      <ConnectDialog
+        open={connecting}
+        onClose={() => setConnecting(false)}
+        onConnected={(service) => {
+          setConnecting(false);
+          openGlobalView(`agent:${service.id}`);
+        }}
+      />
       {addMenu && (
         <div
           className="context-menu"
@@ -476,19 +486,6 @@ function NavRow({
       <span className="nav-icon">{icon}</span>
       <span className="name">{label}</span>
       {trailing}
-    </button>
-  );
-}
-
-/** A row led by a lettered square: the name's first letter, as Rooms marks an agent or a
- *  service that has no logo of its own. */
-function BadgeRow({ name, onSelect }: { name: string; onSelect: () => void }) {
-  return (
-    <button className="nav-row badge-row" onClick={onSelect} title={`${name}: open in Settings`}>
-      <span className="letter-badge" aria-hidden>
-        {(name.trim()[0] ?? "?").toUpperCase()}
-      </span>
-      <span className="name">{name}</span>
     </button>
   );
 }
@@ -818,6 +815,21 @@ function ProjectBlock({
   const startProjectRename = useStore((s) => s.startProjectRename);
   const editing = useStore((s) => s.editingProjectId === project.id);
   const [showNew, setShowNew] = useState(false);
+  /** Set when the dialog was asked for with the Conductor option chosen (first steps). */
+  const [newAsConductor, setNewAsConductor] = useState(false);
+  // The first-steps list on Now asks for this project's dialog by name; it is owned here.
+  const newSessionAsked = useStore((s) =>
+    s.pendingCommand?.kind === "new-session" && s.pendingCommand.projectId === project.id
+      ? s.pendingCommand
+      : null,
+  );
+  const clearCommand = useStore((s) => s.clearCommand);
+  useEffect(() => {
+    if (!newSessionAsked) return;
+    setNewAsConductor(newSessionAsked.conductor);
+    setShowNew(true);
+    clearCommand();
+  }, [newSessionAsked, clearCommand]);
   const [collapsed, setCollapsed] = useState(() => loadCollapsed().has(project.id));
   const [dragSelf, setDragSelf] = useState(false);
   const [drop, setDrop] = useState<null | "before" | "after">(null);
@@ -954,7 +966,13 @@ function ProjectBlock({
           <SessionRow key={s.id} project={project} session={s} collapsed={collapsed} />
         ))}
         <div className={`session-row-slot ${collapsed ? "collapsed" : ""}`}>
-          <button className={`new-session ${collapsed ? "collapsed-hidden" : ""}`} onClick={() => setShowNew(true)}>
+          <button
+            className={`new-session ${collapsed ? "collapsed-hidden" : ""}`}
+            onClick={() => {
+              setNewAsConductor(false);
+              setShowNew(true);
+            }}
+          >
             <PlusIcon size={12} />
             <span>New session</span>
           </button>
@@ -965,6 +983,7 @@ function ProjectBlock({
           projectId={project.id}
           projectPath={project.path}
           hasConductor={project.sessions.some((s) => s.role === "conductor")}
+          initialConductor={newAsConductor}
           onCancel={() => setShowNew(false)}
           onCreate={(opts) => {
             setShowNew(false);

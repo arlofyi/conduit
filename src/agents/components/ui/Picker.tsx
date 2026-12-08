@@ -93,7 +93,7 @@ const OPTION =
 
 /** The surface every popover in the app opens on. It grows out of the control that opened it. */
 export const POPOVER_SURFACE =
-  "tw:z-50 tw:rounded-card tw:border tw:border-line tw:bg-panel tw:shadow-menu tw:outline-none tw:origin-top-left tw:transition tw:duration-100 tw:ease-out tw:data-closed:scale-95 tw:data-closed:opacity-0";
+  "agents-root tw:z-50 tw:rounded-card tw:border tw:border-line tw:bg-panel tw:shadow-menu tw:outline-none tw:origin-top-left tw:transition tw:duration-100 tw:ease-out tw:data-closed:scale-95 tw:data-closed:opacity-0";
 
 interface PickerProps extends Omit<PickerPanelProps, "onPick"> {
   onPick: (value: string) => void;

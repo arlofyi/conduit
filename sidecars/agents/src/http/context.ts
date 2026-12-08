@@ -34,6 +34,8 @@ export interface AppContext {
   channels: ChannelService;
   personas: Personas;
   connectors: Connectors;
+  /** What the pass-through's keys are derived from (connectors/passThrough.ts). */
+  passThroughSecret: string;
   work: Work;
   docs: Docs;
   scheduler: Scheduler;

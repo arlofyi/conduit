@@ -1,4 +1,5 @@
 import type { ApiErrorBody, ApiErrorCode } from "@rooms/shared";
+import { invoke } from "@tauri-apps/api/core";
 
 /**
  * The one way the app talks to the sidecar. Every hook in this folder goes
@@ -33,6 +34,22 @@ interface Endpoint {
 
 let endpoint: Promise<Endpoint> | undefined;
 
+/** What a read answers while agents are switched off, in words meant to be read. */
+export const AGENTS_OFF = "Agents are switched off. Turn them on in Settings, General.";
+
+let enabled = true;
+
+/**
+ * Whether the engine may be asked for at all (Settings, General, "Agents"). Off, nothing
+ * here calls `agents_endpoint`, so nothing starts the engine: every read fails at once with
+ * AGENTS_OFF. Turning it back on forgets the old address, since the engine was stopped.
+ */
+export function setEngineEnabled(on: boolean): void {
+  if (on === enabled) return;
+  enabled = on;
+  endpoint = undefined;
+}
+
 /**
  * Where the agents engine is. Conduit starts it on first ask and answers with its port and
  * token (`agents_endpoint`, src-tauri/src/agents_host.rs). There is no dev proxy here: the
@@ -40,13 +57,18 @@ let endpoint: Promise<Endpoint> | undefined;
  * with a sentence meant to be read, and that sentence is the error's message.
  */
 function resolveEndpoint(): Promise<Endpoint> {
-  endpoint ??= import("@tauri-apps/api/core")
-    .then(({ invoke }) => invoke<{ port: number; token: string }>("agents_endpoint"))
-    .then(({ port, token }) => ({
-      baseUrl: `http://127.0.0.1:${port}`,
-      headers: { "x-rooms-token": token },
-    }));
+  // A rejected string, as the command itself rejects: fetchOnce turns it into the message.
+  if (!enabled) return Promise.reject(AGENTS_OFF);
+  endpoint ??= invoke<{ port: number; token: string }>("agents_endpoint").then(({ port, token }) => ({
+    baseUrl: `http://127.0.0.1:${port}`,
+    headers: { "x-rooms-token": token },
+  }));
   return endpoint;
+}
+
+/** `http://127.0.0.1:<port>`: where the engine is, for an address that is handed to something else. */
+export async function engineOrigin(): Promise<string> {
+  return (await resolveEndpoint()).baseUrl;
 }
 
 /** fetch() against the engine. Rejects with SidecarUnreachableError when nothing answers. */

@@ -586,7 +586,7 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
                 return Ok("cancelled".into());
             }
             ctx.pty.kill(id);
-            ctx.pty.kill(&format!("{id}::term"));
+            ctx.pty.kill_shells(id);
             Ok("stopped".into())
         }
         "fleet_result" => {

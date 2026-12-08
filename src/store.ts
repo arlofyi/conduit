@@ -26,6 +26,11 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { updateErrorText } from "./updateMessages";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { ask } from "@tauri-apps/plugin-dialog";
+import {
+  FIRST_STEPS_HIDDEN_KEY,
+  WELCOMED_KEY,
+  readWelcomeState,
+} from "./welcome/welcomeState";
 import * as registry from "./monaco/registry";
 import {
   cycleTabRef,
@@ -84,6 +89,11 @@ export interface Toast {
   kind: ToastKind;
 }
 export type SessionRole = "worker" | "conductor";
+
+/** See `AppState.pendingCommand`. */
+export type AppCommand =
+  | { kind: "add-project" }
+  | { kind: "new-session"; projectId: string; conductor: boolean };
 
 export interface Session {
   id: string;
@@ -401,17 +411,10 @@ export type { ContinuityFeed, FeedDecision, FeedMessage } from "./continuityFeed
  *  still-mounted terminals — none of them may unmount or reparent a TerminalView. */
 export type { CenterMode } from "./centerViews";
 
-export type GlobalView = "now" | "work" | "docs";
+/** Now, Work, Docs, or one hired agent's chat (`agent:<id>`; see src/agents). */
+export type GlobalView = "now" | "work" | "docs" | `agent:${string}`;
 export type PaletteKind = "quickopen" | "search" | "commands";
 export type SessionStatus = "idle" | "running" | "needsInput" | "done";
-export type TodoStatus = "pending" | "in_progress" | "completed";
-
-export interface TodoItem {
-  content: string;
-  status: TodoStatus;
-  /** Present-continuous label from TodoWrite, shown only while in_progress. */
-  activeForm?: string;
-}
 
 /** A one-shot install command for tmux plus its button caption (mirrors Rust
  *  `tmux::InstallHint`). */
@@ -436,7 +439,6 @@ export interface ContextUsage {
 
 export interface LiveState {
   status: SessionStatus;
-  todos: TodoItem[];
   /** Short "what it's doing now" label while running (from PreToolUse). */
   activity?: string;
   /**
@@ -457,7 +459,7 @@ export interface LiveState {
   needsKind?: import("./statusRules").NeedsKind;
 }
 
-const EMPTY_LIVE: LiveState = { status: "idle", todos: [] };
+const EMPTY_LIVE: LiveState = { status: "idle" };
 
 export interface ContextMenuState {
   x: number;
@@ -471,8 +473,8 @@ export interface ContextMenuState {
   productId?: string;
 }
 
-export type TopTab = "files" | "changes" | "todos" | "subagents";
-export type BottomTab = "terminal" | "git" | "model" | "agent" | "decisions" | "messages" | "jobs";
+import type { TopTab, BottomTab } from "./rightTabs";
+export type { TopTab, BottomTab };
 
 // ---- Claude ambient (status + usage) — mirror Rust serde camelCase ----
 export interface StatusComponent { name: string; status: string; }
@@ -631,7 +633,22 @@ const SKIPPED_VERSION_KEY = "conduit.skippedVersion";
 let pendingUpdate: Update | null = null;
 
 const DEFAULT_AGENT_KEY = "conduit.defaultAgent";
-const SETUP_DONE_KEY = "conduit.agentSetupComplete";
+/** Read once at store creation; the migration from the old setup flag is persisted here
+ *  so it is decided one time (see welcome/welcomeState.ts). */
+const _initWelcome = (() => {
+  const read = readWelcomeState(
+    (key) => localStorage.getItem(key),
+    () => new Date().toISOString(),
+  );
+  for (const [key, value] of read.writes) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* per-machine memory only; the in-memory state still holds for this run */
+    }
+  }
+  return read.state;
+})();
 const TELEMETRY_OPTOUT_KEY = "conduit.telemetryOptOut";
 function readTelemetryOptOut(): boolean {
   // Default: anonymous telemetry ON (opt-out model). Absent key => not opted out.
@@ -803,6 +820,26 @@ function readWorkspaceRoot(): string {
 // Auto project colours: whether projects without a chosen colour derive one from their id
 // (the cross-project panes feature) or stay neutral. Default ON — the shipped behavior.
 // Per-machine preference, same persisted-pref pattern as the toggles around it.
+// Agents (and the services connected through them): whether Conduit runs its agents engine
+// at all. Default ON. Off, the sidebar's Agents and Services sections are gone and nothing
+// starts the engine; a scheduled agent spends the user's Claude plan, so this is theirs to
+// switch. Per-machine preference, same pattern as the toggles around it.
+const AGENTS_ENABLED_KEY = "conduit.agentsEnabled";
+function readAgentsEnabled(): boolean {
+  try {
+    return localStorage.getItem(AGENTS_ENABLED_KEY) !== "0"; // default on (absent => true)
+  } catch {
+    return true;
+  }
+}
+function writeAgentsEnabled(v: boolean): void {
+  try {
+    localStorage.setItem(AGENTS_ENABLED_KEY, v ? "1" : "0");
+  } catch {
+    /* quota — non-fatal */
+  }
+}
+
 const AUTO_PROJECT_COLORS_KEY = "conduit.autoProjectColors";
 function readAutoProjectColors(): boolean {
   try {
@@ -895,6 +932,25 @@ function readTerminalRenderer(): TerminalRenderer {
 function writeTerminalRenderer(v: TerminalRenderer): void {
   try {
     localStorage.setItem(TERMINAL_RENDERER_KEY, v);
+  } catch {
+    /* quota — non-fatal */
+  }
+}
+
+// Settings -> Terminal "Short prompt in shells". Default on: absent reads as true, so the
+// switch exists for people who want the system's long prompt back. Rust reads it when a
+// shell spawns (`set_shell_short_prompt`), so a change applies to shells opened afterwards.
+const SHELL_SHORT_PROMPT_KEY = "conduit.shellShortPrompt";
+function readShellShortPrompt(): boolean {
+  try {
+    return localStorage.getItem(SHELL_SHORT_PROMPT_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+function writeShellShortPrompt(v: boolean): void {
+  try {
+    localStorage.setItem(SHELL_SHORT_PROMPT_KEY, v ? "1" : "0");
   } catch {
     /* quota — non-fatal */
   }
@@ -1442,11 +1498,21 @@ interface AppState {
    *  rebuilt by useSessionDirs; never persisted. */
   sessionDirs: Record<string, string>;
   setSessionDir: (sessionId: string, dir: string) => void;
+  clearSessionDir: (sessionId: string) => void;
   pruneSessionDirs: (liveIds: Set<string>) => void;
+  /** Last cwd an agent hook reported per session (raw, unresolved). Runtime only. */
+  observedCwd: Record<string, string>;
+  noteSessionCwd: (sessionId: string, cwd: string) => void;
+  /** Today's resolution (worktree or project root); companion shells read ONLY this. */
+  shellBaseDirs: Record<string, string>;
+  setShellBaseDir: (sessionId: string, dir: string) => void;
 
   // ---- project colours ----
   /** Persisted (per-machine). When true (default), a project without a chosen colour
    *  derives one from its id; when false, only chosen colours render. */
+  /** Whether the agents engine may run (Settings, General). See AGENTS_ENABLED_KEY. */
+  agentsEnabled: boolean;
+  setAgentsEnabled: (v: boolean) => void;
   autoProjectColors: boolean;
   setAutoProjectColors: (v: boolean) => void;
   /** Set (string) or clear (null) a project's chosen accent colour. */
@@ -1581,6 +1647,8 @@ interface AppState {
    *  only — a pane that can't hold a WebGL context degrades without rewriting this. */
   terminalRenderer: TerminalRenderer;
   setTerminalRenderer: (v: TerminalRenderer) => void;
+  shellShortPrompt: boolean;
+  setShellShortPrompt: (v: boolean) => void;
   /** Persisted. When true (default), sessions run inside tmux and survive quitting the
    *  app — the next launch attaches to the live agent rather than resuming a transcript.
    *  Ignored on a machine without tmux; see `tmuxAvailable`. */
@@ -1648,11 +1716,26 @@ interface AppState {
   mergeSyncedSlices: () => Promise<void>;
   agents: AgentInfo[] | null;
   defaultAgent: AgentId;
-  agentSetupComplete: boolean;
+  /** ISO time the welcome was left (finished or skipped). Null = the welcome covers the app. */
+  welcomedAt: string | null;
+  /** True once the first-steps list on Now has been put away. */
+  firstStepsHidden: boolean;
+  /** Puts the welcome away for good, and brings the first-steps list out. */
+  leaveWelcome: () => void;
+  /** Settings -> General. Changes nothing that has been set up. */
+  showWelcomeAgain: () => void;
+  setFirstStepsHidden: (hidden: boolean) => void;
+  /** True once `load` has read the projects. Until then a count of zero means "not known",
+   *  and the first-steps list draws nothing rather than every step undone. */
+  stateLoaded: boolean;
+  /** A request for a dialog another component owns (the sidebar's add-project picker, a
+   *  project's New Session dialog). Runtime only: the owner consumes it and clears it. */
+  pendingCommand: AppCommand | null;
+  sendCommand: (command: AppCommand) => void;
+  clearCommand: () => void;
   setDefaultAgent: (id: AgentId) => void;
   /** Run an agent's official installer, then re-detect. Returns an error string or null. */
   installAgent: (id: AgentId) => Promise<string | null>;
-  completeAgentSetup: () => void;
   /** Anonymous-telemetry opt-out (true = do not send). Default false (on). */
   telemetryOptOut: boolean;
   setTelemetryOptOut: (v: boolean) => void;
@@ -1773,6 +1856,10 @@ interface AppState {
   addMcpServer: (s: McpServer) => string | null;
   /** Removes from all enabled agents (best-effort) then drops from registry. */
   removeMcpServer: (name: string) => Promise<void>;
+  /** Give a server a new address, taking it out of and putting it back into every agent
+   *  it is on (an agent stores the address it was given). For a service whose
+   *  pass-through address changed. */
+  readdressMcpServer: (name: string, url: string) => Promise<void>;
   /** Invokes mcp_apply; sets pending/error per-cell, reverts on failure. */
   setMcpEnabled: (name: string, agent: AgentId, on: boolean) => Promise<void>;
 
@@ -1974,7 +2061,6 @@ interface AppState {
   markSeen: (id: string) => void;
   /** Apply the Rust stale-working sweep's verdict to the frontend's own `live` map. */
   markStale: (ids: string[]) => void;
-  setTodos: (id: string, todos: TodoItem[]) => void;
   setActivity: (id: string, activity: string | undefined) => void;
   setPermissionMode: (id: string, permissionMode: string | undefined) => void;
   setCompacting: (id: string, compacting: boolean) => void;
@@ -2147,6 +2233,8 @@ export const useStore = create<AppState>((set, get) => {
     agyUsageTracking: false,
     usagePrefs: readUsagePrefs(),
     sessionDirs: {},
+    observedCwd: {},
+    shellBaseDirs: {},
     profiles: [],
     activeProfileId: null,
     windowProfile: { label: "main", profileId: null, isMain: true },
@@ -2175,6 +2263,7 @@ export const useStore = create<AppState>((set, get) => {
     pendingDiffs: [],
     openBehavior: readOpenBehavior(),
     terminalRenderer: readTerminalRenderer(),
+    shellShortPrompt: readShellShortPrompt(),
     persistSessions: readPersistSessions(),
     tmuxAvailable: null,
     tmuxSupported: null,
@@ -2211,7 +2300,12 @@ export const useStore = create<AppState>((set, get) => {
     openrouterUsage: [],
     endpointModels: {},
     agentProfiles: {},
-    agentSetupComplete: localStorage.getItem(SETUP_DONE_KEY) === "1",
+    welcomedAt: _initWelcome.welcomedAt,
+    firstStepsHidden: _initWelcome.firstStepsHidden,
+    stateLoaded: false,
+    pendingCommand: null,
+    sendCommand: (command) => set({ pendingCommand: command }),
+    clearCommand: () => set({ pendingCommand: null }),
     telemetryOptOut: readTelemetryOptOut(),
 
     mcpServers: _initMcp.servers,
@@ -2221,7 +2315,7 @@ export const useStore = create<AppState>((set, get) => {
     plugins: [],
 
     topTab: "files",
-    bottomTab: "terminal",
+    bottomTab: "terminals",
     themePref: readStoredPref(),
     activeThemeId: resolveThemeId(readStoredPref(), systemPrefersDark()),
     closedTabs: [],
@@ -2318,10 +2412,14 @@ export const useStore = create<AppState>((set, get) => {
         void invoke("set_keep_agents_in_project", { enabled: prefs.keepAgentsInProject }).catch(
           () => {},
         );
+        void invoke("set_shell_short_prompt", { enabled: readShellShortPrompt() }).catch(
+          () => {},
+        );
       }
       set({
         ...launchPatch,
         projects,
+        stateLoaded: true,
         homeDir: home,
         layouts,
         selectedProjectId,
@@ -2472,6 +2570,14 @@ export const useStore = create<AppState>((set, get) => {
 
     // ---- project colours ----
 
+    agentsEnabled: readAgentsEnabled(),
+    setAgentsEnabled: (v) => {
+      writeAgentsEnabled(v);
+      // Leaving an agent's chat on screen with nothing behind it would be a dead view.
+      set((s) => ({ agentsEnabled: v, globalView: !v && s.globalView?.startsWith("agent:") ? null : s.globalView }));
+      // Off means off now: the engine is stopped, and with it every schedule.
+      if (!v) void invoke("agents_stop").catch(() => {});
+    },
     autoProjectColors: readAutoProjectColors(),
     setAutoProjectColors: (v) => {
       writeAutoProjectColors(v);
@@ -2829,9 +2935,32 @@ export const useStore = create<AppState>((set, get) => {
         return String(e);
       }
     },
-    completeAgentSetup: () => {
-      localStorage.setItem(SETUP_DONE_KEY, "1");
-      set({ agentSetupComplete: true });
+    leaveWelcome: () => {
+      const at = new Date().toISOString();
+      try {
+        localStorage.setItem(WELCOMED_KEY, at);
+        localStorage.removeItem(FIRST_STEPS_HIDDEN_KEY);
+      } catch {
+        /* still left for this run */
+      }
+      set({ welcomedAt: at, firstStepsHidden: false });
+    },
+    showWelcomeAgain: () => {
+      try {
+        localStorage.removeItem(WELCOMED_KEY);
+      } catch {
+        /* still shown for this run */
+      }
+      set({ welcomedAt: null });
+    },
+    setFirstStepsHidden: (hidden) => {
+      try {
+        if (hidden) localStorage.setItem(FIRST_STEPS_HIDDEN_KEY, "1");
+        else localStorage.removeItem(FIRST_STEPS_HIDDEN_KEY);
+      } catch {
+        /* still applied for this run */
+      }
+      set({ firstStepsHidden: hidden });
     },
     setTelemetryOptOut: (v) => {
       localStorage.setItem(TELEMETRY_OPTOUT_KEY, v ? "1" : "0");
@@ -2876,6 +3005,19 @@ export const useStore = create<AppState>((set, get) => {
         persistMcp(mcpServers, mcpEnabled);
         return { mcpServers, mcpEnabled, mcpBusy };
       });
+    },
+
+    readdressMcpServer: async (name, url) => {
+      const enabled = [...(get().mcpEnabled[name] ?? [])];
+      // Off with the old address first: `remove` is by name, and `add` of a name an agent
+      // already has is refused by some of their CLIs.
+      for (const agent of enabled) await get().setMcpEnabled(name, agent, false);
+      set((s) => {
+        const mcpServers = s.mcpServers.map((x) => (x.name === name ? { ...x, url } : x));
+        persistMcp(mcpServers, s.mcpEnabled);
+        return { mcpServers };
+      });
+      for (const agent of enabled) await get().setMcpEnabled(name, agent, true);
     },
 
     setMcpEnabled: async (name, agent, on) => {
@@ -4160,6 +4302,12 @@ export const useStore = create<AppState>((set, get) => {
       set({ terminalRenderer: v });
     },
 
+    setShellShortPrompt: (v) => {
+      writeShellShortPrompt(v);
+      set({ shellShortPrompt: v });
+      void invoke("set_shell_short_prompt", { enabled: v }).catch(() => {});
+    },
+
     setPersistSessions: (v) => {
       writePersistSessions(v);
       set({ persistSessions: v });
@@ -4355,10 +4503,6 @@ export const useStore = create<AppState>((set, get) => {
         }
         return changed ? { live } : {};
       }),
-    setTodos: (id, todos) =>
-      set((s) => ({
-        live: { ...s.live, [id]: { ...(s.live[id] ?? EMPTY_LIVE), todos } },
-      })),
     setActivity: (id, activity) =>
       set((s) => ({
         live: { ...s.live, [id]: { ...(s.live[id] ?? EMPTY_LIVE), activity } },
@@ -4588,13 +4732,47 @@ export const useStore = create<AppState>((set, get) => {
           : { sessionDirs: { ...s.sessionDirs, [sessionId]: dir } },
       ),
 
+    noteSessionCwd: (sessionId, cwd) =>
+      set((s) =>
+        s.observedCwd[sessionId] === cwd
+          ? s
+          : { observedCwd: { ...s.observedCwd, [sessionId]: cwd } },
+      ),
+
+    setShellBaseDir: (sessionId, dir) =>
+      set((s) =>
+        s.shellBaseDirs[sessionId] === dir
+          ? s
+          : { shellBaseDirs: { ...s.shellBaseDirs, [sessionId]: dir } },
+      ),
+
+    clearSessionDir: (sessionId) =>
+      set((s) => {
+        if (!(sessionId in s.sessionDirs)) return s;
+        const next = { ...s.sessionDirs };
+        delete next[sessionId];
+        return { sessionDirs: next };
+      }),
+
     pruneSessionDirs: (liveIds) =>
       set((s) => {
-        const stale = Object.keys(s.sessionDirs).filter((id) => !liveIds.has(id));
-        if (!stale.length) return s;
-        const next = { ...s.sessionDirs };
-        for (const id of stale) delete next[id];
-        return { sessionDirs: next };
+        const prune = (m: Record<string, string>) => {
+          const stale = Object.keys(m).filter((id) => !liveIds.has(id));
+          if (!stale.length) return m;
+          const next = { ...m };
+          for (const id of stale) delete next[id];
+          return next;
+        };
+        const sessionDirs = prune(s.sessionDirs);
+        const observedCwd = prune(s.observedCwd);
+        const shellBaseDirs = prune(s.shellBaseDirs);
+        if (
+          sessionDirs === s.sessionDirs &&
+          observedCwd === s.observedCwd &&
+          shellBaseDirs === s.shellBaseDirs
+        )
+          return s;
+        return { sessionDirs, observedCwd, shellBaseDirs };
       }),
 
     refreshAgyUsage: async () => {

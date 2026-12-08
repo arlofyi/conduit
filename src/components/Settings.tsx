@@ -28,6 +28,7 @@ import { OrchestrationPanel } from "./OrchestrationPanel";
 import { PluginsPanel } from "./PluginsPanel";
 import { MobilePanel } from "./MobilePanel";
 import { MachinesPanel } from "./MachinesPanel";
+import { DocsSettings } from "./DocsSettings";
 
 export type { SettingsTab } from "../settingsNav";
 
@@ -182,6 +183,14 @@ export function Settings({
             {tab === "routing" && <RoutingPanel />}
             {tab === "orchestration" && <OrchestrationPanel openRouting={() => setTab("routing")} />}
             {tab === "formatting" && <FormatPrefsPanel />}
+            {tab === "docs" && (
+              <>
+                <p className="settings-intro">
+                  Docs opens your Obsidian vault: a folder of plain markdown notes you own.
+                </p>
+                <DocsSettings />
+              </>
+            )}
             {tab === "security" && (
               <>
                 <p className="settings-intro">

@@ -18,6 +18,7 @@ export type SettingsTab =
   | "routing"
   | "orchestration"
   | "formatting"
+  | "docs"
   | "security"
   | "privacy"
   | "plugins"
@@ -40,7 +41,7 @@ export const SECTIONS: readonly SettingsSection[] = [
     label: "General",
     group: null,
     keywords:
-      "startup launch reopen last project ide diagnostics typescript cargo tmux persist rich session view chat continuity canvas board project colors profile windows workspace folder cli command conduit shim",
+      "startup launch reopen last project ide diagnostics typescript cargo tmux persist rich session view chat continuity canvas board project colors profile windows workspace folder cli command conduit shim hired agents services engine schedules switch off",
   },
   {
     id: "sessions",
@@ -114,6 +115,12 @@ export const SECTIONS: readonly SettingsSection[] = [
     label: "Formatting",
     group: "Editor",
     keywords: "format on save prettier editor indent",
+  },
+  {
+    id: "docs",
+    label: "Docs",
+    group: "Editor",
+    keywords: "obsidian vault notes markdown folder wikilinks",
   },
   {
     id: "security",

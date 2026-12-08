@@ -26,31 +26,65 @@ function targetTriple(): string {
   return `${arch}-${os}`;
 }
 
-const outFlag = process.argv.indexOf("--out");
-const outfile =
-  outFlag === -1
-    ? resolve(here, "../../src-tauri/binaries", `conduit-agents-${targetTriple()}`)
-    : resolve(process.argv[outFlag + 1] ?? "");
-
-mkdirSync(dirname(outfile), { recursive: true });
-
-const result = await Bun.build({
-  entrypoints: [resolve(here, "src/main.ts")],
-  target: "bun",
-  minify: false,
-  compile: { outfile },
-  plugins: [
-    {
-      name: "node-sqlite-on-bun",
-      setup(build) {
-        build.onResolve({ filter: /^node:sqlite$/ }, () => ({ path: resolve(here, "runtime/sqlite.ts") }));
-      },
-    },
-  ],
-});
-
-if (!result.success) {
-  for (const log of result.logs) console.error(log);
-  process.exit(1);
+/** `--name value`, or undefined. */
+function flag(name: string): string | undefined {
+  const at = process.argv.indexOf(name);
+  return at === -1 ? undefined : process.argv[at + 1];
 }
-console.log(`built ${outfile}`);
+
+/** Bun's name for a Rust target triple it can compile for. */
+const BUN_TARGET: Record<string, string> = {
+  "aarch64-apple-darwin": "bun-darwin-arm64",
+  "x86_64-apple-darwin": "bun-darwin-x64",
+};
+
+/** Compiles the sidecar for one target into `outfile`. */
+async function compile(triple: string, outfile: string): Promise<void> {
+  mkdirSync(dirname(outfile), { recursive: true });
+  const target = BUN_TARGET[triple];
+  if (!target) throw new Error(`Cannot build the agents engine for ${triple}`);
+
+  const result = await Bun.build({
+    entrypoints: [resolve(here, "src/main.ts")],
+    minify: false,
+    compile: { outfile, target: target as never },
+    plugins: [
+      {
+        name: "node-sqlite-on-bun",
+        setup(build) {
+          build.onResolve({ filter: /^node:sqlite$/ }, () => ({ path: resolve(here, "runtime/sqlite.ts") }));
+        },
+      },
+    ],
+  });
+
+  if (!result.success) {
+    for (const log of result.logs) console.error(log);
+    process.exit(1);
+  }
+  console.log(`built ${outfile}`);
+}
+
+const binaries = resolve(here, "../../src-tauri/binaries");
+
+if (process.argv.includes("--universal")) {
+  // A macOS release is one app for both kinds of Mac (`--target universal-apple-darwin`),
+  // and Tauri then looks for ONE engine named for that target. Each half is compiled on
+  // its own and the two are joined with `lipo`, as Tauri joins the app itself.
+  const halves = ["aarch64-apple-darwin", "x86_64-apple-darwin"].map((triple) => ({
+    triple,
+    file: resolve(binaries, `conduit-agents-${triple}`),
+  }));
+  for (const half of halves) await compile(half.triple, half.file);
+
+  const universal = flag("--out") ? resolve(flag("--out")!) : resolve(binaries, "conduit-agents-universal-apple-darwin");
+  const joined = Bun.spawnSync(["lipo", "-create", "-output", universal, ...halves.map((half) => half.file)], {
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if (joined.exitCode !== 0) process.exit(joined.exitCode ?? 1);
+  console.log(`built ${universal}`);
+} else {
+  const triple = flag("--target") ?? targetTriple();
+  await compile(triple, flag("--out") ? resolve(flag("--out")!) : resolve(binaries, `conduit-agents-${triple}`));
+}
