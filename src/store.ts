@@ -3451,6 +3451,9 @@ export const useStore = create<AppState>((set, get) => {
     setPluginDev: async (id, dev) => {
       await invoke("set_plugin_dev", { id, dev });
       await get().refreshPlugins();
+      // Developer mode changes what may run with edited files: off stops such a plugin, on
+      // starts it. Reconcile THIS window too; the announcement only reaches the others.
+      await syncAppPlugins();
       announcePluginsChanged(get().windowProfile.label);
     },
     setAllPluginsEnabled: async (enabled) => {

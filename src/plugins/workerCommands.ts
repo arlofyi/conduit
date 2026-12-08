@@ -1,9 +1,10 @@
 import { register, type CommandEntry } from "../extensions/registry";
 import type { CommandContribution } from "./types";
+import { usableHotkey } from "./app/hotkeys";
 
 /** The palette entry for a command a sandboxed plugin registered, or null when
  *  the manifest never declared that id. The manifest, not the worker, decides
- *  the title and hotkey. */
+ *  the title and hotkey; a hotkey Conduit will not bind is dropped, the command kept. */
 export function workerCommandEntry(
   pluginId: string,
   declared: CommandContribution[],
@@ -12,7 +13,7 @@ export function workerCommandEntry(
 ): CommandEntry | null {
   const d = declared.find((c) => c.id === id);
   if (!d) return null;
-  return { id: `${pluginId}:${id}`, label: d.title, hotkey: d.hotkey, run };
+  return { id: `${pluginId}:${id}`, label: d.title, hotkey: usableHotkey(d.hotkey), run };
 }
 
 /** Host-side bookkeeping for the palette commands one sandboxed plugin owns. */

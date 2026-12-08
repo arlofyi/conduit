@@ -23,6 +23,17 @@ describe("Plugin", () => {
     disposeAll(p);
     expect(list("commands")).toEqual([]);
   });
+
+  it("lists a command whose hotkey does not parse, without the shortcut", () => {
+    const p = new Plugin(fakeApp(), m);
+    p.addCommand({ id: "a", label: "A", hotkey: "a", run() {} });
+    p.addCommand({ id: "b", label: "B", hotkey: "Mod+B", run() {} });
+    const [a, b] = list("commands");
+    expect(a).toMatchObject({ id: "hello:a", label: "A" });
+    expect(a.hotkey).toBeUndefined();
+    expect(b.hotkey).toBe("Mod+B");
+    disposeAll(p);
+  });
   it("failed onload disposes what it registered", async () => {
     class Bad extends Plugin { onload() { this.addCommand({ id: "a", label: "A", run() {} }); throw new Error("boom"); } }
     const r = await runOnload(new Bad(fakeApp(), m), 10_000);

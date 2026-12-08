@@ -27,8 +27,10 @@ function emit(name: AppEventName, payload: unknown): void {
  *  window; app plugins in every window. Safe to call more than once. */
 export async function initPlugins(isMainWindow: boolean): Promise<BootState> {
   wireOnce();
-  await useStore.getState().refreshPlugins();
+  // Boot state first: computing it disables a plugin that crashed the last start, and the
+  // list read after it must show that.
   const boot = await invoke<BootState>("plugin_boot_state");
+  await useStore.getState().refreshPlugins();
   const descs = useStore.getState().plugins;
   const plan = bootPlan(descs, boot, isMainWindow);
   const byId = new Map(descs.map((d) => [d.id, d]));
@@ -44,10 +46,11 @@ export async function initPlugins(isMainWindow: boolean): Promise<BootState> {
   return boot;
 }
 
-/** Feed a relayed "hook" event into the plugin hosts. App plugins get the payload as
- *  received; worker plugins get a sanitized `lifecycle.*` event. */
+/** Feed a relayed "hook" event into the plugin hosts. App plugins get a frozen shallow
+ *  copy of the payload as received (the host goes on to read the original); worker plugins
+ *  get a sanitized `lifecycle.*` event. */
 export function feedHook(p: HookPayload): void {
-  emit("hook", p);
+  emit("hook", Object.freeze({ ...p }));
   const { event, session } = sanitizeHookPayload(p);
   pluginHost.emit(event, { session });
 }

@@ -10,6 +10,13 @@ describe("workerCommandEntry", () => {
     expect(e).toMatchObject({ id: "logger:ping", label: "Ping", hotkey: "Mod+P" });
     expect(workerCommandEntry("logger", declared, "other", () => {})).toBeNull();
   });
+
+  it("keeps a command whose hotkey has no modifier, without the shortcut", () => {
+    const bare = [{ id: "enter", title: "Grab Enter", hotkey: "Enter" }];
+    const e = workerCommandEntry("logger", bare, "enter", () => {})!;
+    expect(e).toMatchObject({ id: "logger:enter", label: "Grab Enter" });
+    expect(e.hotkey).toBeUndefined();
+  });
 });
 
 describe("WorkerCommands", () => {

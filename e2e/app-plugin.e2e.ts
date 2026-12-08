@@ -175,7 +175,8 @@ describe("a full-access plugin", () => {
 
   it("loaded under the real content security policy", () => {
     const log = join(e2eDataDir(), "logs", "conduit.log");
-    if (!existsSync(log)) return;
+    // The app writes this log at start; a missing one would make the check pass vacuously.
+    expect(existsSync(log)).toBe(true);
     const bad = readFileSync(log, "utf8")
       .split("\n")
       .filter((l) => /securitypolicyviolation|Content Security Policy/i.test(l));

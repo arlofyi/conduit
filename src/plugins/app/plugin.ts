@@ -1,5 +1,6 @@
 import { register } from "../../extensions/registry";
 import type { AppEvents } from "./events";
+import { usableHotkey } from "./hotkeys";
 
 export interface PluginApp {
   events: AppEvents;
@@ -41,7 +42,7 @@ export class Plugin {
       id: `${this.manifest.id}:${c.id}`,
       label: c.label,
       section: c.section,
-      hotkey: c.hotkey,
+      hotkey: usableHotkey(c.hotkey),
       run: c.run,
     });
     this.register(off);

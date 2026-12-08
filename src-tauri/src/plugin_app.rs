@@ -285,11 +285,22 @@ pub fn plugin_loading_mark(id: String) -> Result<(), String> {
 
 #[tauri::command(async)]
 pub fn plugin_loading_clear() -> Result<(), String> {
-    match std::fs::remove_file(plugins_dir().join(".loading")) {
+    remove_loading_marker_in(&plugins_dir())
+}
+
+fn remove_loading_marker_in(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_file(dir.join(".loading")) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Remove the `.loading` marker on a NORMAL exit, so a quit while a plugin is still loading
+/// does not get that plugin disabled and blamed at the next launch. A crash runs no exit
+/// path and still leaves the marker, which is the point of it. A missing file is fine.
+pub fn clear_loading_marker() {
+    let _ = remove_loading_marker_in(&plugins_dir());
 }
 
 /// Ask for the next start to skip app plugins.
@@ -421,20 +432,25 @@ mod tests {
     #[test]
     fn concurrent_saves_leave_a_parseable_file() {
         let dir = temp_plugin_dir();
+        // On Windows a rename over a file another thread is replacing can be refused
+        // (access denied), so a single write may fail; the file must still be whole.
         let handles: Vec<_> = (0..8)
             .map(|t| {
                 let d = dir.clone();
                 std::thread::spawn(move || {
+                    let mut ok = 0usize;
                     for i in 0..25 {
                         let json = format!(r#"{{"t":{t},"i":{i},"pad":"{}"}}"#, "x".repeat(4096));
-                        write_data_file(&d, &json).unwrap();
+                        if write_data_file(&d, &json).is_ok() {
+                            ok += 1;
+                        }
                     }
+                    ok
                 })
             })
             .collect();
-        for h in handles {
-            h.join().unwrap();
-        }
+        let succeeded: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
+        assert!(succeeded > 0, "no write succeeded");
         let got = read_data_file(&dir).expect("data.json parses");
         assert!(serde_json::from_str::<serde_json::Value>(&got).is_ok());
         let tmps = std::fs::read_dir(&dir)
@@ -443,6 +459,16 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .count();
         assert_eq!(tmps, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loading_marker_removal_ignores_a_missing_file() {
+        let dir = temp_plugin_dir();
+        std::fs::write(dir.join(".loading"), "hello").unwrap();
+        assert!(remove_loading_marker_in(&dir).is_ok());
+        assert!(!dir.join(".loading").exists());
+        assert!(remove_loading_marker_in(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

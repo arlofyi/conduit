@@ -304,7 +304,9 @@ fn read_descriptor(dir: &Path, records: &[PluginRecord]) -> Option<PluginDescrip
     }
 }
 
-#[tauri::command]
+/// Async: it reads and hashes every plugin's files, and a sync command runs on the UI
+/// thread that also carries keystrokes.
+#[tauri::command(async)]
 pub fn list_plugins(store: State<'_, Arc<crate::store::Store>>) -> Vec<PluginDescriptor> {
     let records = store.list_plugins();
     let mut out = Vec::new();
@@ -338,7 +340,7 @@ pub fn read_plugin_source(id: String) -> Result<String, String> {
     std::fs::read_to_string(dir.join(&m.main)).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_plugin_enabled(
     id: String,
     enabled: bool,
@@ -351,7 +353,7 @@ pub fn set_plugin_enabled(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_plugin_grants(
     id: String,
     permissions: Vec<String>,
@@ -374,7 +376,7 @@ pub fn set_plugin_grants(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_plugin(id: String, store: State<'_, Arc<crate::store::Store>>) -> Result<(), String> {
     if !is_valid_id(&id) {
         return Err("invalid plugin id".into());

@@ -15,4 +15,18 @@ describe("hotkeys", () => {
     expect(parseHotkey("Hyper+L")).toBeNull();
     expect(parseHotkey("")).toBeNull();
   });
+  it("refuses a hotkey with neither Mod nor Alt", () => {
+    expect(parseHotkey("a")).toBeNull();
+    expect(parseHotkey("Enter")).toBeNull();
+    expect(parseHotkey("Shift+A")).toBeNull();
+  });
+  it("accepts Alt or Mod", () => {
+    expect(parseHotkey("Alt+A")).toEqual({ mod: false, shift: false, alt: true, key: "a" });
+    expect(parseHotkey("Mod+A")).toEqual({ mod: true, shift: false, alt: false, key: "a" });
+  });
+  it("Mod+Space matches the space bar's key", () => {
+    const h = parseHotkey("Mod+Space")!;
+    expect(h.key).toBe(" ");
+    expect(matchesHotkey(h, { key: " ", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }, true)).toBe(true);
+  });
 });

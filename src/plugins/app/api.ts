@@ -12,7 +12,7 @@ import { useStore, type ToastKind } from "../../store";
 import { router, type Router } from "../../router/history";
 import { AppEvents } from "./events";
 import { Plugin, type PluginApp } from "./plugin";
-import { makeRequire } from "./requireShim";
+import { HOST_MODULES, makeRequire } from "./requireShim";
 
 /** The one event bus app plugins listen on. Re-exported from `src/plugins/index.ts`. */
 export const appEvents = new AppEvents();
@@ -31,7 +31,9 @@ export interface ConduitApp extends PluginApp {
 /** Every module a plugin may `require`. React and friends are the app's OWN instances, so
  *  a plugin's components and hooks share the app's React. */
 export function hostModules(): Record<string, unknown> {
-  return {
+  // Typed by HOST_MODULES, so a name added to that list without a module here (or a module
+  // here missing from it) fails `tsc`, and the map is built from the list itself.
+  const lookup: Record<(typeof HOST_MODULES)[number], unknown> = {
     conduit: { Plugin },
     react: React,
     "react-dom": ReactDOM,
@@ -40,6 +42,9 @@ export function hostModules(): Record<string, unknown> {
     "@tauri-apps/api/core": TauriCore,
     "@tauri-apps/api/event": TauriEvent,
   };
+  const out: Record<string, unknown> = {};
+  for (const name of HOST_MODULES) out[name] = lookup[name];
+  return out;
 }
 
 export function pluginRequire(): (name: string) => unknown {
