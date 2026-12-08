@@ -276,6 +276,17 @@ pub const SAVE_CONFLICT: &str = "CONDUIT_SAVE_CONFLICT";
 /// The file the editor read is gone.
 pub const SAVE_MISSING: &str = "CONDUIT_SAVE_MISSING";
 
+/// How far two readings of one modification time may differ and still be the same file,
+/// in milliseconds. The expected stat makes a round trip through JSON, and `serde_json`
+/// (without its `float_roundtrip` feature) may parse a float one unit in the last place
+/// off: about 0.0002 ms at today's epoch. Compared exactly, EVERY save was refused as a
+/// conflict. Ten microseconds is far above that error and far below any real rewrite.
+pub(crate) const MTIME_SLACK_MS: f64 = 0.01;
+
+fn same_mtime(a: f64, b: f64) -> bool {
+    (a - b).abs() < MTIME_SLACK_MS
+}
+
 /// May a save that expects `expected` replace a file whose stat is `current`? Pure, so the
 /// rule is tested without a filesystem. `None` is the person's explicit "write mine".
 pub(crate) fn save_allowed(
@@ -288,7 +299,9 @@ pub(crate) fn save_allowed(
         (false, true) => Ok(()),
         (false, false) => Err(SAVE_MISSING),
         (true, true) => Err(SAVE_CONFLICT),
-        (true, false) if current.mtime_ms == e.mtime_ms && current.size == e.size => Ok(()),
+        (true, false) if same_mtime(current.mtime_ms, e.mtime_ms) && current.size == e.size => {
+            Ok(())
+        }
         (true, false) => Err(SAVE_CONFLICT),
     }
 }
@@ -617,12 +630,76 @@ mod tests {
         assert_eq!(save_allowed(on_disk, read(5.4, 10)), Err(SAVE_CONFLICT));
         assert_eq!(save_allowed(on_disk, read(5.5, 11)), Err(SAVE_CONFLICT));
         assert_eq!(save_allowed(gone, read(5.5, 10)), Err(SAVE_MISSING));
+        // One unit in the last place off, as a JSON round trip can leave it: the same file.
+        let real = FileStat {
+            mtime_ms: 1_765_232_000_123.456_7,
+            size: 10,
+            exists: true,
+        };
+        let nudged = f64::from_bits(real.mtime_ms.to_bits() + 1);
+        assert_ne!(nudged, real.mtime_ms);
+        assert_eq!(save_allowed(real, read(nudged, 10)), Ok(()));
+        assert_eq!(
+            save_allowed(real, read(real.mtime_ms + 1.0, 10)),
+            Err(SAVE_CONFLICT)
+        );
         // "Keep buffer" of a deleted file: a save recreates it, unless it came back.
         assert_eq!(save_allowed(gone, read(0.0, 0)), Ok(()));
         assert_eq!(save_allowed(on_disk, read(0.0, 0)), Err(SAVE_CONFLICT));
         // No expectation is the person's own "write mine".
         assert_eq!(save_allowed(on_disk, None), Ok(()));
         assert_eq!(save_allowed(gone, None), Ok(()));
+    }
+
+    /// The path the editor's stat really takes: Rust to JSON to the window and back. Counts
+    /// how often it comes back as a different float, so the slack is a measured need.
+    #[test]
+    fn a_stat_survives_the_trip_through_json() {
+        let mut inexact = 0;
+        for i in 0..2000u64 {
+            let mtime_ms = 1_765_232_000_000.0 + i as f64 * 7.123_456_789;
+            let sent = serde_json::to_string(&FileStat {
+                mtime_ms,
+                size: 3,
+                exists: true,
+            })
+            .unwrap();
+            let back: ExpectedStat = serde_json::from_str(&sent).unwrap();
+            if back.mtime_ms != mtime_ms {
+                inexact += 1;
+            }
+            let current = FileStat {
+                mtime_ms,
+                size: 3,
+                exists: true,
+            };
+            assert_eq!(save_allowed(current, Some(back)), Ok(()), "refused {sent}");
+        }
+        eprintln!("inexact round trips: {inexact} of 2000");
+    }
+
+    /// The editor's own loop on a real file: read, save with that stat, save again with the
+    /// stat the save returned, each stat going through JSON as it does on its way to the
+    /// window and back. No save of a file nobody else touched may be refused.
+    #[test]
+    fn saving_the_same_file_again_and_again_is_never_a_conflict() {
+        fn through_json<T: Serialize>(v: &T) -> Option<ExpectedStat> {
+            Some(serde_json::from_str(&serde_json::to_string(v).unwrap()).unwrap())
+        }
+        let dir = unique_temp_dir("write-loop");
+        let p = dir.join("loop.php");
+        fs::write(&p, b"<?php\n").unwrap();
+        let path = p.to_str().unwrap();
+        let fc = read_file(path);
+        let mut expected =
+            through_json(&serde_json::json!({ "mtimeMs": fc.mtime_ms, "size": fc.size }));
+        for i in 0..200 {
+            let stat = write_file_checked(path, &format!("<?php // {i}\n"), expected)
+                .unwrap_or_else(|e| panic!("save {i} refused: {e}"));
+            expected =
+                through_json(&serde_json::json!({ "mtimeMs": stat.mtime_ms, "size": stat.size }));
+        }
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

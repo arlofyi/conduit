@@ -2077,6 +2077,14 @@ the buffers themselves are `src/monaco/registry.ts`.
   store raises the same banner the watcher would. "Keep mine" moves the baseline, which is
   the only way a save replaces a changed file; there is no force flag. Both zero means
   "kept the buffer of a deleted file", and a save then recreates it.
+- **The mtime comparison has slack (`MTIME_SLACK_MS`, 0.01 ms), and it is not optional.**
+  The stat goes to the window and back as JSON, and `serde_json` without `float_roundtrip`
+  parses some floats one unit in the last place off. Compared exactly, a file whose mtime
+  was one of those was refused on EVERY save (the same number mis-parses the same way each
+  time). A test runs 200 real saves through JSON.
+- **The diff overlay hides with `display: none`**, not `visibility`: Monaco sets
+  `visibility` on the diff editor's own parts, which beats a hidden parent, and the centre
+  sash stayed drawn over the plain editor.
 - **The whole save is one try/finally around `registry.saving`.** Anything that throws
   between adding the path and the `finally` used to leave it set, and every later save of
   that file returned at the guard in silence.

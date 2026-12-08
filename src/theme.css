@@ -5262,9 +5262,12 @@ input[type="number"]:focus {
   background: var(--panel-bg);
 }
 
+/* `display`, not `visibility`: Monaco's diff editor sets `visibility` on its own parts
+   (the centre sash and its shadows), and a child's explicit value beats a hidden parent,
+   so they stayed drawn over the plain editor after a diff was closed. The editor is laid
+   out again each time the overlay is shown. */
 .diff-host.hidden {
-  visibility: hidden;
-  pointer-events: none;
+  display: none;
 }
 
 /* VS Code's gutter language: green = added, accent/blue = modified, red = deleted.
