@@ -98,11 +98,36 @@ pub fn vault_create_folder(path: String, vault: Vault, app: AppHandle) -> Result
     Ok(())
 }
 
+/// Rename or move a note or folder. With `updateLinks`, the links that pointed at it are
+/// rewritten to follow; the report says how many, and which notes were left alone
+/// because they changed underneath.
 #[tauri::command(async)]
-pub fn vault_rename(from: String, to: String, vault: Vault, app: AppHandle) -> Result<(), String> {
-    vault_ops::rename(&vault.root()?, &from, &to).map_err(|e| e.message())?;
+pub fn vault_rename(
+    from: String,
+    to: String,
+    update_links: Option<bool>,
+    vault: Vault,
+    app: AppHandle,
+) -> Result<crate::vault_links::RenameReport, String> {
+    let root = vault.root()?;
+    // The index from BEFORE the move is what says which links pointed at the note.
+    vault.refresh();
+    let before = vault.index();
+    vault_ops::rename(&root, &from, &to).map_err(|e| e.message())?;
+    let mut report = crate::vault_links::RenameReport::default();
+    if update_links.unwrap_or(false) {
+        vault.refresh();
+        let after = vault.index();
+        let files: Vec<String> = after
+            .notes
+            .iter()
+            .map(|n| n.path.clone())
+            .chain(after.files.iter().map(|f| f.path.clone()))
+            .collect();
+        report = crate::vault_links::update_links(&root, &before, &files, &from, &to);
+    }
     changed(&app, &vault);
-    Ok(())
+    Ok(report)
 }
 
 #[tauri::command(async)]

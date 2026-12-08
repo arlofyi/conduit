@@ -252,14 +252,14 @@ fn normalize(path: &str) -> Option<String> {
 }
 
 /// Link resolution over one set of files. Built once per index, asked once per link.
-struct Resolver<'a> {
+pub(crate) struct Resolver<'a> {
     by_path: HashMap<String, &'a str>,
     by_name: HashMap<String, Vec<&'a str>>,
     by_alias: HashMap<String, Vec<&'a str>>,
 }
 
 impl<'a> Resolver<'a> {
-    fn new(files: &'a [String], aliases: &'a HashMap<String, Vec<String>>) -> Self {
+    pub(crate) fn new(files: &'a [String], aliases: &'a HashMap<String, Vec<String>>) -> Self {
         let mut by_path = HashMap::new();
         let mut by_name: HashMap<String, Vec<&str>> = HashMap::new();
         let mut by_alias: HashMap<String, Vec<&str>> = HashMap::new();
@@ -290,7 +290,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn resolve(&self, target: &str, from: &str) -> Option<String> {
+    pub(crate) fn resolve(&self, target: &str, from: &str) -> Option<String> {
         let target = target.trim().replace('\\', "/");
         if target.is_empty() {
             return Some(from.to_string());

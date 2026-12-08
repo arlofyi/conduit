@@ -84,6 +84,7 @@ mod routing;
 mod vault;
 mod vault_commands;
 mod vault_index;
+mod vault_links;
 mod vault_ops;
 mod vault_paths;
 mod vault_scan;
