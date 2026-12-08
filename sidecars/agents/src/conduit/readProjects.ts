@@ -20,6 +20,15 @@ export interface ConduitProject {
   activity: ProjectActivity;
   /** What Rooms needs to find each session's transcript and terminal. Never sent to the app. */
   sessions: ConduitSession[];
+  /**
+   * Folders inside the project its lead may not read: the worktrees of private sessions
+   * (Conduit's `silo` or `localOnly`). Absolute. A private session with no worktree works
+   * in the project's own folder and cannot be kept out; Conduit accepts the same limit
+   * for its own chats. Never sent to the app.
+   */
+  deniedPaths: string[];
+  /** True when one of its sessions is Conduit's Conductor, which then runs the project. */
+  hasConductor: boolean;
 }
 
 export interface ConduitSession {
@@ -52,6 +61,10 @@ const stateSchema = z.object({
             stopped: z.boolean().default(false),
             agentConversationId: z.string().nullish(),
             branch: z.string().nullish(),
+            // Absent in files written before these existed, and absent means not private.
+            silo: z.boolean().catch(false).default(false),
+            localOnly: z.boolean().catch(false).default(false),
+            worktreePath: z.string().nullish(),
           }),
         )
         .default([]),
@@ -132,6 +145,10 @@ function projectsIn(raw: string, path: string): ConduitProject[] {
         agent: session.agent,
         conversationId: session.agentConversationId || session.id,
       })),
+      deniedPaths: project.sessions
+        .filter((session) => (session.silo || session.localOnly) && session.worktreePath)
+        .map((session) => session.worktreePath as string),
+      hasConductor: project.sessions.some((session) => session.role === "conductor"),
     };
   });
 }

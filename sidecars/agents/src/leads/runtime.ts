@@ -65,6 +65,8 @@ export type WakeAccess =
       roots: RepoRoots;
       /** Reads allowed before it must answer (R-LEAD-16). */
       maxReads: number;
+      /** Folders inside the roots it may not read. Inside Conduit: private sessions' worktrees. */
+      denied?: readonly string[];
     }
   | { kind: "web"; /** Searches and page fetches allowed before it must answer. */ maxCalls: number }
   | {

@@ -64,7 +64,7 @@ function sandboxFor(access: WakeAccess): Sandbox {
       tools: [...READ_TOOLS],
       // Reads inside the working folder need no approval. Nothing is pre-approved beyond that.
       allowedTools: [],
-      guard: createRepoGuard(access.roots, access.maxReads),
+      guard: createRepoGuard(access.roots, access.maxReads, access.denied),
       budget: access.maxReads,
       servers: {},
     };
