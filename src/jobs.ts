@@ -91,3 +91,8 @@ export function jobsTabLabel(jobs: Pick<Job, "running">[]): string {
   const running = jobs.filter((j) => j.running).length;
   return running > 0 ? `Jobs ${running}` : "Jobs";
 }
+
+/** How many of these jobs are running right now. */
+export function runningJobCount(jobs: Pick<Job, "running">[]): number {
+  return jobs.filter((j) => j.running).length;
+}

@@ -462,8 +462,8 @@ export interface ContextMenuState {
   productId?: string;
 }
 
-export type TopTab = "files" | "changes" | "subagents";
-export type BottomTab = "terminal" | "git" | "model" | "agent" | "decisions" | "messages" | "jobs";
+import type { TopTab, BottomTab } from "./rightTabs";
+export type { TopTab, BottomTab };
 
 // ---- Claude ambient (status + usage) — mirror Rust serde camelCase ----
 export interface StatusComponent { name: string; status: string; }
@@ -2211,7 +2211,7 @@ export const useStore = create<AppState>((set, get) => {
     plugins: [],
 
     topTab: "files",
-    bottomTab: "terminal",
+    bottomTab: "terminals",
     themePref: readStoredPref(),
     activeThemeId: resolveThemeId(readStoredPref(), systemPrefersDark()),
     closedTabs: [],
