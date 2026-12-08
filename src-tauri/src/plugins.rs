@@ -19,6 +19,9 @@ pub struct PluginDescriptor {
     /// Validation problems (empty when valid). Non-empty ⇒ cannot enable.
     pub problems: Vec<String>,
     pub record: Option<PluginRecord>,
+    /// SHA-256 over the manifest, main and styles bytes (see `content_hash`).
+    /// Empty when the bundle cannot be read.
+    pub content_hash: String,
 }
 
 /// The plugins directory: `<data_dir>/plugins`. Created if missing.
@@ -74,6 +77,23 @@ pub struct PluginManifest {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub contributes: Contributes,
+    /// `"worker"` (sandboxed) or `"app"` (trusted, runs in the app).
+    #[serde(default = "default_runtime")]
+    pub runtime: String,
+    /// The app API version an `"app"` plugin targets.
+    #[serde(default)]
+    pub api_version: Option<u32>,
+}
+
+fn default_runtime() -> String {
+    "worker".to_string()
+}
+
+/// The app plugin API version this build serves.
+pub const APP_API_VERSION: u32 = 1;
+
+pub fn is_app_runtime(m: &PluginManifest) -> bool {
+    m.runtime == "app"
 }
 
 fn default_main() -> String {
@@ -160,6 +180,21 @@ pub fn validate_manifest(m: &PluginManifest, folder_name: &str, app_version: &st
             m.main
         ));
     }
+    match m.runtime.as_str() {
+        "worker" => {}
+        "app" => match m.api_version {
+            None => problems.push("runtime 'app' requires apiVersion".to_string()),
+            Some(n) if n > APP_API_VERSION => {
+                problems.push(format!("apiVersion {n} needs a newer Conduit"))
+            }
+            Some(_) => {}
+        },
+        other => problems.push(format!("unknown runtime '{other}'")),
+    }
+    if is_app_runtime(m) {
+        // App plugins are trusted as a whole: no per-permission or hook grants.
+        return problems;
+    }
     for perm in &m.permissions {
         if !KNOWN_PERMISSIONS.contains(&perm.as_str()) {
             problems.push(format!("unknown permission '{}'", perm));
@@ -187,6 +222,58 @@ pub struct PluginRecord {
     /// The manifest version the user last consented to (for escalation detection).
     #[serde(default)]
     pub consented_version: String,
+    /// Content hash of the bundle the user approved (app plugins).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub consented_hash: String,
+    /// Loaded from a dev folder rather than installed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dev: bool,
+}
+
+/// SHA-256 (lowercase hex) over manifest, main and styles, each preceded by its
+/// length as 8 little-endian bytes so bytes cannot move between files unnoticed.
+pub fn content_hash(manifest: &[u8], main: &[u8], styles: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [manifest, main, styles] {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The files of one plugin folder, as read, plus their hash.
+/// Fields are consumed by later tasks (app plugin loading).
+#[allow(dead_code)]
+pub struct Bundle {
+    pub manifest_raw: Vec<u8>,
+    pub source: String,
+    pub styles: String,
+    pub hash: String,
+}
+
+/// Read `manifest.json`, the manifest's `main` and `styles.css` (absent = empty).
+/// The hash covers exactly the bytes returned.
+pub fn read_bundle(dir: &Path) -> Result<Bundle, String> {
+    let manifest_raw = std::fs::read(dir.join("manifest.json")).map_err(|e| e.to_string())?;
+    let text = std::str::from_utf8(&manifest_raw).map_err(|e| e.to_string())?;
+    let m = parse_manifest(text)?;
+    if !main_path_is_safe(&m.main) {
+        return Err("main path escapes plugin folder".into());
+    }
+    let source = std::fs::read_to_string(dir.join(&m.main)).map_err(|e| e.to_string())?;
+    let styles = match std::fs::read_to_string(dir.join("styles.css")) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let hash = content_hash(&manifest_raw, source.as_bytes(), styles.as_bytes());
+    Ok(Bundle {
+        manifest_raw,
+        source,
+        styles,
+        hash,
+    })
 }
 
 fn read_descriptor(dir: &Path, records: &[PluginRecord]) -> Option<PluginDescriptor> {
@@ -198,12 +285,14 @@ fn read_descriptor(dir: &Path, records: &[PluginRecord]) -> Option<PluginDescrip
         Ok(m) => {
             let problems = validate_manifest(&m, &folder, env!("CARGO_PKG_VERSION"));
             let record = records.iter().find(|r| r.id == m.id).cloned();
+            let content_hash = read_bundle(dir).map(|b| b.hash).unwrap_or_default();
             Some(PluginDescriptor {
                 id: m.id.clone(),
                 path,
                 manifest: Some(m),
                 problems,
                 record,
+                content_hash,
             })
         }
         Err(e) => Some(PluginDescriptor {
@@ -212,6 +301,7 @@ fn read_descriptor(dir: &Path, records: &[PluginRecord]) -> Option<PluginDescrip
             manifest: None,
             problems: vec![e],
             record: None,
+            content_hash: String::new(),
         }),
     }
 }
@@ -315,6 +405,103 @@ mod tests {
                 "contributes":{"hooks":["session.start"]}}"#,
         )
         .unwrap()
+    }
+
+    fn app() -> PluginManifest {
+        parse_manifest(
+            r#"{"id":"hello","name":"Hello","version":"1.0.0",
+            "minAppVersion":"0.14.0","runtime":"app","apiVersion":1}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn runtime_defaults_to_worker() {
+        assert_eq!(good().runtime, "worker");
+        assert!(!is_app_runtime(&good()));
+        assert!(is_app_runtime(&app()));
+    }
+
+    #[test]
+    fn app_manifest_is_valid() {
+        assert!(validate_manifest(&app(), "hello", "0.14.0").is_empty());
+    }
+
+    #[test]
+    fn unknown_runtime_is_a_problem() {
+        let mut m = app();
+        m.runtime = "native".into();
+        assert!(validate_manifest(&m, "hello", "0.14.0")
+            .iter()
+            .any(|s| s.contains("runtime")));
+    }
+
+    #[test]
+    fn app_runtime_needs_api_version_one() {
+        let mut m = app();
+        m.api_version = None;
+        assert!(validate_manifest(&m, "hello", "0.14.0")
+            .iter()
+            .any(|s| s.contains("apiVersion")));
+        m.api_version = Some(2);
+        assert!(validate_manifest(&m, "hello", "0.14.0")
+            .iter()
+            .any(|s| s.contains("needs a newer Conduit")));
+    }
+
+    #[test]
+    fn app_runtime_ignores_permissions_and_hooks() {
+        let mut m = app();
+        m.permissions = vec!["read:everything".into()];
+        m.contributes.hooks = vec!["session.start".into()];
+        assert!(validate_manifest(&m, "hello", "0.14.0").is_empty());
+    }
+
+    #[test]
+    fn hash_moves_with_each_file_and_with_the_split() {
+        let h = content_hash(b"m", b"ab", b"c");
+        assert_eq!(h.len(), 64);
+        assert_ne!(h, content_hash(b"m", b"ab", b"d"));
+        assert_ne!(h, content_hash(b"m", b"a", b"bc"));
+        assert_eq!(
+            content_hash(b"m", b"ab", b""),
+            content_hash(b"m", b"ab", b"")
+        );
+    }
+
+    #[test]
+    fn record_without_app_fields_serializes_as_before() {
+        let r = PluginRecord {
+            id: "x".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("consentedHash") && !json.contains("dev"));
+        let old: PluginRecord = serde_json::from_str(r#"{"id":"x","enabled":true}"#).unwrap();
+        assert_eq!(old.consented_hash, "");
+        assert!(!old.dev);
+    }
+
+    #[test]
+    fn read_bundle_treats_missing_styles_as_empty() {
+        let dir =
+            std::env::temp_dir().join(format!("conduit-plugin-bundle-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            r#"{"id":"hello","name":"H","version":"1.0.0","minAppVersion":"0.1.0","runtime":"app","apiVersion":1}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("main.js"), "module.exports = {}").unwrap();
+        let b = read_bundle(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let b = b.unwrap();
+        assert_eq!(b.styles, "");
+        assert_eq!(
+            b.hash,
+            content_hash(&b.manifest_raw, b.source.as_bytes(), b"")
+        );
     }
 
     #[test]

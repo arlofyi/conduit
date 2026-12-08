@@ -4819,6 +4819,7 @@ mod tests {
             enabled: true,
             granted_permissions: vec!["hooks:session".into()],
             consented_version: "1.0.0".into(),
+            ..Default::default()
         });
         let json = serde_json::to_string(&st).unwrap();
         let back: PersistState = serde_json::from_str(&json).unwrap();
