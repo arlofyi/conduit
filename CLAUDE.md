@@ -756,7 +756,7 @@ Conduit instead of holding its own shell tool: `conduit run --bg -- cargo build`
   an agent that is waiting on its own build.
 - **Limits:** 16 running, 64 kept (oldest finished dropped first, a running job never),
   256 KB of output per job (the tail), ids `j1, j2, …` never reused in a run.
-- **The Jobs tab exists only while the project has jobs** (`jobsForProject`): owner's
+- **The Jobs segment of the Activity tab exists only while the project has jobs** (`jobsForProject`): owner's
   project first, then the directory, and a job that belongs to no project shows in every
   project so it is never running unseen. The list is event-driven (`jobs-changed`); only a
   RUNNING job's output is polled.
@@ -1450,21 +1450,83 @@ transcript after 30 days by default (`cleanupPeriodDays`), and a root chat's his
 
 ## Where the unified session directory lives
 
-Every panel (Files/Changes/Git, tab-strip path, Open in VS Code) and the right-panel
-companion shell bind to ONE confirmed per-session directory — the worktree once it
-exists on disk, else the project root. **Never wire a new consumer to `workingDirOf`**
-(intent only; used solely by the agent-terminal spawn) — use
-`effectiveDirOf(project, session, sessionDirs)` from `src/store.ts`. The `sessionDirs`
-map is filled by the one resolver `src/hooks/useSessionDirs.ts` (1 s confirm poll via
-the Rust `dir_exists` command in `fsops.rs`, ~5 s deletion sweep; a pending worktree
-keeps NO entry — that absence holds the shell's `dirReady` gate closed). Shell
-kill+respawn on dir change lives in `Terminal.tsx` and is strictly `shellOnly` — agent
-terminals are keep-alive and must never be respawned. Design:
-`docs/superpowers/specs/2026-07-18-unified-session-directory-design.md`.
+Every panel (Files/Changes/History, tab-strip path, Open in VS Code) binds to ONE
+per-session directory, and the right-panel shells bind to a second, calmer one.
+**Never wire a new consumer to `workingDirOf`** (intent only; used solely by the
+agent-terminal spawn) — use `effectiveDirOf(project, session, sessionDirs)` from
+`src/store.ts`. Both maps are filled by the one resolver `src/hooks/useSessionDirs.ts`
+(1 s poll, ~5 s deletion sweep via the Rust `dir_exists` in `fsops.rs`); nothing else
+writes them, which is also why it may prune them.
+
+- **Two maps, one writer.** `shellBaseDirs` is the confirmed base: the worktree once it
+  exists on disk, else the project root. A pending worktree keeps NO entry there, and that
+  absence holds a shell's `dirReady` gate closed. `sessionDirs` is the same plus drift,
+  which is what the panels show. The pure decision is `sessionDirRule.ts decideDirs`.
+- **Drift is the agent's observed cwd.** Hooks carry `cwd`; `App.tsx` stores it per session
+  (`observedCwd`, runtime only, never written to `Session.worktreePath`), so Files, Changes
+  and History follow `EnterWorktree`/`ExitWorktree`. After a restart the map is empty until
+  the first hook; the base rule applies meanwhile.
+- **Shells never follow drift.** `Terminal.tsx` kills and respawns a `shellOnly` pane when
+  its directory changes; a drift-aware directory there would kill a dev server the person
+  left running. Shells read `shellBaseDirs` only (`store.seam.test.ts` holds the line).
+- **Same-repository rule.** `worktree::root_for` (the `worktree_root` command, async)
+  returns git's toplevel of the cwd only when its `--git-common-dir` canonicalizes to the
+  project's; an unrelated repository, a failure or a timeout is `None`, so a `cd` elsewhere
+  is not drift.
+- **Compare roots in git's coordinates, never path strings.** Comparing the project path
+  with git's toplevel read a project in a repo subfolder, or behind a symlink, as "the agent
+  moved" and sent the panels to the repo root. Drift is `observedRoot` != the BASE
+  directory's own toplevel, both from git. A project that is a repo subfolder maps into the
+  followed worktree (`relativeSub`, `joinDir`) when that subfolder exists there; the branch
+  bar label takes the same `sub`.
+- Design: `docs/superpowers/specs/2026-07-18-unified-session-directory-design.md`,
+  `2026-12-08-right-column-design.md`.
+
+## Where the right column lives
+
+Two panels, six tabs, grouped by subject. `src/rightTabs.ts` (pure, tested) owns the tab
+types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
+
+- **Top: what is in this checkout.** `files` · `changes` · `history` (`TopTab`; History is
+  the old Git tab, beside Changes because both read the same poll). They show
+  `effectiveDirOf`, so they follow a worktree the agent enters (see the session directory).
+- **Bottom: `terminals` · `session` · `activity`** (`BottomTab`). Both are runtime state;
+  nothing persists them.
+- **Session** (`SessionTab.tsx`) is one scroll of collapsible sections: Model, Subagents,
+  Agent profile. Collapsed state is per machine (`conduit.sessionSections`, read through
+  `readCollapsed`, which drops unknown names). A section with nothing to show is omitted.
+- **Activity** (`ActivityTab.tsx`) is a segmented control: Jobs, Decisions, Messages. A
+  segment exists only when it has content (`activitySegments`: jobs for the project;
+  continuity reachable), and the tab exists only while it has a segment. When the selected
+  segment goes, `pickSegment` takes the first that remains; when the tab goes while selected,
+  the column falls back to Terminals. Its label carries the running-job count. A segment that
+  comes back is not re-selected. Do not give it back its own tab to "make it findable": an
+  always-empty tab is the noise this regroup removed.
+- **No tab is called "Agents".** That word belongs to the sidebar's hired agents.
+- **Several shells per session** (`TerminalsTab.tsx`, `hooks/useShells.ts`, pure model in
+  `src/shells.ts`). The first shell keeps `<session>::term`, so app control, sudo and the
+  phone still address it; others are `<session>::term-<k>`, `k` in `[a-z0-9]{1,16}`. Rust
+  recognises exactly that shape (`shell_ids.rs`) and `shells.ts` refuses to produce any
+  other. The list is `localStorage` `conduit.shells`, never `state.json` (the orphan-sweep
+  rule: a new field there is one more way an older build fails to parse it). A corrupt blob
+  reads as one shell per session and is backed up once on the next write; extra shells that
+  were running stay alive, unlisted, until their session is stopped, deleted or reaped.
+- **Shells are keep-alive.** One `TerminalView shellOnly` per shell, mounted in stable id
+  order, never reparented; the accordion only changes CSS. An added shell spawns when first
+  expanded. Closing a shell that has started asks first, then kills that one PTY. Shells
+  never follow worktree drift; the row says where the agent went instead.
+- **`shell_type`/`shell_read` address the first shell only.** Widening them is a decision
+  about what an agent may type into, not a naming change.
+- **There is no To-dos panel, and `CLAUDE_CODE_ENABLE_TASKS=0` must not come back.** The
+  panel was fed by `TodoWrite`, which Claude only fires with its Task tools switched off, so
+  Conduit forced that on every session. Removing the panel removed the reason; putting the
+  override back withholds Claude's own task tools from everyone. The `todos` hook verb and
+  fleet's todo counters stay (other agents emit them; `fleet_list` reports them).
+- Design: `docs/superpowers/specs/2026-12-08-right-column-design.md`.
 
 ## Where the continuity panels live
 
-Two READ-ONLY right-column tabs (Decisions, Messages) mirror continuity's running memory
+Two READ-ONLY Activity segments (Decisions, Messages) mirror continuity's running memory
 for the active project. Conduit never writes that database — continuity owns every write.
 
 - Rust: `continuity_read.rs` owns the path + read-only open (board presence/handoffs);
@@ -1484,7 +1546,7 @@ for the active project. Conduit never writes that database — continuity owns e
   while its decisions do not (scoped by author). That asymmetry is intended: `FeedMessage.foreign`
   is set in `read_messages` when the SENDER is outside the scope set, and the panel dims and
   badges those rows. The projection decides it — the UI never re-derives scope.
-- UI: `ContinuityPanels.tsx` (rows + detail modal), tabs in `RightColumn.tsx`, state in
+- UI: `ContinuityPanels.tsx` (rows + detail modal), segments in `ActivityTab.tsx`, state in
   `store.ts` (`continuityFeed`), polled at 4 s by `hooks/useContinuityFeed.ts` —
   deliberately separate from `useBoard`'s 1.5 s poll and its `board_enabled` gate.
 - **The bundled plugin dir must lose its `\\?\` prefix before it reaches `--plugin-dir`.**
@@ -1754,8 +1816,8 @@ as it serves Ollama.
   `supported_parameters`; its ABSENCE stays `None` ("unknown"), never `Some(false)`, because
   `pickable` treats an explicit false as disqualifying.
 - **UI: one editor, two scopes.** `EndpointEditor.tsx` is the per-AGENT form, used by both
-  Settings -> Model endpoints (`EndpointsPanel.tsx`) and the per-SESSION Model tab
-  (`ModelPanel.tsx`), so the two cannot drift. The Model tab is session-scoped by
+  Settings -> Model endpoints (`EndpointsPanel.tsx`) and the per-SESSION Model section of the Session tab
+  (`ModelPanel.tsx`), so the two cannot drift. That section is session-scoped by
   construction and renders only controls the selected agent actually supports; with no
   session selected it shows a placeholder, never the global defaults -- it answers "what is
   THIS session running", and defaults there would make the answer a guess.
@@ -1890,7 +1952,7 @@ starting a worker on OpenRouter.
 
 ## Where the agent profile panel lives
 
-`agent_profile.rs` + `AgentPanel.tsx` -- the Agent tab. The Model tab answers "what is this
+`agent_profile.rs` + `AgentPanel.tsx` -- the Agent profile section of the Session tab. The Model section answers "what is this
 running on"; this answers "what does it know and what can it reach".
 
 - **Adaptive, and an empty section is OMITTED rather than drawn empty.** Agents expose very
@@ -2099,8 +2161,8 @@ because a session on a non-default account writes elsewhere. The per-session rea
 own id names a conversation it has left (see "Where conversation continuity lives"):
 `transcript.rs` (mobile chat items), `context_window.rs` (the per-tab context meter — scans
 BACKWARDS with a substring pre-filter and reads only the trailing 1 MB; the window is resolved
-by model FAMILY because Claude Code runs opus/sonnet at 1M while the id stays bare), `subagents.rs` (the right panel's
-Agents tab), and `transcript_index.rs` (palette search over past conversations). All are
+by model FAMILY because Claude Code runs opus/sonnet at 1M while the id stays bare), `subagents.rs` (the Session tab's
+Subagents section), and `transcript_index.rs` (palette search over past conversations). All are
 read-only and degrade to "show less" rather than erroring. Tool results arrive as separate `result` items paired to their call by `toolUseId` in each renderer's grouping function, and the quiet-fold rule (and the running/unknown rule for a call with no result) must stay identical in `src/chatItems.ts` and `mobile/src/logic/feed.ts`.
 
 **User/system lines are classified in one place:** `transcript_user.rs` decides whether a
@@ -2160,13 +2222,22 @@ restore path, not two.
 
 Two things about the budget are easy to get wrong and are now pinned by tests:
 
-- **It counts SESSIONS, not tmux sessions.** Conduit creates two tmux sessions per Conduit
-  session (the agent and its `__term` companion shell), so counting tmux sessions made
-  `max_detached: 24` really mean twelve. Worse, a companion shell is a login shell that goes
-  quiet the moment you stop typing, so it dominates the least-recently-active sort — a batch
-  could spend itself killing four ~1 MB shells while the ~300 MB agents beside them survived.
-  `group_sessions` collapses the halves: a group is attached if EITHER half is, its activity
-  is the LATER of the two, and a reap takes both names.
+- **It counts SESSIONS, not tmux sessions.** Conduit creates one tmux session per Conduit
+  session for the agent plus one per shell (`__term`, `__term-<k>`), so counting tmux
+  sessions made `max_detached: 24` really mean twelve or fewer. Worse, a shell is a login
+  shell that goes quiet the moment you stop typing, so it dominates the least-recently-active
+  sort — a batch could spend itself killing ~1 MB shells while the ~300 MB agents beside them
+  survived. `group_sessions` collapses them (`split_name`): a group is attached if ANY member
+  is, its activity is the LATEST of them, and a reap takes every name.
+- **A new PTY id shape must be taught to all three startup sweeps**, or "kept on stop"
+  becomes "deleted on restart". They are keyed on live SESSION ids and each would otherwise
+  treat an unknown id as an orphan: `tmux::orphans` (kills the tmux session),
+  `scrollback::sweep`/`keeps` (deletes the snapshot) and the session-files sweep.
+  `shell_ids.rs` owns the naming (`first`, `owner`, `owner_of_tmux_rest`) and every one of
+  them asks it; `PtyManager::shell_ids`/`kill_shells`/`retire_shells` enumerate a session's
+  shells by prefix from the registry and tmux, so no caller formats `{id}::term` to tear
+  down. Retire keeps every shell's snapshot, as for the agent. Extra shells are not in
+  `state.json` (see the right column), so their owner being live is what keeps them.
 - **The macOS pressure reading asks the kernel, not `vm_stat` arithmetic.**
   `free + inactive + speculative` is a Linux-shaped stand-in and it reported 7.4 GB
   "available" on a 24 GB Mac at 20.7 GB used with 7.8 GB of swap, because on a
