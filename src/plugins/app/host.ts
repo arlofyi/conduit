@@ -9,6 +9,7 @@ import { clearSlotReports } from "../../extensions/select";
 import { runtimeOf, type PluginDescriptor } from "../types";
 import { buildApp, pluginRequire, procRouter } from "./api";
 import { Plugin, disposeAll, runOnload } from "./plugin";
+import { isNoSuchProcess } from "./native";
 import { pickExport, wrapSource } from "./requireShim";
 
 /** How long `onload` may take before the plugin is counted as running anyway. */
@@ -139,6 +140,8 @@ class AppPluginHostImpl {
         this.stopAfterStart.add(id);
         return;
       }
+      // A failed plugin kept no entry, but its window may still track programs it started.
+      await this.killOwnProcesses(id);
       const hadError = this.errors.delete(id);
       this.attempted.delete(id);
       if (hadError) this.notify();
@@ -166,7 +169,7 @@ class AppPluginHostImpl {
       try {
         await invoke("plugin_proc_kill", { id, proc });
       } catch (err) {
-        reportPluginError(id, "could not kill a process", err);
+        if (!isNoSuchProcess(err)) reportPluginError(id, "could not kill a process", err);
       }
     }
     procRouter.dropPlugin(id);
@@ -216,6 +219,7 @@ class AppPluginHostImpl {
     if (e.dead) return;
     e.dead = true;
     e.style?.remove();
+    void this.killOwnProcesses(e.id);
     if (this.running.get(e.id) === e) this.running.delete(e.id);
     this.errors.set(e.id, messageOf(err));
     reportPluginError(e.id, "onload failed", err);

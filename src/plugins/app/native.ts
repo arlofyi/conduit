@@ -43,8 +43,23 @@ function stringRecord(method: string, field: string, v: unknown): Record<string,
 }
 
 function timeout(method: string, v: unknown): number {
-  if (typeof v !== "number" || !Number.isFinite(v)) fail(method, "timeoutMs", "a number");
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0) fail(method, "timeoutMs", "a whole number of milliseconds, 0 or more");
   return v;
+}
+
+/** True for the rejection a kill gets when the process is already gone. */
+export function isNoSuchProcess(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e);
+  return msg.includes("no such process");
+}
+
+/** Runs a kill; a process that already exited is success, anything else still rejects. */
+export async function quietKill(kill: () => Promise<unknown>): Promise<void> {
+  try {
+    await kill();
+  } catch (e) {
+    if (!isNoSuchProcess(e)) throw e;
+  }
 }
 
 export interface RunOptions { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number }
@@ -121,7 +136,9 @@ export interface ProcEvent { plugin: string; proc: string; kind: "stdout" | "std
 export interface ProcHandlers { stdout?: (chunk: string) => void; stderr?: (chunk: string) => void; exit?: (code: number | null) => void }
 
 /** How long output for a process nobody registered yet is held. */
-export const EARLY_OUTPUT_MS = 2000;
+export const HOLD_OUTPUT_MS = 2_000;
+/** An `exit` is held much longer: a handle that registers late must still learn it ended. */
+export const HOLD_EXIT_MS = 60_000;
 /** The most events held per plugin. */
 export const EARLY_OUTPUT_MAX = 256;
 
@@ -178,9 +195,9 @@ export class ProcRouter {
   }
 
   private prune(): void {
-    const cutoff = this.now() - EARLY_OUTPUT_MS;
+    const now = this.now();
     for (const [plugin, q] of this.held) {
-      const keep = q.filter((h) => h.at >= cutoff);
+      const keep = q.filter((h) => now - h.at <= (h.e.kind === "exit" ? HOLD_EXIT_MS : HOLD_OUTPUT_MS));
       if (keep.length === 0) this.held.delete(plugin);
       else if (keep.length !== q.length) this.held.set(plugin, keep);
     }

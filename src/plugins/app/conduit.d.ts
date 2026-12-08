@@ -58,7 +58,7 @@ declare module "conduit" {
   }
 
   export interface DirEntry { name: string; isDir: boolean; isFile: boolean; isSymlink: boolean }
-  export interface FileStat { isDir: boolean; isFile: boolean; isSymlink: boolean; size: number; modifiedMs: number }
+  export interface FileStat { isDir: boolean; isFile: boolean; isSymlink: boolean; size: number; modifiedMs: number | null }
 
   export interface SpawnHandle {
     /** The process id Conduit gave it (`p1`, `p2`, ...). */
@@ -73,6 +73,7 @@ declare module "conduit" {
     write(data: string): Promise<void>;
     /** Close standard input, so a filter such as `cat` or `jq` can finish. */
     end(): Promise<void>;
+    /** Ends the program and its children. Resolves quietly if it already exited. */
     kill(): Promise<void>;
   }
 
@@ -124,7 +125,7 @@ declare module "conduit" {
       remove(path: string, opts?: { recursive?: boolean }): Promise<void>;
     };
     /** Run a program to completion. No shell: `command` is a program and `args` its arguments
-     *  (`["-c", "..."]` to a shell yourself). Output is capped at 4 MiB per stream. */
+     *  (`["-c", "..."]` to a shell yourself). Output is capped at 4 MiB per stream. Counts toward the 8-process limit together with `spawn`. */
     exec(command: string, args?: string[], opts?: RunOptions): Promise<ExecResult>;
     /** Start a program and stream its output. At most 8 running per plugin; they are killed when
      *  the plugin stops. No shell. */

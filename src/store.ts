@@ -3483,7 +3483,9 @@ export const useStore = create<AppState>((set, get) => {
       if (!enabled) {
         pluginHost.stopAll();
         await appPluginHost.stopAll();
-        for (const p of get().plugins) await killPluginProcesses(p.id);
+        for (const p of get().plugins) {
+          if (p.manifest && runtimeOf(p) === "app") await killPluginProcesses(p.id);
+        }
       }
       for (const p of get().plugins) {
         if (p.manifest && p.problems.length === 0) {

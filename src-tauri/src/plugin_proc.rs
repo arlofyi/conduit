@@ -975,22 +975,24 @@ pub fn plugin_proc_close_stdin(
     close_stdin(&procs, &id, &proc)
 }
 
-/// Off the async workers: on Windows a kill runs `taskkill` and waits for it.
+/// NOT gated, like `plugin_kill_all`: a window stops a plugin precisely when it stopped being
+/// runnable (files moved, approval lost, disabled elsewhere), and the gate would refuse the
+/// kill and leave the programs running. Ending a process is always safe; the process must
+/// still belong to `id` (`kill_proc`). Off the async workers: on Windows a kill runs
+/// `taskkill` and waits for it.
 #[tauri::command]
 pub async fn plugin_proc_kill(
     id: String,
     proc: String,
-    store: State<'_, Arc<Store>>,
     procs: State<'_, Arc<PluginProcs>>,
 ) -> Result<(), String> {
-    let store = store.inner().clone();
+    if !crate::plugins::is_valid_id(&id) {
+        return Err("invalid plugin id".into());
+    }
     let procs = procs.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::plugin_native::gate(&id, &store)?;
-        kill_proc(&procs, &id, &proc)
-    })
-    .await
-    .map_err(|e| format!("kill task failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || kill_proc(&procs, &id, &proc))
+        .await
+        .map_err(|e| format!("kill task failed: {e}"))?
 }
 
 /// Not gated: a plugin that was just turned off must still have its processes ended
@@ -1360,6 +1362,21 @@ mod tests {
         let (emit, _) = recorder();
         let next = spawn(&procs, "p", "/bin/echo", &[], emit).unwrap();
         assert_ne!(next, id);
+        assert!(eventually(5, || procs.running("p") == 0));
+    }
+
+    /// The kill path takes no `Store`, so it cannot consult the gate: a plugin that lost its
+    /// approval can still have its process ended, and a foreign process is still refused.
+    #[cfg(unix)]
+    #[test]
+    fn kill_proc_needs_no_gate_and_refuses_a_foreign_process() {
+        let _one = serial();
+        let procs = PluginProcs::new();
+        let (emit, _events) = recorder();
+        let id = spawn(&procs, "p", "/bin/sleep", &["30"], emit).unwrap();
+        assert!(kill_proc(&procs, "q", &id).is_err());
+        assert_eq!(procs.running("p"), 1);
+        kill_proc(&procs, "p", &id).unwrap();
         assert!(eventually(5, || procs.running("p") == 0));
     }
 

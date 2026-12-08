@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ProcRouter, ProcSink, argsOf, bytesArg, fromBase64, httpRequest, nonEmpty, removeRecursive, runOpts, text, toBase64,
-  EARLY_OUTPUT_MAX, type ProcEvent,
+  EARLY_OUTPUT_MAX, isNoSuchProcess, quietKill, type ProcEvent,
 } from "./native";
 
 const ev = (plugin: string, proc: string, kind: ProcEvent["kind"], data?: string, code?: number | null): ProcEvent =>
@@ -47,6 +47,24 @@ describe("ProcRouter", () => {
     expect(got).toEqual([]);
     r.add("a", "p9", { stdout: (c) => got.push(c) });
     expect(got).toEqual(["new"]);
+  });
+
+  it("holds an exit for 60 s while output is dropped after 2 s", () => {
+    let t = 0;
+    const r = new ProcRouter(() => t);
+    r.dispatch(ev("a", "p1", "stdout", "out"), () => {});
+    r.dispatch(ev("a", "p1", "exit", undefined, 4), () => {});
+    r.dispatch(ev("a", "p2", "exit", undefined, 5), () => {});
+    t = 10_000;
+    r.dispatch(ev("a", "p3", "stdout", "tick"), () => {});
+    const got: string[] = [];
+    r.add("a", "p1", { stdout: (c) => got.push(c), exit: (c) => got.push(`x${c}`) });
+    expect(got).toEqual(["x4"]);
+    expect(r.procsOf("a")).toEqual([]);
+    t = 61_000;
+    r.dispatch(ev("a", "p4", "stdout", "tick"), () => {});
+    r.add("a", "p2", { exit: (c) => got.push(`late${c}`) });
+    expect(got).toEqual(["x4"]);
   });
 
   it("holds at most 256 events per plugin, keeping the newest", () => {
@@ -151,6 +169,9 @@ describe("argument checks", () => {
     expect(() => runOpts({ env: { A: 1 } })).toThrow(/env/);
     expect(() => runOpts({ timeoutMs: "5" })).toThrow(/timeoutMs/);
     expect(() => runOpts({ stdin: 1 })).toThrow(/stdin/);
+    expect(() => runOpts({ timeoutMs: -1 })).toThrow(/timeoutMs/);
+    expect(() => runOpts({ timeoutMs: 1.5 })).toThrow(/timeoutMs/);
+    expect(runOpts({ timeoutMs: 0 })).toEqual({ timeoutMs: 0 });
   });
 
   it("names the method and field", () => {
@@ -183,6 +204,8 @@ describe("argument checks", () => {
     expect(() => httpRequest("u", { headers: { A: 1 } })).toThrow(/headers/);
     expect(() => httpRequest("u", { body: 1 })).toThrow(/body/);
     expect(() => httpRequest("u", { timeoutMs: "1" })).toThrow(/timeoutMs/);
+    expect(() => httpRequest("u", { timeoutMs: -5 })).toThrow(/timeoutMs/);
+    expect(() => httpRequest("u", { timeoutMs: 0.5 })).toThrow(/timeoutMs/);
     expect(() => httpRequest("u", { responseType: "json" })).toThrow(/responseType/);
   });
 });
@@ -200,5 +223,14 @@ describe("base64", () => {
     const back = fromBase64(toBase64(b));
     expect(back.length).toBe(b.length);
     expect(back.every((v, i) => v === b[i])).toBe(true);
+  });
+});
+
+describe("quietKill", () => {
+  it("treats a process that already exited as success and rethrows anything else", async () => {
+    expect(isNoSuchProcess(new Error("no such process: p1"))).toBe(true);
+    expect(isNoSuchProcess("no such process: p1")).toBe(true);
+    await expect(quietKill(() => Promise.reject("no such process: p1"))).resolves.toBeUndefined();
+    await expect(quietKill(() => Promise.reject(new Error("denied")))).rejects.toThrow("denied");
   });
 });

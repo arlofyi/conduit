@@ -16,7 +16,7 @@ import { reportPluginError } from "./host";
 import { Plugin, type PluginApp } from "./plugin";
 import { HOST_MODULES, makeRequire } from "./requireShim";
 import {
-  ProcRouter, ProcSink, argsOf, bytesArg, fromBase64, httpRequest, nonEmpty, removeRecursive, runOpts, text, toBase64,
+  ProcRouter, ProcSink, argsOf, bytesArg, fromBase64, httpRequest, nonEmpty, quietKill, removeRecursive, runOpts, text, toBase64,
 } from "./native";
 
 /** Output of the processes THIS window started, routed to their spawn handles. */
@@ -168,9 +168,7 @@ export function buildApp(id: string): ConduitApp {
         end: async () => {
           await invoke("plugin_proc_close_stdin", { id, proc });
         },
-        kill: async () => {
-          await invoke("plugin_proc_kill", { id, proc });
-        },
+        kill: () => quietKill(() => invoke("plugin_proc_kill", { id, proc })),
       };
     },
     http: {
