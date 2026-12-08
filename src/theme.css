@@ -7426,25 +7426,7 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
   line-height: 1.4;
   color: var(--text-dim);
 }
-.letter-badge {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  font-size: 8.5px;
-  font-weight: 600;
-  color: var(--text-mid);
-}
-.badge-row .name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+
 
 /* The footer bar: every control a square cell with a rule at its left, the status
    control included (it used to be a floating pill with a round hover). */

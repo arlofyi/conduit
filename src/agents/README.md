@@ -26,11 +26,20 @@ Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`
 | A local `confirm()` is named `carryOut()` in two files | `src/confirm.seam.test.ts` forbids a bare `confirm(` |
 | `agents.css` carries the part of Tailwind's base reset the components assume, scoped to `.agents-root` | Conduit runs Tailwind without its reset; unscoped it would restyle the whole app. `.agents-root` is also on `DIALOG_SURFACE` and `POPOVER_SURFACE`, which are drawn in a portal |
 | The Hire dialog says what an agent can do HERE | Inside Conduit an agent has no leads to ask and reads no repo (see `sidecars/agents/README.md`) |
+| `Avatar` centres its letter with grid, not flex | Conduit's WebKit drew the letter bottom-left in a small flex box (measured) |
 | Four DOM tests name `happy-dom` themselves | Rooms' suite runs in happy-dom; Conduit's default is node |
+
+## Services
+
+`features/connector/ConnectDialog.tsx` (Rooms' "Connect a service": the catalogue, sign-in,
+"Add one by address") is opened from Settings → MCP servers. `useConnectedServices` gives
+that page each connected service with the loopback address a coding agent is given for it,
+and `src/serviceSync.ts` keeps Conduit's MCP list in step. A service row's address carries
+its key and is never shown. Design: `docs/superpowers/specs/2026-12-08-services-design.md`.
 
 ## Cut
 
-Not copied, with a comment where each was cut: the services tab, the product dialog,
+Not copied, with a comment where each was cut: the services tab in an agent's pane, the product dialog,
 started-session cards, artifact cards and the dock, task and doc links, rooms, the in-app
 browser, Rooms' own shell, settings and theme picker.
 

@@ -217,6 +217,9 @@ fn pty_spawn(
     // sends the definitions it already holds, looked up fresh at every spawn. None =
     // inherit (no MCP flags), which is the pre-allowlist behavior.
     mcp_allowlist: Option<Vec<crate::agent::McpServer>>,
+    // Names of the MCP rows that are connected SERVICES (the registry is the frontend's).
+    // A private session is not allowed to call them; see `agent::service_denies`.
+    mcp_services: Option<Vec<String>>,
     // IDE announce (2026-09-23 spec): whether this spawn starts a per-session IDE
     // server and points claude at it. None = true (the pref's default), so older
     // frontends keep announcing without resending the arg.
@@ -411,6 +414,11 @@ fn pty_spawn(
     // frontend's localStorage, so Rust can't resolve a name to a command on its own). If the
     // two disagree -- stale frontend state, a server deleted from the registry since -- the
     // persisted names win and an unresolvable one is simply dropped.
+    let denied_mcp = crate::agent::service_denies(
+        !shell_only && agent == crate::agent::AgentId::Claude,
+        store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id),
+        &mcp_services.unwrap_or_default(),
+    );
     let allowlist = (!shell_only && agent == crate::agent::AgentId::Claude)
         .then(|| store.session_mcp_servers(&session_id))
         .flatten()
@@ -826,6 +834,7 @@ fn pty_spawn(
         agent_effort.map(str::to_string),
         resume_token,
         strict_mcp,
+        denied_mcp,
         ide_port,
         on_event,
     );

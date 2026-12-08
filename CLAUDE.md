@@ -469,7 +469,10 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
 - **Started by the window, not by Rust at launch**: the Agents section's first read calls
   `agents_endpoint`. The sidebar shows that section, so in practice the engine starts with
   the first window on macOS when the binary exists; it has to be up for schedules to fire.
-  There is no switch to turn it off yet (the design calls for one). **Stopped by two
+  `agentsEnabled` (Settings → General, default on) is the switch: off, `setEngineEnabled`
+  makes every read fail at once with `AGENTS_OFF` WITHOUT calling `agents_endpoint`, the
+  event stream is not opened, the two sidebar sections are not drawn, and `agents_stop`
+  is called. `AgentsProvider` stays mounted either way (keep-alive rule). **Stopped by two
   independent paths**: `AgentsHost::stop` (quit, `prepare_for_update`, `agents_stop`) and
   the engine watching `CONDUIT_PARENT_PID`. A scheduled agent spends the user's Claude
   plan; it must not keep running behind an app that is gone.
@@ -481,8 +484,22 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
 - macOS only (`#[cfg(target_os = "macos")]`); elsewhere `agents_endpoint` says so. The
   binary is built, never committed (`src-tauri/binaries/`), and a build without it must
   still run: `find_binary` returning `None` is an ordinary answer.
-- `open-graph-memory` is a PRIVATE git dependency of the sidecar: installing it needs
-  access to that repository.
+- **It ships through `tauri.release-macos.conf.json`, never `tauri.conf.json`.** An
+  `externalBin` in the shared config must exist for EVERY build (dev, CI, Windows, Linux).
+  The release workflow's macOS leg builds `conduit-agents-universal-apple-darwin`
+  (`bun run build.ts --universal`, two halves joined with lipo) and passes that config,
+  which also adds `entitlements.release.plist`. Three tests in `agents_host.rs` pin it.
+- **`allow-jit` and nothing wider.** Under the hardened runtime the Bun-compiled engine
+  stops at `SharedArrayBuffer is not defined` without it and starts with it alone
+  (measured on an ad-hoc signed copy). Tauri signs app and engine with one entitlements
+  file, so Conduit carries it too. A real notarized release has NOT been run yet.
+- **`port_is_free` connects as well as binds.** `std` binds with SO_REUSEADDR and the bind
+  succeeds on macOS while another engine listens on the wildcard address; a second
+  Conduit (a dev build beside the installed app) was handed 8559 and its engine died.
+- `open-graph-memory` is VENDORED (`sidecars/agents/vendor/open-graph-memory`, unmodified,
+  Apache-2.0, `NOTICE.md` names the commit). It used to be a git dependency on a private
+  repository, which no CI and no outside contributor could install. The engine must build
+  from this repository alone; a test in `agents_host.rs` refuses a git dependency.
 - **The screens are `src/agents/`** (Rooms' components; `src/agents/README.md` lists what
   differs). Import them as `./agents/index`: plain `./agents` is `src/agents.ts`, the agent
   CLI list. `AgentsProvider` wraps everything inside `.app-root` and must stay mounted
@@ -494,6 +511,45 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   `src/agents/tokens.css` is imported LAST in `src/tailwind.css`: the `initial` resets
   there clear any token defined before them, which then silently makes no CSS.
 - Design: `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
+
+## Where services live
+
+A service (Sentry, Linear, ...) is connected and signed in to by the agents engine, which
+already carried Rooms' catalogue (48 vendor-run MCP servers) and its OAuth sign-in. What
+Conduit adds is making a connected service usable by the coding agents.
+
+- **An agent is never given a token.** OAuth access tokens last about an hour, so one
+  written into an agent's config is stale almost at once and sits on disk as a live
+  secret. The engine serves each service again at `/api/mcp/<connector id>?key=…`
+  (`sidecars/agents/src/connectors/passThrough.ts`), adds the current sign-in and forwards
+  without buffering; the agent is registered with that loopback address through the
+  ordinary `mcp_apply`.
+- **The pass-through is mounted BEFORE the engine's token check** and has its own door: a
+  key derived per connector from `<engine data dir>/mcp-key`, and any `Origin` refused
+  first. Only MCP's own headers cross it in either direction.
+- **A service row in the MCP list carries `serviceId`, and its `url` holds the key.** Never
+  render that url (`McpMatrix.tsx` shows a status line instead), and remove a service by
+  disconnecting it in the engine, not by dropping its row: `serviceSync` (pure, tested)
+  would list it again.
+- **`serviceSync(registry, null)` changes nothing.** `null` is "the engine did not answer",
+  not "nothing is connected"; treating it as empty would unregister every service from
+  every agent whenever the engine is slow to start.
+- **An address is only handed out while the engine is on its home port** (8559): agents
+  store it, and one given out on another port breaks at the next start.
+- **A private Claude session may not CALL a service** (`agent::service_denies` ->
+  `--disallowedTools mcp__<name>` in `build_script`/`build_script_win`). The servers are
+  registered user-scope, so every session lists them; a private one (`silo || local_only`)
+  is denied their tools rather than not told they exist. The frontend names which rows
+  are services (`mcpServices` on `pty_spawn`); Rust decides whether the session is private.
+  Claude only: no other agent has a measured way to deny a server, so a private Codex,
+  Gemini, Command Code or Hermes session CAN still call a service switched on for it.
+- **A connected service is also a chat** (`ServicesSection`, the same `agent:<id>` view as
+  a hired agent; `AgentsProvider` lists both kinds and each section takes its own). A
+  service row has no menu and its chat has no Schedules/Persona buttons: those ask the
+  engine for a hired agent's, and disconnecting lives in ONE place, the MCP page.
+- NOT done yet: the live check of streaming against a real service; the private rule for
+  agents other than Claude; the service-details tab in the pane.
+- Design: `docs/superpowers/specs/2026-12-08-services-design.md`.
 
 ## Where the sidebar's order and products live
 

@@ -158,18 +158,27 @@ impl AgentsHost {
             // Gone, or never came up: clear it away and start again.
             terminate(slot.take());
         }
-        let mut child = spawn(data_dir)?;
-        match await_endpoint(data_dir, &mut child) {
-            Ok(found) => {
-                crate::diag::info("agents", format!("engine listening on port {}", found.port));
-                *slot = Some(child);
-                Ok(found)
-            }
-            Err(e) => {
-                terminate(Some(child));
-                Err(e)
+        // Checking a port and then starting on it is a race: another Conduit's engine can
+        // take the port in between, and ours then stops at once. So a start that dies is
+        // tried again on the next port, a few times, before it is called a failure.
+        let mut tried: Vec<u16> = Vec::new();
+        let mut last = String::new();
+        for _ in 0..START_ATTEMPTS {
+            let (mut child, port) = spawn(data_dir, &tried)?;
+            match await_endpoint(data_dir, &mut child) {
+                Ok(found) => {
+                    crate::diag::info("agents", format!("engine listening on port {}", found.port));
+                    *slot = Some(child);
+                    return Ok(found);
+                }
+                Err(e) => {
+                    terminate(Some(child));
+                    tried.push(port);
+                    last = e;
+                }
             }
         }
+        Err(last)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -187,6 +196,20 @@ impl AgentsHost {
 fn read_endpoint(data_dir: &Path, pid: u32) -> Option<Endpoint> {
     let text = std::fs::read_to_string(data_dir.join(RUNTIME_FILE)).ok()?;
     parse_runtime_file(&text, pid)
+}
+
+/// Whether nothing is listening on a loopback port.
+///
+/// Binding alone does not answer that: `std` binds with SO_REUSEADDR, and the bind
+/// succeeds on macOS while another program is listening there on the wildcard address.
+/// Measured on 2026-12-08: with one engine on 8559, a bind to 127.0.0.1:8559 succeeded,
+/// the port was handed to a second engine, and that engine stopped with "Port 8559 is
+/// taken". So a port is free only if it can be bound AND nothing answers a connection.
+fn port_is_free(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let answered =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)).is_ok();
+    !answered && std::net::TcpListener::bind(addr).is_ok()
 }
 
 /// The engine's binary: beside Conduit's own executable in a built app, or in
@@ -207,7 +230,7 @@ fn find_binary() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn spawn(data_dir: &Path) -> Result<Child, String> {
+fn spawn(data_dir: &Path, skip: &[u16]) -> Result<(Child, u16), String> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
@@ -215,7 +238,7 @@ fn spawn(data_dir: &Path) -> Result<Child, String> {
         .ok_or_else(|| "This build of Conduit does not include the agents engine.".to_string())?;
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("Could not make the agents folder: {}", e.kind()))?;
-    let port = pick_port(|p| std::net::TcpListener::bind(("127.0.0.1", p)).is_ok())
+    let port = pick_port(|p| !skip.contains(&p) && port_is_free(p))
         .ok_or_else(|| "No free port for the agents engine.".to_string())?;
     // A runtime file from an earlier engine must not be read as this one's.
     let _ = std::fs::remove_file(data_dir.join(RUNTIME_FILE));
@@ -259,8 +282,13 @@ fn spawn(data_dir: &Path) -> Result<Child, String> {
         // through `stop`, in order, not as a stray signal.
         .process_group(0)
         .spawn()
+        .map(|child| (child, port))
         .map_err(|e| format!("Could not start the agents engine: {}", e.kind()))
 }
+
+/// How many ports a start is tried on before giving up (see `endpoint_in`).
+#[cfg(target_os = "macos")]
+const START_ATTEMPTS: usize = 3;
 
 /// How long a start may take before it is called a failure.
 #[cfg(target_os = "macos")]
@@ -444,5 +472,75 @@ mod tests {
         assert!(!dir.join(RUNTIME_FILE).exists());
         assert!(std::net::TcpStream::connect(("127.0.0.1", first.port)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_port_something_is_listening_on_is_not_free() {
+        // On the wildcard address, as the engine listens: the case a bind alone misses.
+        let held = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert!(!port_is_free(port));
+        drop(held);
+        assert!(port_is_free(port));
+    }
+
+    // ---- Packaging. A release build is the only place these are exercised, so they are
+    // pinned here: a slip would ship an app whose Agents section says there is no engine.
+
+    #[test]
+    fn an_ordinary_build_does_not_need_the_engine() {
+        // `externalBin` in the shared config would make EVERY build (dev, CI, Windows,
+        // Linux) fail unless the binary had been built first.
+        let shared = include_str!("../tauri.conf.json");
+        assert!(
+            !shared.contains("externalBin"),
+            "the engine belongs in the release config"
+        );
+    }
+
+    #[test]
+    fn the_macos_release_ships_and_entitles_the_engine() {
+        let release: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.release-macos.conf.json")).unwrap();
+        // The name `find_binary` looks for beside Conduit's own executable.
+        assert_eq!(
+            release["bundle"]["externalBin"],
+            serde_json::json!([format!("binaries/{}", binary_names("x")[0])])
+        );
+        assert_eq!(
+            release["bundle"]["macOS"]["entitlements"],
+            "entitlements.release.plist"
+        );
+        // Without this the hardened engine does not start (measured; see the plist).
+        let plist = include_str!("../entitlements.release.plist");
+        assert!(plist.contains("<key>com.apple.security.cs.allow-jit</key>"));
+        // And nothing wider than what was measured to be needed.
+        for wider in [
+            "disable-library-validation",
+            "allow-unsigned-executable-memory",
+            "allow-dyld-environment-variables",
+            "get-task-allow",
+        ] {
+            assert!(
+                !plist.contains(wider),
+                "{wider} is not needed by the engine"
+            );
+        }
+    }
+
+    #[test]
+    fn the_release_workflow_builds_the_engine_for_the_app_it_bundles() {
+        let workflow = include_str!("../../.github/workflows/release.yml");
+        assert!(workflow.contains("--config src-tauri/tauri.release-macos.conf.json"));
+        // One app for both kinds of Mac needs one engine for both.
+        assert!(workflow.contains("--target universal-apple-darwin"));
+        assert!(workflow.contains("bun run build.ts --universal"));
+        // The engine builds from this repository alone: no secret, no private repository.
+        assert!(!workflow.contains("AGENTS_ENGINE_DEPS_TOKEN"));
+        let engine = include_str!("../../sidecars/agents/package.json");
+        assert!(
+            !engine.contains("github:") && !engine.contains("git+"),
+            "a dependency fetched from a git repository cannot be installed in CI"
+        );
     }
 }

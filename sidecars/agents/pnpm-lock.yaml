@@ -27,8 +27,8 @@ importers:
         specifier: ^4.10.0
         version: 4.13.24
       open-graph-memory:
-        specifier: github:arlofyi/open-graph-memory-internal#a3101095f3275adccbb56d7a5054a36a21f8fd94
-        version: git+https://github.com/arlofyi/open-graph-memory-internal.git#a3101095f3275adccbb56d7a5054a36a21f8fd94
+        specifier: link:./vendor/open-graph-memory
+        version: link:vendor/open-graph-memory
       playwright-core:
         specifier: ^1.65.1
         version: 1.65.2
@@ -1171,11 +1171,6 @@ packages:
 
   once@1.4.0:
     resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
-
-  open-graph-memory@git+https://github.com/arlofyi/open-graph-memory-internal.git#a3101095f3275adccbb56d7a5054a36a21f8fd94:
-    resolution: {commit: a3101095f3275adccbb56d7a5054a36a21f8fd94, repo: https://github.com/arlofyi/open-graph-memory-internal.git, type: git}
-    version: 0.0.0
-    engines: {node: '>=24'}
 
   openai@7.19.0:
     resolution: {integrity: sha512-MX2s3u2L5racTO0CC/SWpCOasJQBCJrqLKXK+l82cAhdeF8mPMBEe/gxMm0ZFa2xpKpOFLRjxv5afYEZbBXmbQ==}
@@ -2562,8 +2557,6 @@ snapshots:
   once@1.4.0:
     dependencies:
       wrappy: 1.0.2
-
-  open-graph-memory@git+https://github.com/arlofyi/open-graph-memory-internal.git#a3101095f3275adccbb56d7a5054a36a21f8fd94: {}
 
   openai@7.19.0(@aws-sdk/credential-provider-node@3.972.101)(@smithy/signature-v4@5.7.6)(ws@8.23.1)(zod@4.6.7):
     optionalDependencies:

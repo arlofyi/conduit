@@ -152,6 +152,7 @@ export default function App() {
   // An agent's chat is a global view too: `agent:<id>`.
   const openAgentId = globalView?.startsWith("agent:") ? globalView.slice("agent:".length) : null;
   const openGlobalView = useStore((s) => s.openGlobalView);
+  const agentsEnabled = useStore((s) => s.agentsEnabled);
   const openAgent = useCallback((id: string) => openGlobalView(`agent:${id}`), [openGlobalView]);
   const showSettings = useStore((s) => s.showSettings);
   const settingsTab = useStore((s) => s.settingsTab);
@@ -1273,7 +1274,7 @@ export default function App() {
           Mounted ALWAYS and unconditionally. It sits above the terminal workspace, so
           mounting or unmounting it on a condition would remount every terminal under
           it and end their PTYs (the keep-alive rule). */}
-      <AgentsProvider selectedAgentId={openAgentId} onOpenAgent={openAgent}>
+      <AgentsProvider selectedAgentId={openAgentId} onOpenAgent={openAgent} enabled={agentsEnabled}>
       {!sidebarCollapsed && <Sidebar />}
       {!welcomedAt && <Welcome />}
       {!sidebarCollapsed && (

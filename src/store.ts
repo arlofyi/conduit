@@ -820,6 +820,26 @@ function readWorkspaceRoot(): string {
 // Auto project colours: whether projects without a chosen colour derive one from their id
 // (the cross-project panes feature) or stay neutral. Default ON — the shipped behavior.
 // Per-machine preference, same persisted-pref pattern as the toggles around it.
+// Agents (and the services connected through them): whether Conduit runs its agents engine
+// at all. Default ON. Off, the sidebar's Agents and Services sections are gone and nothing
+// starts the engine; a scheduled agent spends the user's Claude plan, so this is theirs to
+// switch. Per-machine preference, same pattern as the toggles around it.
+const AGENTS_ENABLED_KEY = "conduit.agentsEnabled";
+function readAgentsEnabled(): boolean {
+  try {
+    return localStorage.getItem(AGENTS_ENABLED_KEY) !== "0"; // default on (absent => true)
+  } catch {
+    return true;
+  }
+}
+function writeAgentsEnabled(v: boolean): void {
+  try {
+    localStorage.setItem(AGENTS_ENABLED_KEY, v ? "1" : "0");
+  } catch {
+    /* quota — non-fatal */
+  }
+}
+
 const AUTO_PROJECT_COLORS_KEY = "conduit.autoProjectColors";
 function readAutoProjectColors(): boolean {
   try {
@@ -1490,6 +1510,9 @@ interface AppState {
   // ---- project colours ----
   /** Persisted (per-machine). When true (default), a project without a chosen colour
    *  derives one from its id; when false, only chosen colours render. */
+  /** Whether the agents engine may run (Settings, General). See AGENTS_ENABLED_KEY. */
+  agentsEnabled: boolean;
+  setAgentsEnabled: (v: boolean) => void;
   autoProjectColors: boolean;
   setAutoProjectColors: (v: boolean) => void;
   /** Set (string) or clear (null) a project's chosen accent colour. */
@@ -1833,6 +1856,10 @@ interface AppState {
   addMcpServer: (s: McpServer) => string | null;
   /** Removes from all enabled agents (best-effort) then drops from registry. */
   removeMcpServer: (name: string) => Promise<void>;
+  /** Give a server a new address, taking it out of and putting it back into every agent
+   *  it is on (an agent stores the address it was given). For a service whose
+   *  pass-through address changed. */
+  readdressMcpServer: (name: string, url: string) => Promise<void>;
   /** Invokes mcp_apply; sets pending/error per-cell, reverts on failure. */
   setMcpEnabled: (name: string, agent: AgentId, on: boolean) => Promise<void>;
 
@@ -2543,6 +2570,14 @@ export const useStore = create<AppState>((set, get) => {
 
     // ---- project colours ----
 
+    agentsEnabled: readAgentsEnabled(),
+    setAgentsEnabled: (v) => {
+      writeAgentsEnabled(v);
+      // Leaving an agent's chat on screen with nothing behind it would be a dead view.
+      set((s) => ({ agentsEnabled: v, globalView: !v && s.globalView?.startsWith("agent:") ? null : s.globalView }));
+      // Off means off now: the engine is stopped, and with it every schedule.
+      if (!v) void invoke("agents_stop").catch(() => {});
+    },
     autoProjectColors: readAutoProjectColors(),
     setAutoProjectColors: (v) => {
       writeAutoProjectColors(v);
@@ -2970,6 +3005,19 @@ export const useStore = create<AppState>((set, get) => {
         persistMcp(mcpServers, mcpEnabled);
         return { mcpServers, mcpEnabled, mcpBusy };
       });
+    },
+
+    readdressMcpServer: async (name, url) => {
+      const enabled = [...(get().mcpEnabled[name] ?? [])];
+      // Off with the old address first: `remove` is by name, and `add` of a name an agent
+      // already has is refused by some of their CLIs.
+      for (const agent of enabled) await get().setMcpEnabled(name, agent, false);
+      set((s) => {
+        const mcpServers = s.mcpServers.map((x) => (x.name === name ? { ...x, url } : x));
+        persistMcp(mcpServers, s.mcpEnabled);
+        return { mcpServers };
+      });
+      for (const agent of enabled) await get().setMcpEnabled(name, agent, true);
     },
 
     setMcpEnabled: async (name, agent, on) => {

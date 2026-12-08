@@ -32,6 +32,28 @@ All notable changes to Conduit are documented here. This project uses
   counts as work in progress.
 - **Fixed — shells come back when a stopped session is started again.** They used to stay
   on "[process exited]" until the app was restarted.
+- **Fixed — agents in a second Conduit.** With one Conduit already running (a dev build
+  beside the installed app), the second one's agents engine stopped as it started. Each now
+  finds a port of its own.
+- **Added — a switch for agents and services.** Settings → General → "Agents and services".
+  Off stops Conduit's agents engine and keeps it from starting: the Agents and Services
+  sections leave the sidebar and schedules stop, and nothing is deleted. A service you had
+  switched on for a coding agent stops answering until the switch is back on.
+- **Fixed — the letter in an agent's badge sits in the middle.** It was drawn small in the
+  bottom-left corner of its square.
+- **Added — talk to a connected service (macOS).** A service you connected appears under
+  Services in the sidebar and has a chat of its own: ask it what is going on there, or to
+  do something, and it answers through the service's own tools. The "+" beside Services
+  opens the same "Connect a service" catalogue. Servers you add by hand are no longer
+  listed there; they are under Settings → MCP servers.
+- **Added — connect a service, with sign-in (macOS).** Settings → MCP servers has a "Connect a
+  service" button: pick from a catalogue of services run by the companies behind them (Sentry,
+  Linear, Notion, Stripe and more), or add one by its address, and sign in on the service's
+  own page when it asks. A connected service appears in the list and can be switched on for
+  each of your agents; Conduit keeps the sign-in and renews it, so no token is written into
+  an agent's settings. Remove it with the ✕ to disconnect it everywhere. Servers you add by
+  hand work as before, under "Add a local server". A private Claude session cannot call a connected
+  service; private sessions on other agents are not yet kept from one.
 - **Added — Docs opens your Obsidian vault.** The Docs view finds the vault Obsidian already
   uses, asks which one when there are several, and offers to create one when there is none.
   Notes stay plain markdown files in your own folder, and Conduit never changes Obsidian's

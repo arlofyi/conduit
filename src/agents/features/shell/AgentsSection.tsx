@@ -7,8 +7,10 @@ import { AgentRow } from "./AgentRow";
  * are Conduit's (`useHireAgent` opens the dialog).
  */
 export function AgentsSection() {
-  const { contacts } = useWorkspace();
+  const { contacts: everyone } = useWorkspace();
   const { loading, error, retry } = useAgentsStatus();
+  // Services have a section of their own (ServicesSection.tsx).
+  const contacts = everyone.filter((contact) => contact.project.kind === "hired");
 
   if (error) {
     return (
