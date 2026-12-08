@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalState, bootPlan } from "./boot";
+import { approvalState, bootPlan, devWatchList, movedWhileRunning, reconcile } from "./boot";
 import type { PluginDescriptor, PluginRecord } from "../types";
 
 const ok = { safeMode: false, crashed: null };
@@ -60,5 +60,64 @@ describe("bootPlan", () => {
   it("a disabled plugin is off", () => {
     expect(approvalState(d("a", "app", { enabled: false, consentedHash: "h" }))).toBe("off");
     expect(approvalState(d("a", "app", null))).toBe("off");
+  });
+});
+
+describe("reconcile", () => {
+  const plan = (app: string[]) => ({ worker: [], app, needsApproval: [] });
+
+  it("nothing to do when running matches the plan", () => {
+    expect(reconcile(["a", "b"], plan(["b", "a"]))).toEqual({ stop: [], start: [] });
+  });
+
+  it("a plugin dropped from the plan is stopped", () => {
+    expect(reconcile(["a", "b"], plan(["a"]))).toEqual({ stop: ["b"], start: [] });
+  });
+
+  it("a newly approved plugin is started", () => {
+    expect(reconcile(["a"], plan(["c", "a", "b"]))).toEqual({ stop: [], start: ["b", "c"] });
+  });
+
+  it("a safe-mode plan stops everything running", () => {
+    expect(reconcile(["b", "a"], plan([]))).toEqual({ stop: ["a", "b"], start: [] });
+  });
+
+  it("a running plugin whose files moved is stopped and started again", () => {
+    expect(reconcile(["a", "b"], plan(["a", "b"]), ["b"])).toEqual({ stop: ["b"], start: ["b"] });
+    // Moved and no longer in the plan: only stopped.
+    expect(reconcile(["a", "b"], plan(["a"]), ["b"])).toEqual({ stop: ["b"], start: [] });
+  });
+});
+
+describe("movedWhileRunning", () => {
+  it("names running non-dev plugins whose hash differs from the one loaded", () => {
+    const descs = [
+      d("a", "app", { enabled: true, consentedHash: "h2" }, "h2"),
+      d("b", "app", { enabled: true, consentedHash: "h" }, "h"),
+      d("c", "app", { enabled: true, dev: true }, "new"),
+    ];
+    const loaded: Record<string, string> = { a: "h1", b: "h", c: "old" };
+    expect(movedWhileRunning(["a", "b", "c"], descs, (id) => loaded[id] ?? null)).toEqual(["a"]);
+  });
+
+  it("ignores ids with no descriptor or no loaded hash", () => {
+    const descs = [d("a", "app", { enabled: true, consentedHash: "h" })];
+    expect(movedWhileRunning(["a", "gone"], descs, () => null)).toEqual([]);
+  });
+});
+
+describe("devWatchList", () => {
+  it("watches enabled dev plugins that are running or errored", () => {
+    const descs = [
+      d("run", "app", { enabled: true, dev: true }),
+      d("err", "app", { enabled: true, dev: true }),
+      d("stopped", "app", { enabled: true, dev: true }),
+      d("off", "app", { enabled: false, dev: true }),
+      d("nodev", "app", { enabled: true, consentedHash: "h" }),
+    ];
+    const status: Record<string, "running" | "errored" | "stopped"> = {
+      run: "running", err: "errored", stopped: "stopped", off: "errored", nodev: "running",
+    };
+    expect(devWatchList(descs, (id) => status[id] ?? "stopped")).toEqual(["err", "run"]);
   });
 });

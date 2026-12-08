@@ -5,6 +5,7 @@ import type { PairRequest } from "./mobilePairing";
 import type { PendingPermission, ResolvedBy } from "./permissionView";
 import { invoke } from "@tauri-apps/api/core";
 import { homeDir as getHomeDir } from "@tauri-apps/api/path";
+import { emit as emitTauriEvent } from "@tauri-apps/api/event";
 import {
   type ThemeId,
   type ThemePref,
@@ -103,7 +104,7 @@ import { runtimeOf, type PluginDescriptor, type PluginPermission } from "./plugi
 import { pluginHost } from "./plugins/host";
 import { appPluginHost } from "./plugins/app/host";
 import type { BootState } from "./plugins/app/boot";
-import { feedSession } from "./plugins";
+import { feedSession, syncAppPlugins } from "./plugins";
 import {
   DEFAULT_FORMAT_CONFIG,
   mergeFormatOptions,
@@ -2339,6 +2340,14 @@ async function stopPluginById(plugins: PluginDescriptor[], id: string): Promise<
   if (!desc || runtimeOf(desc) === "app") await appPluginHost.stop(id);
 }
 
+/** Tell the other windows a plugin was turned on, off, approved or changed, so each one
+ *  brings its own app plugins in step (`plugins-changed`, handled in plugins/index.ts).
+ *  Sent after the change and this window's own start/stop. */
+export const PLUGINS_CHANGED = "plugins-changed";
+function announcePluginsChanged(from: string): void {
+  void emitTauriEvent(PLUGINS_CHANGED, { from }).catch(() => {});
+}
+
 export const useStore = create<AppState>((set, get) => {
   const _initMcp = readMcpState();
 
@@ -3410,16 +3419,19 @@ export const useStore = create<AppState>((set, get) => {
       await get().refreshPlugins();
       const desc = get().plugins.find((p) => p.id === id);
       if (desc && runtimeOf(desc) === "worker") await pluginHost.start(desc);
+      announcePluginsChanged(get().windowProfile.label);
     },
     disablePlugin: async (id) => {
       await stopPluginById(get().plugins, id);
       await invoke("set_plugin_enabled", { id, enabled: false });
       await get().refreshPlugins();
+      announcePluginsChanged(get().windowProfile.label);
     },
     removePlugin: async (id) => {
       await stopPluginById(get().plugins, id);
       await invoke("remove_plugin", { id });
       await get().refreshPlugins();
+      announcePluginsChanged(get().windowProfile.label);
     },
     setPluginBoot: (boot) => set({ pluginBoot: boot }),
     approveAppPlugin: async (id) => {
@@ -3429,10 +3441,12 @@ export const useStore = create<AppState>((set, get) => {
       await get().refreshPlugins();
       const desc = get().plugins.find((p) => p.id === id);
       if (desc) await appPluginHost.start(desc, { marker: get().windowProfile.isMain });
+      announcePluginsChanged(get().windowProfile.label);
     },
     setPluginDev: async (id, dev) => {
       await invoke("set_plugin_dev", { id, dev });
       await get().refreshPlugins();
+      announcePluginsChanged(get().windowProfile.label);
     },
     setAllPluginsEnabled: async (enabled) => {
       if (!enabled) {
@@ -3445,6 +3459,9 @@ export const useStore = create<AppState>((set, get) => {
         }
       }
       await get().refreshPlugins();
+      // Turning everything on enables approved app plugins: start them here too.
+      if (enabled) await syncAppPlugins();
+      announcePluginsChanged(get().windowProfile.label);
     },
 
     addProject: async (path) => {

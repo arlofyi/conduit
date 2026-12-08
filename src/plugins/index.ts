@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useStore } from "../store";
+import { listen } from "@tauri-apps/api/event";
+import { useStore, PLUGINS_CHANGED } from "../store";
 import { router } from "../router/history";
 import { list } from "../extensions/registry";
 import { isMacPlatform } from "../keyboardGuards";
@@ -9,7 +10,7 @@ import { sanitizeHookPayload, sanitizeSession, type HookPayload } from "./events
 import { runtimeOf } from "./types";
 import { appEvents } from "./app/api";
 import { appPluginHost, reportPluginError } from "./app/host";
-import { bootPlan, type BootState } from "./app/boot";
+import { bootPlan, devWatchList, movedWhileRunning, reconcile, type BootState } from "./app/boot";
 import { parseHotkey, matchesHotkey } from "./app/hotkeys";
 import type { AppEventName } from "./app/events";
 
@@ -94,6 +95,59 @@ function wireOnce(): void {
   router.subscribe(() => emit("route.change", { route: router.current() }));
 
   appPluginHost.subscribe(syncDevPoll);
+
+  // Another window turned a plugin on, off, approved it or changed developer mode. Its own
+  // emission is ignored: the acting window already started or stopped its plugins.
+  void listen<{ from?: string }>(PLUGINS_CHANGED, ({ payload }) => {
+    if (payload?.from === useStore.getState().windowProfile.label) return;
+    void syncAppPlugins();
+  }).catch((e) => reportError("rejection", e, "plugins:listen"));
+}
+
+let syncChain: Promise<void> = Promise.resolve();
+
+/** Bring this window's running app plugins in step with the stored records: stop what
+ *  is no longer in the boot plan, start what newly is, restart what was re-approved with
+ *  other files. Worker plugins are left alone. Calls run one after another, never
+ *  interleaved. Does nothing before this window's boot verdict is known. */
+export function syncAppPlugins(): Promise<void> {
+  syncChain = syncChain.then(syncOnce, syncOnce);
+  return syncChain;
+}
+
+async function syncOnce(): Promise<void> {
+  try {
+    const boot = useStore.getState().pluginBoot;
+    if (!boot) return;
+    await useStore.getState().refreshPlugins();
+    const st = useStore.getState();
+    const descs = st.plugins;
+    const running = appPluginHost.runningIds();
+    const plan = bootPlan(descs, boot, st.windowProfile.isMain);
+    const moved = movedWhileRunning(running, descs, (id) => appPluginHost.loadedHash(id));
+    const { stop, start } = reconcile(running, plan, moved);
+    for (const id of stop) {
+      try {
+        await appPluginHost.stop(id);
+      } catch (e) {
+        reportPluginError(id, "could not stop", e);
+      }
+    }
+    const byId = new Map(descs.map((d) => [d.id, d]));
+    for (const id of start) {
+      const d = byId.get(id);
+      if (!d) continue;
+      try {
+        await appPluginHost.start(d, { marker: false });
+      } catch (e) {
+        reportPluginError(id, "could not start", e);
+      }
+    }
+  } catch (e) {
+    reportError("error", e, "plugins:sync");
+  } finally {
+    syncDevPoll();
+  }
 }
 
 function onHotkey(e: KeyboardEvent): void {
@@ -120,10 +174,7 @@ let devTimer: ReturnType<typeof setInterval> | null = null;
 let devBusy = false;
 
 function devIds(): string[] {
-  const plugins = useStore.getState().plugins;
-  return appPluginHost
-    .runningIds()
-    .filter((id) => plugins.find((p) => p.id === id)?.record?.dev === true);
+  return devWatchList(useStore.getState().plugins, (id) => appPluginHost.status(id));
 }
 
 /** One interval while any running plugin is in developer mode; none otherwise. */
@@ -144,7 +195,7 @@ async function devTick(): Promise<void> {
       try {
         const hash = await invoke<string>("app_plugin_hash", { id });
         if (hash === appPluginHost.loadedHash(id)) continue;
-        await appPluginHost.stop(id);
+        await appPluginHost.stop(id); // an errored plugin is not running: only its error clears
         await useStore.getState().refreshPlugins();
         const desc = useStore.getState().plugins.find((p) => p.id === id);
         if (desc && runtimeOf(desc) === "app" && desc.record?.enabled) {

@@ -21,8 +21,6 @@ interface Entry {
   id: string;
   plugin: Plugin;
   style: HTMLStyleElement | null;
-  /** The content hash of the files this instance was loaded from. */
-  hash: string;
   /** Set once the entry has been stopped or has failed; its cleanup ran. */
   dead: boolean;
 }
@@ -47,6 +45,9 @@ class AppPluginHostImpl {
   /** A stop() that arrived mid-start: honoured when that start finishes. */
   private stopAfterStart = new Set<string>();
   private errors = new Map<string, string>();
+  /** Hash of the files the last load ATTEMPT read, per id: kept through a failure (the
+   *  developer poll compares against it), cleared when the user stops the plugin. */
+  private attempted = new Map<string, string>();
   private listeners = new Set<() => void>();
 
   async start(desc: PluginDescriptor, opts: { marker: boolean }): Promise<void> {
@@ -72,6 +73,7 @@ class AppPluginHostImpl {
         console.warn(`[plugin ${id}] not started: ${messageOf(e)}`);
         return;
       }
+      this.attempted.set(id, bundle.hash);
 
       style = document.createElement("style");
       style.dataset.plugin = id;
@@ -93,7 +95,7 @@ class AppPluginHostImpl {
       const Ctor = exp as typeof Plugin;
       const m = desc.manifest;
       const plugin = new Ctor(buildApp(id), { id: m.id, name: m.name, version: m.version });
-      const e: Entry = { id, plugin, style, hash: bundle.hash, dead: false };
+      const e: Entry = { id, plugin, style, dead: false };
       entry = e;
       const result = await runOnload(plugin, ONLOAD_TIMEOUT_MS, (err) => this.fail(e, err));
       if (typeof result === "object") {
@@ -126,13 +128,22 @@ class AppPluginHostImpl {
     }
   }
 
+  /** Stops a plugin and forgets its last error: turned off, it reads "stopped". */
   async stop(id: string): Promise<void> {
     const e = this.running.get(id);
     if (!e) {
-      if (this.starting.has(id)) this.stopAfterStart.add(id);
+      if (this.starting.has(id)) {
+        this.stopAfterStart.add(id);
+        return;
+      }
+      const hadError = this.errors.delete(id);
+      this.attempted.delete(id);
+      if (hadError) this.notify();
       return;
     }
     this.running.delete(id);
+    this.errors.delete(id);
+    this.attempted.delete(id);
     e.dead = true;
     try {
       await e.plugin.onunload();
@@ -147,6 +158,12 @@ class AppPluginHostImpl {
   /** Stops every running plugin, last started first. */
   async stopAll(): Promise<void> {
     for (const id of [...this.running.keys()].reverse()) await this.stop(id);
+    for (const id of this.starting) this.stopAfterStart.add(id);
+    if (this.errors.size || this.attempted.size) {
+      this.errors.clear();
+      this.attempted.clear();
+      this.notify();
+    }
   }
 
   status(id: string): "running" | "errored" | "stopped" {
@@ -164,9 +181,9 @@ class AppPluginHostImpl {
     return [...this.running.keys()];
   }
 
-  /** The content hash a running plugin was loaded from, or null. */
+  /** The content hash the last load attempt read (running or errored), or null. */
   loadedHash(id: string): string | null {
-    return this.running.get(id)?.hash ?? null;
+    return this.attempted.get(id) ?? null;
   }
 
   subscribe(fn: () => void): () => void {

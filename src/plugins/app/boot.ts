@@ -35,3 +35,52 @@ export function bootPlan(descs: PluginDescriptor[], boot: BootState, isMainWindo
   plan.needsApproval.sort();
   return plan;
 }
+
+/** What this window must do so its running app plugins match `plan.app`. `moved` names
+ *  running plugins whose files changed under them (re-approved elsewhere after an edit):
+ *  each one still in the plan is stopped and started again. Both lists sorted. */
+export function reconcile(
+  running: string[],
+  plan: BootPlan,
+  moved: string[] = [],
+): { stop: string[]; start: string[] } {
+  const want = new Set(plan.app);
+  const have = new Set(running);
+  const stop = new Set(running.filter((id) => !want.has(id)));
+  const start = new Set(plan.app.filter((id) => !have.has(id)));
+  for (const id of moved) {
+    if (!have.has(id)) continue;
+    stop.add(id);
+    if (want.has(id)) start.add(id);
+  }
+  return { stop: [...stop].sort(), start: [...start].sort() };
+}
+
+/** Running plugins, not in developer mode, whose descriptor's `contentHash` is no longer
+ *  the hash they were loaded from. Developer mode has its own poll. */
+export function movedWhileRunning(
+  running: string[],
+  descs: PluginDescriptor[],
+  loadedHash: (id: string) => string | null,
+): string[] {
+  const byId = new Map(descs.map((d) => [d.id, d]));
+  return running
+    .filter((id) => {
+      const d = byId.get(id);
+      const loaded = loadedHash(id);
+      return !!d && !d.record?.dev && loaded !== null && loaded !== d.contentHash;
+    })
+    .sort();
+}
+
+/** Plugins the developer poll watches: enabled, in developer mode, and running or errored
+ *  (an errored one must be reloaded once its files are fixed). Sorted. */
+export function devWatchList(
+  descs: PluginDescriptor[],
+  status: (id: string) => "running" | "errored" | "stopped",
+): string[] {
+  return descs
+    .filter((d) => d.record?.enabled && d.record.dev && status(d.id) !== "stopped")
+    .map((d) => d.id)
+    .sort();
+}
