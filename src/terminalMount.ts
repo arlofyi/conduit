@@ -28,3 +28,26 @@ export function onMountAction(i: {
   if (i.shellOnly && i.spawned && i.spawnedDir !== i.workingDirectory) return "respawn-shell";
   return "attach";
 }
+
+/**
+ * Is a mounted terminal's channel data still wanted?
+ *
+ * `issuedGen` is the runtime gen at the moment the channel's `pty_spawn` was actually ISSUED
+ * (after any wait in the per-session queue and after the spawn decision), null until then.
+ * Never the gen at the moment `attach` was called: an attach queued behind a headless start
+ * that FAILS becomes the real spawn after `markEnded` moved the gen on, and judging it by
+ * the call-time gen dropped every frame of a running agent. Nothing legitimate arrives
+ * before the call is issued. After it, the runtime gen moving on means the process this
+ * channel was wired to has ended (a stop, a shell respawn, a failed spawn), and a newer
+ * channel in the same mount supersedes this one.
+ */
+export function channelLive(i: {
+  disposed: boolean;
+  issuedGen: number | null;
+  runtimeGen: number;
+  mountSeq: number;
+  latestMountSeq: number;
+}): boolean {
+  if (i.disposed || i.issuedGen === null) return false;
+  return i.issuedGen === i.runtimeGen && i.mountSeq === i.latestMountSeq;
+}

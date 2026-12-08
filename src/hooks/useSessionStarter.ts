@@ -93,10 +93,22 @@ export function useSessionStarter(): void {
       if (key === lastKey) return;
       lastKey = key;
       for (const id of allowed) {
-        const n = (attempts.get(id)?.attempts ?? 0) + 1;
-        attempts.set(id, { attempts: n, lastAt: now });
+        const prev = attempts.get(id);
+        const n = (prev?.attempts ?? 0) + 1;
+        const rec = { attempts: n, lastAt: now };
+        attempts.set(id, rec);
         ensureSpawned(id, { cols: 80, rows: 24 })
-          .then(() => attempts.delete(id))
+          .then((outcome) => {
+            if (outcome !== "skipped") {
+              attempts.delete(id);
+              return;
+            }
+            // Nothing was tried (another caller already started it, or it was stopped while
+            // this waited): neither a success nor a failure, so the try is handed back.
+            if (attempts.get(id) !== rec) return; // a newer attempt owns the record
+            if (prev) attempts.set(id, prev);
+            else attempts.delete(id);
+          })
           .catch((e) => {
             // Only session id and error text are logged: the first failure and the give-up.
             if (n === 1) reportError("error", e, `session-start:${id}`);

@@ -22,7 +22,7 @@ import { fontForZoom } from "../terminalZoom";
 import { isMacPlatform } from "../keyboardGuards";
 import { markEnded, runtimeOf } from "../sessionRuntime";
 import { ensureSpawned } from "../sessionSpawn";
-import { onMountAction } from "../terminalMount";
+import { channelLive, onMountAction } from "../terminalMount";
 
 // The hint lines a waiting pane shows. Written on the transition AND on a fresh mount (a new
 // xterm starts empty, so a stopped or parked session would otherwise show a blank pane).
@@ -230,11 +230,20 @@ export function TerminalView({
     // The channel goes quiet when the mount is disposed, when the session's process ends
     // (`markEnded` bumps the runtime gen: a stop, a shell respawn, a failed spawn), or when
     // this mount has since made a newer channel — so a doomed PTY's late output (including
-    // its "[process exited]" notice) cannot paint into the pane.
-    const gen = runtimeOf(sessionId).gen;
+    // its "[process exited]" notice) cannot paint into the pane. The gen it is judged
+    // against is the one at the moment `pty_spawn` is ISSUED (`onIssue`), not now: the call
+    // may wait in the per-session queue behind a start that fails and moves the gen on, and
+    // then become the real spawn itself. See `channelLive`.
+    let issuedGen: number | null = null;
     const seq = ++channelSeqRef.current;
     const live = () =>
-      !disposedRef.current && gen === runtimeOf(sessionId).gen && seq === channelSeqRef.current;
+      channelLive({
+        disposed: disposedRef.current,
+        issuedGen,
+        runtimeGen: runtimeOf(sessionId).gen,
+        mountSeq: seq,
+        latestMountSeq: channelSeqRef.current,
+      });
     const channel = new Channel<string>();
     channel.onmessage = (msg) => {
       if (!live()) return;
@@ -249,8 +258,24 @@ export function TerminalView({
       if (!deliver || disposedRef.current) return;
       for (const data of queued) void invoke("pty_write", { sessionId, data }).catch(() => {});
     };
-    void ensureSpawned(sessionId, { cols, rows, channel, attachment: attachmentRef.current })
-      .then(() => {
+    void ensureSpawned(sessionId, {
+      cols,
+      rows,
+      channel,
+      attachment: attachmentRef.current,
+      onIssue: (g) => {
+        issuedGen = g;
+      },
+    })
+      .then((outcome) => {
+        if (outcome === "skipped") {
+          // Nothing was issued (the agent was stopped while this waited in the queue): no
+          // process to send the held keys to, and this mount is not attached. Only the
+          // latest attach of this mount may clear the flag; a newer one owns it.
+          releaseInput(false);
+          if (seq === channelSeqRef.current) attachedRef.current = false;
+          return;
+        }
         // Unmounted while the attach was in flight: the cleanup's detach may have reached
         // Rust BEFORE this attach stored the channel, so detach again now that it has.
         if (disposedRef.current) {
@@ -259,6 +284,8 @@ export function TerminalView({
           );
           return;
         }
+        // Held keys go out if this is still the mount's latest attach (releaseInput checks
+        // that) and the mount is alive -- not a gen test: keys belong to the session.
         releaseInput(true);
         // Cold-spawn repaint. When the agent resumes (`claude --resume <id>`, agy
         // `--conversation=<id>`) it replays into the alternate screen and nothing repaints
@@ -267,6 +294,8 @@ export function TerminalView({
         // for exactly this reason; the cold path never did. Harmless for a fresh session
         // or a re-attach (a resize to rows+1 and straight back).
         window.setTimeout(() => {
+          // live(): judged by the ISSUED gen, so it holds for a queued attach that became
+          // the real spawn, and fails once that process has since ended.
           if (!live() || !attachedRef.current) return;
           const t = termRef.current;
           if (!t || !visibleRef.current) return;
@@ -279,8 +308,13 @@ export function TerminalView({
         releaseInput(false);
         // Only if this is still the latest attempt: a stop or respawn in between already
         // reset the flag, and a newer attach owns it now.
-        if (seq === channelSeqRef.current) attachedRef.current = false;
-        if (!disposedRef.current) termRef.current?.write(`\r\n[spawn error: ${e}]\r\n`);
+        // Not a gen test: a failed real spawn moves the gen itself (markEnded), and its
+        // error must still be shown. A superseded attach's error belongs to no pane.
+        const latest = seq === channelSeqRef.current;
+        if (latest) attachedRef.current = false;
+        if (!disposedRef.current && latest) {
+          termRef.current?.write(`\r\n[spawn error: ${e}]\r\n`);
+        }
       });
   };
 
@@ -328,7 +362,8 @@ export function TerminalView({
     if (innerRef.current) term.open(innerRef.current);
     // The renderer addon is attached by its own effect below, not here: it has to be able
     // to swap when the preference changes, and this effect must stay one-shot because
-    // re-running it would recreate the xterm and kill the PTY under it.
+    // re-running it would recreate the xterm and detach it from the session (losing this
+    // pane's screen and scrollback; the process itself keeps running).
     const writeSeq = (data: string) => {
       if (wakeRef.current()) return;
       if (spawnPendingRef.current !== null) {

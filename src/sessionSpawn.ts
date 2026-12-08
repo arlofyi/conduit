@@ -15,7 +15,17 @@ export type SpawnOpts = {
   channel?: Channel<string>;
   /** Mounted-terminal id, only meaningful with `channel`. */
   attachment?: string;
+  /** Called synchronously just before `pty_spawn` is actually issued -- after any wait in
+   *  the per-session queue and after the spawn/attach decision -- with the runtime gen at
+   *  that moment. A channel is judged against THIS gen, never the one at call time. Not
+   *  called when the call is skipped. */
+  onIssue?: (gen: number) => void;
 };
+
+/** What `ensureSpawned` did: started the process, re-attached a channel to the running
+ *  one, or nothing (already running for a headless call, or the agent was stopped while
+ *  the call waited in the queue). */
+export type SpawnOutcome = "spawned" | "attached" | "skipped";
 
 /**
  * The ONLY caller of `pty_spawn`. Builds the arguments for an agent session id or a
@@ -30,15 +40,15 @@ export type SpawnOpts = {
  * carries the prompt itself. Rust's `SPAWN_GATE` gives no FIFO order, so this cannot be
  * left to it.
  */
-export function ensureSpawned(sessionId: string, opts: SpawnOpts): Promise<void> {
-  if (runtimeOf(sessionId).spawned && !opts.channel) return Promise.resolve();
+export function ensureSpawned(sessionId: string, opts: SpawnOpts): Promise<SpawnOutcome> {
+  if (runtimeOf(sessionId).spawned && !opts.channel) return Promise.resolve("skipped");
   return runAfterInflight(inflight, sessionId, () => spawnNow(sessionId, opts));
 }
 
-async function spawnNow(sessionId: string, opts: SpawnOpts): Promise<void> {
+async function spawnNow(sessionId: string, opts: SpawnOpts): Promise<SpawnOutcome> {
   // Re-read AFTER any earlier call settled: that re-read is the whole ordering fix.
   const already = runtimeOf(sessionId).spawned;
-  if (already && !opts.channel) return;
+  if (already && !opts.channel) return "skipped";
 
   const st = useStore.getState();
   const shellOnly = sessionId.endsWith(SHELL_SUFFIX);
@@ -56,7 +66,7 @@ async function spawnNow(sessionId: string, opts: SpawnOpts): Promise<void> {
   // A call that waited behind an in-flight one can find the agent stopped meanwhile (the
   // stop ended the runtime). It must not become a cold spawn that undoes the stop; nobody
   // asks to START a stopped agent, since a resume clears the flag first.
-  if (!already && !shellOnly && session.stopped) return;
+  if (!already && !shellOnly && session.stopped) return "skipped";
 
   let workingDirectory: string;
   let worktreeName: string | null = null;
@@ -81,6 +91,7 @@ async function spawnNow(sessionId: string, opts: SpawnOpts): Promise<void> {
   const initialPrompt = shellOnly || already ? null : st.takePendingPrompt(sessionId) ?? null;
 
   if (!already) markSpawned(sessionId, workingDirectory);
+  opts.onIssue?.(runtimeOf(sessionId).gen);
   try {
     await invoke("pty_spawn", {
       sessionId,
@@ -104,4 +115,5 @@ async function spawnNow(sessionId: string, opts: SpawnOpts): Promise<void> {
     }
     throw e;
   }
+  return already ? "attached" : "spawned";
 }
