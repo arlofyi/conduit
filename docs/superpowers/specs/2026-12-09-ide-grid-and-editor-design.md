@@ -154,11 +154,13 @@ sessions, `followActiveTab`, and the canvas, which has its own placement.
 - **Autosave.** Off, after a delay, or when focus leaves the editor (Settings → General).
   It goes through the existing `saveFile`, so the stat check and the `saving` guard apply.
   It never saves over a file that changed on disk: that raises the existing banner.
-- **Unsaved text survives a crash.** A dirty buffer is written to
-  `<dataDir>/editor-backups/<hash of path>` at most every few seconds and removed on save
-  or revert. On start, a backup newer than its file is offered, never applied silently.
-  Not in `state.json`. A private session's files are treated like any other: the backup
-  folder is the user's own data directory.
+- **Unsaved text survives a crash: already built, not part of this stage.** Hot exit
+  (`hotexit.rs`, `useHotExit`, `flushHotExit`) writes the dirty set every 3 s and restores
+  it into the buffer when the tab is next shown. The first draft of this spec listed it as
+  new work; a second store beside it was written and removed the same day.
+- **A save is checked against the file on disk** (`fsops::write_file_checked`). The stat
+  the buffer was read at goes with the write; a file that is no longer that one is left
+  alone and the banner is raised. This is what makes autosave safe.
 - **An agent's edit to an open file.** Clean buffer: reloaded, with the cursor kept (this
   exists). Dirty buffer: the banner offers compare, keep mine, take theirs. Compare opens
   the diff editor between the two.

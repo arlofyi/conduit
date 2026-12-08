@@ -3,6 +3,7 @@ import { desktopOs, shiftShortcut } from "../platform";
 import { invoke } from "@tauri-apps/api/core";
 import type * as Monaco from "monaco-editor";
 import { monaco, languageFor, setLastFocusedEditor } from "../monaco/setup";
+import { isLargeFile } from "../autoSave";
 import * as registry from "../monaco/registry";
 import { useStore, activeGroup, baseName, type FileContent } from "../store";
 import { buildEditorContext, ideTargetSession, type IdeSelection } from "../ideBridge";
@@ -150,6 +151,7 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
   }, []);
   // Diff-with-HEAD toggle. Pane-scoped and sticky across tab switches like the
   // markdown preview; the original (HEAD) side is fetched per active path.
+  const [diffAgainst, setDiffAgainst] = useState<"head" | "disk">("head");
   const [diffOn, setDiffOnState] = useState(false);
   const diffOnRef = useRef(false);
   const setDiffOn = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
@@ -308,6 +310,11 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       const p = currentPathRef.current;
       if (p) void saveFile(p);
+    });
+    // Autosave's "when the editor loses focus" counts from here.
+    editor.onDidBlurEditorText(() => {
+      const p = currentPathRef.current;
+      if (p) registry.notifyBlur(p);
     });
 
     // ⇧⌘V opens the markdown preview (VS Code's binding). Editor-focused only; the
@@ -498,7 +505,18 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
         baseline: { mtimeMs: fc.mtimeMs, size: fc.size },
       });
       ed.setModel(entry.model as unknown as monaco.editor.ITextModel);
-      ed.updateOptions({ readOnly: !editable });
+      // Set on every attach, both ways: the editor is one instance that swaps models, so
+      // a large file's reduced options would otherwise stay on for the next small one.
+      const large = isLargeFile(fc.size, ed.getModel()?.getLineCount() ?? 0);
+      ed.updateOptions({
+        readOnly: !editable,
+        folding: !large,
+        occurrencesHighlight: large ? "off" : "singleFile",
+        selectionHighlight: !large,
+        bracketPairColorization: { enabled: !large },
+        stickyScroll: { enabled: !large },
+        guides: { bracketPairs: large ? false : "active", indentation: !large },
+      });
       // Reflect the CONCRETE model's language, not just languageFor(): if this file was
       // already open with a manually-overridden language, the override persists on the
       // shared registry model and should win over re-running auto-detection here.
@@ -626,7 +644,16 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
     const path = activePath;
     const dir = path.slice(0, path.lastIndexOf("/")) || "/";
 
-    void invoke<string>("git_show_head", { dir, path })
+    // The left side: git's HEAD, or (from the "changed on disk" banner) the file as it is
+    // on disk now, so the person can see what an agent wrote before choosing.
+    const left =
+      diffAgainst === "disk"
+        ? invoke<FileContent>("read_file", { path }).then((fc) => {
+            if (fc.error !== null || fc.binary) throw new Error(fc.error ?? "binary file");
+            return fc.content;
+          })
+        : invoke<string>("git_show_head", { dir, path });
+    void left
       .then((original) => {
         if (!alive || currentPathRef.current !== path || !diffOnRef.current) return;
         const entry = registry.model(path);
@@ -653,6 +680,10 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
               const p = currentPathRef.current;
               if (p) void saveFile(p);
             });
+          diffEditorRef.current.getModifiedEditor().onDidBlurEditorText(() => {
+            const p = currentPathRef.current;
+            if (p) registry.notifyBlur(p);
+          });
           diffEditorRef.current.getModifiedEditor().onDidFocusEditorText(() => {
             const st = useStore.getState();
             if (activeGroup(st.layouts[projectId])?.id !== groupId) {
@@ -664,7 +695,9 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
         diffOriginalRef.current = monaco.editor.createModel(
           original,
           (entry.model as unknown as monaco.editor.ITextModel).getLanguageId(),
-          monaco.Uri.parse(`conduit-git://HEAD/${encodeURIComponent(path)}`),
+          monaco.Uri.parse(
+            `conduit-git://${diffAgainst === "disk" ? "DISK" : "HEAD"}/${encodeURIComponent(path)}`,
+          ),
         );
         diffEditorRef.current.setModel({
           original: diffOriginalRef.current,
@@ -696,7 +729,15 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
       diffOriginalRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showDiff, activePath]);
+  }, [showDiff, activePath, diffAgainst]);
+
+  // A compare against disk belongs to its banner: once the person has answered it (or
+  // the file is saved), the overlay closes and the next diff is against HEAD again.
+  useEffect(() => {
+    if (diffAgainst !== "disk" || (conflict && conflict !== "deleted")) return;
+    setDiffAgainst("head");
+    setDiffOn(false);
+  }, [conflict, diffAgainst, setDiffOn]);
 
   // Hand focus back to the plain editor when the diff closes.
   useEffect(() => {
@@ -882,11 +923,34 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
           </div>
         ) : visible && activePath && conflict ? (
           <div style={bannerStyle} role="status">
-            <span style={{ flex: 1 }}>File changed on disk.</span>
-            <button style={bannerBtn} onClick={() => void onReload()}>
-              Reload
+            <span style={{ flex: 1 }}>
+              {showDiff && diffAgainst === "disk"
+                ? "Left: the file on disk. Right: your unsaved text."
+                : "File changed on disk. Your unsaved text was not saved over it."}
+            </span>
+            {!(showDiff && diffAgainst === "disk") && (
+              <button
+                style={bannerBtn}
+                onClick={() => {
+                  setDiffAgainst("disk");
+                  setDiffOn(true);
+                }}
+              >
+                Compare
+              </button>
+            )}
+            <button
+              style={bannerBtn}
+              title="Replace your unsaved text with the file on disk"
+              onClick={() => void onReload()}
+            >
+              Take theirs
             </button>
-            <button style={bannerBtn} onClick={onKeepMine}>
+            <button
+              style={bannerBtn}
+              title="Keep your text; the next save replaces the file on disk"
+              onClick={onKeepMine}
+            >
               Keep mine
             </button>
           </div>

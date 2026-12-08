@@ -37,6 +37,7 @@ import {
   sameMirror,
   type Mirror,
 } from "./routeMirror";
+import { parseAutoSaveMode, saveRefusal, type AutoSaveMode } from "./autoSave";
 import { insertTabAt, joinGroup, repairLayout } from "./layout";
 import {
   evened,
@@ -1196,6 +1197,13 @@ function readTrimOnSave(): boolean {
 function writeTrimOnSave(v: boolean): void {
   try { localStorage.setItem(TRIM_ON_SAVE_KEY, v ? "1" : "0"); } catch { /* quota — non-fatal */ }
 }
+const AUTO_SAVE_KEY = "conduit.autoSave";
+function readAutoSave(): AutoSaveMode {
+  try { return parseAutoSaveMode(localStorage.getItem(AUTO_SAVE_KEY)); } catch { return "off"; }
+}
+function writeAutoSave(v: AutoSaveMode): void {
+  try { localStorage.setItem(AUTO_SAVE_KEY, v); } catch { /* quota — non-fatal */ }
+}
 const FORMAT_CONFIG_KEY = "conduit.formatConfig";
 const FORMAT_ON_SAVE_KEY = "conduit.formatOnSave";
 function readFormatConfig(): PrettierOptions {
@@ -2095,6 +2103,9 @@ interface AppState {
   toggleWordWrap: () => void;
   trimOnSave: boolean;
   toggleTrimOnSave: () => void;
+  /** When the editor saves by itself (Settings → Formatting). Off by default. */
+  autoSave: AutoSaveMode;
+  setAutoSave: (mode: AutoSaveMode) => void;
   /** Global prettier config for the bundled fallback (Settings → Formatting). A project's
    *  own .prettierrc overrides these; see format/options.ts mergeFormatOptions. */
   formatConfig: PrettierOptions;
@@ -2158,7 +2169,11 @@ interface AppState {
   setDirty: (path: string, dirty: boolean) => void;
   clearConflict: (path: string) => void;
   setConflict: (path: string, c: { mtimeMs: number; size: number } | "deleted") => void;
-  saveFile: (path: string) => Promise<void>;
+  /** `auto`: the machine's save (autosave). It skips the whitespace cleanup and the
+   *  formatter, which would move text under a person who is still typing, and it says
+   *  nothing when the file changed on disk: the banner does. Every save is checked
+   *  against the stat the buffer was read at; the banner's "Keep mine" moves that stat. */
+  saveFile: (path: string, opts?: { auto?: boolean }) => Promise<void>;
   requestCloseTab: (projectId: string, groupId: string, ref: string) => Promise<void>;
   /** One-shot editor reveal target set by a terminal path Cmd+Click; consumed by CodeEditorPane. */
   pendingReveal: { path: string; line: number; col: number } | null;
@@ -2587,6 +2602,7 @@ export const useStore = create<AppState>((set, get) => {
     maximized: {},
     wordWrap: readWordWrap(),
     trimOnSave: readTrimOnSave(),
+    autoSave: readAutoSave(),
     formatConfig: readFormatConfig(),
     formatOnSave: readFormatOnSave(),
     fontZoom: readFontZoom(),
@@ -4127,7 +4143,7 @@ export const useStore = create<AppState>((set, get) => {
 
     clearPendingReveal: () => set((s) => (s.pendingReveal ? { pendingReveal: null } : {})),
 
-    saveFile: async (path) => {
+    saveFile: async (path, opts) => {
       const entry = registry.model(path);
       // Hard guard: no model, read-only buffer, or unrevealed => never write.
       // The saving.has guard also makes the window re-entrancy-safe: a second ⌘S
@@ -4143,14 +4159,14 @@ export const useStore = create<AppState>((set, get) => {
       // `saving` for good: every later save of that file then returned at the guard above
       // without a word, and the buffer could never be written again.
       try {
-        if (get().trimOnSave) {
+        if (get().trimOnSave && !opts?.auto) {
           applyWhitespaceCleanup(entry.model as unknown as Monaco.editor.ITextModel);
         }
         // Format-on-save (opt-in, off by default). Runs INSIDE the saving window so its
         // model edit is covered by the same watcher/dirty suppression. Skips instantly for
         // non-formattable files. Must NOT block the save: on error we toast and write the
         // un-formatted buffer. `writtenVersion` below is snapshotted AFTER this edit.
-        if (get().formatOnSave && !entry.readOnly && hasFormatter(path)) {
+        if (get().formatOnSave && !opts?.auto && !entry.readOnly && hasFormatter(path)) {
           const dir = path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/";
           try {
             const outcome = await formatBuffer(
@@ -4176,12 +4192,36 @@ export const useStore = create<AppState>((set, get) => {
         // during the awaited write would otherwise be absorbed into the saved point and
         // the buffer would read clean while differing from disk.
         const writtenVersion = live.getAlternativeVersionId();
-        const stat = await invoke<FileStat>("write_file", { path, content: value });
+        // The stat this buffer was read at goes with the write: Rust refuses when the
+        // file on disk is no longer that one (an agent, a formatter or a checkout wrote
+        // it between two polls of the watcher). Read AFTER the formatter's await.
+        const expected = registry.baseline(path) ?? null;
+        const stat = await invoke<FileStat>("write_file", { path, content: value, expected });
         registry.setSaved(path, { mtimeMs: stat.mtimeMs, size: stat.size }, writtenVersion);
         get().clearConflict(path);
         // A hand edit changes what the diagnostics checkers would say; re-check.
         void invoke("ide_file_saved", { path }).catch(() => {});
       } catch (e) {
+        const refusal = saveRefusal(e);
+        if (refusal) {
+          // Not a failure: the file changed under the buffer. Raise the same banner the
+          // watcher would have on its next poll, and leave the file alone.
+          if (refusal === "missing") {
+            get().setConflict(path, "deleted");
+          } else {
+            const now = await invoke<FileStat>("stat_file", { path }).catch(() => null);
+            if (now?.exists) get().setConflict(path, { mtimeMs: now.mtimeMs, size: now.size });
+          }
+          if (!opts?.auto) {
+            get().pushToast(
+              refusal === "missing"
+                ? `${baseName(path)} was deleted on disk. Not saved.`
+                : `${baseName(path)} changed on disk. Not saved: choose in the banner.`,
+              "error",
+            );
+          }
+          return;
+        }
         // In the window as well as a system notification: the notification is not shown
         // when the app has no permission for them, and a save that failed must be seen.
         get().pushToast(`Could not save ${baseName(path)}: ${String(e)}`, "error");
@@ -4312,6 +4352,11 @@ export const useStore = create<AppState>((set, get) => {
         writeWordWrap(next);
         return { wordWrap: next };
       }),
+
+    setAutoSave: (mode) => {
+      writeAutoSave(mode);
+      set({ autoSave: mode });
+    },
 
     toggleTrimOnSave: () =>
       set((s) => {

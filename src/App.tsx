@@ -73,6 +73,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useTelemetry } from "./hooks/useTelemetry";
 import { useUpdater } from "./hooks/useUpdater";
 import { useFileWatch } from "./hooks/useFileWatch";
+import { useAutoSave } from "./hooks/useAutoSave";
 import { useHotExit } from "./hooks/useHotExit";
 import { useStoreSync } from "./hooks/useStoreSync";
 import { initPlugins, feedHook, feedFleet } from "./plugins";
@@ -168,6 +169,7 @@ export default function App() {
 
   // Single app-level poll: silently reload clean open files an agent edits on disk.
   useFileWatch();
+  useAutoSave();
 
   // Hot exit's crash net: debounced backups of dirty buffers to the app-data dir.
   useHotExit();

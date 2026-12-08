@@ -3460,9 +3460,15 @@ fn read_file(path: String) -> fsops::FileContent {
     fsops::read_file(&path)
 }
 
-#[tauri::command]
-fn write_file(path: String, content: String) -> Result<fsops::FileStat, String> {
-    fsops::write_file(&path, &content)
+/// `expected` is the stat the editor read the buffer at; absent means the person chose to
+/// write over whatever is there. Async: it fsyncs, and the main thread carries keystrokes.
+#[tauri::command(async)]
+fn write_file(
+    path: String,
+    content: String,
+    expected: Option<fsops::ExpectedStat>,
+) -> Result<fsops::FileStat, String> {
+    fsops::write_file_checked(&path, &content, expected)
 }
 
 #[tauri::command(async)]

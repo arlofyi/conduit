@@ -36,6 +36,29 @@ let modelFactory: ModelFactory = () => {
   throw new Error("registry: model factory not configured — call initMonaco/setModelFactory first");
 };
 
+/** Called with a path each time the PERSON's text changes in its buffer. Edits made inside
+ *  a `saving` window (a save's own cleanup, a reload from disk) are not theirs and are not
+ *  reported. This is what autosave counts from: the store's `dirty` map only moves on the
+ *  first edit after a save, not on each one. */
+type PathListener = (path: string) => void;
+const editListeners = new Set<PathListener>();
+const blurListeners = new Set<PathListener>();
+
+export function onEdit(listener: PathListener): () => void {
+  editListeners.add(listener);
+  return () => void editListeners.delete(listener);
+}
+
+/** Called with a path when an editor showing it loses focus. */
+export function onBlur(listener: PathListener): () => void {
+  blurListeners.add(listener);
+  return () => void blurListeners.delete(listener);
+}
+
+export function notifyBlur(path: string): void {
+  for (const l of [...blurListeners]) l(path);
+}
+
 export function setModelFactory(factory: ModelFactory): void {
   modelFactory = factory;
 }
@@ -72,6 +95,11 @@ export function ensureModel(
   }
   if (!e.model) {
     e.model = modelFactory(path, init.value, init.languageId);
+    // Lives as long as the model: disposing the model drops it.
+    e.model.onDidChangeContent(() => {
+      if (saving.has(path)) return;
+      for (const l of [...editListeners]) l(path);
+    });
     e.savedVersionId = e.model.getAlternativeVersionId();
     e.baseline = init.baseline;
     e.readOnly = init.readOnly;

@@ -5,6 +5,17 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — save automatically.** Settings → Formatting → "Save automatically": off, after
+  a pause in typing, or when the editor loses focus. An automatic save skips formatting and
+  whitespace cleanup.
+- **Added — compare before choosing.** When a file you are editing changes on disk, the
+  banner offers Compare (the file on disk beside your unsaved text), Take theirs and Keep
+  mine.
+- **Fixed — a save could replace a file that had just changed on disk.** If an agent or a
+  tool rewrote an open file and you saved within a second or two, your text silently
+  replaced theirs. A save now leaves a changed file alone and shows the banner.
+- **Changed — large files stay responsive.** Above 1 MB or 20,000 lines the editor turns
+  off folding, bracket colouring, sticky scroll and word highlighting for that file.
 - **Added — join a pane back.** "Join With Neighbouring Pane" on a tab's right-click menu
   (and "Join pane with the one beside it" in the command palette) moves a pane's tabs into
   the pane beside it, undoing a split.

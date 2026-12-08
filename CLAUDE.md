@@ -2065,6 +2065,31 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
 - The pill beside the status is the session's agent. Rooms shows "in Conduit" there, which
   says nothing inside Conduit.
 
+## Where editor saving lives
+
+`fsops::write_file_checked` + `src/autoSave.ts` (pure, tested) + `hooks/useAutoSave.ts`;
+the buffers themselves are `src/monaco/registry.ts`.
+
+- **Every save carries the stat the buffer was read at** (`registry.baseline`), and Rust
+  refuses a file that is no longer that one (`SAVE_CONFLICT`, `SAVE_MISSING`; a vitest
+  compares the strings with `fsops.rs`). The watcher polls every 1.5 s, so without the
+  check a save inside that window replaced an agent's write. A refusal is not an error: the
+  store raises the same banner the watcher would. "Keep mine" moves the baseline, which is
+  the only way a save replaces a changed file; there is no force flag. Both zero means
+  "kept the buffer of a deleted file", and a save then recreates it.
+- **The whole save is one try/finally around `registry.saving`.** Anything that throws
+  between adding the path and the `finally` used to leave it set, and every later save of
+  that file returned at the guard in silence.
+- **Autosave is `saveFile(path, { auto: true })`**: no whitespace cleanup and no formatter
+  (they move text under someone still typing), and no toast on a refusal. It never runs
+  over an open conflict (`mayAutoSave`). An unknown stored mode reads as off.
+- **`registry.onEdit` fires per edit; the store's `dirty` map only on the first.** Edits
+  made inside a `saving` window (a save's cleanup, a reload from disk) are not reported.
+- **Crash recovery is hot exit** (`hotexit.rs`, `useHotExit`), not a second store. Do not
+  add one: `editor-backups` was written beside it by mistake and removed.
+- **Large-file options are set on every model attach, both ways** (`isLargeFile`): one
+  editor instance swaps models, so reduced options would stick to the next small file.
+
 ## Where the pane grid lives
 
 A project's panes are a tree of splits (`src/grid.ts`, pure, tested), so a pane can be split
