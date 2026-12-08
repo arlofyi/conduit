@@ -5,6 +5,7 @@ import {
   isMixedLayout,
   layoutProjectIds,
   moveTab,
+  openBeside,
   projectAccent,
   projectHue,
   PROJECT_PALETTE,
@@ -21,6 +22,7 @@ import {
   joinGroup,
 } from "./layout";
 import type { ProjectLayout } from "./store";
+import { rects, treeOf } from "./grid";
 
 const L = (): ProjectLayout => ({
   groups: [
@@ -73,6 +75,67 @@ describe("splitTab", () => {
   it("is a no-op for an unknown target group", () => {
     const base = L();
     expect(splitTab(base, "/a", "gX", "right", "gNew")).toBe(base);
+  });
+});
+
+describe("openBeside", () => {
+  const file = (ref: string) => ({ kind: "file" as const, ref });
+  const one = (): ProjectLayout => ({
+    groups: [{ id: "g1", tabs: [{ kind: "session", ref: "s1" }], activeRef: "s1" }],
+    activeGroupId: "g1",
+    weights: [1],
+  });
+  it("opens a new column to the right of the terminal, half its width", () => {
+    const r = openBeside(one(), file("/a"), "s1", "gNew");
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "gNew"]);
+    expect(r.groups[0].tabs.map((t) => t.ref)).toEqual(["s1"]);
+    expect(r.groups[0].activeRef).toBe("s1"); // the terminal stays showing
+    expect(r.groups[1].tabs.map((t) => t.ref)).toEqual(["/a"]);
+    expect(r.weights).toEqual([0.5, 0.5]);
+    expect(r.activeGroupId).toBe("gNew");
+  });
+  it("reuses the file column already on the right instead of adding another", () => {
+    const first = openBeside(one(), file("/a"), "s1", "gNew");
+    const r = openBeside(first, file("/b"), "s1", "gOther");
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "gNew"]);
+    expect(r.groups[1].tabs.map((t) => t.ref)).toEqual(["/a", "/b"]);
+    expect(r.groups[1].activeRef).toBe("/b");
+    expect(r.weights).toEqual([0.5, 0.5]);
+  });
+  it("never lands on a neighbouring agent's terminal", () => {
+    const two: ProjectLayout = {
+      groups: [
+        { id: "g1", tabs: [{ kind: "session", ref: "s1" }], activeRef: "s1" },
+        { id: "g2", tabs: [{ kind: "session", ref: "s2" }], activeRef: "s2" },
+      ],
+      activeGroupId: "g1",
+      weights: [0.5, 0.5],
+    };
+    const r = openBeside(two, file("/a"), "s1", "gNew");
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "gNew", "g2"]);
+    expect(r.groups[2].tabs.map((t) => t.ref)).toEqual(["s2"]);
+    expect(r.weights).toEqual([0.25, 0.25, 0.5]);
+  });
+  it("does not use a file column on the LEFT of the terminal", () => {
+    const r = openBeside(L(), file("/c"), "s1", "gNew"); // g1 files, g2 holds s1
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "g2", "gNew"]);
+    expect(r.groups[0].tabs.map((t) => t.ref)).toEqual(["/a", "/b"]);
+  });
+  it("focuses a file that is already open, wherever it is", () => {
+    const r = openBeside(L(), file("/b"), "s1", "gNew");
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "g2"]);
+    expect(r.groups[0].activeRef).toBe("/b");
+    expect(r.activeGroupId).toBe("g1");
+  });
+  it("falls back to the active group for a ref that is no tab (a companion shell)", () => {
+    const r = openBeside(one(), file("/a"), "s1::term", "gNew");
+    expect(r.groups.map((g) => g.id)).toEqual(["g1", "gNew"]);
+  });
+  it("does not change the layout it was given", () => {
+    const base = one();
+    openBeside(base, file("/a"), "s1", "gNew");
+    expect(base.groups).toHaveLength(1);
+    expect(base.weights).toEqual([1]);
   });
 });
 
@@ -428,5 +491,47 @@ describe("joinGroup", () => {
   it("changes nothing for an unknown pane or the same pane", () => {
     expect(joinGroup(two, "zz", "g1")).toBe(two);
     expect(joinGroup(two, "g1", "g1")).toBe(two);
+  });
+});
+
+describe("openBeside in a grid", () => {
+  const f = (ref: string) => ({ kind: "file" as const, ref });
+  const s = (ref: string) => ({ kind: "session" as const, ref });
+  // A terminal on top, a file pane below it, in one column; a second column of sessions.
+  const stacked: ProjectLayout = {
+    groups: [
+      { id: "top", tabs: [s("t1")], activeRef: "t1" },
+      { id: "below", tabs: [f("old.ts")], activeRef: "old.ts" },
+      { id: "side", tabs: [s("t2")], activeRef: "t2" },
+    ],
+    activeGroupId: "top",
+    weights: [0.5, 0.5, 0.5],
+    grid: {
+      dir: "row",
+      weights: [0.5, 0.5],
+      children: [
+        { dir: "col", weights: [0.5, 0.5], children: [{ group: "top" }, { group: "below" }] },
+        { group: "side" },
+      ],
+    },
+  };
+  it("does not take the pane BELOW for the pane to the right", () => {
+    const next = openBeside(stacked, f("new.ts"), "t1", "n");
+    // The file pane is below the terminal, not right of it, and the pane to the right
+    // holds only a session: a new pane is made.
+    expect(next.groups.find((g) => g.id === "below")?.tabs).toHaveLength(1);
+    expect(next.groups.find((g) => g.id === "n")?.tabs).toEqual([f("new.ts")]);
+    expect(next.activeGroupId).toBe("n");
+  });
+  it("puts the new pane right of the source inside its own split", () => {
+    const next = repairLayout(openBeside(stacked, f("new.ts"), "t1", "n"), "p", [
+      { id: "p", sessions: [{ id: "t1" }, { id: "t2" }] as never },
+    ], "e");
+    const all = rects(treeOf(next)!);
+    const box = { n: all.get("n")!, top: all.get("top")!, side: all.get("side")!, below: all.get("below")! };
+    expect(box.n.top).toBeCloseTo(box.top.top);
+    expect(box.n.left).toBeCloseTo(box.top.left + box.top.width);
+    expect(box.n.left + box.n.width).toBeLessThanOrEqual(box.side.left + 1e-6);
+    expect(box.below.width).toBeCloseTo(box.top.width + box.n.width);
   });
 });

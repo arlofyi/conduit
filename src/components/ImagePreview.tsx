@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useLightbox } from "../lightbox";
 
 /** Mirror of fsops::FileBase64 (serde camelCase). */
 interface FileBase64 {
@@ -64,13 +65,16 @@ export function ImagePreview({ path }: { path: string }) {
           <img
             src={state.url}
             alt={path}
+            title="Click to zoom or save"
+            className="image-preview-zoomable"
+            onClick={() => useLightbox.getState().open({ src: state.url, name: path })}
             onLoad={(e) =>
               setDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
             }
           />
           <div className="image-preview-note">
             {dims ? `${dims.w}×${dims.h} · ` : ""}
-            {fmtSize(state.size)}
+            {fmtSize(state.size)} · click to zoom or save
           </div>
         </>
       )}

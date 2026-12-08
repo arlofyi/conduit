@@ -334,6 +334,10 @@ pub fn write_file_checked(
 /// target's Unix mode, then `fs::rename`s it into place (atomic same-fs replace). Returns
 /// the post-rename stat.
 pub fn write_file(path: &str, content: &str) -> Result<FileStat, String> {
+    write_bytes(path, content.as_bytes())
+}
+
+fn write_bytes(path: &str, content: &[u8]) -> Result<FileStat, String> {
     let target = std::path::Path::new(path);
     let parent = target
         .parent()
@@ -361,7 +365,7 @@ pub fn write_file(path: &str, content: &str) -> Result<FileStat, String> {
     // Write + flush + fsync the temp so a crash can't leave a half-written target.
     {
         let mut f = fs::File::create(&tmp).map_err(|e| format!("create temp failed: {e}"))?;
-        f.write_all(content.as_bytes())
+        f.write_all(content)
             .map_err(|e| format!("write temp failed: {e}"))?;
         f.sync_all()
             .map_err(|e| format!("fsync temp failed: {e}"))?;
@@ -472,7 +476,28 @@ pub struct ResolvedPath {
 /// Split a terminal token into its path part and optional 1-based line/col. A trailing
 /// `:<line>` or `:<line>:<col>` (all-ASCII-digit groups) is stripped; a non-numeric colon
 /// suffix (e.g. `foo:bar`) is left as part of the path. Pure — unit-tested without the fs.
-fn parse_path_token(token: &str) -> (&str, Option<u32>, Option<u32>) {
+pub(crate) fn parse_path_token(token: &str) -> (&str, Option<u32>, Option<u32>) {
+    // GitHub-style `path#L12` / `path#L12-L20` / `path#L12C3` (what agents copy from links).
+    if let Some(idx) = token.rfind("#L") {
+        let tail = &token[idx + 2..];
+        let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() && idx > 0 {
+            let rest = &tail[digits.len()..];
+            let col = rest
+                .strip_prefix('C')
+                .map(|r| {
+                    r.chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect::<String>()
+                })
+                .and_then(|d| d.parse::<u32>().ok());
+            return (&token[..idx], digits.parse::<u32>().ok(), col);
+        }
+    }
+    parse_colon_suffix(token)
+}
+
+fn parse_colon_suffix(token: &str) -> (&str, Option<u32>, Option<u32>) {
     // Peel a single trailing `:<digits>` group off `s`, if present.
     fn peel(s: &str) -> Option<(&str, u32)> {
         let idx = s.rfind(':')?;
@@ -527,15 +552,147 @@ pub fn resolve_terminal_path(base: &str, token: &str) -> Option<ResolvedPath> {
     // here would open a duplicate tab/model for a file under a symlinked ancestor (e.g. macOS
     // /tmp -> /private/tmp). Return the lexically-normalized join (drops `.`, keeps `..` and
     // symlinks) so the path stays in the same namespace the tree uses.
-    if !fs::metadata(&joined).ok()?.is_file() {
+    let joined = if fs::metadata(&joined).is_ok_and(|m| m.is_file()) {
+        joined
+    } else if Path::new(&expanded).is_absolute() || !suffix_search_allowed(Path::new(base)) {
         return None;
-    }
+    } else {
+        // Agents name files loosely (`store.ts` for `src/store.ts`): look for the one they
+        // meant under the session's folder.
+        Path::new(base).join(find_by_suffix(Path::new(base), &expanded, |_| false)?)
+    };
     let normalized: std::path::PathBuf = joined.components().collect();
     Some(ResolvedPath {
         abs_path: normalized.to_string_lossy().into_owned(),
         line,
         col,
     })
+}
+
+// ---- "the file the agent meant" ---------------------------------------------
+
+/// Entries [`find_by_suffix`] may look at before it gives up.
+pub const FIND_MAX_ENTRIES: usize = 50_000;
+/// How deep [`find_by_suffix`] descends.
+pub const FIND_MAX_DEPTH: usize = 16;
+/// Folders that are never where a file an agent mentions lives, and are huge.
+const FIND_SKIP_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "vendor",
+    "Pods",
+    "DerivedData",
+    "__pycache__",
+    "venv",
+];
+
+/// A walk from the home directory or a filesystem root is a walk of everything: refuse it.
+fn suffix_search_allowed(base: &Path) -> bool {
+    if base.parent().is_none() || !base.is_absolute() {
+        return false;
+    }
+    match dirs::home_dir() {
+        Some(h) => base != h,
+        None => true,
+    }
+}
+
+/// Normalize a loose reference to `/`-separated components, dropping `./`. `None` when it
+/// climbs (`..`) or is empty.
+fn suffix_parts(rel: &str) -> Option<Vec<String>> {
+    let parts: Vec<String> = rel
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty() && *p != ".")
+        .map(str::to_string)
+        .collect();
+    if parts.is_empty() || parts.iter().any(|p| p == "..") {
+        return None;
+    }
+    Some(parts)
+}
+
+/// Find the regular file under `root` whose relative path ENDS with `rel`
+/// (`store.ts` -> `src/store.ts`, `components/A.tsx` -> `src/components/A.tsx`). Breadth
+/// first, so the shallowest match wins; ties go to the alphabetically first. Skips links,
+/// dot-folders, [`FIND_SKIP_DIRS`] and whatever `skip(name)` names, and is bounded by
+/// [`FIND_MAX_ENTRIES`] and [`FIND_MAX_DEPTH`]. Returns the path RELATIVE to `root`.
+/// Names compare case-sensitively except on Windows and macOS, whose file systems do not.
+pub fn find_by_suffix(
+    root: &Path,
+    rel: &str,
+    skip: impl Fn(&str) -> bool,
+) -> Option<std::path::PathBuf> {
+    let want = suffix_parts(rel)?;
+    let same = |a: &str, b: &str| {
+        if cfg!(any(windows, target_os = "macos")) {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    let last = want.last()?.clone();
+    let mut queue: std::collections::VecDeque<(std::path::PathBuf, usize)> =
+        std::collections::VecDeque::from([(std::path::PathBuf::new(), 0)]);
+    let mut seen = 0usize;
+    while let Some((dir, depth)) = queue.pop_front() {
+        let Ok(rd) = fs::read_dir(root.join(&dir)) else {
+            continue;
+        };
+        let mut entries: Vec<(String, fs::FileType)> = rd
+            .flatten()
+            .filter_map(|e| Some((e.file_name().to_str()?.to_string(), e.file_type().ok()?)))
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut hits = Vec::new();
+        for (name, ft) in entries {
+            seen += 1;
+            if seen > FIND_MAX_ENTRIES {
+                return None;
+            }
+            if ft.is_symlink() || skip(&name) {
+                continue;
+            }
+            let child = dir.join(&name);
+            if ft.is_dir() {
+                if depth + 1 < FIND_MAX_DEPTH
+                    && !name.starts_with('.')
+                    && !FIND_SKIP_DIRS.iter().any(|s| same(s, &name))
+                {
+                    queue.push_back((child, depth + 1));
+                }
+            } else if ft.is_file() && same(&name, &last) {
+                let have: Vec<String> = child
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                if have.len() >= want.len()
+                    && have[have.len() - want.len()..]
+                        .iter()
+                        .zip(&want)
+                        .all(|(a, b)| same(a, b))
+                {
+                    hits.push(child);
+                }
+            }
+        }
+        if let Some(first) = hits.into_iter().next() {
+            return Some(first);
+        }
+    }
+    None
+}
+
+/// Write `base64` bytes to a path the user chose in a save dialog (an image exported from a
+/// viewer). Atomic like [`write_file`]; refuses a missing parent.
+pub fn write_file_base64(path: &str, data: &str) -> Result<FileStat, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|_| "not valid image data".to_string())?;
+    write_bytes(path, &bytes)
 }
 
 #[cfg(test)]
@@ -995,6 +1152,99 @@ mod resolve_tests {
         let r = resolve_terminal_path("/no/such/base", f.to_str().unwrap()).expect("resolves");
         assert_eq!(r.abs_path, f.to_string_lossy().into_owned());
         assert_eq!(r.line, None);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn github_line_anchors() {
+        assert_eq!(
+            parse_path_token("src/a.ts#L12"),
+            ("src/a.ts", Some(12), None)
+        );
+        assert_eq!(
+            parse_path_token("src/a.ts#L12-L20"),
+            ("src/a.ts", Some(12), None)
+        );
+        assert_eq!(
+            parse_path_token("src/a.ts#L12C4"),
+            ("src/a.ts", Some(12), Some(4))
+        );
+        assert_eq!(parse_path_token("#L12"), ("#L12", None, None));
+        assert_eq!(parse_path_token("a#Lx"), ("a#Lx", None, None));
+    }
+
+    #[test]
+    fn finds_a_loosely_named_file_shallowest_first() {
+        let dir = tmpdir();
+        fs::create_dir_all(dir.join("src/components")).unwrap();
+        fs::create_dir_all(dir.join("lib/deep/components")).unwrap();
+        fs::create_dir_all(dir.join("node_modules/x")).unwrap();
+        fs::create_dir_all(dir.join(".hidden")).unwrap();
+        fs::write(dir.join("src/store.ts"), b"").unwrap();
+        fs::write(dir.join("src/components/A.tsx"), b"").unwrap();
+        fs::write(dir.join("lib/deep/components/A.tsx"), b"").unwrap();
+        fs::write(dir.join("node_modules/x/only.ts"), b"").unwrap();
+        fs::write(dir.join(".hidden/secret.ts"), b"").unwrap();
+        let find = |r: &str| find_by_suffix(&dir, r, |_| false);
+        assert_eq!(
+            find("store.ts"),
+            Some(Path::new("src/store.ts").to_path_buf())
+        );
+        assert_eq!(
+            find("components/A.tsx"),
+            Some(Path::new("src/components/A.tsx").to_path_buf())
+        );
+        assert_eq!(
+            find("deep/components/A.tsx"),
+            Some(Path::new("lib/deep/components/A.tsx").to_path_buf())
+        );
+        assert_eq!(
+            find("./src/store.ts"),
+            Some(Path::new("src/store.ts").to_path_buf())
+        );
+        assert_eq!(find("only.ts"), None, "node_modules is skipped");
+        assert_eq!(find("secret.ts"), None, "dot-folders are skipped");
+        assert_eq!(find("../store.ts"), None, "never climbs");
+        assert_eq!(find("tore.ts"), None, "whole names only");
+        assert_eq!(find_by_suffix(&dir, "store.ts", |n| n == "src"), None);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn terminal_path_falls_back_to_the_file_the_agent_meant() {
+        let dir = tmpdir();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/store.ts"), b"x").unwrap();
+        let r = resolve_terminal_path(dir.to_str().unwrap(), "store.ts:7").expect("resolves");
+        assert_eq!(
+            r.abs_path,
+            dir.join("src")
+                .join("store.ts")
+                .to_string_lossy()
+                .into_owned()
+        );
+        assert_eq!(r.line, Some(7));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn no_suffix_search_from_home_or_root() {
+        assert!(!suffix_search_allowed(Path::new("/")));
+        if let Some(h) = dirs::home_dir() {
+            assert!(!suffix_search_allowed(&h));
+            assert!(suffix_search_allowed(&h.join("proj")));
+        }
+        assert!(!suffix_search_allowed(Path::new("rel/dir")));
+    }
+
+    #[test]
+    fn writes_base64_bytes() {
+        let dir = tmpdir();
+        let f = dir.join("out.png");
+        let st = write_file_base64(f.to_str().unwrap(), "iVBORw0K").unwrap();
+        assert_eq!(st.size, 6);
+        assert_eq!(fs::read(&f).unwrap(), b"\x89PNG\r\n");
+        assert!(write_file_base64(f.to_str().unwrap(), "!!").is_err());
         fs::remove_dir_all(&dir).ok();
     }
 

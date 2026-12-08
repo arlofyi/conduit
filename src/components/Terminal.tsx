@@ -15,6 +15,7 @@ import { invoke, Channel } from "@tauri-apps/api/core";
 import { currentTerminalTheme, registerTerminal } from "../themes";
 import { useStore, type SessionRole } from "../store";
 import { SessionChat } from "./SessionChat";
+import { openFileToken, sessionBases } from "../fileOpen";
 import { DiffReviewOverlay } from "./DiffReviewOverlay";
 import { TurnReviewOverlay } from "./TurnReviewOverlay";
 import { diffKey } from "../ideBridge";
@@ -400,20 +401,16 @@ export function TerminalView({
     window.addEventListener("blur", onBlur);
 
     const openPath = async (raw: string) => {
-      try {
-        const r = await invoke<{ absPath: string; line: number | null; col: number | null } | null>(
-          "resolve_terminal_path",
-          { base: wdRef.current, token: raw },
-        );
-        if (!r || disposedRef.current) return;
-        useStore.getState().openFile(
-          projectId,
-          r.absPath,
-          r.line != null ? { reveal: { line: r.line, col: r.col ?? 1 } } : undefined,
-        );
-      } catch {
-        /* a stale/mistyped path simply does nothing */
-      }
+      if (disposedRef.current) return;
+      // The session's real directory first: an agent pane is handed the PROJECT root for a
+      // worktree session (pty_spawn finds the worktree itself), so its relative paths would
+      // otherwise miss every file the agent created in the worktree.
+      const own = sessionBases(sessionId)?.bases ?? [];
+      const bases = [...own, wdRef.current].filter((b, i, a) => b && a.indexOf(b) === i);
+      // Beside this terminal, not over it: the file and the agent that named it stay
+      // on screen together. A companion shell's id is no tab, so it falls back to the
+      // active pane.
+      await openFileToken(projectId, raw, bases, { quiet: true, beside: sessionId });
     };
 
     // Absolute (/…), home (~/…), explicit-relative (./,../) or workspace-relative

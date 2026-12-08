@@ -279,6 +279,7 @@ export type ServerMsg =
   | WireFsReadResult
   | WireFsWriteResult
   | WireFsChunk
+  | WireFsResolveResult
   // ---- the general chat (desktop root_chat.rs via bridge.rs) ----
   | { type: "rootChats"; chats: WireRootChat[] }
   | { type: "rootChatCreated"; requestId: string; chat: WireRootChat }
@@ -390,7 +391,13 @@ export type WireFsChunk =
   | { type: "fsChunk"; requestId: string; seq: number; data: string; done: boolean; size: number; name: string; error?: undefined }
   | { type: "fsChunk"; requestId: string; error: string };
 
-export type WireFsReply = WireFsListResult | WireFsReadResult | WireFsWriteResult | WireFsChunk;
+/** Where a path an agent mentioned lives in the session (relative, "/"-separated), with the
+ * line it named. Newer computers only: an older one never answers `fsresolve`. */
+export type WireFsResolveResult =
+  | { type: "fsResolveResult"; requestId: string; path: string; dir: boolean; line?: number | null; col?: number | null; error?: undefined }
+  | { type: "fsResolveResult"; requestId: string; error: string };
+
+export type WireFsReply = WireFsListResult | WireFsReadResult | WireFsWriteResult | WireFsChunk | WireFsResolveResult;
 
 // ---- client → server ----
 // Spellings are mixed ON PURPOSE (pinned by Rust tests): attach/input/resize/git/kill/spawn use
@@ -423,6 +430,7 @@ export type ClientMsg =
   | { type: "fswrite"; sessionId: string; requestId: string; path: string; content: string; baseMtimeMs: number; baseSize: number }
   | { type: "fsdownload"; sessionId: string; requestId: string; path: string; confirm?: boolean }
   | { type: "fsack"; requestId: string }
+  | { type: "fsresolve"; sessionId: string; requestId: string; path: string }
   | { type: "rootchats" }
   | ({ type: "rootchatcreate"; requestId: string; profileId: string | null; scope: WireScope | null } & WireRootChatSettings)
   | ({ type: "rootchatsettings"; chatId: string; requestId: string } & Omit<WireRootChatSettings, "agent">)
@@ -503,6 +511,14 @@ export const fsDownloadMsg = (sessionId: string, requestId: string, path: string
   ...(confirm ? { confirm: true } : {}),
 });
 export const fsAckMsg = (requestId: string): ClientMsg => ({ type: "fsack", requestId });
+/** Map a path as an agent wrote it (absolute, relative or a bare name, `:line` allowed) to this
+ * session's relative path; answered by `fsResolveResult`. */
+export const fsResolveMsg = (sessionId: string, requestId: string, path: string): ClientMsg => ({
+  type: "fsresolve",
+  sessionId,
+  requestId,
+  path,
+});
 
 // General chat. The first rootchat* frame on a socket subscribes it to `rootChatEvent`.
 /** List every general chat; answered by `rootChats`. */

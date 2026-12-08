@@ -3561,6 +3561,13 @@ fn read_file_base64(path: String) -> Result<fsops::FileBase64, String> {
     fsops::read_file_base64(&path)
 }
 
+/// Save an image exported from a viewer (a diagram or picture) to the path the user picked
+/// in the save dialog.
+#[tauri::command(async)]
+fn write_file_base64(path: String, data: String) -> Result<fsops::FileStat, String> {
+    fsops::write_file_base64(&path, &data)
+}
+
 #[tauri::command(async)]
 fn resolve_terminal_path(base: String, token: String) -> Option<fsops::ResolvedPath> {
     fsops::resolve_terminal_path(&base, &token)
@@ -4603,6 +4610,7 @@ pub fn run() {
             rename_path,
             delete_path,
             read_file_base64,
+            write_file_base64,
             set_dirty_count,
             quit_app,
             prepare_for_update,

@@ -102,10 +102,22 @@ const URL_ATTRS: Readonly<Record<string, (v: string) => boolean>> = {
   src: isSafeImageSrc,
 };
 
+/** A relative image path (`docs/a.png`, `./a.png`, `../a.png`): no scheme, not
+ *  protocol-relative. The previewer loads these itself from disk (`data-local-src`). */
+export function isLocalImageSrc(src: string): boolean {
+  const t = src.trim();
+  return t !== "" && schemeOf(t) === null && !t.startsWith("//") && !t.startsWith("#");
+}
+
 function filterAttrs(el: Element, policy: AllowList): void {
   const tag = el.tagName.toLowerCase();
   const allowed = policy[tag] ?? [];
+  if (tag === "img") {
+    const src = el.getAttribute("src") ?? "";
+    if (isLocalImageSrc(src)) el.setAttribute("data-local-src", src);
+  }
   for (const attr of Array.from(el.attributes)) {
+    if (tag === "img" && attr.name === "data-local-src") continue;
     const name = attr.name.toLowerCase();
     const urlCheck = URL_ATTRS[name];
     if (!allowed.includes(name) || (urlCheck && !urlCheck(attr.value))) {

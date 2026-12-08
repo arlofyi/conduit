@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Changed — a file clicked in the terminal opens beside it.** Ctrl/Cmd-clicking a file
+  path in a terminal now opens the file in a pane to the right of that terminal instead of
+  as a tab over it, so the agent and the file are on screen together. Further files join
+  that pane as tabs; a file that is already open is brought to the front where it is.
 - **Added — save automatically.** Settings → Formatting → "Save automatically": off, after
   a pause in typing, or when the editor loses focus. An automatic save skips formatting and
   whitespace cleanup. File → Auto Save turns it on and off, with a tick while it is on.
@@ -275,6 +279,39 @@ All notable changes to Conduit are documented here. This project uses
   conversation: the history stays visible, and the next message continues where the room
   left off. Existing rooms are copied on launch. A room whose transcript was already deleted
   before this version cannot be recovered. Antigravity rooms are unchanged.
+
+## 0.60.1 — 2026-12-08
+
+- **Fixed — The Android app closed when a Markdown file was opened.** The formatted preview
+  passed an iPhone-only scrolling setting to Android, which stopped the app the moment a
+  document opened. Markdown previews open again on Android; the iPhone was not affected.
+
+## 0.60.0 — 2026-12-06
+
+- **Added — Click a file name an agent mentions to open it.** In the rich session view, file
+  paths in Claude's messages and in its tool lines ("read src/store.ts", "edited …") open the
+  file in the editor, at the line when one is given (`src/a.ts:42`, `#L42`). A loose name
+  works too: `store.ts` finds `src/store.ts` in the session's folder. Ctrl/Cmd-click in the
+  terminal gains the same finder, and in a worktree session now opens the worktree's copy.
+- **Added — Tap a file name in the phone chat to open it.** File names in an agent's replies
+  and its tool lines are tappable on the phone and open in the file viewer, at the named line.
+  A folder button in the chat header opens the session's files directly. Needs the computer
+  updated to this version too; an older one still opens plain relative paths.
+- **Added — Markdown opens formatted, with diagrams and pictures.** Markdown files open as a
+  preview by default (Settings → General → "Open Markdown as preview"; Source is one click
+  away). Mermaid diagrams are drawn, the file's own pictures show, links to other files open
+  them, and `#section` links scroll. The same on the phone, where the page also pinch-zooms
+  and has a text size control.
+- **Added — Zoom and save pictures and diagrams.** Click an image, a diagram, or a picture in
+  the chat to open it full window: zoom with the wheel or a pinch, drag to pan, and save it
+  as PNG (diagrams also as SVG). On the phone: pinch, pan and double-tap to zoom, then save it
+  to Photos through Share (iPhone) or to a folder (Android). An `.svg` file has a View button
+  in the editor.
+- **Added — Easier reading on the phone.** Code and documents have A−/A+ text size (pinch on
+  code too), kept per phone. Images in the file viewer zoom in place and open full screen.
+- **Fixed — Links in the rich session view no longer replace the app window.** A web link in
+  Claude's message opened inside Conduit's own window, with no way back; it now opens in
+  your browser.
 - **Added — Claude sees the type errors its edits introduce.** After a Claude session edits a
   file, Conduit runs the project's own TypeScript checker in the background and tells Claude
   about the errors that edit caused, the way VS Code does, so it can fix them in the same turn.
@@ -299,6 +336,13 @@ All notable changes to Conduit are documented here. This project uses
   Conduit's editor and names a passage, the editor now jumps to it.
 - **Fixed — A restarted Claude session no longer leaves a dead diff review behind.** A review
   that was open when its session's connection dropped is cleared instead of waiting forever.
+
+- **Fixed — Claude usage read 1% as 100%.** Low usage was misread, so a 5-hour window you
+  had just started could show as "limit reached" on the phone, and the desktop meters were
+  far too high early in each window (0.5% showed as 50%). Usage is now read as the
+  percentage Claude reports.
+- **Changed — the phone's "limit reached" notice can be closed.** It stays closed until
+  that limit resets or another one is reached.
 
 ## 0.59.0 — 2026-12-02
 

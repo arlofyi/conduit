@@ -33,6 +33,8 @@ export function GeneralSettings() {
   const tmuxInstall = useStore((s) => s.tmuxInstall);
   const tmuxSupported = useStore((s) => s.tmuxSupported);
   const richSessionView = useStore((s) => s.richSessionView);
+  const mdPreviewDefault = useStore((s) => s.mdPreviewDefault);
+  const setMdPreviewDefault = useStore((s) => s.setMdPreviewDefault);
   const setRichSessionView = useStore((s) => s.setRichSessionView);
   const continuityViewEnabled = useStore((s) => s.continuityViewEnabled);
   const setContinuityViewEnabled = useStore((s) => s.setContinuityViewEnabled);
@@ -186,6 +188,14 @@ export function GeneralSettings() {
         onChange={(on) => setProfileWindowMode(on ? "window" : "switch")}
         status="Takes effect after restarting Conduit."
         detail="Picking a profile opens (or focuses) a separate window pinned to it, like Obsidian vaults, instead of re-filtering this one. Each window shows and runs only its profile's projects; closing a window leaves its sessions running."
+      />
+
+      <SettingRow
+        id="md-preview-default"
+        title="Open Markdown as preview"
+        checked={mdPreviewDefault}
+        onChange={setMdPreviewDefault}
+        detail="Markdown files open formatted, with their pictures and Mermaid diagrams drawn. Click a diagram or picture to zoom it or save it as an image. Source is one click away in the editor's toolbar, and the choice is remembered per file while it is open."
       />
 
       <SettingRow

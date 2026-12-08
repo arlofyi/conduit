@@ -42,3 +42,6 @@ yarn-error.*
 
 # local Expo modules: Gradle output
 /modules/*/android/build/
+
+# vendored by metro.config.js from node_modules
+assets/vendor/

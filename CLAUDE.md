@@ -1642,6 +1642,42 @@ reason. UI: Settings -> About -> Diagnostics (`diagnostics` command; its `report
 pre-redacted). The phone keeps its own local log (see `mobile/README.md`); the two never
 exchange logs.
 
+## Where file links and viewers live
+
+Clicking/tapping a file an agent names, formatted Markdown, and the image/diagram viewers,
+on the desktop and the phone. Design: `docs/superpowers/specs/2026-12-06-file-links-and-viewers-design.md`.
+
+- **Finding paths in text is one module, twice**: `src/fileLinks.ts` and its line-for-line twin
+  `mobile/src/logic/fileLinks.ts` (Metro cannot bundle outside `mobile/`); the vitest and jest
+  cases mirror each other. A span is only a CANDIDATE -- nothing stats it up front; a click
+  resolves it and a miss says "not found".
+- **Resolving is Rust's**: `fsops::resolve_terminal_path` falls back to `find_by_suffix` (bounded
+  walk, shallowest match, skips dot-dirs/`node_modules`/`target`, refused from `~` or `/`). The
+  phone's `fsresolve` (`phone_fs::locate`) maps an agent's absolute/relative/loose path to the
+  phone's relative path and then checks it with `resolve` -- the walker only suggests. It is
+  session-scoped (`session_scope`), frozen in `bridge_protocol_released.json`; an older desktop
+  ignores it and the phone falls back to plain relative paths after 6 s.
+- **Desktop rendering**: `richContent.ts` (linkify, `data-local-src` images, mermaid, one click
+  handler) serves `MarkdownPreview` and `SessionChat`. Every anchor click is intercepted --
+  an `<a href>` that reaches the webview navigates the whole app away. `markdown.ts`'s
+  sanitizer parks a relative image in `data-local-src`; only `loadLocalImages` reads it, and
+  only image extensions. `mermaidRender.ts` is a lazy chunk with `securityLevel: "strict"` and
+  `htmlLabels: false`: WebKit taints a canvas that drew a `foreignObject`, so PNG export would
+  fail on macOS and Linux with HTML labels. `Lightbox.tsx` saves through the dialog plugin's
+  `save()` + `write_file_base64`.
+- **Phone documents are a WebView** (`DocView.tsx`, page from `logic/docHtml.ts`): markdown-it
+  with `html: false`, CSP `default-src 'none'` (no network, `data:` images only), no navigation
+  (`onShouldStartLoadWithRequest`), no file access. Remote images are never fetched. The page
+  posts taps; RN decides. Mermaid is `mobile/assets/vendor/mermaid.min.js.txt`, copied from
+  node_modules by `metro.config.js` on every bundle (gitignored) and inlined only for a
+  document with a mermaid fence.
+- **Saving pictures asks for no photo permission on either OS.** `expo-media-library` was
+  rejected: its Android plugin adds storage/photo-read permissions `app.json` blocks. iOS saves
+  via the share sheet's "Save Image" (needs `NSPhotoLibraryAddUsageDescription`), Android via
+  the SAF folder picker (`saveFolder.ts`) or Share.
+- `ZoomableImage` drives RN `Animated` from gesture-handler with `runOnJS(true)`: there is no
+  reanimated in this app. Its arithmetic is `logic/zoom.ts`.
+
 ## Where the IDE integration lives
 
 Conduit announces itself to the `claude` CLI as an IDE (the VS Code/JetBrains protocol):

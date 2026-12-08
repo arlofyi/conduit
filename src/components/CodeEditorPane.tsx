@@ -11,6 +11,7 @@ import { hasFormatter } from "../format/options";
 import { LanguageSelector } from "./LanguageSelector";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { ImagePreview } from "./ImagePreview";
+import { svgDataUrl, useLightbox } from "../lightbox";
 
 interface CodeEditorPaneProps {
   projectId: string;
@@ -137,18 +138,27 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
   }, [isActiveGroup]);
 
   const [load, setLoad] = useState<LoadState>({ kind: "none" });
-  // Markdown preview toggle. Pane-scoped and sticky across tab switches (like VS Code's
-  // preview column); it only takes effect while the active model's language is markdown.
-  // The ref mirror lets the create-once editor command and the focus guards read it.
-  const [previewOn, setPreviewOnState] = useState(false);
+  // Markdown preview, per file: each markdown tab opens in Preview or Source by the user's
+  // default (Settings -> General) and remembers its own toggle while the pane lives. Only
+  // takes effect while the active model's language is markdown. The ref mirror lets the
+  // create-once editor command and the focus guards read it.
+  const mdPreviewDefault = useStore((s) => s.mdPreviewDefault);
+  const [previewByPath, setPreviewByPath] = useState<Record<string, boolean>>({});
+  const previewOn = activePath ? (previewByPath[activePath] ?? mdPreviewDefault) : false;
   const previewOnRef = useRef(false);
-  const setPreviewOn = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
-    setPreviewOnState((prev) => {
-      const next = typeof v === "function" ? v(prev) : v;
+  previewOnRef.current = previewOn;
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
+  const setPreviewOn = useCallback(
+    (v: boolean | ((prev: boolean) => boolean)) => {
+      const path = activePathRef.current;
+      if (!path) return;
+      const next = typeof v === "function" ? v(previewOnRef.current) : v;
       previewOnRef.current = next;
-      return next;
-    });
-  }, []);
+      setPreviewByPath((m) => ({ ...m, [path]: next }));
+    },
+    [],
+  );
   // Diff-with-HEAD toggle. Pane-scoped and sticky across tab switches like the
   // markdown preview; the original (HEAD) side is fetched per active path.
   const [diffAgainst, setDiffAgainst] = useState<"head" | "disk">("head");
@@ -876,6 +886,20 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
             {diffOn ? "Editor" : "± Diff"}
           </button>
         )}
+        {!!activePath && /\.svg$/i.test(activePath) && !noModel && (
+          <button
+            className="md-toggle-btn"
+            onClick={() => {
+              const svg = editorRef.current?.getModel()?.getValue() ?? "";
+              if (svg.trim()) {
+                useLightbox.getState().open({ src: svgDataUrl(svg), svg, name: activePath });
+              }
+            }}
+            title="View the drawing: zoom, or save it as PNG"
+          >
+            View
+          </button>
+        )}
         {isMarkdown && !!activePath && !noModel && (
           <button
             className="md-toggle-btn"
@@ -957,6 +981,7 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
         ) : null}
         {showPreview && activePath && (
           <MarkdownPreview
+            projectId={projectId}
             path={activePath}
             visible={visible}
             onClose={() => {

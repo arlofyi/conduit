@@ -38,7 +38,7 @@ import {
   type Mirror,
 } from "./routeMirror";
 import { parseAutoSaveMode, saveRefusal, type AutoSaveMode } from "./autoSave";
-import { insertTabAt, joinGroup, repairLayout } from "./layout";
+import { insertTabAt, joinGroup, openBeside, repairLayout } from "./layout";
 import {
   evened,
   neighbour,
@@ -1121,6 +1121,16 @@ function readCanvas(): CanvasState {
 // Rich session view: render the agent's conversation as UI instead of reading it out of the
 // terminal. Off by default -- it is an alternative way to look at a session, not a
 // replacement for the terminal, and defaulting it on would hide the thing people came for.
+// Markdown opens as a formatted preview (the source is one click away). On by default:
+// a README or a plan an agent wrote is read far more often than it is edited.
+const MD_PREVIEW_KEY = "conduit.mdPreviewDefault";
+function readMdPreviewDefault(): boolean {
+  try {
+    return localStorage.getItem(MD_PREVIEW_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 const RICH_VIEW_KEY = "conduit.richSessionView";
 function readRichView(): boolean {
   try {
@@ -1575,6 +1585,9 @@ interface AppState {
    *  `richViewOpen` -- this is the master switch that makes the toggle exist. */
   richSessionView: boolean;
   setRichSessionView: (v: boolean) => void;
+  /** Persisted. Markdown files open in Preview rather than Source. */
+  mdPreviewDefault: boolean;
+  setMdPreviewDefault: (v: boolean) => void;
   /** Which sessions currently SHOW the rich view. Not persisted: it is a way of looking at
    *  a session right now, and coming back to a terminal you cannot see would be a bad
    *  surprise after a restart. */
@@ -2076,11 +2089,13 @@ interface AppState {
   setSplitWeights: (projectId: string, path: number[], weights: number[]) => void;
   /** Open a file tab. `preview: true` opens transiently: it replaces the active
    *  group's current preview tab; a later explicit open (or an edit) pins it.
-   *  `reveal` is a one-shot scroll target (terminal path-click's :line:col). */
+   *  `reveal` is a one-shot scroll target (terminal path-click's :line:col).
+   *  `beside` is the ref of the tab the open came from (a terminal's session id): a file
+   *  not yet open goes in a column to its right (`openBeside`), not over it. */
   openFile: (
     projectId: string,
     path: string,
-    opts?: { preview?: boolean; reveal?: { line: number; col?: number } },
+    opts?: { preview?: boolean; reveal?: { line: number; col?: number }; beside?: string },
   ) => void;
   /** Clear the preview flag on any tab holding `ref` (pin). */
   pinTab: (projectId: string, ref: string) => void;
@@ -2495,6 +2510,7 @@ export const useStore = create<AppState>((set, get) => {
     claudeStatus: null,
     claudeUsage: [],
     richSessionView: readRichView(),
+    mdPreviewDefault: readMdPreviewDefault(),
     richViewOpen: {},
     transcripts: {},
     routes: null,
@@ -4013,7 +4029,7 @@ export const useStore = create<AppState>((set, get) => {
             return l2;
           }
         }
-        return rOpenTab(l2, tab);
+        return opts?.beside ? openBeside(l2, tab, opts.beside, uid()) : rOpenTab(l2, tab);
       });
       if (!already) registry.acquire(path);
       if (replaced) {
@@ -4959,6 +4975,15 @@ export const useStore = create<AppState>((set, get) => {
         const u = await invoke<ClaudeAccountUsage[]>("fetch_claude_usage");
         set({ claudeUsage: u });
       } catch { /* fail-open: keep last-known */ }
+    },
+
+    setMdPreviewDefault: (v) => {
+      try {
+        localStorage.setItem(MD_PREVIEW_KEY, v ? "1" : "0");
+      } catch {
+        /* quota - non-fatal */
+      }
+      set({ mdPreviewDefault: v });
     },
 
     setRichSessionView: (v) => {

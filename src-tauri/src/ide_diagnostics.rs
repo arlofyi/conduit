@@ -964,6 +964,12 @@ impl DiagEngine {
 mod tests {
     use super::*;
 
+    /// The key `parse_tsc` produces for a path: the platform's own separators, so the
+    /// same expectation holds on Windows (`\\w\\src\\a.ts`) and elsewhere.
+    fn key(p: &str) -> String {
+        normalize(Path::new(p)).to_string_lossy().into_owned()
+    }
+
     #[test]
     fn tsc_lines_parse_with_codes_and_continuations() {
         let out =
@@ -972,12 +978,12 @@ mod tests {
                    \x20 The file is in the program because:\n\
                    garbage line\n";
         let f = parse_tsc(out, Path::new("/w"));
-        let a = &f["/w/src/a.ts"][0];
+        let a = &f[&key("/w/src/a.ts")][0];
         assert_eq!((a.line, a.character), (2, 6), "1-based tsc -> 0-based wire");
         assert_eq!(a.severity, "Error");
         assert_eq!(a.code.as_deref(), Some("TS2322"));
         assert!(a.message.starts_with("Type 'string'"));
-        let b = &f["/w/src/b (copy).tsx"][0];
+        let b = &f[&key("/w/src/b (copy).tsx")][0];
         assert!(b.message.contains("\nThe file is in the program because:"));
         assert_eq!(f.len(), 2);
     }
@@ -985,7 +991,7 @@ mod tests {
     #[test]
     fn tsc_relative_paths_normalize() {
         let f = parse_tsc("../shared/x.ts(1,1): error TS1: m\n", Path::new("/w/app"));
-        assert!(f.contains_key("/w/shared/x.ts"));
+        assert!(f.contains_key(&key("/w/shared/x.ts")));
     }
 
     #[test]
