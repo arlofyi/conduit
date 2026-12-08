@@ -13,7 +13,7 @@ import { FileTree } from "./FileTree";
 import { ChangesView, type Change } from "./ChangesView";
 import { SessionTab } from "./SessionTab";
 import { ActivityTab } from "./ActivityTab";
-import { TerminalView } from "./Terminal";
+import { TerminalsTab, type TerminalsTabHandle } from "./TerminalsTab";
 import { ContinuityDetail, type ContinuityRow } from "./ContinuityPanels";
 import { supersededMap } from "../continuityFeed";
 import { useJobs } from "../hooks/useJobs";
@@ -22,9 +22,7 @@ import { activitySegments } from "../rightTabs";
 import { branchBarLabel } from "../sessionDirRule";
 import { projectSubOf } from "../hooks/useSessionDirs";
 import { useContinuityFeed } from "../hooks/useContinuityFeed";
-import {
-  RefreshIcon,
-} from "./Icons";
+import { PlusIcon, RefreshIcon } from "./Icons";
 
 // How often to re-read git state so the panel reflects branch switches / commits
 // made in the terminal. Fast local reads (rev-parse/status/log); the terminal and
@@ -87,7 +85,6 @@ export function RightColumn({
 
   const layout = useStore((s) => (projectId ? s.layouts[projectId] : undefined));
   const sessionDirs = useStore((s) => s.sessionDirs);
-  const shellBaseDirs = useStore((s) => s.shellBaseDirs);
   const project = projectId ? projects.find((p) => p.id === projectId) ?? null : null;
 
   // The right column follows the active group's session *context*. If the active
@@ -244,12 +241,7 @@ export function RightColumn({
       )
     : branch ?? "no branch";
 
-  // All sessions' plain shells stay mounted (keep-alive). Stable id order, decoupled
-  // from sidebar order — a sidebar drag-reorder must not make React physically move
-  // these nodes (same reasoning as WorkspaceCenter's term-stack).
-  const allSessions = projects
-    .flatMap((p) => p.sessions.map((s) => ({ session: s, project: p })))
-    .sort((a, b) => a.session.id.localeCompare(b.session.id));
+  const terminalsRef = useRef<TerminalsTabHandle>(null);
 
   return (
     <div className="right-col">
@@ -316,20 +308,27 @@ export function RightColumn({
               onClick={() => setBottomTab("activity")}
             />
           )}
+          <div className="tab-strip-fill" data-tauri-drag-region />
+          {bottomTab === "terminals" && selected && (
+            <button
+              className="panel-action"
+              title="New shell"
+              onClick={() => terminalsRef.current?.addShell(selected.session.id)}
+            >
+              <PlusIcon size={12} />
+            </button>
+          )}
         </div>
         <div className="panel-content bottom-content">
-          {allSessions.map(({ session, project }) => (
-            <TerminalView
-              key={`${session.id}::term`}
-              sessionId={`${session.id}::term`}
-              projectId={project.id}
-              workingDirectory={shellBaseDirs[session.id] ?? project.path}
-              dirReady={!session.worktreePath || shellBaseDirs[session.id] !== undefined}
-              visible={activeSessionId === session.id && bottomTab === "terminals"}
-              focusOnReveal={focusShellOnReveal}
-              shellOnly
-            />
-          ))}
+          {/* Every session's shells stay mounted (keep-alive): TerminalsTab is never
+              conditionally rendered, and hides itself with CSS on the other tabs. */}
+          <TerminalsTab
+            ref={terminalsRef}
+            projects={projects}
+            activeSessionId={selected ? selected.session.id : null}
+            tabActive={bottomTab === "terminals"}
+            tabJustOpened={focusShellOnReveal}
+          />
           {bottomTab === "session" && (
             <div className="model-host">
               <SessionTab sessionId={activeSessionId} />
