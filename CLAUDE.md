@@ -2214,8 +2214,10 @@ base class, `host.ts` the loader, `boot.ts` the pure boot rules), wired in
   nothing may be approved in safe mode (`canApprove`).
 - **Worker plugins start in the main window only; app plugins in every window**, because an
   app plugin adds to the window it is in. A window re-syncs when another announces
-  `PLUGINS_CHANGED` (`syncAppPlugins`); a plain page refresh only re-lists, it does not stop
-  a running plugin.
+  `PLUGINS_CHANGED` (`syncAppPlugins`). The Plugins page re-lists AND reconciles this window
+  (`refreshAndSyncPlugins`, on mount and Rescan): it stops a running plugin whose files no
+  longer match its approval and announces the change if the running set changed.
+  `approveAppPlugin` stops, then starts, so a re-approval reloads the new files.
 - **Plugin data is `data.json` in the plugin's own folder** (`loadData`/`saveData`, a plugin
   may only name its own id), never `state.json`: an unparseable `state.json` is an empty
   store and the startup orphan sweep kills every live session.
