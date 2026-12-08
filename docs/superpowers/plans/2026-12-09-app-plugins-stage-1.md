@@ -20,6 +20,7 @@
 - New `PluginRecord` and `PluginManifest` fields are `#[serde(default)]`; record fields are also skipped when empty, so a `state.json` with no app plugin is byte-for-byte what an older build writes.
 - Plugin data never goes in `state.json`.
 - No plugin code is ever mounted inside `.term-stack` or `RightColumn`.
+- Nothing in this plan writes `selectedProjectId`, `selectedRootChatId`, `globalView`, `canvasOpen` or `centerMode`; `src/store.routeSeam.test.ts` fails on any such write. Reading them is fine. Nothing under `src/router/` is edited.
 - New UI on the Plugins settings page uses Tailwind classes with the `tw:` prefix and the app's own `Dropdown`/`Button`/switch components; no native `<select>` or checkbox.
 - `require` inside a plugin resolves exactly: `conduit`, `react`, `react-dom`, `react/jsx-runtime`, `zustand`, `@tauri-apps/api/core`, `@tauri-apps/api/event`.
 - This build accepts `apiVersion` exactly `1`.
@@ -370,7 +371,7 @@ export function wrapSource(source: string, id: string): string;  // an ES module
 export function pickExport(moduleExports: unknown): unknown;      // `module.exports.default` when present, else `module.exports`
 
 // events.ts
-export type AppEventName = "session.start" | "session.stop" | "session.rename" | "session.status" | "hook" | "fleet.spawn" | "project.change" | "layout.change";
+export type AppEventName = "session.start" | "session.stop" | "session.rename" | "session.status" | "hook" | "fleet.spawn" | "project.change" | "layout.change" | "route.change";
 export class AppEvents {
   on(name: AppEventName, fn: (payload: unknown) => void): () => void;
   emit(name: AppEventName, payload: unknown, onError?: (e: unknown) => void): void;  // a throwing listener is reported to onError and the rest still run
@@ -554,7 +555,7 @@ export const appEvents: AppEvents;
 
 `host.start`: when `opts.marker`, `invoke("plugin_loading_mark", { id })`; `invoke("read_app_plugin", { id })` (a refusal marks the plugin stopped, never errored); add `<style data-plugin="<id>">`; `import()` a Blob URL of `wrapSource`, then revoke it; call the default export with `module`, `exports`, `makeRequire(...)`; `pickExport`; the export must be a class extending `Plugin` (anything else is the error `"main.js must export a class that extends Plugin"`); `runOnload(instance, 10_000)`; clear the marker when it settles, including on `"slow"` and on error. Plugins start one at a time, awaited in list order. `stop` awaits `onunload` (errors logged), then `disposeAll`, then removes the style element. An error in `onload` is kept for `errorOf` and logged through `reportError` with the plugin id.
 
-`api.ts` builds one `app` per plugin: `store` (`useStore`), `invoke`, `events` (`appEvents`), `toast` (the store's existing toast action), `notify` (`invoke("notify_user", ...)`), `log(message)`, `window: { isMain }`, `loadData`/`saveData` over Task 2's commands (`loadData` parses and answers `null` for nothing). `require("conduit")` returns `{ Plugin }`.
+`api.ts` builds one `app` per plugin: `store` (`useStore`), `invoke`, `router` (the lazy `router` from `src/router/history.ts`), `events` (`appEvents`), `toast` (the store's existing toast action), `notify` (`invoke("notify_user", ...)`), `log(message)`, `window: { isMain }`, `loadData`/`saveData` over Task 2's commands (`loadData` parses and answers `null` for nothing). `require("conduit")` returns `{ Plugin }`.
 
 - [ ] **Step 1: Write the failing tests** (`boot.test.ts`)
 
@@ -592,9 +593,9 @@ Expected: FAIL, module not found.
 
 - [ ] **Step 4: Wire it**
 
-- `index.ts`: `initPlugins(isMainWindow)` refreshes plugins, calls `plugin_boot_state`, computes `bootPlan`, starts worker plugins through the existing `pluginHost` and app plugins through `appPluginHost` (marker only when `isMainWindow`), and returns the boot state. `feedHook` also emits `appEvents.emit("hook", p)` with the payload as received, before sanitising; `feedSession` and `feedFleet` also emit their app event. Add one `useStore.subscribe` that emits `session.status` `{ id, status }` when a `live[id].status` changes, `project.change` `{ projectId }` when `selectedProjectId` changes, and `layout.change` `{ projectId }` when a `layouts[projectId]` object changes identity.
+- `index.ts`: `initPlugins(isMainWindow)` refreshes plugins, calls `plugin_boot_state`, computes `bootPlan`, starts worker plugins through the existing `pluginHost` and app plugins through `appPluginHost` (marker only when `isMainWindow`), and returns the boot state. `feedHook` also emits `appEvents.emit("hook", p)` with the payload as received, before sanitising; `feedSession` and `feedFleet` also emit their app event. Add one `useStore.subscribe` that emits `session.status` `{ id, status }` when a `live[id].status` changes, `project.change` `{ projectId }` when `selectedProjectId` changes, and `layout.change` `{ projectId }` when a `layouts[projectId]` object changes identity. Add one subscription to the router in `src/router/history.ts` that emits `route.change` `{ route }` with the current `Route` whenever it changes.
 - `index.ts` also installs one `window` `keydown` listener in the capture phase (so it runs before xterm's) that runs the first registry command whose `hotkey` matches and calls `preventDefault` and `stopPropagation` for it.
-- `App.tsx` line 218: call `initPlugins(isMain)` in every window and keep the returned state in the store (`pluginBoot`). The `feedHook` and `feedFleet` call sites stay where they are; worker delivery is unaffected because worker plugins are only started in the main window.
+- `App.tsx` (the `initPlugins()` call after `load()`, line 217 at the time of writing): call `initPlugins(isMain)` in every window and keep the returned state in the store (`pluginBoot`). The `feedHook` and `feedFleet` call sites stay where they are; worker delivery is unaffected because worker plugins are only started in the main window.
 - `store.ts`: add `pluginBoot: BootState | null`; `approveAppPlugin(id)` (`approve_app_plugin`, refresh, `appPluginHost.start`); `setPluginDev(id, dev)`; make `disablePlugin`, `removePlugin` and the all-plugins switch stop through whichever host `runtimeOf` names. The existing `enablePlugin` stays for worker plugins.
 - Developer mode: in `index.ts`, one 1500 ms interval that, for each running plugin whose record has `dev`, calls `app_plugin_hash` and on a change runs `stop` then `start`. The interval is not created when no plugin has `dev`.
 
@@ -704,7 +705,7 @@ git commit -m "fix(plugins): sandboxed plugins' palette commands now run"
 
 `hello-app` (`id: "hello-app"`, `minAppVersion` = the current version in `package.json`, `runtime: "app"`, `apiVersion: 1`): on load it reads its saved count with `loadData`, adds the command `{ id: "count", label: "Hello: count" }` which increments the count, saves it, and shows the toast `Hello from a plugin (<n>)`. Plain CommonJS, no build step.
 
-`conduit.d.ts` declares module `"conduit"` with `Plugin`, `PluginCommand`, `App` (every member built in `api.ts`, with `store` and `invoke` documented as unstable) and `AppEventName`.
+`conduit.d.ts` declares module `"conduit"` with `Plugin`, `PluginCommand`, `App` (every member built in `api.ts`, with `store`, `invoke` and `router` documented as unstable) and `AppEventName`.
 
 - [ ] **Step 1: Write the e2e spec** modelled on `e2e/telemetry-preview.e2e.ts`. Before the app starts it copies `examples/plugins/hello-app` into `<e2eDataDir>/plugins/hello-app`. Assertions, in order:
   1. Settings, Plugins lists `Hello` with the badge `Full access`, switched off.

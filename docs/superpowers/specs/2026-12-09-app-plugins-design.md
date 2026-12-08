@@ -127,7 +127,7 @@ module.exports = class Linear extends Plugin {
   async onload() {
     this.settings = (await this.loadData()) ?? {};
     this.addCommand({ id: "open", label: "Linear: open my issues", run: () => this.app.views.open("linear:issues") });
-    this.addGlobalView({ id: "issues", title: "Issues", icon: "list", component: IssuesView });
+    this.addPage({ id: "issues", title: "Issues", icon: "list", component: IssuesView });
     this.addSidebarItem({ id: "issues", label: "Issues", view: "issues" });
     this.registerEvent(this.app.events.on("session.status", (e) => { /* ... */ }));
   }
@@ -163,8 +163,8 @@ Stable (covered by `apiVersion`):
 | Lifecycle | `onload`, `onunload`, `register(disposer)` |
 | Data | `loadData()`, `saveData(obj)` to `<plugin dir>/data.json`, written atomically |
 | Commands | `addCommand({ id, label, section?, hotkey?, run })` into the palette's `Command` list (`src/commands.ts`) |
-| Events | `app.events.on(name, fn)`: `session.start/stop/rename/status`, `hook` (the raw hook payload, not the sanitized worker one), `fleet.spawn`, `project.change`, `layout.change` |
-| Views (stage 2) | `addGlobalView`, `addRightTab`, `addSidebarItem`, `addSettingsPage`, `addStatusItem`, `addContextMenuItem`, `addTheme` |
+| Events | `app.events.on(name, fn)`: `session.start/stop/rename/status`, `hook` (the raw hook payload, not the sanitized worker one), `fleet.spawn`, `project.change`, `layout.change`, `route.change` |
+| Views (stage 2) | `addPage`, `addRightTab`, `addSidebarItem`, `addSettingsPage`, `addStatusItem`, `addContextMenuItem`, `addTheme` |
 | Native (stage 3) | `app.fs`, `app.exec`, `app.spawn`, `app.http`, `app.secrets` |
 | Agents (stage 4) | `contributes.skills`, `contributes.mcpServers`, `app.agents.registerTool` |
 | Feedback | `app.toast`, `app.notify`, `app.log` (to `diag`, tagged with the plugin id) |
@@ -173,6 +173,10 @@ Unstable, offered on purpose, and documented as able to break in any release:
 
 - `app.store`: the Zustand store itself.
 - `app.invoke`: Tauri `invoke`, so any of the app's commands.
+- `app.router`: the app's router. A plugin changes the page with `app.router.navigate`,
+  never by writing `selectedProjectId`, `selectedRootChatId`, `globalView`, `canvasOpen` or
+  `centerMode` on the store: those mirror the route and a second writer puts the two out
+  of step.
 
 Obsidian has the same split (documented API, plus internals plugins poke at). It is what
 makes "anything" true before a stable API exists for a given surface.
@@ -207,7 +211,7 @@ Points, in the order they are converted:
 | Point | Today | Notes |
 | --- | --- | --- |
 | `commands` | `buildCommands` in `CommandPalette.tsx` | Stage 1 |
-| `globalViews` | `GlobalView` union in `store.ts`, branches in `App.tsx` | Covers the workspace with CSS as Now and Docs do. Every action that clears `globalView` keeps doing so |
+| `pages` | `Route` in `src/router/routes.ts`, `PageSwitch.tsx` | One route, `/plugin/:pluginId/:viewId`, whose page looks the view up in the registry; `resolveRoute` sends it home when the plugin is off. Not a workspace route. See "Where routing lives" in CLAUDE.md |
 | `rightTabs` | `TopTab` / `BottomTab` in `rightTabs.ts` | `zone: "top" \| "bottom"`; the plugin adds a new tab beside the built-in ones, it does not add to an existing tab |
 | `sidebarItems` | The top block and stub sections in `Sidebar.tsx` | An item opens a view or runs a command |
 | `settingsPages` | `SECTIONS` in `settingsNav.ts` | Entry must carry `keywords`, or search cannot find it |
@@ -215,8 +219,7 @@ Points, in the order they are converted:
 | `contextMenus` | Session, project and file menus | Entry gets the target as an argument |
 | `themes` | `theme.css` variables | A theme is a named set of variable values |
 
-The typed unions (`GlobalView`, `SettingsTab`) become `string` with the built-in ids kept as
-constants. Persisted selections that name a plugin's view fall back to the default when the
+`SettingsTab` becomes `string` with the built-in ids kept as constants. Persisted selections that name a plugin's view fall back to the default when the
 plugin is absent.
 
 Each plugin view is wrapped in its own `ErrorBoundary`. That is allowed here because plugin
