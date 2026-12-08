@@ -97,3 +97,9 @@ export function rowState(
   if (a === "needs-approval") return "needs-approval";
   return hostStatus === "errored" ? "errored" : "running";
 }
+
+/** Whether an app plugin may be approved (and so started) in this launch: never in safe
+ *  mode, and not before the boot state is known. */
+export function canApprove(boot: BootState | null): boolean {
+  return boot !== null && !boot.safeMode;
+}

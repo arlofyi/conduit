@@ -5,7 +5,7 @@ import { useStore } from "../store";
 import { PluginConsentDialog } from "./PluginConsentDialog";
 import { AppPluginConsentDialog } from "./AppPluginConsentDialog";
 import { appPluginHost } from "../plugins/app/host";
-import { rowState } from "../plugins/app/boot";
+import { canApprove, rowState } from "../plugins/app/boot";
 import { runtimeOf } from "../plugins/types";
 import type { PluginDescriptor, PluginManifest, PluginPermission } from "../plugins/types";
 import { Badge, Button, ButtonRow, Notice, Switch } from "./ui";
@@ -35,7 +35,15 @@ export function PluginsPanel() {
   const setPluginDev = useStore((s) => s.setPluginDev);
   const boot = useStore((s) => s.pluginBoot);
   const [consent, setConsent] = useState<PluginManifest | null>(null);
-  const [appConsent, setAppConsent] = useState<PluginDescriptor | null>(null);
+  const [appConsentId, setAppConsentId] = useState<string | null>(null);
+  const [restartError, setRestartError] = useState<string | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  const appConsent = appConsentId ? (plugins.find((p) => p.id === appConsentId) ?? null) : null;
+  const appConsentLive = !!appConsent && runtimeOf(appConsent) === "app";
+  // The plugin was removed or changed runtime while the dialog was open: close it.
+  useEffect(() => {
+    if (appConsentId && !appConsentLive) setAppConsentId(null);
+  }, [appConsentId, appConsentLive]);
   // Bumps whenever a plugin starts, fails or stops, so rows re-read the host.
   useSyncExternalStore(
     (fn) => appPluginHost.subscribe(fn),
@@ -45,29 +53,37 @@ export function PluginsPanel() {
   useEffect(() => { void refresh(); }, [refresh]);
 
   const safeMode = !!boot?.safeMode;
+  const mayApprove = canApprove(boot);
   const crashedName = boot?.crashed
     ? (plugins.find((p) => p.id === boot.crashed)?.manifest?.name ?? boot.crashed)
     : null;
 
   const restartSafe = async () => {
-    await invoke("plugin_safe_restart");
-    await relaunch();
+    setRestarting(true);
+    setRestartError(null);
+    try {
+      await invoke("plugin_safe_restart");
+      await relaunch();
+    } catch (e) {
+      setRestartError(e instanceof Error ? e.message : String(e));
+      setRestarting(false);
+    }
   };
 
   const approve = async () => {
-    if (!appConsent) return;
+    if (!appConsent || !appConsentLive || !mayApprove) return;
     try {
       await approveAppPlugin(appConsent.id);
     } catch (e) {
       void refresh();
       throw e;
     }
-    setAppConsent(null);
+    setAppConsentId(null);
   };
 
   const onToggle = (d: PluginDescriptor) => {
     if (d.record?.enabled) { void disablePlugin(d.id); return; }
-    if (runtimeOf(d) === "app") { setAppConsent(d); return; }
+    if (runtimeOf(d) === "app") { setAppConsentId(d.id); return; }
     if (needsConsent(d)) { setConsent(d.manifest); return; }
     void enablePlugin(d.id, (d.manifest?.permissions ?? []) as PluginPermission[], d.manifest!.version);
   };
@@ -86,6 +102,7 @@ export function PluginsPanel() {
       {safeMode && (
         <Notice tone="warn">Plugins are off for this launch.</Notice>
       )}
+      {restartError && <Notice tone="error">Could not restart: {restartError}</Notice>}
       {crashedName && (
         <Notice tone="warn">{crashedName} was turned off because Conduit closed while it was starting.</Notice>
       )}
@@ -95,7 +112,7 @@ export function PluginsPanel() {
         </Button>
         <Button variant="secondary" onClick={() => void refresh()}>Rescan</Button>
         <Button variant="danger" onClick={() => void setAll(false)}>Disable all</Button>
-        <Button variant="secondary" onClick={() => void restartSafe()}>Restart without plugins</Button>
+        <Button variant="secondary" disabled={restarting} onClick={() => void restartSafe()}>Restart without plugins</Button>
       </ButtonRow>
       <ul className="plugins-list">
         {plugins.map((d) => {
@@ -116,7 +133,7 @@ export function PluginsPanel() {
                 {state === "needs-approval" && (
                   <div className="tw:mt-1 tw:flex tw:items-center tw:gap-2 tw:text-note tw:text-mid">
                     <span>This plugin's files changed since you approved it. It is not running.</span>
-                    <Button variant="secondary" onClick={() => setAppConsent(d)}>Review and approve</Button>
+                    <Button variant="secondary" disabled={!mayApprove} onClick={() => setAppConsentId(d.id)}>Review and approve</Button>
                   </div>
                 )}
                 {state === "errored" && (
@@ -148,7 +165,7 @@ export function PluginsPanel() {
                   isApp ? (
                     <Switch
                       checked={!!d.record?.enabled}
-                      disabled={safeMode && !d.record?.enabled}
+                      disabled={!mayApprove && !d.record?.enabled}
                       onChange={() => onToggle(d)}
                       label={`Enable ${d.manifest?.name ?? d.id}`}
                     />
@@ -165,11 +182,11 @@ export function PluginsPanel() {
         })}
         {plugins.length === 0 && <li className="plugin-row empty">No plugins installed.</li>}
       </ul>
-      {appConsent && (
+      {appConsent && appConsentLive && (
         <AppPluginConsentDialog
           name={appConsent.manifest?.name ?? appConsent.id}
           onApprove={approve}
-          onCancel={() => setAppConsent(null)}
+          onCancel={() => setAppConsentId(null)}
         />
       )}
       {consent && (

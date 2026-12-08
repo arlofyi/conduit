@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalState, bootPlan, rowState, devWatchList, movedWhileRunning, reconcile } from "./boot";
+import { approvalState, bootPlan, canApprove, rowState, devWatchList, movedWhileRunning, reconcile } from "./boot";
 import type { PluginDescriptor, PluginRecord } from "../types";
 
 const ok = { safeMode: false, crashed: null };
@@ -130,5 +130,13 @@ describe("rowState", () => {
     expect(rowState(d("a", "app", { enabled: true, consentedHash: "h" }), "errored")).toBe("errored");
     expect(rowState(d("a", "app", { enabled: true, consentedHash: "h" }), "running")).toBe("running");
     expect(rowState(d("a", "app", { enabled: true, dev: true }), "stopped")).toBe("running");
+  });
+});
+
+describe("canApprove", () => {
+  it("is false until boot is known and in safe mode", () => {
+    expect(canApprove(null)).toBe(false);
+    expect(canApprove({ safeMode: true, crashed: null })).toBe(false);
+    expect(canApprove({ safeMode: false, crashed: null })).toBe(true);
   });
 });
