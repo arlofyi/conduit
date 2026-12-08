@@ -116,6 +116,15 @@ pub(crate) fn mtime_ms_of(meta: &fs::Metadata) -> f64 {
     }
 }
 
+/// A number no other caller in this process gets. Test directories were named by the
+/// clock alone; macOS reports it in microseconds, so two tests starting together shared a
+/// directory and one removed it under the other (about one run in three failed).
+#[cfg(test)]
+pub(crate) fn test_serial() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) struct Classified {
     pub(crate) content: String,
     pub(crate) truncated: bool,
@@ -540,8 +549,9 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "conduit-fsops-{tag}-{}-{nanos}",
-            std::process::id()
+            "conduit-fsops-{tag}-{}-{nanos}-{}",
+            std::process::id(),
+            crate::fsops::test_serial()
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -823,8 +833,11 @@ mod crud_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("conduit-fsops-crud-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "conduit-fsops-crud-{}-{nanos}-{}",
+            std::process::id(),
+            crate::fsops::test_serial()
+        ));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -912,8 +925,9 @@ mod resolve_tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "conduit-fsops-resolve-{}-{nanos}",
-            std::process::id()
+            "conduit-fsops-resolve-{}-{nanos}-{}",
+            std::process::id(),
+            crate::fsops::test_serial()
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
