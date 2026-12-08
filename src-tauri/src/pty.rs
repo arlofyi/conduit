@@ -580,7 +580,7 @@ impl PtyManager {
                 if let Some(t) = through {
                     sink.replayed_through = t;
                 }
-            }
+            };
         }
         // Release the shard guard before `resize` re-locks it.
         drop(existing);
