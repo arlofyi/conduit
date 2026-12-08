@@ -1,0 +1,97 @@
+<!--
+title: Conduit Code · an experiment
+description: Conduit Code is a terminal AI coding harness built on the Claude Agent SDK and designed around Continuity, so coordination between agents is built in from the first turn.
+path: code
+nav: experiments
+accent: #4fb3bf
+-->
+<section class="band hero">
+  <div class="wrap">
+    <div class="page-hero">
+      <h1>Conduit Code. <span>Coordination as the spine.</span></h1>
+      <p class="hero-sub">A terminal coding harness built on the Claude Agent SDK. Other harnesses treat coordination between agents as a plugin. Here every session checks in, sees who else is working and on what, and has decisions, task claims, handoffs and messages as tools from the first turn.</p>
+      <div class="hero-cta">
+        <a class="btn btn-solid" href="https://www.npmjs.com/package/@conduitcode/cli"><svg aria-hidden="true"><use href="#dl"/></svg>View on npm</a>
+        <a class="btn btn-ghost" href="https://conduitcode.dev">conduitcode.dev</a>
+      </div>
+      <p class="hero-meta"><span><b>Experiment</b></span><span>v0</span><span>npm: @conduitcode/cli</span><span>Runs as an agent inside Conduit</span></p>
+    </div>
+    <div class="stage">
+      <div class="duo">
+        <div class="card-term"><header>Install</header><pre><span class="p">$</span> <span class="u">npm install -g @conduitcode/cli</span>
+<span class="p">$</span> <span class="u">cd your-repo</span>
+<span class="p">$</span> <span class="u">conduit-code</span>
+
+<span class="d">manual</span> · <span class="d">Shift+Tab to change mode</span>
+<span class="d">continuity: checked in, 2 other sessions in this repo</span>
+<span class="d">memory: 3 instruction files, 11 learned facts</span></pre></div>
+        <div class="card-term"><header>conduit-code · acme-web</header><pre><span class="p">&gt;</span> <span class="u">add a /health route</span>
+
+<span class="p">Read</span>   src/routes/index.ts
+<span class="p">Write</span>  src/routes/health.ts  <span class="d">new file, 14 lines</span>
+<span class="p">Edit</span>   src/routes/index.ts   <span class="g">+2</span> <span class="r">-0</span>
+<span class="add">+ import { health } from "./health";</span><span class="add">+ app.route("/health", health);</span>
+<span class="a">verify</span> pnpm typecheck
+<span class="g">verify passed</span>
+
+Added a health route and mounted it.
+<span class="d">/undo restores 2 files</span></pre></div>
+      </div>
+      <p class="stage-note"><span>Illustrative session. Commands and behaviour are from the Conduit Code README; the output is written for this page.</span></p>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">What it does today</h2>
+      <p class="lede">One terminal interface, one agent session, one repository.</p>
+    </div>
+    <ul class="rows">
+      <li><b>Continuity from turn one</b><span>Each session checks in, sees other sessions and the files they touch, and can claim tasks, record decisions, hand work off and send messages.</span></li>
+      <li><b>Verification</b><span>When a turn edited files, the repository's check runs before the turn may end. A failure goes back to the model with the output, up to three times.</span></li>
+      <li><b>Undo and rewind</b><span>Every turn is a checkpoint. <code>/undo</code> restores the files the last turn changed; <code>/rewind</code> goes back further. Both show a dry run first.</span></li>
+      <li><b>Three modes</b><span>Manual asks before anything not pre-approved. Plan is read-only until you approve the plan. Auto runs routine actions without asking.</span></li>
+      <li><b>Edits you can read</b><span>Every edit shows added and removed counts and the changed lines with context. The model's to-do list stays pinned above the input.</span></li>
+      <li><b>Memory in two layers</b><span>Instructions you write in <code>CONDUIT.md</code> and <code>AGENTS.md</code>, and facts the agent learns per repository. Both live under <code>~/.conduit</code>.</span></li>
+      <li><b>Skills and sub agents on every model</b><span>Skills in Claude Code's format, and sub agents with their own context, work on Claude and on other models alike.</span></li>
+      <li><b>Your MCP servers and plugins</b><span>Loaded from Conduit Code's own folders. It never reads <code>~/.claude</code>, and a repository's config loads only once you trust it.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="pad"><h2 class="h2">What v0 means</h2></div>
+    <div class="local-grid">
+      <div><h3>Single session</h3><p>One agent in one repository per terminal. Running several and arranging them is Conduit's job.</p></div>
+      <div><h3>Source is private for now</h3><p>The package is public on npm. The repository is not open yet.</p></div>
+      <div><h3>Moving quickly</h3><p>Flags and files may change between versions. Its argument parser is strict: an unknown flag exits.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">Inside Conduit</h2>
+      <p class="lede">Conduit Code is the eighth agent in Conduit, and the first that reports to it by itself.</p>
+    </div>
+    <ul class="rows">
+      <li><b>No hook files</b><span>Other agents get a hook file installed so Conduit can see their state. Conduit Code finds the app from its environment and reports directly.</span></li>
+      <li><b>Resume</b><span>Conduit remembers the session id Conduit Code announces and passes it back on the next start.</span></li>
+      <li><b>One command name</b><span>Both install a command called <code>conduit</code>. The first argument decides which one answers, so the result never depends on your <code>PATH</code> order.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap close">
+    <h2>Try it in one line.</h2>
+    <div class="cmd-wrap center"><pre class="cmd">npm install -g @conduitcode/cli</pre></div>
+    <div class="close-cta">
+      <a class="btn btn-ghost" href="{{root}}grace/">Next: Conduit Grace<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </div>
+  </div>
+</section>

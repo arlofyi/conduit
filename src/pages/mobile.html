@@ -1,0 +1,80 @@
+<!--
+title: Mobile · Conduit
+description: The Conduit phone app for Android and iPhone. Answer agent questions, start and steer sessions, read files and open your dev server, over your own Tailscale network.
+path: mobile
+nav: mobile
+-->
+<section class="band hero phone-band">
+  <div class="wrap phone">
+    <div class="phone-copy">
+      <h1 class="h2">Leave the desk. <span>Keep the fleet.</span></h1>
+      <p class="lede">The phone app is the same Conduit, reached over your own Tailscale network. No relay server, no account, nothing open to the internet.</p>
+      <div class="phone-cta">
+        <a class="btn btn-solid" data-asset="apk" href="https://github.com/arlofyi/conduit/releases/latest"><svg aria-hidden="true"><use href="#dl"/></svg>Get the Android APK</a>
+        <a class="btn btn-ghost" href="https://github.com/arlofyi/conduit/tree/main/mobile">iPhone build notes</a>
+      </div>
+      <p class="hero-meta"><span>Ships inside every Conduit release</span><span>Updates itself on Android</span></p>
+    </div>
+    <div class="phones">
+      <img src="{{root}}assets/mobile-chats.jpg" width="540" height="1200" alt="Phone app: general chats and the new chat sheet choosing which agent answers">
+      <img src="{{root}}assets/mobile-sessions.jpg" width="540" height="1200" alt="Phone app: the sessions list across four projects with a 'while you were away' summary">
+      <img src="{{root}}assets/mobile-session-sheet.jpg" width="540" height="1200" alt="Phone app: a session's details with project, agent, context used, files and model">
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">What you can do from it</h2>
+      <p class="lede">Enough to keep work moving without opening the laptop.</p>
+    </div>
+    <ul class="rows">
+      <li><b>Answer agents</b><span>Questions and tool permissions arrive as cards. While a phone is connected they wait for you instead of falling back to the terminal.</span></li>
+      <li><b>Start and steer</b><span>Start a session in any project, pick its agent and account, send messages, interrupt, compact, clear, stop.</span></li>
+      <li><b>General chat</b><span>A chat above your projects, on Claude or Antigravity, with its own model, effort and MCP servers.</span></li>
+      <li><b>Files</b><span>Browse, read and edit a session's files. Markdown opens formatted. Send photos and files to the agent.</span></li>
+      <li><b>Your dev server</b><span>Open a web app running on the computer at the same <code>localhost</code> address on the phone, so nothing in it needs reconfiguring.</span></li>
+      <li><b>Notifications</b><span>On Android, with the app closed: an agent needs you, a turn finished, a turn failed.</span></li>
+      <li><b>Offline reading</b><span>Recent chats are kept on the phone and replaced by the computer's copy the moment it reconnects.</span></li>
+      <li><b>sudo, on Linux</b><span>Approve a session's <code>sudo</code> from the phone. The password is typed once and never kept.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">How it connects</h2>
+      <p class="lede">Three steps, once per phone.</p>
+    </div>
+    <ol class="steps">
+      <li><b>Turn on mobile access</b><span>In Settings, Mobile. Conduit starts listening on your Tailscale address and nowhere else. It never runs Tailscale commands for you.</span></li>
+      <li><b>Scan the code</b><span>The computer shows a QR code that is good once, for five minutes. The phone shows a four digit code.</span></li>
+      <li><b>Approve on the computer</b><span>Check the digits match and approve. The phone is now a named device you can revoke at any time.</span></li>
+    </ol>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="pad"><h2 class="h2">What never leaves the computer</h2></div>
+    <div class="local-grid">
+      <div><h3>Private sessions</h3><p>A private session is listed by name and refused for everything else: no preview, no chat, no files, no input.</p></div>
+      <div><h3>Account details</h3><p>The phone sees a label and an opaque reference for each account, never an id, a path or a token.</p></div>
+      <div><h3>The network itself</h3><p>Only an address inside your tailnet is ever bound. Turn Tailscale off and the phone simply cannot reach the computer.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap close">
+    <h2>Pair a phone in a minute.</h2>
+    <p>Install Conduit on the computer first, then the app on the phone.</p>
+    <div class="close-cta">
+      <a class="btn btn-solid" data-asset="apk" href="https://github.com/arlofyi/conduit/releases/latest"><svg aria-hidden="true"><use href="#dl"/></svg>Get the Android APK</a>
+      <a class="btn btn-ghost" href="{{root}}download/">Desktop downloads</a>
+    </div>
+    <p class="close-meta">Android: signed APK. iPhone: an unsigned build you sign yourself.</p>
+  </div>
+</section>

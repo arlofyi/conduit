@@ -1,0 +1,86 @@
+<!--
+title: Conduit Grace · an experiment
+description: Conduit Grace is an experimental AI pair programmer for developers who still want to write the code. You drive, Grace navigates, and she acts only when asked.
+path: grace
+nav: experiments
+accent: #b9a4f0
+-->
+<section class="band hero">
+  <div class="wrap">
+    <div class="page-hero">
+      <h1>Conduit Grace. <span>You drive. Grace navigates.</span></h1>
+      <p class="hero-sub">Vibe coding turns a developer into a full-time reviewer of code they did not write. Grace is the opposite bet: a pair programmer who sits beside you while you write, keeps up with what you are building, and steps in only when you call her.</p>
+      <div class="hero-cta">
+        <a class="btn btn-ghost" href="{{root}}experiments/">All experiments</a>
+      </div>
+      <p class="hero-meta"><span><b>Experiment</b></span><span>In development</span><span>Not yet published</span><span>Named for Grace Hopper</span></p>
+    </div>
+    <div class="stage">
+      <div class="duo">
+        <div class="card-term"><header>retry.ts</header><pre><span class="d">11</span>  export function nextDelay(attempt: number) {
+<span class="d">12</span>    <span class="p">// @grace back this off with jitter, cap at a minute</span>
+<span class="d">13</span>    return 5_000;
+<span class="d">14</span>  }
+<span class="d">                                   Press Enter to ask Grace</span></pre></div>
+        <div class="card-term"><header>Grace · retry.ts:12</header><pre><span class="u">Doubling from 500 ms, capped at 60 s, with the
+top half randomised so retries do not line up.</span>
+
+<span class="del">-   return 5_000;</span><span class="add">+   const base = Math.min(60_000, 500 * 2 ** attempt);</span><span class="add">+   return base / 2 + Math.random() * (base / 2);</span></pre><footer><span class="chip ok">Accept</span><span class="chip">Reject</span><span class="chip">Show in editor</span></footer></div>
+      </div>
+      <p class="stage-note"><span>Illustrative. The tag, the Enter trigger and the panel follow Grace's design notes; the code is written for this page.</span></p>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">The rules she works by</h2>
+      <p class="lede">Every feature is checked against these. If one makes the developer a spectator, it does not belong.</p>
+    </div>
+    <ol class="steps">
+      <li><b>The human writes the code</b><span>Grace helps with the code. She does not replace the writing of it.</span></li>
+      <li><b>She acts when asked</b><span>A tag or her name is the invitation. No uninvited rewrites.</span></li>
+      <li><b>Her work is scoped to the ask</b><span>"Do something here" means here: your selection, else the function around the tag, else the tag's own line. Never the whole file.</span></li>
+      <li><b>She stays aware</b><span>She checks in on what is being built, so when she is called she already has the context.</span></li>
+      <li><b>Nothing changes until you accept</b><span>A suggestion arrives as a diff with her explanation. Accept or reject sits above the lines.</span></li>
+    </ol>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="pad"><h2 class="h2">Three surfaces, <span>one Grace.</span></h2></div>
+    <div class="local-grid">
+      <div><h3>In the editor</h3><p>A VS Code extension. Type <code>@grace</code> on a line, say what you need, press Enter. Her panel in the sidebar keeps a record of every ask and answer.</p></div>
+      <div><h3>On your machine</h3><p>A small daemon, <code>grace</code>, that starts with the editor. It runs her file tools locally, so she reads code on demand and the repository is never mirrored to a server.</p></div>
+      <div><h3>In the room</h3><p>A session is a call with your colleagues, laid out as tiles. One tile is Grace. Say her name and she answers, acting in the working tree of whoever asked.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">Where it stands</h2>
+      <p class="lede">Grace is the youngest of the three experiments.</p>
+    </div>
+    <ul class="rows">
+      <li><b>Being built</b><span>The editor extension, the daemon, the server and the web app are under active development in one repository.</span></li>
+      <li><b>Not installable yet</b><span>The daemon is planned for npm as <code>@conduit/grace</code>. It has not been published, and there is nothing to download today.</span></li>
+      <li><b>Teams from the start</b><span>The session room is part of version one, not a later phase. Everyone keeps their own working tree and branch; "the same code" means the same repository, shared through git.</span></li>
+      <li><b>Speaks only when named</b><span>In version one Grace answers a tag or her name and nothing else.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap close">
+    <h2>For people who miss writing code.</h2>
+    <p>Grace is not ready to try. Conduit is, and the other two experiments are further along.</p>
+    <div class="close-cta">
+      {{downloads}}
+      <a class="btn btn-ghost" href="{{root}}rooms/">Conduit Rooms<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </div>
+  </div>
+</section>

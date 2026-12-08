@@ -1,0 +1,26 @@
+<!--
+title: Changelog · Conduit
+description: Every Conduit release, newest first, generated from the project's CHANGELOG.
+path: changelog
+nav: changelog
+-->
+<section class="band hero">
+  <div class="wrap">
+    <div class="page-hero">
+      <h1>Changelog. <span>{{release_count}} releases so far.</span></h1>
+      <p class="hero-sub">Generated from the <a class="link" href="https://github.com/arlofyi/conduit/blob/main/CHANGELOG.md">CHANGELOG</a> in the repository, newest first. A version marks an installer someone can run.</p>
+      <div class="log-filter" role="group" aria-label="Show">
+        <button type="button" class="chip-btn" data-filter="" aria-pressed="true">Everything</button>
+        <button type="button" class="chip-btn" data-filter="added" aria-pressed="false">Added</button>
+        <button type="button" class="chip-btn" data-filter="changed" aria-pressed="false">Changed</button>
+        <button type="button" class="chip-btn" data-filter="fixed" aria-pressed="false">Fixed</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap log" id="log">
+{{changelog}}
+  </div>
+</section>

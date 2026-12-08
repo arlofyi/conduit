@@ -1,0 +1,355 @@
+<!--
+title: Conduit: every coding agent, one window
+description: Conduit is a free, open source desktop app that runs real Claude Code, Codex, Gemini and five more agent CLIs side by side, tells you which one needs you, and puts the whole fleet on your phone.
+path:
+-->
+<section class="band hero">
+  <div class="wrap">
+    <div class="hero-copy">
+      <h1>Every coding agent. <span>One window.</span></h1>
+      <p class="hero-sub">Conduit runs the real Claude Code, Codex, Gemini and five more agent CLIs side by side. It tells you which one needs you, keeps them working after you quit, and puts the whole fleet on your phone.</p>
+      <div class="hero-cta">
+        {{downloads}}
+        <a class="btn btn-ghost" href="https://github.com/arlofyi/conduit"><svg aria-hidden="true"><use href="#gh"/></svg>Star on GitHub</a>
+      </div>
+      <p class="hero-meta"><span><b data-version>v{{latest_version}}</b></span><span>Free, MIT licensed</span><span>macOS · Windows · Linux</span><span>Android and iPhone companion</span></p>
+    </div>
+
+    <div class="stage">
+      <div class="app" id="app" aria-label="Simulated Conduit window: project sidebar, two split groups of agent sessions, and the changes panel">
+        <div class="app-bar"><i></i><i></i><i></i><span>Conduit</span></div>
+
+        <aside class="side">
+          <div class="side-top" aria-hidden="true">
+            <div class="side-row"><svg><use href="#find"/></svg>Find or jump</div>
+            <div class="side-row"><svg><use href="#now"/></svg>Now<span class="count" data-needs-count>0</span></div>
+          </div>
+          <div class="side-label" aria-hidden="true">Projects</div>
+          <div class="side-list">
+            <div class="proj" data-roll="working">
+              <div class="proj-head"><svg aria-hidden="true"><use href="#folder"/></svg>acme-web<span class="roll">working</span></div>
+              <button type="button" class="sess" data-sess="a" data-state="working" style="--tint:#ce8a6e"><span class="glyph">C</span>Checkout redesign</button>
+              <button type="button" class="sess" data-sess="c" data-state="working" style="--tint:#9aa6b2"><span class="glyph">x</span>Fix flaky e2e</button>
+            </div>
+            <div class="proj" data-roll="working">
+              <div class="proj-head"><svg aria-hidden="true"><use href="#folder"/></svg>billing-api<span class="roll">working</span></div>
+              <button type="button" class="sess" data-sess="b" data-state="working" style="--tint:#e0b341"><span class="glyph">c</span>Webhook retries</button>
+              <button type="button" class="sess" data-sess="d" data-state="working" style="--tint:#7e9cff"><span class="glyph">G</span>Load test invoices</button>
+            </div>
+            <div class="quiet" aria-hidden="true">Quiet<span>3 projects</span></div>
+          </div>
+          <div class="side-foot" aria-hidden="true">
+            <div class="meter" style="--v:18%"><span>Claude · 5 hour</span><b>18%</b><i></i></div>
+            <div class="meter" style="--v:64%;--c:#d0aa63"><span>Codex · weekly</span><b>64%</b><i></i></div>
+          </div>
+        </aside>
+
+        <div class="groups">
+          <div class="group">
+            <div class="tabs" role="tablist" aria-label="Left group">
+              <button type="button" class="tab" role="tab" data-tab="a" data-state="working" aria-selected="true" style="--tint:#ce8a6e"><span class="glyph">C</span>Checkout redesign</button>
+              <button type="button" class="tab" role="tab" data-tab="c" data-state="working" aria-selected="false" style="--tint:#9aa6b2"><span class="glyph">x</span>Fix flaky e2e</button>
+            </div>
+            <div class="hosts">
+              <div class="host" data-pane="a" data-active><div class="term" aria-hidden="true"></div></div>
+              <div class="host" data-pane="c"><div class="term" aria-hidden="true"></div></div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="tabs" role="tablist" aria-label="Right group">
+              <button type="button" class="tab" role="tab" data-tab="b" data-state="working" aria-selected="true" style="--tint:#e0b341"><span class="glyph">c</span>Webhook retries</button>
+              <button type="button" class="tab" role="tab" data-tab="d" data-state="working" aria-selected="false" style="--tint:#7e9cff"><span class="glyph">G</span>Load test invoices</button>
+            </div>
+            <div class="hosts">
+              <div class="host" data-pane="b" data-active>
+                <div class="term" aria-hidden="true"></div>
+                <div class="ask" id="ask" hidden>
+                  <p class="ask-q">Which retry policy should the webhook use?</p>
+                  <p class="ask-hint">Webhook retries is waiting on you. Pick one.</p>
+                  <div class="ask-opts">
+                    <button type="button" data-answer="Exponential backoff with jitter"><kbd>1</kbd>Exponential backoff with jitter<em>recommended</em></button>
+                    <button type="button" data-answer="Fixed 5 second delay"><kbd>2</kbd>Fixed 5 second delay</button>
+                    <button type="button" data-answer="Stripe's own schedule"><kbd>3</kbd>Follow Stripe's own schedule</button>
+                  </div>
+                </div>
+              </div>
+              <div class="host" data-pane="d"><div class="term" aria-hidden="true"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="right" aria-hidden="true">
+          <div class="right-tabs"><span>Files</span><b>Changes 3</b><span>History</span></div>
+          <ul class="changes">
+            <li>checkout/Page.tsx<span><i class="p">+84</i> <i class="m">-31</i></span></li>
+            <li>checkout/useAddressSearch.ts<span><i class="p">+46</i></span></li>
+            <li>checkout/cart.ts<span><i class="p">+4</i> <i class="m">-2</i></span></li>
+          </ul>
+          <div class="right-shell">
+            <div class="right-tabs"><b>Terminal</b><span>Model</span><span>Agent</span></div>
+            <pre>acme-web <b>$</b> git status -sb
+## feat/checkout
+ M src/checkout/Page.tsx
+ M src/checkout/cart.ts
+?? src/checkout/useAddressSearch.ts
+acme-web <b>$</b> </pre>
+          </div>
+        </aside>
+      </div>
+      <p class="stage-note"><span>Simulated sessions. In the app, each tab is the agent's own CLI in a real terminal.</span><span id="stage-hint" aria-live="polite">One of them is about to need you.</span></p>
+    </div>
+  </div>
+</section>
+
+<div class="band gap"><div class="wrap"></div></div>
+
+<section class="band" id="agents">
+  <div class="wrap">
+    <div class="agents-head">
+      <h2 class="h2">Eight agents. <span>Their real command lines.</span></h2>
+      <p class="lede">Conduit is not a chat window over an API. Each session is the agent's own binary in a real terminal, so <code>/resume</code>, your <code>CLAUDE.md</code>, your hooks and your subscription all behave as they do in a shell.</p>
+    </div>
+    <div class="agent-grid">
+      <div class="agent" style="--tint:#ce8a6e"><span class="glyph">C</span><strong>Claude Code</strong><code>claude</code></div>
+      <div class="agent" style="--tint:#9aa6b2"><span class="glyph">x</span><strong>Codex CLI</strong><code>codex</code></div>
+      <div class="agent" style="--tint:#7e9cff"><span class="glyph">G</span><strong>Gemini CLI</strong><code>gemini</code></div>
+      <div class="agent" style="--tint:#a78bfa"><span class="glyph">A</span><strong>Antigravity</strong><code>agy</code></div>
+      <div class="agent" style="--tint:#6cc29a"><span class="glyph">o</span><strong>OpenCode</strong><code>opencode</code></div>
+      <div class="agent" style="--tint:#e0b341"><span class="glyph">c</span><strong>Command Code</strong><code>cmd</code></div>
+      <div class="agent" style="--tint:#b58cff"><span class="glyph">H</span><strong>Hermes Agent</strong><code>hermes</code></div>
+      <a class="agent" href="{{root}}code/" style="--tint:#4fb3bf"><span class="glyph">C</span><strong>Conduit Code</strong><code>conduit-code</code></a>
+    </div>
+  </div>
+</section>
+
+<div class="band gap"><div class="wrap"></div></div>
+
+<section class="band" id="features">
+  <div class="wrap">
+    <div class="feat-head">
+      <h2 class="h2">A control room, <span>not another terminal tab.</span></h2>
+      <a class="btn btn-ghost btn-sm" href="{{root}}features/">All features<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </div>
+
+    <div class="feats" role="tablist" aria-label="Features">
+      <button class="feat-btn" role="tab" id="t1" aria-controls="p1" aria-selected="true"><span class="n">01</span>Know which agent needs you</button>
+      <div class="feat-panel" role="tabpanel" id="p1" aria-labelledby="t1">
+        <p><b>The sidebar sorts itself.</b> Needs you first, then finished, then working. Idle projects fold away into Quiet. A ring around each agent says what it is doing without you opening it.</p>
+        <div class="feat-demo"><div class="card-term"><header>Now</header><pre><span class="a">needs you</span>   Webhook retries      <span class="d">billing-api   question</span>
+<span class="a">needs you</span>   Price rounding bug   <span class="d">acme-web      permission</span>
+<span class="g">finished</span>    Checkout redesign    <span class="d">acme-web      2 min ago</span>
+<span class="u">working</span>     Fix flaky e2e        <span class="d">acme-web      run 14 of 20</span>
+<span class="u">working</span>     Load test invoices   <span class="d">billing-api   400 req/s</span>
+<span class="d">quiet       3 projects</span></pre></div></div>
+      </div>
+
+      <button class="feat-btn" role="tab" id="t2" aria-controls="p2" aria-selected="false" tabindex="-1"><span class="n">02</span>Orchestrate in plain language</button>
+      <div class="feat-panel" role="tabpanel" id="p2" aria-labelledby="t2" hidden>
+        <p><b>Give one session the fleet.</b> A Conductor starts workers on any agent, each in its own worktree, waits for them instead of polling, and reads their results back as data.</p>
+        <div class="feat-demo"><div class="card-term"><header>Conductor · acme-web</header><pre><span class="p">&gt;</span> <span class="u">Split the checkout work across three workers.</span>
+
+<span class="p">fleet_spawn</span>  Address form        <span class="d">Claude Code · opus</span>
+<span class="p">fleet_spawn</span>  Payment step        <span class="d">Codex CLI</span>
+<span class="p">fleet_spawn</span>  Copy and empty states <span class="d">Command Code · cheap</span>
+<span class="p">fleet_wait</span>   <span class="d">3 workers, sleeping until one changes</span>
+<span class="g">fleet_results</span> Address form: success, 6 files, tests pass</pre></div></div>
+      </div>
+
+      <button class="feat-btn" role="tab" id="t3" aria-controls="p3" aria-selected="false" tabindex="-1"><span class="n">03</span>Sessions that outlive the app</button>
+      <div class="feat-panel" role="tabpanel" id="p3" aria-labelledby="t3" hidden>
+        <p><b>Quit, update, reboot.</b> On macOS and Linux agents keep running under tmux while Conduit is closed. After a restart each session resumes its own conversation with its scrollback replayed.</p>
+        <div class="feat-demo"><div class="card-term"><header>Launch</header><pre><span class="d">18:02</span>  Conduit quit. <span class="u">4 agents still working.</span>
+<span class="d">09:14</span>  Conduit opened.
+<span class="g">attached</span>  Fix flaky e2e          <span class="d">never stopped</span>
+<span class="g">attached</span>  Load test invoices     <span class="d">never stopped</span>
+<span class="g">resumed</span>   Checkout redesign      <span class="d">claude --resume</span>
+<span class="d">parked</span>    Docs pass              <span class="d">click to resume</span></pre></div></div>
+      </div>
+
+      <button class="feat-btn" role="tab" id="t4" aria-controls="p4" aria-selected="false" tabindex="-1"><span class="n">04</span>Route work by kind</button>
+      <div class="feat-panel" role="tabpanel" id="p4" aria-labelledby="t4" hidden>
+        <p><b>Planning to one agent, bulk edits to a cheaper one.</b> Each kind of task has an ordered chain. When a quota runs out, the next agent in the chain takes the work, and one usage meter covers every account.</p>
+        <div class="feat-demo"><div class="card-term"><header>Settings · Routing</header><table class="route"><tbody>
+<tr><td>planning</td><td><b>Claude opus</b> → Codex → Gemini</td></tr>
+<tr><td>implementation</td><td><s>Claude sonnet 100%</s> → <b>Codex</b></td></tr>
+<tr><td>review</td><td><b>Codex</b> → Claude sonnet</td></tr>
+<tr><td>bulk</td><td><b>Command Code</b> → OpenCode local</td></tr>
+</tbody></table></div></div>
+      </div>
+
+      <button class="feat-btn" role="tab" id="t5" aria-controls="p5" aria-selected="false" tabindex="-1"><span class="n">05</span>Review edits like an editor</button>
+      <div class="feat-panel" role="tabpanel" id="p5" aria-labelledby="t5" hidden>
+        <p><b>Claude Code sees Conduit as its IDE.</b> Proposed edits open as a diff you can change before accepting, type errors flow back to the agent, and the whole last turn replays as one review.</p>
+        <div class="feat-demo"><div class="card-term"><header>src/webhooks/retry.ts · proposed by Claude Code</header><pre><span class="d">  export function nextDelay(attempt: number) {</span>
+<span class="del">-   return 5_000;</span><span class="add">+   const base = Math.min(60_000, 500 * 2 ** attempt);</span><span class="add">+   return base / 2 + Math.random() * (base / 2);</span><span class="d">  }</span></pre><footer><span class="chip ok">Keep</span><span class="chip">Reject</span><span class="chip">Answer in terminal</span></footer></div></div>
+      </div>
+
+      <button class="feat-btn" role="tab" id="t6" aria-controls="p6" aria-selected="false" tabindex="-1"><span class="n">06</span>Reach your other machines</button>
+      <div class="feat-panel" role="tabpanel" id="p6" aria-labelledby="t6" hidden>
+        <p><b>The agent names a machine and a command.</b> Conduit signs in over SSH and returns the output. The agent never holds a key or a password, every run is recorded, and you can require approval per command.</p>
+        <div class="feat-demo"><div class="card-term"><header>Machines · build-box</header><pre><span class="p">run_on_machine</span>  build-box
+<span class="u">$ cargo test --release -p billing</span>
+<span class="a">ask first</span>  approved on desktop
+<span class="d">running 212 tests</span>
+<span class="g">test result: ok.</span> 212 passed; 0 failed
+<span class="d">recorded · 48.2 s · exit 0</span></pre></div></div>
+      </div>
+
+      <button class="feat-btn" role="tab" id="t7" aria-controls="p7" aria-selected="false" tabindex="-1"><span class="n">07</span>Let agents drive Conduit</button>
+      <div class="feat-panel" role="tabpanel" id="p7" aria-labelledby="t7" hidden>
+        <p><b>A command line for the app itself.</b> Agents hand slow builds to Conduit and stay reachable, report their own status, open projects and start sessions. Your allow and deny rules still apply.</p>
+        <div class="feat-demo"><div class="card-term"><header>zsh</header><pre><span class="p">$</span> <span class="u">conduit run --bg --name build -- cargo build</span>
+<span class="d">j1 started</span>
+<span class="p">$</span> <span class="u">conduit wait j1</span>
+<span class="g">j1 exited 0</span> <span class="d">after 3m 12s</span>
+<span class="p">$</span> <span class="u">conduit . --agent codex --worktree fix-flaky</span>
+<span class="d">opened acme-web, started 1 session</span></pre></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="band gap"><div class="wrap"></div></div>
+
+<section class="band">
+  <div class="wrap real">
+    <div class="real-copy">
+      <div>
+        <h2 class="h2">And this is the real window.</h2>
+        <p class="lede">No mock-up this time. A Claude session read as a conversation, with the project's files, changes and model beside it.</p>
+      </div>
+      <ul class="real-list">
+        <li>Split panes across projects, drag a session into any of them</li>
+        <li>Files, changes and a branch-lane git graph per session</li>
+        <li>A built-in editor, command palette and search over past conversations</li>
+        <li>One global board to lay sessions out by hand</li>
+      </ul>
+    </div>
+    <div class="real-shot"><img src="{{root}}assets/desktop.png" width="1600" height="860" loading="lazy" alt="Conduit on Windows: projects and sessions in the sidebar, a Claude session shown as a conversation, and the files and model panels on the right"></div>
+  </div>
+</section>
+
+<section class="band phone-band" id="phone">
+  <div class="wrap phone">
+    <div class="phone-copy">
+      <h2 class="h2">Leave the desk. <span>Keep the fleet.</span></h2>
+      <p class="lede">The phone app is the same Conduit, over your own Tailscale network. No relay server, no account, nothing open to the internet.</p>
+      <ul class="phone-facts">
+        <li><b>Answer questions and permissions</b> the moment an agent asks.</li>
+        <li><b>Start, stop and steer sessions,</b> or open a general chat across projects.</li>
+        <li><b>Read and edit project files,</b> send photos, open your dev server at the same localhost address.</li>
+        <li><b>Android notifications</b> with the app closed. Chats readable offline.</li>
+      </ul>
+      <div class="phone-cta">
+        <a class="btn btn-solid" href="{{root}}mobile/">About the phone app<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </div>
+    <div class="phones">
+      <img src="{{root}}assets/mobile-chats.jpg" width="540" height="1200" loading="lazy" alt="Phone app: general chats and the new chat sheet choosing which agent answers">
+      <img src="{{root}}assets/mobile-sessions.jpg" width="540" height="1200" loading="lazy" alt="Phone app: the sessions list across four projects with a 'while you were away' summary">
+      <img src="{{root}}assets/mobile-session-sheet.jpg" width="540" height="1200" loading="lazy" alt="Phone app: a session's details with project, agent, context used, files and model">
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="pad">
+      <h2 class="h2">It runs on your computer. <span>It stays there.</span></h2>
+    </div>
+    <div class="local-grid">
+      <div><h3>No Conduit server</h3><p>There is no backend to sign in to. Agents talk to their own providers with your own subscriptions; Conduit only arranges the terminals.</p></div>
+      <div><h3>Private sessions stay private</h3><p>A session marked private is refused to the phone, to other agents and to the orchestrator, and a local-only session cannot be routed to a cloud model.</p></div>
+      <div><h3>See what is sent</h3><p>Settings shows the exact anonymous usage ping before it goes. Turn it off and the id is deleted. <code>DO_NOT_TRACK</code> is honoured. Diagnostics never leave the machine.</p></div>
+    </div>
+  </div>
+</section>
+
+<div class="band gap"><div class="wrap"></div></div>
+
+<section class="band" id="experiments">
+  <div class="wrap">
+    <div class="feat-head">
+      <div>
+        <h2 class="h2">Three experiments <span>in agentic harnesses.</span></h2>
+        <p class="lede">Conduit is the stable one. These are where the next ideas get tried in the open, each with its own shape.</p>
+      </div>
+      <a class="btn btn-ghost btn-sm" href="{{root}}experiments/">About the experiments<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </div>
+    <div class="exp-list">
+      <a href="{{root}}rooms/"><strong>Conduit Rooms</strong><span>Talk to a lead per project, the way a product manager talks to colleagues. The lead starts the sessions.</span><em>In development</em><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="{{root}}code/"><strong>Conduit Code</strong><span>A terminal coding harness where coordination between agents is the spine, not a plugin.</span><em>On npm</em><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="{{root}}grace/"><strong>Conduit Grace</strong><span>A pair programmer for people who still want to write the code. You drive, Grace navigates.</span><em>In development</em><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </div>
+  </div>
+</section>
+
+<div class="band gap"><div class="wrap"></div></div>
+
+<section class="band" id="changelog">
+  <div class="wrap ship">
+    <div class="ship-copy">
+      <h2 class="h2">{{release_count}} releases <span>since June.</span></h2>
+      <p class="lede">Conduit updates itself on macOS, Windows and Linux, and the phone app ships inside the same release.</p>
+      <a class="btn btn-ghost btn-sm" href="{{root}}changelog/">Full changelog<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </div>
+    <ol class="ship-list">
+      <li><span class="v">0.60.0</span><time datetime="2026-12-06">6 Dec 2026</time><span><b>Click a file name an agent mentions to open it.</b> Markdown with diagrams, on desktop and phone.</span></li>
+      <li><span class="v">0.59.0</span><time datetime="2026-12-02">2 Dec 2026</time><span><b>Agents can show you a file</b> in Conduit's editor instead of naming a path.</span></li>
+      <li><span class="v">0.58.0</span><time datetime="2026-12-01">1 Dec 2026</time><span><b>sudo for sessions,</b> unlocked from your phone, on Linux.</span></li>
+      <li><span class="v">0.57.0</span><time datetime="2026-12-01">1 Dec 2026</time><span><b>Conduit for Linux.</b> Agents can operate Conduit itself.</span></li>
+      <li><span class="v">0.56.0</span><time datetime="2026-11-29">29 Nov 2026</time><span><b>A harder local boundary.</b> Other accounts and apps on the computer can no longer drive your sessions.</span></li>
+      <li><span class="v">0.55.0</span><time datetime="2026-11-28">28 Nov 2026</time><span><b>Machines.</b> Agents run commands on your other computers through Conduit.</span></li>
+      <li><span class="v">0.54.0</span><time datetime="2026-11-21">21 Nov 2026</time><span><b>Conduit Code</b> joins as the eighth agent.</span></li>
+    </ol>
+  </div>
+</section>
+
+<div class="band gap"><div class="wrap"></div></div>
+
+<section class="band" id="faq">
+  <div class="wrap faq">
+    <div class="faq-copy">
+      <h2 class="h2">Questions, <span>answered.</span></h2>
+      <p class="lede">Something else? <a class="link" href="https://github.com/arlofyi/conduit/issues">Open an issue</a>.</p>
+    </div>
+    <div>
+      <details open>
+        <summary>Is Conduit free?</summary>
+        <p>Yes. Conduit is MIT licensed and has no paid tier. You bring the agents you already use, on the subscriptions or API keys you already have.</p>
+      </details>
+      <details>
+        <summary>How is this different from tmux or terminal tabs?</summary>
+        <p>Conduit uses tmux underneath. What it adds is knowing the state of every agent: who is working, who finished, who is blocked on a question. Then it gives you ways to act on that: answer from a card or your phone, hand the fleet to a Conductor, route work between agents, and review edits as diffs.</p>
+      </details>
+      <details>
+        <summary>Does Conduit see my code or my prompts?</summary>
+        <p>No. Conduit has no server. Sessions run on your computer and talk straight to each agent's provider. The only thing Conduit sends is an anonymous usage ping, which you can read in full under Settings, Privacy, and switch off.</p>
+      </details>
+      <details>
+        <summary>Which platforms does it run on?</summary>
+        <p>macOS (universal), Windows x64 and Linux x86_64 as a <code>.deb</code> or AppImage. Every release also carries a signed Android APK and an unsigned iPhone build. Session keep-alive across quits needs tmux, so it applies to macOS and Linux.</p>
+      </details>
+      <details>
+        <summary>Do I need all eight agents installed?</summary>
+        <p>No. Conduit detects which CLIs are on your <code>PATH</code> and offers one-click installs for the rest. One agent is enough to start.</p>
+      </details>
+      <details>
+        <summary>How does the phone reach my computer?</summary>
+        <p>Over Tailscale. The bridge listens on your tailnet address only, never on the local network or the internet, and each phone is paired by a QR code you approve on the computer.</p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap close">
+    <svg class="mascot" aria-hidden="true"><use href="#mascot"/></svg>
+    <h2>Give every agent a seat.</h2>
+    <p>Install Conduit, open a project, start two sessions. You will not go back to tabs.</p>
+    <div class="close-cta">
+      {{downloads}}
+    </div>
+    <p class="close-meta"><span data-version>v{{latest_version}}</span> · macOS, Windows, Linux · MIT</p>
+  </div>
+</section>

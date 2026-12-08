@@ -1,0 +1,80 @@
+<!--
+title: Download · Conduit
+description: Download Conduit for macOS, Windows and Linux, plus the Android and iPhone companion app. Free and MIT licensed.
+path: download
+nav: download
+-->
+<section class="band hero">
+  <div class="wrap">
+    <div class="page-hero">
+      <h1>Download Conduit. <span>Free, on every desktop.</span></h1>
+      <p class="hero-sub">One installer, no account. Conduit updates itself after that.</p>
+      <div class="hero-cta">
+        {{downloads}}
+      </div>
+      <p class="hero-meta"><span><b data-version>v{{latest_version}}</b></span><span>MIT licensed</span><span>Signed and notarized on macOS</span></p>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">Desktop</h2>
+      <p class="lede">Links go straight to the installer in the latest GitHub release.</p>
+    </div>
+    <ul class="dl-list">
+      <li><div><strong>macOS</strong><span>Universal <code>.dmg</code> for Apple silicon and Intel</span></div><a class="btn btn-ghost btn-sm" data-asset="mac" href="https://github.com/arlofyi/conduit/releases/latest"><svg aria-hidden="true"><use href="#dl"/></svg>Download .dmg</a></li>
+      <li><div><strong>Windows</strong><span>x64 <code>.msi</code> installer</span></div><a class="btn btn-ghost btn-sm" data-asset="win" href="https://github.com/arlofyi/conduit/releases/latest"><svg aria-hidden="true"><use href="#dl"/></svg>Download .msi</a></li>
+      <li><div><strong>Linux, Debian and Ubuntu</strong><span>x86_64 <code>.deb</code>, Ubuntu 22.04 or newer</span></div><a class="btn btn-ghost btn-sm" data-asset="linux" href="https://github.com/arlofyi/conduit/releases/latest"><svg aria-hidden="true"><use href="#dl"/></svg>Download .deb</a></li>
+      <li><div><strong>Linux, anything else</strong><span>x86_64 AppImage</span></div><a class="btn btn-ghost btn-sm" data-asset="appimage" href="https://github.com/arlofyi/conduit/releases/latest"><svg aria-hidden="true"><use href="#dl"/></svg>Download AppImage</a></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">Phone</h2>
+      <p class="lede">The companion app ships in the same release as the desktop app. <a class="link" href="{{root}}mobile/">What it does</a>.</p>
+    </div>
+    <ul class="dl-list">
+      <li><div><strong>Android</strong><span>Signed <code>.apk</code>. Updates itself from later releases.</span></div><a class="btn btn-ghost btn-sm" data-asset="apk" href="https://github.com/arlofyi/conduit/releases/latest"><svg aria-hidden="true"><use href="#dl"/></svg>Download .apk</a></li>
+      <li><div><strong>iPhone</strong><span>Unsigned <code>.ipa</code> you sign yourself, or build from source.</span></div><a class="btn btn-ghost btn-sm" href="https://github.com/arlofyi/conduit/tree/main/mobile">Build notes</a></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">What you need</h2>
+      <p class="lede">Conduit runs agents you already have. It does not include a model.</p>
+    </div>
+    <ul class="rows">
+      <li><b>One agent CLI</b><span>Any of the eight. Conduit finds the ones on your <code>PATH</code> and offers a one-click install for the others.</span></li>
+      <li><b>tmux, recommended</b><span>On macOS and Linux tmux is what keeps sessions alive when Conduit quits. <code>brew install tmux</code> or <code>apt install tmux</code>.</span></li>
+      <li><b>git, recommended</b><span>For worktree sessions, the changes panel and the history graph.</span></li>
+      <li><b>Tailscale, for the phone</b><span>Only if you want the phone app. Conduit reads its status and never changes it.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">From source</h2>
+      <p class="lede">Rust, Node and pnpm. The repository's README has the full setup.</p>
+    </div>
+    <div class="cmd-wrap">
+      <pre class="cmd"><span class="d"># clone and run a development build</span>
+git clone https://github.com/arlofyi/conduit.git
+cd conduit
+pnpm install
+CONDUIT_DATA_DIR_NAME=ConduitTauri-dev pnpm tauri dev
+
+<span class="d"># or build an installer for this machine</span>
+pnpm tauri build</pre>
+    </div>
+  </div>
+</section>

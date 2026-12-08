@@ -1,0 +1,18 @@
+# Conduit
+
+> Conduit is a free, MIT licensed desktop app (macOS, Windows, Linux) that runs real coding-agent CLIs side by side: Claude Code, Codex, Gemini, Antigravity, OpenCode, Command Code, Hermes Agent and Conduit Code. It tracks each session's state, keeps sessions alive across quits, and has a phone companion app.
+
+## Developer docs
+
+- [Build a plugin](https://conduitproject.com/docs/plugins.md): folder layout, manifest.json, the plugin module, permissions, events, API reference, sandbox limits, and a checklist for agents writing a plugin.
+
+## Inside a Conduit session
+
+- Run `conduit --skill` to print the manual for the `conduit` command (background jobs, status reports, opening projects, starting sessions).
+
+## Source
+
+- [Repository](https://github.com/arlofyi/conduit)
+- [README](https://github.com/arlofyi/conduit/blob/main/README.md): architecture and a feature-to-file map.
+- [CHANGELOG](https://github.com/arlofyi/conduit/blob/main/CHANGELOG.md)
+- [Example plugin](https://github.com/arlofyi/conduit/tree/main/examples/plugins/session-logger)

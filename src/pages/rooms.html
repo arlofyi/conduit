@@ -1,0 +1,108 @@
+<!--
+title: Conduit Rooms · an experiment
+description: Conduit Rooms is an experimental desktop app where every project has a lead you talk to in a room. Leads read the repository and start the agent sessions that do the work.
+path: rooms
+nav: experiments
+accent: #e07aa6
+-->
+<section class="band hero">
+  <div class="wrap">
+    <div class="page-hero">
+      <h1>Conduit Rooms. <span>Manage agents like colleagues.</span></h1>
+      <p class="hero-sub">Every project has a lead you talk to, the way a product manager talks to a team. Tag it in a room or message it directly. The lead reads its repository and cannot change it; the work is done by agent sessions it starts, which you can open, watch and type into.</p>
+      <div class="hero-cta">
+        <a class="btn btn-solid" href="https://github.com/arlofyi/conduit-rooms"><svg aria-hidden="true"><use href="#gh"/></svg>Source on GitHub</a>
+        <a class="btn btn-ghost" href="{{root}}experiments/">All experiments</a>
+      </div>
+      <p class="hero-meta"><span><b>Experiment</b></span><span>In development</span><span>macOS</span><span>Run from source, not yet packaged</span></p>
+    </div>
+    <div class="stage">
+      <div class="duo">
+        <div class="card-term"><header>Sidebar</header><pre><span class="d">[ Find or jump          Cmd K ]</span>
+<span class="u">Work</span>                          <span class="a">2</span>
+
+<span class="d">Rooms                         +</span>
+  <span class="u"># projects</span>
+  <span class="u"># plugin-api</span>
+  <span class="u">Strategist</span>          <span class="d">hired agent</span>
+<span class="d">Projects</span>
+  <span class="u">Conduit</span>             <span class="g">working</span>
+    <span class="u">conduit-rooms</span>     <span class="g">working</span>
+        session 1
+    conduit
+  <span class="u">Arlo</span>
+<span class="d">Quiet                 23  &gt;</span></pre></div>
+        <div class="card-term"><header># projects</header><pre><span class="p">you</span>        <span class="u">@conduit what is left on the sidebar work?</span>
+
+<span class="p">conduit</span>    Two things. Products can be dragged but
+           not yet renamed inline, and the Quiet
+           fold has no keyboard path. Both are in
+           the tracker as <span class="a">T-12</span> and <span class="a">T-14</span>.
+
+<span class="p">you</span>        <span class="u">Start a session on T-12.</span>
+
+<span class="p">conduit</span>    Started <span class="g">Rename products inline</span> on
+           Claude Code in its own worktree, with
+           a brief. I will report back when it stops.</pre></div>
+      </div>
+      <p class="stage-note"><span>Illustrative. The sidebar is the layout from the Rooms README; the conversation is written for this page.</span></p>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">What works today</h2>
+      <p class="lede">Taken from the status table in the repository, not from a roadmap.</p>
+    </div>
+    <ul class="rows">
+      <li><b>Project rooms and leads</b><span>Each project has a lead built on the Claude Agent SDK. It reads the repository and answers from it.</span></li>
+      <li><b>Common rooms</b><span>Make a room and choose which leads are in it. A tag, a project's name, or a small classifier decides who a message is for.</span></li>
+      <li><b>Hired agents</b><span>A CTO, a strategist, a researcher: agents that belong to no project, know every project by its brief, and can search the web.</span></li>
+      <li><b>Products</b><span>Group several repositories under one product with its own lead, brief and room.</span></li>
+      <li><b>Starting work</b><span>Ask a lead to do something. It writes a brief, starts a session, sends more work to one that is running, and reports back when it stops.</span></li>
+      <li><b>Hosted sessions</b><span>Rooms starts Claude Code, Codex, Conduit Code, Gemini, OpenCode, Antigravity and Hermes itself, in terminals kept alive by tmux.</span></li>
+      <li><b>Work</b><span>A tracker you share with your agents: board and list, subtasks, blockers, comments. Start a session on a task and the task follows it to review.</span></li>
+      <li><b>Now</b><span>One lane per project, time running left to right, each session a bar. What is waiting on you sits in amber at the top.</span></li>
+      <li><b>Artifacts and connectors</b><span>An agent can write a page that opens in a sealed panel. Connect a service such as Sentry, Linear or Stripe and it joins your rooms like a lead.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="pad"><h2 class="h2">What it is not yet</h2></div>
+    <div class="local-grid">
+      <div><h3>Not an installer</h3><p>The built app runs its sidecar from the checkout, so it is not something you can hand to another person. You run it with <code>pnpm dev:app</code>.</p></div>
+      <div><h3>Not cross-platform</h3><p>macOS only. Data paths assume <code>~/Library/Application Support</code>, and hosted sessions need tmux.</p></div>
+      <div><h3>Not finished</h3><p>Lead to lead addressing is not built, and the last two planned milestones have not started.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">Run it</h2>
+      <p class="lede">Node 24, pnpm 11, Rust with the Tauri 2 prerequisites, tmux, and at least one agent on your <code>PATH</code>.</p>
+    </div>
+    <div class="cmd-wrap">
+      <pre class="cmd">git clone https://github.com/arlofyi/conduit-rooms.git
+cd conduit-rooms
+pnpm install
+cp .env.example .env.local   <span class="d"># every value is optional</span>
+pnpm dev:app</pre>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap close">
+    <h2>How Rooms relates to Conduit.</h2>
+    <p>Rooms reuses Conduit's design and mirrors its project list without ever writing to it. Parts of Rooms, such as the attention sidebar and hired agents, are being carried into Conduit.</p>
+    <div class="close-cta">
+      <a class="btn btn-ghost" href="{{root}}code/">Next: Conduit Code<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </div>
+  </div>
+</section>
