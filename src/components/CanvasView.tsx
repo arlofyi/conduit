@@ -65,11 +65,12 @@ const CLICK_DRAG_THRESHOLD_PX = 3;
  * The spatial view of the board: one node per curated session, each showing that session's
  * REAL live terminal — from any project, since the board is global rather than per project.
  *
- * The terminal is not cloned, mirrored, or re-attached. Every session's `TerminalView` is
- * already mounted for its whole life inside `.term-stack` and positioned purely by a
- * `style` prop — the canvas simply supplies different coordinates for those same elements
- * (see `placeSession` in WorkspaceCenter). That is what makes this safe: no xterm is
- * mounted, unmounted, reparented, or given a second PTY reader.
+ * The terminal is not cloned or mirrored. `CanvasPage` mounts one `TerminalView` per
+ * session with a node, inside its `.term-stack`, positioned purely by a `style` prop
+ * (see `placeCanvasSession` in placement.ts); while the canvas page is up, panning,
+ * zooming and dragging only change those coordinates, so no xterm is remounted,
+ * reparented, or given a second PTY reader. Leaving the canvas unmounts them, which
+ * detaches them (their sessions keep running), and returning attaches them again.
  *
  * Which means this component draws only the CHROME — the frame, header, and status — as an
  * UNDERLAY beneath the terminals, with the terminal occupying the card body below the
@@ -85,11 +86,11 @@ export function CanvasUnderlay({
   viewportRef,
   onZoomActive,
 }: {
-  /** Owned by WorkspaceCenter and shared with the toolbar, which needs the viewport's
+  /** Owned by CanvasPage and shared with the toolbar, which needs the viewport's
    *  size for Fit but is a sibling of this element rather than a child. */
   viewportRef: React.RefObject<HTMLDivElement | null>;
   /** Raised true while a zoom gesture is in flight, false ~120ms after it settles.
-   *  WorkspaceCenter hides the terminals for that window — see its `zooming`. */
+   *  CanvasPage hides the terminals for that window — see its `zooming`. */
   onZoomActive: (active: boolean) => void;
 }) {
   const live = useStore((s) => s.live);
@@ -310,7 +311,7 @@ export function CanvasUnderlay({
   useEffect(
     () => () => {
       // Unmounting mid-gesture (Escape / "Hide canvas" within the settle window) must still
-      // clear WorkspaceCenter's `zooming` -- a bare clearTimeout would leave it stuck true
+      // clear CanvasPage's `zooming` -- a bare clearTimeout would leave it stuck true
       // forever, since nothing else ever calls onZoomActive(false) again until another full
       // zoom gesture completes, and canvas terminals would render as cards on next entry.
       if (settleRef.current) {
@@ -439,7 +440,7 @@ export function CanvasUnderlay({
 
   // Fallback for a drag that ends without ever firing `dragleave` on the board — e.g.
   // cancelled with Esc while still hovering it. This is NOT a theoretical gap: this
-  // exact drag payload already needed this exact fallback once, in WorkspaceCenter's
+  // exact drag payload already needed this exact fallback once, in the old WorkspaceCenter's
   // sidebar-to-pane overlay, whose comment on `sidebarDragging` records that a
   // Esc-cancelled drag over that overlay fires no `dragleave` at all. `dragend` always
   // fires on the drag SOURCE regardless of how the drag ended, so listen globally rather

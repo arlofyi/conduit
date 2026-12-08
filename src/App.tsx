@@ -20,11 +20,13 @@ import { applyCliOpenPayload, inThisWindow, type CliOpenPayload } from "./cliOpe
 import { askGateOpen, askResolvedPlan, askShouldHandOff, type PendingAsk } from "./asks";
 import { parseBy, resolutionHold, type PendingPermission } from "./permissionView";
 import { handedOff, handOffView } from "./askHandoff";
-import { effectiveCenterMode } from "./centerViews";
+import { continuityViewOpen } from "./inFront";
 import { type PendingDiff } from "./ideBridge";
 import {
   isEditableTarget,
+  isInEditor,
   isInTerminal,
+  isInXterm,
   isMacPlatform,
   tabSwitchDigit,
 } from "./keyboardGuards";
@@ -39,19 +41,16 @@ import { useDoneSeen } from "./hooks/useDoneSeen";
 import { useAutoStopIdle } from "./hooks/useAutoStopIdle";
 import { useIdeBridge } from "./hooks/useIdeBridge";
 import { useSessionDirs } from "./hooks/useSessionDirs";
+import { useSessionStarter } from "./hooks/useSessionStarter";
 import { useSessionContext } from "./hooks/useSessionContext";
 import { getLastFocusedEditor } from "./monaco/setup";
 import { Sidebar } from "./components/Sidebar";
-import { RootChatView } from "./components/RootChatView";
-import { NowView } from "./components/NowView";
+import { PageSwitch } from "./pages/PageSwitch";
+import { useRoute } from "./router/useRoute";
+import { router } from "./router/history";
+import { navKey } from "./navKey";
 // "./agents/index", not "./agents": that name is src/agents.ts, the agent CLI list.
-import { AgentsProvider, AgentView } from "./agents/index";
-import { LeadPanel } from "./components/LeadPanel";
-import { leadProjectOf } from "./leadClick";
-import { StubView } from "./components/StubView";
-import { DocsView } from "./docs/DocsView";
-import { WorkspaceCenter } from "./components/WorkspaceCenter";
-import { RightColumn } from "./components/RightColumn";
+import { AgentsProvider } from "./agents/index";
 import { Welcome } from "./welcome/Welcome";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { TmuxNotice } from "./components/TmuxNotice";
@@ -136,25 +135,21 @@ export default function App() {
   useAutoStopIdle();
   useDoneSeen();
   useSessionDirs();
+  useSessionStarter();
   useIdeBridge();
   useSessionContext();
   const projects = useStore((s) => s.projects);
   const selectedProjectId = useStore((s) => s.selectedProjectId);
-  const home = useStore((s) => s.homeDir);
   const load = useStore((s) => s.load);
   const loadAgents = useStore((s) => s.loadAgents);
   const welcomedAt = useStore((s) => s.welcomedAt);
   const telemetryOptOut = useStore((s) => s.telemetryOptOut);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
-  const rightCollapsed = useStore((s) => s.rightCollapsed);
-  const rootChatActive = useStore((s) => s.selectedRootChatId !== null);
+  const route = useRoute();
+  // An agent's chat is a route (`/agents/:id`); the mirrored global view spells it
+  // `agent:<id>`, which is what the agents provider highlights.
   const globalView = useStore((s) => s.globalView);
-  // A root chat and a global view (Now / Work / Docs) cover the workspace the same way.
-  const coverActive = rootChatActive || globalView !== null;
-  // An agent's chat is a global view too: `agent:<id>`.
   const openAgentId = globalView?.startsWith("agent:") ? globalView.slice("agent:".length) : null;
-  // So is a project's Lead: `lead:<project id>` (leadClick.ts).
-  const openLeadId = leadProjectOf(globalView);
   const openGlobalView = useStore((s) => s.openGlobalView);
   const agentsEnabled = useStore((s) => s.agentsEnabled);
   const openAgent = useCallback((id: string) => openGlobalView(`agent:${id}`), [openGlobalView]);
@@ -341,6 +336,44 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  // Back and forward: Cmd+[ / Cmd+] on macOS, Alt+Left / Alt+Right elsewhere, and the mouse
+  // side buttons. The window-level capture phase gets the key before a focused xterm can
+  // swallow it. `navKey` owns which keys and where (it is tested); an event it does not claim
+  // is left completely alone.
+  useEffect(() => {
+    const mac = isMacPlatform(navigator.platform || navigator.userAgent);
+    const go = (dir: "back" | "forward") => (dir === "back" ? router.back() : router.forward());
+    const onKey = (e: KeyboardEvent) => {
+      // xterm's own input is a textarea, so "a text field" is decided AFTER "a terminal".
+      const inTerminal = isInXterm(e.target);
+      const dir = navKey(e, {
+        mac,
+        inTerminal,
+        inEditor: isInEditor(e.target),
+        inTextField: !inTerminal && isEditableTarget(e.target),
+      });
+      if (!dir) return;
+      e.preventDefault();
+      e.stopPropagation();
+      go(dir);
+    };
+    // Buttons 3 and 4 are the mouse's back and forward. The webview would also run its own
+    // history navigation for them, so both events they raise are cancelled.
+    const onMouse = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      e.preventDefault();
+      if (e.type === "mouseup") go(e.button === 3 ? "back" : "forward");
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("mouseup", onMouse, true);
+    window.addEventListener("auxclick", onMouse, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("mouseup", onMouse, true);
+      window.removeEventListener("auxclick", onMouse, true);
+    };
   }, []);
 
   // Claude Code hook events relayed by the Rust HTTP listener.
@@ -665,6 +698,12 @@ export default function App() {
           break;
         case "toggle-right":
           st.toggleRight();
+          break;
+        case "nav-back":
+          router.back();
+          break;
+        case "nav-forward":
+          router.forward();
           break;
         case "save": {
           const layout = st.selectedProjectId ? st.layouts[st.selectedProjectId] : undefined;
@@ -1165,12 +1204,13 @@ export default function App() {
   // Keep Rust's gate in step: capture questions only when a card could be seen. With
   // profile windows every window writes the gate; the last writer wins, which is the
   // focused window -- the one whose card could actually be seen.
+  // "The view is open" comes from the route: on any other page the mirrored project's
+  // stored mode is stale, and a gate held open with no graph drawn hides the question.
+  const viewOpen = continuityViewOpen(route);
   const askGate = useStore((s) =>
     askGateOpen({
       enabled: s.continuityViewEnabled,
-      viewOpen:
-        !!s.selectedProjectId &&
-        effectiveCenterMode(s.centerMode[s.selectedProjectId], s) === "continuity",
+      viewOpen,
       windowFocused: s.windowFocused,
     }),
   );
@@ -1204,39 +1244,8 @@ export default function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
-  // Resizable right column (persisted).
-  const MIN_W = 260;
-  const MAX_W = 720;
-  const [rightWidth, setRightWidth] = useState<number>(() => {
-    const saved = Number(localStorage.getItem("conduit.rightWidth"));
-    return saved >= MIN_W && saved <= MAX_W ? saved : 340;
-  });
-  const widthRef = useRef(rightWidth);
-  const [dragging, setDragging] = useState(false);
-
-  const startResize = (e: React.MouseEvent) => {
-    e.preventDefault();
-    setDragging(true);
-    const onMove = (ev: MouseEvent) => {
-      const w = Math.min(MAX_W, Math.max(MIN_W, window.innerWidth - ev.clientX));
-      widthRef.current = w;
-      setRightWidth(w);
-    };
-    const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      setDragging(false);
-      localStorage.setItem("conduit.rightWidth", String(widthRef.current));
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-  };
-
-  // Resizable sidebar (persisted). Mirrors the right-column resizer above.
+  // Resizable sidebar (persisted). The right column's resizer belongs to the page that
+  // shows it (`PageRightColumn`).
   const SB_MIN = 200;
   const SB_MAX = 420;
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -1275,9 +1284,9 @@ export default function App() {
       style={{ ["--sidebar-w" as string]: `${sidebarWidth}px` }}
     >
       {/* Hired agents (src/agents): one provider for the sidebar's rows and the chat.
-          Mounted ALWAYS and unconditionally. It sits above the terminal workspace, so
-          mounting or unmounting it on a condition would remount every terminal under
-          it and end their PTYs (the keep-alive rule). */}
+          Mounted ALWAYS and unconditionally. It sits above the page, so mounting or
+          unmounting it on a condition would remount the page under it: every visible
+          terminal would detach and re-attach, and the agents' own caches would reset. */}
       <AgentsProvider selectedAgentId={openAgentId} onOpenAgent={openAgent} enabled={agentsEnabled}>
       {!sidebarCollapsed && <Sidebar />}
       {!welcomedAt && <Welcome />}
@@ -1287,60 +1296,10 @@ export default function App() {
           onMouseDown={startSidebarResize}
         />
       )}
-      <div
-        className="detail"
-        style={{ ["--right-w" as string]: `${rightWidth}px` }}
-      >
-        {/* Root chat swap is CSS-only: the terminal workspace (and the keep-alive
-            shell in RightColumn below) stays mounted under display:none while the
-            chat layer shows — unmounting either would kill live PTYs. */}
-        <div style={coverActive ? { display: "none" } : { display: "contents" }}>
-          <WorkspaceCenter
-            projects={projects}
-            projectId={selectedProjectId}
-            home={home}
-          />
-        </div>
-        {rootChatActive && (
-          <ErrorBoundary name="root-chat">
-            <RootChatView />
-          </ErrorBoundary>
-        )}
-        {!rootChatActive && globalView !== null && (
-          <ErrorBoundary name="global-view">
-            {openAgentId !== null ? (
-              <AgentView agentId={openAgentId} />
-            ) : openLeadId !== null ? (
-              // Keyed, so one project's Lead never shows under another's name.
-              <LeadPanel key={openLeadId} projectId={openLeadId} />
-            ) : globalView === "now" ? (
-              <NowView />
-            ) : globalView === "docs" ? (
-              <DocsView />
-            ) : (
-              <StubView name="Work" />
-            )}
-          </ErrorBoundary>
-        )}
-        {!rightCollapsed && !coverActive && (
-          <div
-            className={`resizer ${dragging ? "dragging" : ""}`}
-            onMouseDown={startResize}
-          />
-        )}
-        {/* RightColumn hosts a keep-alive shell TerminalView — never conditionally
-            unmount it (kills the PTY). display:contents makes this wrapper
-            layout-transparent when expanded, and display:none hides it (still
-            mounted) when collapsed or while a root chat is showing. */}
-        <div
-          style={
-            rightCollapsed || coverActive
-              ? { display: "none" }
-              : { display: "contents" }
-          }
-        >
-          <RightColumn projects={projects} projectId={selectedProjectId} />
-        </div>
+      {/* Exactly one page, chosen by the route (src/pages/PageSwitch.tsx). Each page owns
+          its center and, where it has one, its right column. */}
+      <div className="detail">
+        <PageSwitch route={route} />
       </div>
       <UpdateNotice />
       <TmuxNotice />

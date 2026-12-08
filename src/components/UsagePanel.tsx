@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   useStore,
-  globalSelectedSessionId,
+  selectedSessionId as selectedSessionIdOf,
   findSession,
   resolvedAccountKey,
   type UsagePrefs,
@@ -231,7 +231,9 @@ export function UsagePanel() {
   // (a primitive id + the store's own array/object refs) and derive the object via useMemo
   // -- a selector that returns a fresh object every call makes Zustand's useSyncExternalStore
   // loop forever ("Maximum update depth exceeded" / React #185).
-  const selectedSessionId = useStore((s) => globalSelectedSessionId(s));
+  // The SELECTED session (the last project's active tab), so the bar keeps its account on
+  // the canvas and the board, where no session is "in front".
+  const selectedSessionId = useStore((s) => selectedSessionIdOf(s));
   const projects = useStore((s) => s.projects);
   const defaultAccounts = useStore((s) => s.defaultAccounts);
   const selected = useMemo(() => {

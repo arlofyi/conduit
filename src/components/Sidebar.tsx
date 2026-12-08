@@ -12,6 +12,7 @@ import {
   worktreeIsDirty,
   worktreeRemove,
   globalSelectedSessionId,
+  selectedSessionId,
   resolvedAccountKey,
   WINDOWED,
   type Project,
@@ -260,8 +261,10 @@ export function Sidebar() {
     () => rootChats.filter((c) => inProfile(c.profileId, filterProfileId, knownProfileIds)),
     [rootChats, filterProfileId, knownProfileIds],
   );
+  // The SELECTED session's agent (not the one in front), so the ambient status keeps its
+  // agent on the canvas and the board instead of falling back to Claude.
   const selectedAgent = useStore((s) => {
-    const id = globalSelectedSessionId(s);
+    const id = selectedSessionId(s);
     if (!id) return "claude" as const;
     return findSession(s.projects, id)?.session.agent ?? "claude";
   });
@@ -630,7 +633,7 @@ function ColorSwatches({
  * among its projects; beneath it are the ones with something going on, and the rest wait
  * behind one line.
  *
- * It holds ProjectBlocks, which hold no terminals (those live in WorkspaceCenter), so a
+ * It holds ProjectBlocks, which hold no terminals (those live in the pages), so a
  * project moving in or out of a product rebuilds sidebar rows and nothing else.
  */
 function ProductBlock({ entry }: { entry: ProductEntry<Project, Product> }) {
@@ -1451,7 +1454,6 @@ function SessionContextMenu() {
   const startProjectRename = useStore((s) => s.startProjectRename);
   const startRootChatRename = useStore((s) => s.startRootChatRename);
   const removeRootChat = useStore((s) => s.removeRootChat);
-  const selectProject = useStore((s) => s.selectProject);
   const setCenterMode = useStore((s) => s.setCenterMode);
   const boardEnabled = useStore((s) => s.boardEnabled);
   const setProjectColor = useStore((s) => s.setProjectColor);
@@ -1590,7 +1592,8 @@ function SessionContextMenu() {
         {boardEnabled && (
           <button
             onClick={() => {
-              selectProject(menu.projectId);
+              // One navigation: the board route selects the project too. (Selecting it
+              // first, then switching mode, made two history entries.)
               setCenterMode(menu.projectId, "board");
               closeMenu();
             }}

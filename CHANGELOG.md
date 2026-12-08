@@ -141,6 +141,21 @@ All notable changes to Conduit are documented here. This project uses
   checks again when you come back from your terminal.
 - **Added — first steps.** A short list at the top of Now of the first things worth doing,
   ticked as you do them. Put it away, or bring it back, from Settings → General.
+- **Fixed — a question no longer goes unseen while you are in a room or on Now, Work or Docs.** If you had left a project in the Continuity view, a question a session asked while you were elsewhere could stay hidden for up to ten minutes, with no card anywhere and no menu in the session's terminal. It now shows as a card wherever you are.
+- **Fixed — a session you cannot see no longer counts as the one in front of you.** On Now, Work, Docs or in a room, the last session's sidebar row stayed highlighted, its questions were sent to a terminal that was not on screen, and returning to the window cleared its "needs you".
+- **Changed — pages are real pages.** Going to another project, a room, Now, or the canvas shows only that page, and your sessions keep running underneath. Coming back shows the session's current screen.
+- **Changed — leaving a room or Now, Work or Docs returns to the page it covered.** That is the canvas, or the project in the view you left it in.
+- **Changed — an agent's chat and a project's Lead are pages too.** Back and forward reach them like any other page, and leaving one returns to the page it covered. A project's shells in the right column belong to that project's page: going elsewhere leaves them running, and coming back shows them again.
+- **Added — back and forward.** Go back to the page you were on and forward again, as in a browser: Cmd+[ and Cmd+] on macOS (they work inside a terminal), Alt+Left and Alt+Right on Windows and Linux (not inside a terminal, editor or text field), the mouse's side buttons, and Back and Forward in the View menu. Pages that no longer exist are skipped.
+- **Changed — sessions that are not on screen no longer hold a terminal in memory.** Only the pages you are looking at keep terminals open; the sessions themselves keep running.
+- **Changed — a session created in a project you are not looking at starts right away.** A session you or an agent create in another project no longer waits for you to open that project before it starts.
+- **Changed — the sidebar leaves the canvas.** Clicking a project or session in the sidebar while on the canvas goes to that project.
+- **Changed — opening a session or file takes you to the panes.** Opening a session or file in a project that is showing its task board or Continuity view switches it back to panes.
+- **Changed — no session is "in front" on the canvas, task board or Continuity view.** A question or permission prompt from a session there shows as a card, and the session shows its badge and sends notifications, because you are not looking at its terminal.
+- **Changed — a stopped session explains itself.** The first time its pane appears after a relaunch it shows the "session stopped" line, instead of a blank pane.
+- **Changed — closing a tab or removing a card lets go of its terminal.** Reopening it shows the session's current screen.
+- **Fixed — drafts survive going to another page.** Edits made in a diff review and an unsent draft in the rich session view are still there when you come back.
+- **Fixed — a failed background start is retried.** A session that fails to start with no terminal open is tried again, up to three times ten seconds apart, and the failure is logged, instead of silently never starting.
 - **Added — a project row says what the project is doing.** Each project in the sidebar now
   shows "needs you", "done" or "working" beside its name, also while it is collapsed, so a
   busy project no longer looks like an idle one.

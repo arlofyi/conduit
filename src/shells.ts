@@ -35,6 +35,18 @@ function validId(sessionId: string, id: string): boolean {
   return id.startsWith(prefix) && TOKEN.test(id.slice(prefix.length));
 }
 
+/**
+ * The session a shell id belongs to, or null when `id` is not a shell id. The same grammar
+ * as Rust's `shell_ids::owner`: `<session>::term` or `<session>::term-<k>`, `k` in
+ * `[a-z0-9]{1,16}`, the session non-empty and free of `::term`.
+ */
+export function shellOwner(id: string): string | null {
+  const i = id.indexOf("::term");
+  if (i <= 0) return null;
+  const session = id.slice(0, i);
+  return validId(session, id) ? session : null;
+}
+
 function defaultShells(sessionId: string): Shell[] {
   return [{ id: firstShellId(sessionId), name: "shell 1" }];
 }

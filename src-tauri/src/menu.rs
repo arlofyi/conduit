@@ -142,6 +142,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .build()?;
 
     // ---- View (with nested Theme submenu) ----
+    // No accelerator on Back/Forward: a native one ignores which element has focus and would
+    // take Cmd+[ / Cmd+] from the editor, where they outdent and indent. The keys live in
+    // App.tsx's focus-aware handler.
+    let nav_back = MenuItemBuilder::with_id("nav-back", "Back").build(app)?;
+    let nav_forward = MenuItemBuilder::with_id("nav-forward", "Forward").build(app)?;
     let toggle_sidebar = MenuItemBuilder::with_id("toggle-sidebar", "Toggle Sidebar")
         .accelerator("CmdOrCtrl+B")
         .build(app)?;
@@ -184,6 +189,9 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let toggle_diff =
         MenuItemBuilder::with_id("toggle-diff", "Toggle Diff with HEAD").build(app)?;
     let view_menu = SubmenuBuilder::new(app, "View")
+        .item(&nav_back)
+        .item(&nav_forward)
+        .separator()
         .item(&toggle_sidebar)
         .item(&toggle_right)
         .separator()

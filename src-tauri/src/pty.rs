@@ -28,7 +28,112 @@ use dashmap::DashMap;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use tauri::ipc::Channel;
 
-type Sink = Arc<Mutex<Option<Channel<String>>>>;
+/// The desktop consumer of a session's output: the channel AND the id of the attachment that
+/// installed it, under ONE lock so a guarded detach is an atomic compare-and-clear.
+#[derive(Default)]
+struct SinkState {
+    channel: Option<Channel<String>>,
+    attachment: Option<String>,
+    /// Stream offset (total bytes the ring has ever seen) the last no-tmux replay already
+    /// carried. The flusher drops or trims any batch up to it, so bytes that were in the
+    /// ring but still in flight are not delivered twice. 0 = nothing replayed.
+    replayed_through: u64,
+    /// The session's output has ended (its program exited) and the exit notice has been
+    /// sent to whoever was attached then. Set by the flusher under this lock, so an attach
+    /// that reads it under the same lock either gets the notice from the flusher or appends
+    /// it to its own first frame, never both and never neither.
+    exited: bool,
+}
+
+/// Printed after a session's last output once its program has exited.
+const EXIT_NOTICE: &str = "\r\n\u{1b}[90m[process exited]\u{1b}[0m\r\n";
+
+impl SinkState {
+    fn attached(channel: Channel<String>, attachment: Option<String>) -> Self {
+        Self {
+            channel: Some(channel),
+            attachment,
+            replayed_through: 0,
+            exited: false,
+        }
+    }
+
+    /// Replace the consumer (spawn / re-attach). `None` stores no attachment.
+    fn attach(&mut self, channel: Channel<String>, attachment: Option<String>) {
+        self.channel = Some(channel);
+        self.attachment = attachment;
+    }
+
+    /// Unconditional detach.
+    fn detach(&mut self) {
+        self.channel = None;
+        self.attachment = None;
+    }
+
+    /// Detach only if `attachment` is the one currently stored. A sink with no stored
+    /// attachment never matches. True when it cleared the channel.
+    fn detach_if(&mut self, attachment: &str) -> bool {
+        if self.channel.is_some() && self.attachment.as_deref() == Some(attachment) {
+            self.detach();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// What a newly attached terminal must be sent BEFORE the winsize nudge. Under tmux: the
+/// cold-spawn snapshot a headless spawn held back (consumed by the caller, so it reaches the
+/// first attach only), else nothing. Without tmux: that snapshot followed by the output ring
+/// (a plain shell does not repaint on a resize, tmux does).
+///
+/// `exited`: the program has already exited, so nothing will repaint and the exit notice
+/// went to an earlier terminal. Whatever is replayed is followed by the notice, so a pane
+/// mounted after the exit is not blank.
+fn first_frame_decision(
+    held_snapshot: Option<Vec<u8>>,
+    tmux_wrapped: bool,
+    ring: &[u8],
+    exited: bool,
+) -> Option<Vec<u8>> {
+    let mut out = if tmux_wrapped {
+        // tmux redraws the whole pane itself, so the ring would print the screen twice;
+        // only the pre-spawn history a headless spawn held back is still missing.
+        held_snapshot.unwrap_or_default()
+    } else {
+        // No tmux: the snapshot is the history from before this spawn, the ring is
+        // everything since, in that order. The ring drops bytes from its front, so it may
+        // open inside a multi-byte character; skip the continuation bytes (0b10xxxxxx).
+        let start = ring
+            .iter()
+            .position(|b| (b & 0b1100_0000) != 0b1000_0000)
+            .unwrap_or(ring.len());
+        let mut out = held_snapshot.unwrap_or_default();
+        out.extend_from_slice(&ring[start..]);
+        out
+    };
+    if exited {
+        out.extend_from_slice(EXIT_NOTICE.as_bytes());
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Of a flusher batch covering stream bytes `[start, end)`, how many leading bytes the
+/// replay already sent (`replayed_through`): `None` = the whole batch was replayed, drop it;
+/// `Some(n)` = send the batch from byte `n`.
+fn unreplayed_from(start: u64, end: u64, replayed_through: u64) -> Option<usize> {
+    if end <= replayed_through {
+        None
+    } else {
+        Some(replayed_through.saturating_sub(start) as usize)
+    }
+}
+
+type Sink = Arc<Mutex<SinkState>>;
 type Subscribers = Arc<Mutex<Vec<(u64, SyncSender<String>)>>>;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -39,9 +144,10 @@ enum SinkSend {
 }
 
 /// One reader-loop send. Detached is NOT a failure — it's the window being closed.
+#[cfg(test)]
 fn send_to_sink(sink: &Sink, encoded: String) -> SinkSend {
     match sink.lock() {
-        Ok(guard) => match guard.as_ref() {
+        Ok(guard) => match guard.channel.as_ref() {
             Some(ch) => {
                 if ch.send(encoded).is_ok() {
                     SinkSend::Ok
@@ -52,6 +158,29 @@ fn send_to_sink(sink: &Sink, encoded: String) -> SinkSend {
             None => SinkSend::Detached,
         },
         Err(_) => SinkSend::Failed,
+    }
+}
+
+/// The flusher's send: `batch` covers stream bytes `[start, start + len)`. Under the sink
+/// lock it drops or trims what a replay already delivered, so a re-attach never shows a
+/// byte twice. `encoded` is the whole batch, reused when nothing is trimmed.
+fn send_batch_to_sink(sink: &Sink, batch: &[u8], start: u64, encoded: String) -> SinkSend {
+    let Ok(guard) = sink.lock() else {
+        return SinkSend::Failed;
+    };
+    let Some(ch) = guard.channel.as_ref() else {
+        return SinkSend::Detached;
+    };
+    let end = start + batch.len() as u64;
+    let payload = match unreplayed_from(start, end, guard.replayed_through) {
+        None => return SinkSend::Ok,
+        Some(0) => encoded,
+        Some(skip) => base64::engine::general_purpose::STANDARD.encode(&batch[skip..]),
+    };
+    if ch.send(payload).is_ok() {
+        SinkSend::Ok
+    } else {
+        SinkSend::Failed
     }
 }
 
@@ -81,6 +210,9 @@ pub struct RingBuffer {
     /// Bumped on every push, so the scrollback timer can tell an idle terminal (nothing to
     /// write) from one with new output without comparing 256 KB of bytes.
     generation: AtomicU64,
+    /// Total bytes ever pushed, evictions included. Written under `inner`'s lock so a
+    /// `snapshot` sees bytes and total agree.
+    total: AtomicU64,
 }
 
 impl RingBuffer {
@@ -89,12 +221,14 @@ impl RingBuffer {
             cap,
             inner: Mutex::new(VecDeque::with_capacity(cap)),
             generation: AtomicU64::new(0),
+            total: AtomicU64::new(0),
         }
     }
 
     pub fn push(&self, bytes: &[u8]) {
         let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         q.extend(bytes.iter().copied());
+        self.total.fetch_add(bytes.len() as u64, Ordering::SeqCst);
         let excess = q.len().saturating_sub(self.cap);
         if excess > 0 {
             q.drain(..excess);
@@ -105,6 +239,17 @@ impl RingBuffer {
     /// How many pushes this buffer has seen.
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Relaxed)
+    }
+
+    /// The last `max_bytes` of raw output together with the total ever pushed, read under
+    /// one lock so the pair is consistent: the bytes end exactly at stream offset `total`.
+    pub fn snapshot(&self, max_bytes: usize) -> (Vec<u8>, u64) {
+        let q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let start = q.len().saturating_sub(max_bytes);
+        (
+            q.iter().skip(start).copied().collect(),
+            self.total.load(Ordering::SeqCst),
+        )
     }
 
     /// Last `max_bytes` of buffered output, lossy-UTF8 and ANSI-stripped.
@@ -214,6 +359,13 @@ struct PtySession {
     /// out to remote (mobile-bridge) subscribers and new subscriptions are refused. Kept as an
     /// atomic so marking a *running* session sensitive can cut its remote stream immediately.
     suppress_remote: Arc<AtomicBool>,
+    /// The cold-spawn scrollback snapshot a HEADLESS spawn took off disk but had no terminal
+    /// to send to. Handed to the first terminal that attaches (`attach_frame`, called by
+    /// `reattach`).
+    held_snapshot: Option<Vec<u8>>,
+    /// Whether this session's command was wrapped in tmux (always false on Windows). Decides
+    /// whether an attach needs the ring replayed: tmux repaints the whole pane itself.
+    tmux_wrapped: bool,
 }
 
 #[derive(Default)]
@@ -399,6 +551,65 @@ impl PtyManager {
         self.sessions.contains_key(session_id)
     }
 
+    /// Attach a terminal to a session that is already running: send it the first frame,
+    /// make it the session's sink, and nudge the size so a full-screen program repaints.
+    /// True when the session was live and is now attached; false (nothing changed) when it
+    /// is not running, and the caller should do a full spawn.
+    ///
+    /// Takes the same `lifecycle` lock as `spawn` and the teardowns, and checks liveness
+    /// under it, so a `kill`/`retire` cannot remove the session between "it is live" and
+    /// "it is attached".
+    pub fn reattach(
+        &self,
+        session_id: &str,
+        cols: u16,
+        rows: u16,
+        on_event: Channel<String>,
+        attachment: Option<String>,
+    ) -> bool {
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        self.reattach_locked(session_id, cols, rows, on_event, attachment)
+    }
+
+    /// `reattach` for a caller already holding `lifecycle` (`spawn`).
+    fn reattach_locked(
+        &self,
+        session_id: &str,
+        cols: u16,
+        rows: u16,
+        on_event: Channel<String>,
+        attachment: Option<String>,
+    ) -> bool {
+        // Single atomic lookup (no contains_key/get gap).
+        let Some(existing) = self.sessions.get(session_id) else {
+            return false;
+        };
+        if let Ok(mut s) = existing.lock() {
+            // Everything under ONE hold of the sink lock: the flusher blocks on it, so
+            // nothing can reach the new channel before the replay, it records how far the
+            // replay got so in-flight bytes are not sent a second time, and `exited` cannot
+            // flip between being read here and the notice being sent.
+            let sink_lock = s.sink.clone();
+            if let Ok(mut sink) = sink_lock.lock() {
+                let (frame, through) = Self::attach_frame(&mut s, sink.exited);
+                if let Some(frame) = frame {
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(&frame);
+                    let _ = on_event.send(encoded);
+                }
+                sink.attach(on_event, attachment);
+                if let Some(t) = through {
+                    sink.replayed_through = t;
+                }
+            };
+        }
+        // Release the shard guard before `resize` re-locks it.
+        drop(existing);
+        // Replay done; now nudge the size so a full-screen program repaints.
+        let _ = self.resize(session_id, cols, rows.saturating_add(1));
+        let _ = self.resize(session_id, cols, rows);
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         &self,
@@ -441,22 +652,30 @@ impl PtyManager {
         // POSIX rides build_script's export line (the tmux boundary); Windows rides
         // cmd.env (no tmux there).
         ide_port: Option<u16>,
-        on_event: Channel<String>,
+        // None = headless: start (or find) the session with no terminal attached. A terminal
+        // attaches later by calling spawn again with a channel.
+        on_event: Option<Channel<String>>,
+        attachment: Option<String>,
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        // Already running → re-attach the live reader to the new channel and force
-        // a repaint via a winsize nudge, rather than spawning a second process.
-        // Single atomic lookup (no contains_key/get gap that could race kill()).
-        if let Some(existing) = self.sessions.get(&session_id) {
-            if let Ok(s) = existing.lock() {
-                if let Ok(mut sink) = s.sink.lock() {
-                    *sink = Some(on_event);
+        // Already running → re-attach the live reader to the new channel rather than
+        // spawning a second process. `pty_spawn` normally takes `reattach` before any of its
+        // setup; this is the fallback for a session that went live between that check and
+        // here.
+        match on_event.as_ref() {
+            Some(ch) => {
+                if self.reattach_locked(&session_id, cols, rows, ch.clone(), attachment.clone()) {
+                    return Ok(());
                 }
             }
-            drop(existing); // release the shard guard before resize re-locks it
-            let _ = self.resize(&session_id, cols, rows.saturating_add(1));
-            let _ = self.resize(&session_id, cols, rows);
-            return Ok(());
+            // A headless call on a live session must leave whoever is attached attached, and
+            // must not nudge the size: this early return is what makes a background
+            // "make sure it is running" call safe.
+            None => {
+                if self.sessions.contains_key(&session_id) {
+                    return Ok(());
+                }
+            }
         }
 
         let pty_system = native_pty_system();
@@ -538,6 +757,11 @@ impl PtyManager {
             cmd
         };
 
+        #[cfg(windows)]
+        let tmux_wrapped = false;
+        #[cfg(not(windows))]
+        let mut tmux_wrapped = false;
+
         #[cfg(not(windows))]
         let mut cmd = {
             let shell = login_shell();
@@ -617,6 +841,7 @@ impl PtyManager {
                     if crate::tmux::has_session(tmux, &session_id) {
                         self.warm_spawns.insert(session_id.clone(), ());
                     }
+                    tmux_wrapped = true;
                     crate::tmux::wrap_command(
                         tmux,
                         Some(&crate::tmux::conf_path()),
@@ -755,7 +980,10 @@ impl PtyManager {
 
         let subscribers: Subscribers = Arc::new(Mutex::new(Vec::new()));
         let subs_for_reader = subscribers.clone();
-        let sink: Sink = Arc::new(Mutex::new(Some(on_event)));
+        let sink: Sink = Arc::new(Mutex::new(match on_event {
+            Some(ch) => SinkState::attached(ch, attachment),
+            None => SinkState::default(),
+        }));
         let output = Arc::new(RingBuffer::new(OUTPUT_RING_BYTES));
         let output_for_reader = output.clone();
         let suppress_flag = Arc::new(AtomicBool::new(suppress_remote));
@@ -774,6 +1002,8 @@ impl PtyManager {
                 size: Arc::new((AtomicU16::new(cols), AtomicU16::new(rows))),
                 output,
                 suppress_remote: suppress_flag,
+                held_snapshot: None,
+                tmux_wrapped,
             }),
         );
 
@@ -785,12 +1015,20 @@ impl PtyManager {
         // Nothing is emitted for a warm reattach: tmux repaints the pane itself, and a
         // replay on top of that would show the same screen twice.
         if let Some(snapshot) = self.take_cold_scrollback(&session_id) {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(&snapshot);
-            let _ = sink.lock().map(|s| {
-                if let Some(ch) = s.as_ref() {
-                    let _ = ch.send(encoded);
+            let attached = sink.lock().map(|s| s.channel.is_some()).unwrap_or(false);
+            if attached {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&snapshot);
+                let _ = sink.lock().map(|s| {
+                    if let Some(ch) = s.channel.as_ref() {
+                        let _ = ch.send(encoded);
+                    }
+                });
+            } else if let Some(entry) = self.sessions.get(&session_id) {
+                // Headless: no terminal to send it to, so keep it for the first attach.
+                if let Ok(mut session) = entry.lock() {
+                    session.held_snapshot = Some(snapshot);
                 }
-            });
+            }
         }
 
         // The reader self-reaps its map entry when the child exits on its own (below), so
@@ -812,11 +1050,18 @@ impl PtyManager {
             // never re-attached, never detached via a clean window close, never killed)
             // — a safety net so a stuck Channel doesn't retry forever. This never ends
             // the loop: the child may still be alive, so send failure only clears the
-            // sink (see `send_to_sink`'s `Failed` arm below). Resets on any successful
+            // sink (see the `SinkSend::Failed` arm of the `send_batch_to_sink` match
+            // below). Resets on any successful
             // send, so reload gaps don't trip it.
             let mut consecutive_fails: u32 = 0;
             let mut last_flush: Option<std::time::Instant> = None;
+            // Stream offset of the next batch's first byte. Every byte the reader pushes to
+            // the ring is queued to this thread in order, so this equals the ring's total
+            // at the batch start.
+            let mut offset: u64 = 0;
             while let Some(batch) = next_output_batch(&out_rx, last_flush, OUTPUT_FRAME) {
+                let batch_start = offset;
+                offset += batch.len() as u64;
                 last_flush = Some(std::time::Instant::now());
                 let encoded = engine.encode(&batch);
                 // Remote (bridge) fan-out is suppressed for a siloed session so its
@@ -827,7 +1072,7 @@ impl PtyManager {
                         broadcast(&mut subs, &encoded);
                     }
                 }
-                match send_to_sink(&sink, encoded) {
+                match send_batch_to_sink(&sink, &batch, batch_start, encoded) {
                     SinkSend::Ok => consecutive_fails = 0,
                     SinkSend::Detached => {} // window closed; ring buffer + scrollback keep running
                     SinkSend::Failed => {
@@ -837,22 +1082,24 @@ impl PtyManager {
                             // old `break` that left a zombie entry whose next spawn re-attached
                             // to silence.
                             if let Ok(mut s) = sink.lock() {
-                                *s = None;
+                                s.detach();
                             }
                             consecutive_fails = 0;
                         }
                     }
                 }
             }
-            let notice = "\r\n\u{1b}[90m[process exited]\u{1b}[0m\r\n";
-            let enc_notice = engine.encode(notice);
+            let enc_notice = engine.encode(EXIT_NOTICE);
             if !suppress_for_reader.load(Ordering::Relaxed) {
                 if let Ok(mut subs) = subs_for_reader.lock() {
                     broadcast(&mut subs, &enc_notice);
                 }
             }
-            if let Ok(s) = sink.lock() {
-                if let Some(ch) = s.as_ref() {
+            // Flag and send under one hold: a terminal attaching later reads the flag and
+            // puts the notice in its own first frame (see `first_frame_decision`).
+            if let Ok(mut s) = sink.lock() {
+                s.exited = true;
+                if let Some(ch) = s.channel.as_ref() {
                     let _ = ch.send(enc_notice);
                 }
             }
@@ -1025,12 +1272,14 @@ impl PtyManager {
                 writer,
                 master: pair.master,
                 child,
-                sink: Arc::new(Mutex::new(None)),
+                sink: Arc::new(Mutex::new(SinkState::default())),
                 subscribers: Arc::new(Mutex::new(Vec::new())),
                 next_sub_id: Arc::new(AtomicU64::new(0)),
                 size: Arc::new((AtomicU16::new(80), AtomicU16::new(24))),
                 output: Arc::new(RingBuffer::new(4096)),
                 suppress_remote: Arc::new(AtomicBool::new(false)),
+                held_snapshot: None,
+                tmux_wrapped: false,
             }),
         );
         rx
@@ -1177,6 +1426,34 @@ impl PtyManager {
         Some(snapshot)
     }
 
+    /// What a terminal attaching to this live session must be sent first, and (without
+    /// tmux only) the stream offset that replay reaches. Takes the held snapshot, so only
+    /// the first attach gets it. `exited` is the sink's flag, read by the caller under the
+    /// sink lock. Lock order: session -> sink -> ring.
+    fn attach_frame(session: &mut PtySession, exited: bool) -> (Option<Vec<u8>>, Option<u64>) {
+        let (ring, total) = session.output.snapshot(crate::scrollback::MAX_BYTES);
+        let held = session.held_snapshot.take();
+        let through = if session.tmux_wrapped {
+            None
+        } else {
+            Some(total)
+        };
+        (
+            first_frame_decision(held, session.tmux_wrapped, &ring, exited),
+            through,
+        )
+    }
+
+    /// The bytes a terminal that has just attached to a RUNNING session must be sent before
+    /// the winsize nudge (see `first_frame_decision`).
+    #[cfg(all(test, unix))]
+    pub fn first_frame_for_attach(&self, session_id: &str) -> Option<Vec<u8>> {
+        let entry = self.sessions.get(session_id)?;
+        let mut session = entry.lock().ok()?;
+        let exited = session.sink.lock().map(|s| s.exited).unwrap_or(false);
+        Self::attach_frame(&mut session, exited).0
+    }
+
     /// Detach a session's desktop consumer (its window closed). The PTY, tmux session and
     /// reader thread all keep running; the next `pty_spawn` re-attaches warm. Called from
     /// `lib.rs`'s `on_window_event` `Destroyed` arm for every session belonging to the
@@ -1185,10 +1462,27 @@ impl PtyManager {
         if let Some(entry) = self.sessions.get(session_id) {
             if let Ok(s) = entry.lock() {
                 if let Ok(mut sink) = s.sink.lock() {
-                    *sink = None;
+                    sink.detach();
                 }
             }
         }
+    }
+
+    /// Detach only if `attachment` is still the one that installed the current sink. A
+    /// terminal that unmounts and remounts quickly sends its detach AFTER the new
+    /// terminal's spawn re-attached; an unconditional detach would silence the new one.
+    /// True when it cleared the sink.
+    pub fn detach_attachment(&self, session_id: &str, attachment: &str) -> bool {
+        let Some(entry) = self.sessions.get(session_id) else {
+            return false;
+        };
+        let Ok(s) = entry.lock() else {
+            return false;
+        };
+        let Ok(mut sink) = s.sink.lock() else {
+            return false;
+        };
+        sink.detach_if(attachment)
     }
 
     pub fn kill(&self, session_id: &str) {
@@ -2172,6 +2466,150 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
+    fn attach_under_tmux_replays_nothing() {
+        assert_eq!(
+            first_frame_decision(None, true, b"some output", false),
+            None
+        );
+    }
+
+    #[test]
+    fn attach_without_tmux_replays_the_ring() {
+        assert_eq!(
+            first_frame_decision(None, false, b"prompt$ ls\r\n", false),
+            Some(b"prompt$ ls\r\n".to_vec())
+        );
+        // The replay is cut on a code-point boundary, like a scrollback snapshot.
+        let mut ring = vec![0xA9u8]; // continuation byte of a split sequence
+        ring.extend_from_slice("ok".as_bytes());
+        assert_eq!(
+            first_frame_decision(None, false, &ring, false),
+            Some(b"ok".to_vec())
+        );
+    }
+
+    #[test]
+    fn without_tmux_a_held_snapshot_is_followed_by_the_ring() {
+        assert_eq!(
+            first_frame_decision(Some(b"old|".to_vec()), false, b"new", false),
+            Some(b"old|new".to_vec())
+        );
+    }
+
+    #[test]
+    fn under_tmux_a_held_snapshot_goes_alone() {
+        assert_eq!(
+            first_frame_decision(Some(b"old".to_vec()), true, b"ring", false),
+            Some(b"old".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_second_attach_without_tmux_gets_the_ring_alone() {
+        assert_eq!(
+            first_frame_decision(None, false, b"ring", false),
+            Some(b"ring".to_vec())
+        );
+    }
+
+    #[test]
+    fn an_empty_ring_replays_nothing() {
+        assert_eq!(first_frame_decision(None, false, b"", false), None);
+    }
+
+    #[test]
+    fn an_exited_session_with_nothing_to_replay_sends_the_notice() {
+        // Under tmux nothing is replayed and nothing will repaint: without the notice a
+        // pane mounted after the exit would be blank.
+        assert_eq!(
+            first_frame_decision(None, true, b"ring", true),
+            Some(EXIT_NOTICE.as_bytes().to_vec())
+        );
+        assert_eq!(
+            first_frame_decision(None, false, b"", true),
+            Some(EXIT_NOTICE.as_bytes().to_vec())
+        );
+    }
+
+    #[test]
+    fn an_exited_session_replays_the_ring_then_the_notice() {
+        let mut want = b"last words".to_vec();
+        want.extend_from_slice(EXIT_NOTICE.as_bytes());
+        assert_eq!(
+            first_frame_decision(None, false, b"last words", true),
+            Some(want)
+        );
+        let mut held = b"old".to_vec();
+        held.extend_from_slice(EXIT_NOTICE.as_bytes());
+        assert_eq!(
+            first_frame_decision(Some(b"old".to_vec()), true, b"ring", true),
+            Some(held)
+        );
+    }
+
+    #[test]
+    fn reattach_of_an_unknown_session_is_false_and_changes_nothing() {
+        let pty = PtyManager::new();
+        assert!(!pty.reattach("no-such-session", 80, 24, live_channel(), Some("a".into())));
+        assert!(!pty.has("no-such-session"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reattach_of_a_live_session_installs_the_new_attachment() {
+        let pty = PtyManager::default();
+        let _rx = pty.insert_test_session("live-reattach", &["cat"]);
+        assert!(pty.reattach("live-reattach", 80, 24, live_channel(), Some("b".into())));
+        {
+            let entry = pty.sessions.get("live-reattach").unwrap();
+            let s = entry.lock().unwrap();
+            let sink = s.sink.lock().unwrap();
+            assert!(sink.channel.is_some());
+            assert_eq!(sink.attachment.as_deref(), Some("b"));
+        }
+        pty.kill("live-reattach");
+    }
+
+    #[test]
+    fn a_replayed_prefix_is_not_sent_again_by_the_flusher() {
+        // Batch covers stream bytes [start, end); the replay already carried [0, through).
+        assert_eq!(unreplayed_from(10, 20, 20), None); // fully before: dropped
+        assert_eq!(unreplayed_from(10, 20, 25), None);
+        assert_eq!(unreplayed_from(10, 20, 14), Some(4)); // straddling: suffix only
+        assert_eq!(unreplayed_from(10, 20, 10), Some(0)); // fully after: whole
+        assert_eq!(unreplayed_from(10, 20, 0), Some(0));
+    }
+
+    #[test]
+    fn the_rings_total_keeps_counting_past_its_cap() {
+        let ring = RingBuffer::new(4);
+        ring.push(b"abc");
+        ring.push(b"defgh");
+        let (bytes, total) = ring.snapshot(16);
+        assert_eq!(bytes, b"efgh");
+        assert_eq!(total, 8);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_held_snapshot_is_consumed_by_the_first_attach() {
+        let pty = PtyManager::default();
+        let _rx = pty.insert_test_session("held-once", &["cat"]);
+        {
+            let entry = pty.sessions.get("held-once").unwrap();
+            let mut s = entry.lock().unwrap();
+            s.held_snapshot = Some(b"history".to_vec());
+            s.tmux_wrapped = true;
+        }
+        assert_eq!(
+            pty.first_frame_for_attach("held-once"),
+            Some(b"history".to_vec())
+        );
+        assert_eq!(pty.first_frame_for_attach("held-once"), None);
+        pty.kill("held-once");
+    }
+
+    #[test]
     fn output_batch_after_quiet_spell_is_not_held() {
         // Keystroke echo: nothing flushed recently, so the chunk goes out alone and at once
         // even though a long frame is configured.
@@ -2228,18 +2666,70 @@ mod tests {
     #[test]
     fn detached_sink_send_never_counts_a_failure() {
         // Pure helper the reader loop uses; None = detached, must not tick the fail counter.
-        let sink: Sink = Arc::new(Mutex::new(None));
+        let sink: Sink = Arc::new(Mutex::new(SinkState::default()));
         assert_eq!(send_to_sink(&sink, "x".into()), SinkSend::Detached);
-        let live: Sink = Arc::new(Mutex::new(Some(tauri::ipc::Channel::new(|_| Ok(())))));
+        let live: Sink = Arc::new(Mutex::new(SinkState::attached(
+            tauri::ipc::Channel::new(|_| Ok(())),
+            None,
+        )));
         assert_eq!(send_to_sink(&live, "x".into()), SinkSend::Ok);
+    }
+
+    fn live_channel() -> Channel<String> {
+        tauri::ipc::Channel::new(|_| Ok(()))
+    }
+
+    #[test]
+    fn detach_with_a_stale_attachment_leaves_the_newer_sink() {
+        let sink: Sink = Arc::new(Mutex::new(SinkState::attached(
+            live_channel(),
+            Some("a".into()),
+        )));
+        // Re-attach by a newer terminal.
+        sink.lock()
+            .unwrap()
+            .attach(live_channel(), Some("b".into()));
+        assert!(!sink.lock().unwrap().detach_if("a"));
+        assert!(sink.lock().unwrap().channel.is_some());
+        assert_eq!(send_to_sink(&sink, "x".into()), SinkSend::Ok);
+    }
+
+    #[test]
+    fn detach_with_the_current_attachment_clears_the_sink() {
+        let sink: Sink = Arc::new(Mutex::new(SinkState::attached(
+            live_channel(),
+            Some("a".into()),
+        )));
+        assert!(sink.lock().unwrap().detach_if("a"));
+        assert!(sink.lock().unwrap().channel.is_none());
+        assert_eq!(send_to_sink(&sink, "x".into()), SinkSend::Detached);
+    }
+
+    #[test]
+    fn detach_never_matches_a_sink_with_no_attachment() {
+        let sink: Sink = Arc::new(Mutex::new(SinkState::attached(live_channel(), None)));
+        assert!(!sink.lock().unwrap().detach_if("a"));
+        assert!(!sink.lock().unwrap().detach_if(""));
+        assert!(sink.lock().unwrap().channel.is_some());
+    }
+
+    #[test]
+    fn detach_of_an_unknown_session_is_false() {
+        let pty = PtyManager::new();
+        assert!(!pty.detach_attachment("no-such-session", "a"));
     }
 
     #[test]
     fn detach_flips_sink_and_reattach_restores() {
-        let sink: Sink = Arc::new(Mutex::new(Some(tauri::ipc::Channel::new(|_| Ok(())))));
-        *sink.lock().unwrap() = None; // what detach() does
+        let sink: Sink = Arc::new(Mutex::new(SinkState::attached(
+            tauri::ipc::Channel::new(|_| Ok(())),
+            None,
+        )));
+        sink.lock().unwrap().detach(); // what detach() does
         assert_eq!(send_to_sink(&sink, "x".into()), SinkSend::Detached);
-        *sink.lock().unwrap() = Some(tauri::ipc::Channel::new(|_| Ok(())));
+        sink.lock()
+            .unwrap()
+            .attach(tauri::ipc::Channel::new(|_| Ok(())), None);
         assert_eq!(send_to_sink(&sink, "x".into()), SinkSend::Ok);
     }
 

@@ -1,11 +1,10 @@
 // src/canvas.ts — pure canvas geometry and placement. NO Tauri / Zustand / React imports,
 // so vitest exercises all of it in a node env.
 //
-// The canvas is a second CSS expression of the SAME mounted session set, not a second
-// component tree — see docs/superpowers/specs/2026-08-10-project-canvas-view-viability.md.
-// Nothing here may reorder nodes: the renderer keys them by session id and must keep list
-// order stable, because React reorders DOM to match list order and a reorder is a reparent,
-// which kills the PTY.
+// The canvas is its own page (`CanvasPage`), mounting a terminal for each session with a
+// node on it. Nothing here may reorder nodes: the renderer keys them by session id and must
+// keep list order stable, because React reorders DOM to match list order and a reorder is a
+// reparent, which tears down the terminal mid-turn (blur, lost selection, a re-attach).
 
 export interface CanvasNode {
   /** Session id. Also the React key — stable for the node's whole life. */

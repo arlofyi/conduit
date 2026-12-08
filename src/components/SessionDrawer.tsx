@@ -11,7 +11,6 @@ import { blocksGlobalShortcut } from "../keyboardGuards";
 export function SessionDrawer({ node, onClose }: { projectId: string; node: GraphNode | null; onClose: () => void }) {
   const projects = useStore((s) => s.projects);
   const selectSession = useStore((s) => s.selectSession);
-  const setCenterMode = useStore((s) => s.setCenterMode);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       // Esc inside a terminal interrupts the agent; inside a field it belongs to the field.
@@ -39,9 +38,9 @@ export function SessionDrawer({ node, onClose }: { projectId: string; node: Grap
             type="button"
             className="header-btn"
             onClick={() => {
+              // "Open" means the terminal: selectSession lands on the panes (leaving the
+              // Continuity view), or focuses a borrowed session where it is on screen.
               selectSession(found.project.id, found.session.id);
-              // The Continuity overlay covers the terminals; "open" means the terminal.
-              setCenterMode(found.project.id, "terminals");
               onClose();
             }}
           >

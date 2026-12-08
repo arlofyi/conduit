@@ -118,8 +118,9 @@ export function AskCard({
     const st = useStore.getState();
     const found = findSession(st.projects, ask.session);
     if (!found) return;
+    // selectSession lands on the panes (and, for a session borrowed into the layout on
+    // screen, focuses it there); a following setCenterMode(owner) would navigate away.
     st.selectSession(found.project.id, found.session.id);
-    st.setCenterMode(found.project.id, "terminals");
   };
 
   const goTo = (p: number) => {
