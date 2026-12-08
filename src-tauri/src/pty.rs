@@ -34,6 +34,10 @@ use tauri::ipc::Channel;
 struct SinkState {
     channel: Option<Channel<String>>,
     attachment: Option<String>,
+    /// Stream offset (total bytes the ring has ever seen) the last no-tmux replay already
+    /// carried. The flusher drops or trims any batch up to it, so bytes that were in the
+    /// ring but still in flight are not delivered twice. 0 = nothing replayed.
+    replayed_through: u64,
 }
 
 impl SinkState {
@@ -41,6 +45,7 @@ impl SinkState {
         Self {
             channel: Some(channel),
             attachment,
+            replayed_through: 0,
         }
     }
 
@@ -98,10 +103,15 @@ fn first_frame_decision(
     }
 }
 
-/// A spawn call on an already-running session only touches its terminal when it brings one.
-/// A headless call (no channel) must leave the attached sink, and the window size, alone.
-fn reattach_touches_terminal(brings_channel: bool) -> bool {
-    brings_channel
+/// Of a flusher batch covering stream bytes `[start, end)`, how many leading bytes the
+/// replay already sent (`replayed_through`): `None` = the whole batch was replayed, drop it;
+/// `Some(n)` = send the batch from byte `n`.
+fn unreplayed_from(start: u64, end: u64, replayed_through: u64) -> Option<usize> {
+    if end <= replayed_through {
+        None
+    } else {
+        Some(replayed_through.saturating_sub(start) as usize)
+    }
 }
 
 type Sink = Arc<Mutex<SinkState>>;
@@ -131,6 +141,29 @@ fn send_to_sink(sink: &Sink, encoded: String) -> SinkSend {
     }
 }
 
+/// The flusher's send: `batch` covers stream bytes `[start, start + len)`. Under the sink
+/// lock it drops or trims what a replay already delivered, so a re-attach never shows a
+/// byte twice. `encoded` is the whole batch, reused when nothing is trimmed.
+fn send_batch_to_sink(sink: &Sink, batch: &[u8], start: u64, encoded: String) -> SinkSend {
+    let Ok(guard) = sink.lock() else {
+        return SinkSend::Failed;
+    };
+    let Some(ch) = guard.channel.as_ref() else {
+        return SinkSend::Detached;
+    };
+    let end = start + batch.len() as u64;
+    let payload = match unreplayed_from(start, end, guard.replayed_through) {
+        None => return SinkSend::Ok,
+        Some(0) => encoded,
+        Some(skip) => base64::engine::general_purpose::STANDARD.encode(&batch[skip..]),
+    };
+    if ch.send(payload).is_ok() {
+        SinkSend::Ok
+    } else {
+        SinkSend::Failed
+    }
+}
+
 /// Bounded buffer (frames) per remote subscriber before frames start dropping.
 const SUBSCRIBER_BUFFER: usize = 1024;
 
@@ -157,6 +190,9 @@ pub struct RingBuffer {
     /// Bumped on every push, so the scrollback timer can tell an idle terminal (nothing to
     /// write) from one with new output without comparing 256 KB of bytes.
     generation: AtomicU64,
+    /// Total bytes ever pushed, evictions included. Written under `inner`'s lock so a
+    /// `snapshot` sees bytes and total agree.
+    total: AtomicU64,
 }
 
 impl RingBuffer {
@@ -165,12 +201,14 @@ impl RingBuffer {
             cap,
             inner: Mutex::new(VecDeque::with_capacity(cap)),
             generation: AtomicU64::new(0),
+            total: AtomicU64::new(0),
         }
     }
 
     pub fn push(&self, bytes: &[u8]) {
         let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         q.extend(bytes.iter().copied());
+        self.total.fetch_add(bytes.len() as u64, Ordering::SeqCst);
         let excess = q.len().saturating_sub(self.cap);
         if excess > 0 {
             q.drain(..excess);
@@ -181,6 +219,17 @@ impl RingBuffer {
     /// How many pushes this buffer has seen.
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Relaxed)
+    }
+
+    /// The last `max_bytes` of raw output together with the total ever pushed, read under
+    /// one lock so the pair is consistent: the bytes end exactly at stream offset `total`.
+    pub fn snapshot(&self, max_bytes: usize) -> (Vec<u8>, u64) {
+        let q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let start = q.len().saturating_sub(max_bytes);
+        (
+            q.iter().skip(start).copied().collect(),
+            self.total.load(Ordering::SeqCst),
+        )
     }
 
     /// Last `max_bytes` of buffered output, lossy-UTF8 and ANSI-stripped.
@@ -510,22 +559,30 @@ impl PtyManager {
         // a repaint via a winsize nudge, rather than spawning a second process.
         // Single atomic lookup (no contains_key/get gap that could race kill()).
         if let Some(existing) = self.sessions.get(&session_id) {
-            if !reattach_touches_terminal(on_event.is_some()) {
-                // Headless call on a live session: whoever is attached stays attached.
+            // A headless call on a live session must leave whoever is attached attached, and
+            // must not nudge the size: this early return is what makes a background
+            // "make sure it is running" call safe.
+            let Some(on_event) = on_event else {
                 return Ok(());
-            }
-            if let Ok(s) = existing.lock() {
+            };
+            if let Ok(mut s) = existing.lock() {
+                // Everything under ONE hold of the sink lock: the flusher blocks on it, so
+                // nothing can reach the new channel before the replay, and it records how
+                // far the replay got so in-flight bytes are not sent a second time.
+                let (frame, through) = Self::attach_frame(&mut s);
                 if let Ok(mut sink) = s.sink.lock() {
-                    if let Some(on_event) = on_event {
-                        sink.attach(on_event, attachment);
+                    if let Some(frame) = frame {
+                        let encoded = base64::engine::general_purpose::STANDARD.encode(&frame);
+                        let _ = on_event.send(encoded);
+                    }
+                    sink.attach(on_event, attachment);
+                    if let Some(t) = through {
+                        sink.replayed_through = t;
                     }
                 }
             }
-            drop(existing); // release the shard guard before replay + resize re-lock it
-                            // What the new terminal needs before the repaint nudge (see `first_frame_for_attach`).
-            if let Some(frame) = self.first_frame_for_attach(&session_id) {
-                self.send_to_current_sink(&session_id, &frame);
-            }
+            drop(existing); // release the shard guard before resize re-locks it
+                            // Replay done; now nudge the size so a full-screen program repaints.
             let _ = self.resize(&session_id, cols, rows.saturating_add(1));
             let _ = self.resize(&session_id, cols, rows);
             return Ok(());
@@ -904,7 +961,13 @@ impl PtyManager {
             // send, so reload gaps don't trip it.
             let mut consecutive_fails: u32 = 0;
             let mut last_flush: Option<std::time::Instant> = None;
+            // Stream offset of the next batch's first byte. Every byte the reader pushes to
+            // the ring is queued to this thread in order, so this equals the ring's total
+            // at the batch start.
+            let mut offset: u64 = 0;
             while let Some(batch) = next_output_batch(&out_rx, last_flush, OUTPUT_FRAME) {
+                let batch_start = offset;
+                offset += batch.len() as u64;
                 last_flush = Some(std::time::Instant::now());
                 let encoded = engine.encode(&batch);
                 // Remote (bridge) fan-out is suppressed for a siloed session so its
@@ -915,7 +978,7 @@ impl PtyManager {
                         broadcast(&mut subs, &encoded);
                     }
                 }
-                match send_to_sink(&sink, encoded) {
+                match send_batch_to_sink(&sink, &batch, batch_start, encoded) {
                     SinkSend::Ok => consecutive_fails = 0,
                     SinkSend::Detached => {} // window closed; ring buffer + scrollback keep running
                     SinkSend::Failed => {
@@ -1269,29 +1332,29 @@ impl PtyManager {
         Some(snapshot)
     }
 
+    /// What a terminal attaching to this live session must be sent first, and (without
+    /// tmux only) the stream offset that replay reaches. Takes the held snapshot, so only
+    /// the first attach gets it. Lock order: session -> ring.
+    fn attach_frame(session: &mut PtySession) -> (Option<Vec<u8>>, Option<u64>) {
+        let (ring, total) = session.output.snapshot(crate::scrollback::MAX_BYTES);
+        let held = session.held_snapshot.take();
+        let through = if session.tmux_wrapped {
+            None
+        } else {
+            Some(total)
+        };
+        (
+            first_frame_decision(held, session.tmux_wrapped, &ring),
+            through,
+        )
+    }
+
     /// The bytes a terminal that has just attached to a RUNNING session must be sent before
-    /// the winsize nudge: the snapshot a headless cold spawn held back (taken, so only the
-    /// first attach gets it), else the output ring for a session not wrapped in tmux, else
-    /// None (tmux repaints the whole pane itself).
+    /// the winsize nudge (see `first_frame_decision`).
     pub fn first_frame_for_attach(&self, session_id: &str) -> Option<Vec<u8>> {
         let entry = self.sessions.get(session_id)?;
         let mut session = entry.lock().ok()?;
-        let ring = session.output.tail_bytes(crate::scrollback::MAX_BYTES);
-        let held = session.held_snapshot.take();
-        first_frame_decision(held, session.tmux_wrapped, &ring)
-    }
-
-    /// Send raw bytes to the session's current desktop channel, encoded exactly as the
-    /// reader thread encodes output. No channel, or a failed send, is silently nothing.
-    fn send_to_current_sink(&self, session_id: &str, bytes: &[u8]) {
-        let Some(entry) = self.sessions.get(session_id) else {
-            return;
-        };
-        let Ok(session) = entry.lock() else {
-            return;
-        };
-        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-        let _ = send_to_sink(&session.sink, encoded);
+        Self::attach_frame(&mut session).0
     }
 
     /// Detach a session's desktop consumer (its window closed). The PTY, tmux session and
@@ -2256,9 +2319,42 @@ mod tests {
     }
 
     #[test]
-    fn a_headless_call_on_a_running_session_leaves_the_terminal_alone() {
-        assert!(!reattach_touches_terminal(false));
-        assert!(reattach_touches_terminal(true));
+    fn a_replayed_prefix_is_not_sent_again_by_the_flusher() {
+        // Batch covers stream bytes [start, end); the replay already carried [0, through).
+        assert_eq!(unreplayed_from(10, 20, 20), None); // fully before: dropped
+        assert_eq!(unreplayed_from(10, 20, 25), None);
+        assert_eq!(unreplayed_from(10, 20, 14), Some(4)); // straddling: suffix only
+        assert_eq!(unreplayed_from(10, 20, 10), Some(0)); // fully after: whole
+        assert_eq!(unreplayed_from(10, 20, 0), Some(0));
+    }
+
+    #[test]
+    fn the_rings_total_keeps_counting_past_its_cap() {
+        let ring = RingBuffer::new(4);
+        ring.push(b"abc");
+        ring.push(b"defgh");
+        let (bytes, total) = ring.snapshot(16);
+        assert_eq!(bytes, b"efgh");
+        assert_eq!(total, 8);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_held_snapshot_is_consumed_by_the_first_attach() {
+        let pty = PtyManager::default();
+        let _rx = pty.insert_test_session("held-once", &["cat"]);
+        {
+            let entry = pty.sessions.get("held-once").unwrap();
+            let mut s = entry.lock().unwrap();
+            s.held_snapshot = Some(b"history".to_vec());
+            s.tmux_wrapped = true;
+        }
+        assert_eq!(
+            pty.first_frame_for_attach("held-once"),
+            Some(b"history".to_vec())
+        );
+        assert_eq!(pty.first_frame_for_attach("held-once"), None);
+        let _ = pty.kill("held-once");
     }
 
     #[test]
