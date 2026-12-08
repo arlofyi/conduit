@@ -1422,7 +1422,7 @@ impl PtyManager {
 
     /// The bytes a terminal that has just attached to a RUNNING session must be sent before
     /// the winsize nudge (see `first_frame_decision`).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn first_frame_for_attach(&self, session_id: &str) -> Option<Vec<u8>> {
         let entry = self.sessions.get(session_id)?;
         let mut session = entry.lock().ok()?;
@@ -2444,7 +2444,7 @@ mod tests {
             assert!(sink.channel.is_some());
             assert_eq!(sink.attachment.as_deref(), Some("b"));
         }
-        let _ = pty.kill("live-reattach");
+        pty.kill("live-reattach");
     }
 
     #[test]
@@ -2483,7 +2483,7 @@ mod tests {
             Some(b"history".to_vec())
         );
         assert_eq!(pty.first_frame_for_attach("held-once"), None);
-        let _ = pty.kill("held-once");
+        pty.kill("held-once");
     }
 
     #[test]
