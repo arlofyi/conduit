@@ -34,6 +34,63 @@
   --edge-light: color-mix(in srgb, var(--text-bright) 7%, transparent);
 }
 
+/*
+ * The part of Tailwind's base reset these screens were written against.
+ *
+ * Conduit runs Tailwind WITHOUT its reset (src/tailwind.css): theme.css styles the whole
+ * app on browser defaults, and a global reset would restyle all of it. Rooms' components
+ * assume the reset, so without it every input shows the browser's inset border and its
+ * own background, lists show markers, headings are large and bold.
+ *
+ * So the reset is applied here to the agent screens alone. `.agents-root` is on each
+ * screen's outer element and on the surfaces dialogs, menus and popovers are drawn on
+ * (DIALOG_SURFACE, POPOVER_SURFACE), which live in a portal on <body>.
+ *
+ * `:where()` keeps each rule at the weight of its element alone: it comes after
+ * theme.css's `input`, `button` rules and so wins over them, and any `tw:` utility,
+ * being a class, wins over it. A utility must always be able to say otherwise.
+ */
+:where(.agents-root) :where(input, textarea, select, button) {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background-color: transparent;
+  border: 0 solid;
+  border-radius: 0;
+  opacity: 1;
+}
+/* The focus ring is drawn by each control's own box (focus-within), never by the field. */
+:where(.agents-root) :where(input, textarea, select):focus,
+:where(.agents-root) :where(input, textarea, select):focus-visible {
+  outline: none;
+}
+:where(.agents-root) :where(textarea) {
+  resize: vertical;
+}
+:where(.agents-root) ::placeholder {
+  opacity: 1;
+  color: color-mix(in oklab, currentcolor 50%, transparent);
+}
+:where(.agents-root) :where(h1, h2, h3, h4, h5, h6) {
+  font-size: inherit;
+  font-weight: inherit;
+}
+:where(.agents-root) :where(ol, ul, menu) {
+  list-style: none;
+}
+:where(.agents-root) :where(a) {
+  color: inherit;
+  text-decoration: inherit;
+}
+:where(.agents-root) :where(img, svg, video, canvas) {
+  display: block;
+  vertical-align: middle;
+}
+:where(.agents-root) :where(b, strong) {
+  font-weight: bolder;
+}
+/* Markdown sets its own lists, headings and links back: these rules are written after. */
+
 /* ---- prose.css, as in Rooms ---- */
 /*
  * Rendered Markdown in a message body. Measurements follow Conduit's

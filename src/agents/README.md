@@ -24,6 +24,8 @@ Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`
 | `agents.css` is unlayered; derived colours are on `:root` | Conduit's `theme.css` is unlayered and would beat a layer; dialogs are drawn in a portal on `<body>` |
 | `tokens.css` holds only the theme tokens Conduit's Tailwind lacked | The rest were already there, under the same names |
 | A local `confirm()` is named `carryOut()` in two files | `src/confirm.seam.test.ts` forbids a bare `confirm(` |
+| `agents.css` carries the part of Tailwind's base reset the components assume, scoped to `.agents-root` | Conduit runs Tailwind without its reset; unscoped it would restyle the whole app. `.agents-root` is also on `DIALOG_SURFACE` and `POPOVER_SURFACE`, which are drawn in a portal |
+| The Hire dialog says what an agent can do HERE | Inside Conduit an agent has no leads to ask and reads no repo (see `sidecars/agents/README.md`) |
 | Four DOM tests name `happy-dom` themselves | Rooms' suite runs in happy-dom; Conduit's default is node |
 
 ## Cut

@@ -124,8 +124,7 @@ function HireFlow({ onClose, onHired }: Omit<HireDialogProps, "open">) {
 
           <p className="tw:text-note tw:leading-normal tw:text-dim">
             Claude reads this and drafts the agent for you to edit: its instructions, its persona, and a schedule if
-            the job is one done regularly. A hired agent belongs to no project. It knows every project through its
-            brief, asks their leads, keeps the board and the docs, and can search the web.
+            the job is one done regularly. A hired agent belongs to no project. It keeps its own notes and memory, and can search the web.
           </p>
         </div>
 
