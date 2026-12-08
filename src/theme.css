@@ -30,7 +30,12 @@
   --mono-font: "SF Mono", SFMono-Regular, Menlo, monospace;
 
   --titlebar-h: 30px;
-  --tabstrip-h: 34px;
+  /* The pane header: a tab row and, under it, a row for the session the pane shows. Every
+     layer that sits below the header (terminals, board, overlays) reads this one variable,
+     so the two row heights below must add up to it. */
+  --tabrow-h: 34px;
+  --sessionrow-h: 32px;
+  --tabstrip-h: calc(var(--tabrow-h) + var(--sessionrow-h));
 }
 
 * {
@@ -1697,6 +1702,147 @@ button {
   background: var(--sidebar-bg);
   border-bottom: 1px solid var(--border);
   box-shadow: inset 2px 0 0 -1px var(--border);
+}
+
+/* ---- Two-row pane header ----
+   Row 1 holds the tabs and nothing else, so a long list scrolls instead of being squeezed
+   by the buttons that used to share its line. Row 2 says which session the pane shows and
+   carries every control that acts on it. */
+.tab-strip.two-row {
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+}
+.tab-row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  flex: 0 0 var(--tabrow-h);
+  min-width: 0;
+  padding: 0 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* It scrolls by wheel, trackpad and by following the active tab; a bar in a 34px row
+     would cover the tabs' own underline. */
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border);
+}
+.tab-row::-webkit-scrollbar {
+  display: none;
+}
+.pane-session-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 10px 0 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  background: var(--panel-bg);
+}
+.pane-session-row::-webkit-scrollbar {
+  display: none;
+}
+.pane-session-fill {
+  flex: 1 1 0;
+  align-self: stretch;
+  min-width: 8px;
+}
+.crumbs {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.crumb-project {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-mid);
+}
+.crumb-sep {
+  flex: none;
+  color: var(--text-dim);
+}
+.crumb-name {
+  flex: 0 1 auto;
+  min-width: 40px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+.crumb-status {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.crumb-status.working {
+  color: var(--accent);
+}
+.crumb-status.needs {
+  color: var(--amber);
+}
+.crumb-status.done {
+  color: var(--green);
+}
+.crumb-pill {
+  flex: none;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  color: var(--text-mid);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.crumb-path {
+  flex: 0 10 auto;
+  min-width: 0;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* Cut at the FRONT, keeping the deep end of the path: the box runs right to left, so
+     the overflow and its ellipsis fall on the left, and the path itself sits in a `bdo`
+     that keeps its characters in order. */
+  direction: rtl;
+  text-align: left;
+  white-space: nowrap;
+  font-family: var(--mono-font);
+  font-size: 11px;
+  color: var(--text-dim);
+  cursor: copy;
+}
+.crumb-path:hover {
+  color: var(--text-mid);
+}
+.crumb-path.copied {
+  color: var(--green);
+  direction: ltr;
+}
+
+.session-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 11px;
+  color: var(--text-mid);
+  white-space: nowrap;
+}
+/* The ring alone here: the number sits beside it, where it can be read. */
+.session-meter .context-ring {
+  width: 14px;
+  height: 14px;
+}
+.session-meter .context-ring-label {
+  display: none;
 }
 
 .tab {
@@ -4963,6 +5109,93 @@ input[type="number"]:focus {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ---- The command palette ----
+   Same shell as Quick Open and Find in Files, which list paths and stay monospace. This one
+   lists actions, so it reads as interface: the interface font, rows with room, headings
+   that look like headings, and the keys along the bottom. */
+.palette.palette-commands {
+  width: min(620px, calc(100vw - 80px));
+  max-height: min(560px, 68vh);
+  border-radius: 12px;
+  border-color: color-mix(in srgb, var(--text-dim) 35%, var(--border));
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+}
+.palette-commands .palette-input {
+  font-family: var(--ui-font);
+  font-size: 15px;
+  padding: 15px 18px;
+  background: transparent;
+}
+.palette-commands .palette-input::placeholder {
+  color: var(--text-dim);
+}
+.palette-commands .palette-list {
+  padding: 6px 6px 8px;
+  scrollbar-width: thin;
+}
+.palette-commands .palette-group {
+  font-family: var(--ui-font);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  padding: 12px 12px 5px;
+}
+.palette-commands .palette-list > div:first-child .palette-group {
+  padding-top: 6px;
+}
+.palette-commands .palette-row {
+  align-items: center;
+  font-family: var(--ui-font);
+  font-size: 13px;
+  line-height: 18px;
+  padding: 7px 12px;
+  border-radius: 7px;
+  color: color-mix(in srgb, var(--text-bright) 78%, var(--text-mid));
+}
+/* The pointer moves the selection (`onMouseEnter`), so hover has nothing of its own to say. */
+.palette-commands .palette-row:hover {
+  background: none;
+}
+.palette-commands .palette-row.selected {
+  background: color-mix(in srgb, var(--accent) 17%, transparent);
+  color: var(--text-bright);
+}
+.palette-commands .palette-cmd-meta,
+.palette-commands .palette-cmd-note {
+  font-family: var(--mono-font);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.palette-commands .palette-file {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+.palette-foot {
+  display: flex;
+  gap: 16px;
+  justify-content: flex-end;
+  padding: 8px 14px;
+  font-size: 11px;
+  color: var(--text-dim);
+  border-top: 1px solid var(--border);
+}
+.palette-foot kbd {
+  display: inline-block;
+  min-width: 16px;
+  margin-right: 3px;
+  padding: 0 4px;
+  font: 10.5px/15px var(--ui-font);
+  text-align: center;
+  color: var(--text-mid);
+  background: var(--selection-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
 }
 
 .palette-empty {

@@ -283,7 +283,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="dialog-overlay palette-overlay" onMouseDown={onClose}>
-      <div className="palette" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="palette palette-commands" onMouseDown={(e) => e.stopPropagation()}>
         <input
           ref={inputRef}
           className="palette-input"
@@ -315,7 +315,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
                   onMouseEnter={() => setSel(i)}
                   onClick={() => runAt(i)}
                 >
-                  <span className="palette-file">{c.label}</span>
+                  <span className="palette-file">{rowLabel(c, !query.trim())}</span>
                   {c.hint && <span className="palette-cmd-meta">{c.hint}</span>}
                   {c.note && <span className="palette-cmd-note">{c.note}</span>}
                 </div>
@@ -323,7 +323,27 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
             );
           })}
         </div>
+        <div className="palette-foot" aria-hidden>
+          <span>
+            <kbd>↑</kbd>
+            <kbd>↓</kbd> move
+          </span>
+          <span>
+            <kbd>↵</kbd> run
+          </span>
+          <span>
+            <kbd>esc</kbd> close
+          </span>
+        </div>
       </div>
     </div>
   );
+}
+
+/** Under its own heading a row need not repeat it: "Settings: General" reads "General".
+ *  Once a query has re-ranked the list the headings are gone, and the full label is what
+ *  says where the row belongs. Display only; search still runs over the full label. */
+function rowLabel(c: Command, grouped: boolean): string {
+  const prefix = `${c.section}: `;
+  return grouped && c.section && c.label.startsWith(prefix) ? c.label.slice(prefix.length) : c.label;
 }

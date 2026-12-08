@@ -31,6 +31,8 @@ import { CanvasControls } from "./CanvasView";
 import { effectiveCenterMode } from "../centerViews";
 import { ContextMeter } from "./ContextMeter";
 import { ContextRing } from "./ContextRing";
+import { modelLabel, statusWord, tabShown } from "../sessionHeader";
+import { AGENTS } from "../agents";
 import { useOrchestrationDisplay } from "../hooks/useOrchestrationDisplay";
 import { TerminalIcon, FileIcon, CodeIcon, CloseIcon } from "./Icons";
 import { desktopOs, revealLabel, shiftShortcut } from "../platform";
@@ -598,6 +600,21 @@ export function GroupTabStrip({
   const richSessionView = useStore((s) => s.richSessionView);
   const richViewOpen = useStore((s) => s.richViewOpen);
   const toggleRichView = useStore((s) => s.toggleRichView);
+  const live = useStore((s) => s.live);
+  const tabRowRef = useRef<HTMLDivElement>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
+  // Keep the active tab in view: the row scrolls, and a tab activated from the sidebar or
+  // the keyboard may be off either edge. Measured by hand; `scrollIntoView` may also move
+  // an ancestor.
+  useEffect(() => {
+    const row = tabRowRef.current;
+    const el = row?.querySelector<HTMLElement>(".tab.active");
+    if (!row || !el) return;
+    const left = el.offsetLeft - 8;
+    const right = el.offsetLeft + el.offsetWidth + 8;
+    if (left < row.scrollLeft) row.scrollLeft = left;
+    else if (right > row.scrollLeft + row.clientWidth) row.scrollLeft = right - row.clientWidth;
+  }, [group.activeRef, group.tabs.length]);
 
   // Insertion caret for tab reorder / move-into-strip: index in [0, tabs.length].
   const [caretIndex, setCaretIndex] = useState<number | null>(null);
@@ -629,6 +646,10 @@ export function GroupTabStrip({
     ? effectiveDirOf(activeFound.project, activeFound.session, sessionDirs)
     : null;
 
+  /** A session that has been turned off. Its tab is left off the row (`tabShown`). */
+  const isOff = (t: WsTab): boolean =>
+    t.kind === "session" && !!findSession(projects, t.ref)?.session.stopped;
+
   const label = (t: WsTab): string =>
     t.kind === "session"
       ? findSession(projects, t.ref)?.session.name ?? "Session"
@@ -647,9 +668,17 @@ export function GroupTabStrip({
     };
   };
 
+  const activeStatus = statusWord(
+    activeTab ? live[activeTab.ref]?.status : undefined,
+    !!activeFound?.session.stopped,
+    activeTab ? live[activeTab.ref]?.needsKind : undefined,
+  );
+  const activeUsage = activeTab ? sessionContext[activeTab.ref] : undefined;
+  const activeModel = modelLabel(activeUsage?.model ?? activeFound?.session.model);
+
   return (
     <div
-      className={`tab-strip ${isActiveGroup ? "active-group" : ""}`}
+      className={`tab-strip two-row ${isActiveGroup ? "active-group" : ""}`}
       onMouseDown={() => setActiveGroup(projectId, group.id)}
       onDragOver={(e) => {
         // Allow drops anywhere on the strip (incl. padding); tabs/fill set the caret index.
@@ -665,7 +694,19 @@ export function GroupTabStrip({
         commitDrop(e.dataTransfer);
       }}
     >
-      {group.tabs.map((t, i) => (
+      {/* Row 1: the tabs, and nothing else. It scrolls sideways; a vertical wheel moves it
+          too, since there is nothing to scroll vertically here. */}
+      <div
+        className="tab-row"
+        ref={tabRowRef}
+        onWheel={(e) => {
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY;
+        }}
+      >
+      {group.tabs.map((t, i) =>
+        // `i` stays the index in the LAYOUT, hidden tabs included: the caret and `moveTab`
+        // both count in it.
+        !tabShown(t, group.activeRef, isOff) ? null : (
         <Fragment key={t.ref}>
           {caretIndex === i && <span className="tab-caret" />}
           <div
@@ -737,7 +778,8 @@ export function GroupTabStrip({
             {t.kind === "session" && contextDisplay[tabProjectId(t, projectId)] && <ContextRing usage={sessionContext[t.ref]} />}
           </div>
         </Fragment>
-      ))}
+        ),
+      )}
       {caretIndex === group.tabs.length && <span className="tab-caret" />}
       <div
         className="tab-strip-fill"
@@ -748,70 +790,128 @@ export function GroupTabStrip({
           setCaretIndex(group.tabs.length);
         }}
       />
-      {wd && soloGroup && <span className="cwd">{prettyPath(wd, home)}</span>}
-      {/* Per-session view switch. Only exists when the preference is on, and only for a
-          session tab -- an editor or a diff has no conversation to render. The terminal is
-          never unmounted by this; the pane simply covers it (see SessionChat). */}
-      {richSessionView && activeTab?.kind === "session" && (
-        <button
-          type="button"
-          className={`header-btn board-tab ${richViewOpen[activeTab.ref] ? "active" : ""}`}
-          title={
-            richViewOpen[activeTab.ref]
-              ? "Back to the terminal (it never stopped running)"
-              : "Read this session as a conversation"
-          }
-          onClick={() => toggleRichView(activeTab.ref)}
-        >
-          <span className="board-tab-dot" />
-          <span>{richViewOpen[activeTab.ref] ? "Terminal" : "Chat"}</span>
-        </button>
-      )}
-      {isActiveGroup && continuityViewEnabled && (
-        <button
-          type="button"
-          className={`header-btn board-tab ${centerMode === "continuity" ? "active" : ""}`}
-          title={`Continuity view (${shiftShortcut(desktopOs(navigator.userAgent), "K")})`}
-          onClick={() => toggleCenterMode(projectId, "continuity")}
-        >
-          <span className="board-tab-dot" />
-          <span>Continuity</span>
-          {askCount > 0 && <span className="header-badge">{askCount}</span>}
-        </button>
-      )}
-      {isActiveGroup && boardEnabled && (
-        <button
-          type="button"
-          className={`header-btn board-tab ${centerMode === "board" ? "active" : ""}`}
-          title={`Task board (${shiftShortcut(desktopOs(navigator.userAgent), "B")})`}
-          onClick={() => {
-            // setCenterMode also closes the global canvas (three-way exclusion).
-            setCenterMode(projectId, centerMode === "board" ? "terminals" : "board");
-          }}
-        >
-          <span className="board-tab-dot" />
-          <span>Board</span>
-        </button>
-      )}
-      {isActiveGroup && <CanvasToggleButton />}
-      {/* Canvas controls live in the persistent header rather than a floating bar of
-          their own: one header, and nothing overlapping the top row of nodes. */}
-      {canvasOpen && canvasViewportRef && <CanvasControls viewportRef={canvasViewportRef} />}
-      {wd &&
-        (soloGroup ? (
-          <button className="header-btn" title="Open in VS Code" onClick={() => void openInVscode(wd)}>
-            <CodeIcon size={12} />
-            <span>VS Code</span>
-          </button>
-        ) : (
+      </div>
+      {/* Row 2: the session this pane is showing. */}
+      <div className="pane-session-row">
+        <div className="crumbs">
+          {activeTab && (
+            <>
+              <span className="crumb-project">{ownerOf(activeTab).name}</span>
+              <span className="crumb-sep" aria-hidden>
+                ›
+              </span>
+              <span className="crumb-name" title={label(activeTab)}>
+                {label(activeTab)}
+              </span>
+            </>
+          )}
+          {activeFound && (
+            <>
+              <span
+                className={`crumb-status ${activeStatus.tone}`}
+                title={activeStatus.title}
+              >
+                {activeStatus.text}
+              </span>
+              <span className="crumb-pill" title="The agent this session runs">
+                {AGENTS.find((a) => a.id === activeFound.session.agent)?.label ??
+                  activeFound.session.agent}
+              </span>
+            </>
+          )}
+        </div>
+        <div className="pane-session-fill" data-tauri-drag-region />
+        {/* Where the session is working: on the right, before the buttons. Cut from the
+            front when the pane is narrow; a click copies the whole path. */}
+        {wd && (
           <button
-            className="icon-btn"
-            title={`Open ${prettyPath(wd, home)} in VS Code`}
-            onClick={() => void openInVscode(wd)}
+            type="button"
+            className={`crumb-path ${copiedPath ? "copied" : ""}`}
+            title={`${wd}\nClick to copy`}
+            onClick={() => {
+              void invoke("clipboard_write_text", { text: wd })
+                .then(() => {
+                  setCopiedPath(true);
+                  window.setTimeout(() => setCopiedPath(false), 1200);
+                })
+                .catch(() => {});
+            }}
           >
-            <CodeIcon size={12} />
+            {copiedPath ? "Copied" : <bdo dir="ltr">{prettyPath(wd, home)}</bdo>}
           </button>
-        ))}
+        )}
+        {/* The terminal is the pane's view and needs no button. Chat is the one other face:
+            it covers the terminal, which never stops running under it (see SessionChat). */}
+        {richSessionView && activeFound && activeTab && (
+          <button
+            type="button"
+            className={`header-btn board-tab ${richViewOpen[activeTab.ref] ? "active" : ""}`}
+            title={
+              richViewOpen[activeTab.ref]
+                ? "Back to the terminal (it never stopped running)"
+                : "Read this session as a conversation"
+            }
+            onClick={() => toggleRichView(activeTab.ref)}
+          >
+            <span className="board-tab-dot" />
+            <span>Chat</span>
+          </button>
+        )}
+        {activeFound && activeTab && (activeUsage || activeModel) && (
+          <span className="session-meter">
+            {activeUsage && <ContextRing usage={activeUsage} />}
+            {activeUsage && activeUsage.window > 0 && Number.isFinite(activeUsage.fraction) && (
+              <span className="session-pct">{Math.round(activeUsage.fraction * 100)}%</span>
+            )}
+            {activeModel && <span className="session-model">{activeModel}</span>}
+          </span>
+        )}
+        {isActiveGroup && continuityViewEnabled && (
+          <button
+            type="button"
+            className={`header-btn board-tab ${centerMode === "continuity" ? "active" : ""}`}
+            title={`Continuity view (${shiftShortcut(desktopOs(navigator.userAgent), "K")})`}
+            onClick={() => toggleCenterMode(projectId, "continuity")}
+          >
+            <span className="board-tab-dot" />
+            <span>Continuity</span>
+            {askCount > 0 && <span className="header-badge">{askCount}</span>}
+          </button>
+        )}
+        {isActiveGroup && boardEnabled && (
+          <button
+            type="button"
+            className={`header-btn board-tab ${centerMode === "board" ? "active" : ""}`}
+            title={`Task board (${shiftShortcut(desktopOs(navigator.userAgent), "B")})`}
+            onClick={() => {
+              // setCenterMode also closes the global canvas (three-way exclusion).
+              setCenterMode(projectId, centerMode === "board" ? "terminals" : "board");
+            }}
+          >
+            <span className="board-tab-dot" />
+            <span>Board</span>
+          </button>
+        )}
+        {isActiveGroup && <CanvasToggleButton />}
+        {/* Canvas controls live in the persistent header rather than a floating bar of
+            their own: one header, and nothing overlapping the top row of nodes. */}
+        {canvasOpen && canvasViewportRef && <CanvasControls viewportRef={canvasViewportRef} />}
+        {wd &&
+          (soloGroup ? (
+            <button className="header-btn" title="Open in VS Code" onClick={() => void openInVscode(wd)}>
+              <CodeIcon size={12} />
+              <span>VS Code</span>
+            </button>
+          ) : (
+            <button
+              className="icon-btn"
+              title={`Open ${prettyPath(wd, home)} in VS Code`}
+              onClick={() => void openInVscode(wd)}
+            >
+              <CodeIcon size={12} />
+            </button>
+          ))}
+      </div>
     </div>
   );
 }

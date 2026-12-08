@@ -38,6 +38,7 @@ import {
   type Mirror,
 } from "./routeMirror";
 import { insertTabAt, repairLayout } from "./layout";
+import { nearestOnRef } from "./sessionHeader";
 import { pushDiff, popDiff, closeDiffs, diffQueueState, type PendingDiff } from "./ideBridge";
 import { chatDrafts, diffDrafts } from "./drafts";
 import { mergeSlices } from "./storeSync";
@@ -2397,6 +2398,28 @@ export const useStore = create<AppState>((set, get) => {
       g.tabs.some((t) => t.kind === "session" && t.ref === sessionId),
     );
   };
+  /** A session that was just turned off gives up its group's focus to the nearest tab that
+   *  is still on (`nearestOnRef`), in EVERY layout: a borrowed tab sits in another project's
+   *  panes. The tab row leaves a stopped session out unless it is the active tab, so this is
+   *  what makes the tab go. Layout only: it must not unpark or start what it lands on. */
+  const refocusAwayFromStopped = () => {
+    const { projects, layouts } = get();
+    const isOff = (t: WsTab) =>
+      t.kind === "session" && !!findSession(projects, t.ref)?.session.stopped;
+    for (const [pid, l] of Object.entries(layouts)) {
+      const moves = l.groups
+        .map((g) => [g.id, nearestOnRef(g.tabs, g.activeRef, isOff)] as const)
+        .filter((m): m is readonly [string, string] => m[1] !== null);
+      if (!moves.length) continue;
+      applyLayout(pid, (d) => {
+        for (const [gid, ref] of moves) {
+          const g = d.groups.find((x) => x.id === gid);
+          if (g) g.activeRef = ref;
+        }
+        return d;
+      });
+    }
+  };
   /** Open (or re-activate, in the first group holding it) a session's tab in `projectId`'s
    *  layout and clear its "needs you". Shared by `selectSession`, which adds start and
    *  unpark on top, and `focusSessionTab`, which must not. */
@@ -3562,6 +3585,7 @@ export const useStore = create<AppState>((set, get) => {
         // the sidebar would keep showing a working spinner for a process that's gone.
         live: { ...s.live, [sessionId]: { ...EMPTY_LIVE } },
       }));
+      refocusAwayFromStopped();
     },
 
     startSession: async (projectId, sessionId) => {
@@ -3635,6 +3659,7 @@ export const useStore = create<AppState>((set, get) => {
           live,
         };
       });
+      refocusAwayFromStopped();
       return stopped.length;
     },
 
