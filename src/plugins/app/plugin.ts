@@ -12,6 +12,7 @@ export interface PluginCommand { id: string; label: string; section?: string; ho
 interface Manifest { id: string; name: string; version: string }
 
 const disposers = new WeakMap<Plugin, (() => void)[]>();
+const disposed = new WeakSet<Plugin>();
 
 export class Plugin {
   readonly app: PluginApp;
@@ -26,7 +27,13 @@ export class Plugin {
   onload(): void | Promise<void> {}
   onunload(): void | Promise<void> {}
 
-  register(dispose: () => void): void { disposers.get(this)!.push(dispose); }
+  register(dispose: () => void): void {
+    if (disposed.has(this)) {
+      try { dispose(); } catch { /* same as disposeAll */ }
+      return;
+    }
+    disposers.get(this)!.push(dispose);
+  }
   registerEvent(off: () => void): void { this.register(off); }
 
   addCommand(c: PluginCommand): void {
@@ -49,6 +56,7 @@ export class Plugin {
 }
 
 export function disposeAll(p: Plugin): void {
+  disposed.add(p);
   const list = disposers.get(p) ?? [];
   while (list.length) {
     const d = list.pop()!;
@@ -59,6 +67,7 @@ export function disposeAll(p: Plugin): void {
 export async function runOnload(
   p: Plugin,
   timeoutMs: number,
+  onLateError?: (e: unknown) => void,
 ): Promise<"loaded" | "slow" | { error: unknown }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
@@ -71,7 +80,13 @@ export async function runOnload(
     )
     .then((r) => {
       clearTimeout(timer);
-      if (typeof r === "object" && !timedOut) disposeAll(p);
+      if (typeof r === "object") {
+        disposeAll(p);
+        if (timedOut) {
+          onLateError?.(r.error);
+          return "slow" as const;
+        }
+      }
       return r;
     });
   return Promise.race([done, slow]);

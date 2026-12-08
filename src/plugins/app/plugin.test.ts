@@ -49,4 +49,30 @@ describe("Plugin", () => {
     p.registerEvent(app.events.on("hook", fn)); disposeAll(p);
     app.events.emit("hook", 1); expect(fn).not.toHaveBeenCalled();
   });
+  it("registering after dispose undoes it at once", () => {
+    const p = new Plugin(fakeApp(), m);
+    disposeAll(p);
+    p.addCommand({ id: "late", label: "Late", run() {} });
+    expect(list("commands")).toEqual([]);
+  });
+  it("a disposer registered while disposing still runs", () => {
+    const p = new Plugin(fakeApp(), m); const ran: string[] = [];
+    p.register(() => { p.register(() => ran.push("inner")); });
+    disposeAll(p);
+    expect(ran).toContain("inner");
+  });
+  it("a late onload failure after slow disposes and reports", async () => {
+    let reject!: (e: unknown) => void;
+    class Late extends Plugin {
+      onload() { this.addCommand({ id: "a", label: "A", run() {} }); return new Promise<void>((_, rj) => { reject = rj; }); }
+    }
+    const spy = vi.fn(); const err = new Error("late");
+    expect(await runOnload(new Late(fakeApp(), m), 5, spy)).toBe("slow");
+    expect(list("commands")).toHaveLength(1);
+    reject(err);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(list("commands")).toEqual([]);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(err);
+  });
 });
