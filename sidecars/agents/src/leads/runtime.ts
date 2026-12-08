@@ -30,6 +30,19 @@ export interface WakeRequest {
   appToolCalls?: number;
   /** For clerical work that a smaller model does as well: reading a transcript into facts. Left out, the leads' own model. */
   model?: string;
+  /**
+   * One outside tool server this wake may call, and how many calls it gets. Only a
+   * project's Lead inside Conduit has one: Conduit's own fleet server, at an address made
+   * for that project. The address carries a key, so it is never logged or stored.
+   */
+  outside?: OutsideServer;
+}
+
+export interface OutsideServer {
+  /** What its tools are grouped under. The model sees each as mcp__<name>__<tool>. */
+  name: string;
+  url: string;
+  maxCalls: number;
 }
 
 /**

@@ -182,6 +182,32 @@ export function allowingAppTools(guard: ToolGuard, names: readonly string[], max
   };
 }
 
+// ---- One outside tool server: Conduit's fleet tools, for a project's Lead ----
+
+/** How the runtime names a tool of an outside server to the model. */
+export const outsideToolPrefix = (server: string) => `mcp__${server}__`;
+
+/**
+ * Lets a wake call the tools of one outside server, up to a budget of their own, and
+ * leaves every other call to `guard`. The server decides what each tool may do; this
+ * only bounds how many times it is asked, and keeps any other server's tools out.
+ */
+export function allowingOutside(guard: ToolGuard, server: string, maxCalls: number): ToolGuard {
+  const prefix = outsideToolPrefix(server);
+  let calls = 0;
+
+  return {
+    check(toolName, toolInput) {
+      if (!toolName.startsWith(prefix)) return guard.check(toolName, toolInput);
+
+      calls += 1;
+      return calls > maxCalls
+        ? deny(`You have used all ${maxCalls} of your calls to Conduit for this reply. Answer now with what you have.`)
+        : ALLOW;
+    },
+  };
+}
+
 // ---- Hired agents: the web, and nothing on this machine ----
 
 export const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;

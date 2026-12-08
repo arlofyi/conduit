@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   allowingAppTools,
+  allowingOutside,
   createRepoGuard,
   createServiceGuard,
   createWebGuard,
@@ -208,6 +209,9 @@ export function sessionOptions(request: WakeRequest, abort: AbortController, cla
   const appTools = request.appTools ?? [];
   const appToolNames = appTools.map((appTool) => appToolName(appTool.name));
   const appToolCalls = request.appToolCalls ?? APP_TOOL_CALLS;
+  const outside = request.outside;
+  const appGuard = allowingAppTools(sandbox.guard, appToolNames, appToolCalls);
+  const guard = outside ? allowingOutside(appGuard, outside.name, outside.maxCalls) : appGuard;
 
   return {
     ...(claudePath ? { pathToClaudeCodeExecutable: claudePath } : {}),
@@ -217,16 +221,19 @@ export function sessionOptions(request: WakeRequest, abort: AbortController, cla
     systemPrompt: request.systemPrompt,
     abortController: abort,
     includePartialMessages: true,
-    maxTurns: sandbox.budget + (appTools.length > 0 ? appToolCalls : 0) + TURNS_BEYOND_READS,
+    maxTurns:
+      sandbox.budget + (appTools.length > 0 ? appToolCalls : 0) + (outside?.maxCalls ?? 0) + TURNS_BEYOND_READS,
 
     // Only this wake's tools exist for it. Anything else that would ask is denied.
     tools: sandbox.tools,
     // App tools would ask before running too. They are approved here and limited by the guard.
-    allowedTools: [...sandbox.allowedTools, ...appToolNames],
+    // An outside server's tools are approved as a group: under "dontAsk" one that is not
+    // on this list is refused before the server is reached.
+    allowedTools: [...sandbox.allowedTools, ...appToolNames, ...(outside ? [`mcp__${outside.name}`] : [])],
     permissionMode: "dontAsk",
     hooks: {
       PreToolUse: [
-        { hooks: [guardHook(allowingAppTools(sandbox.guard, appToolNames, appToolCalls))], onFailure: "block" },
+        { hooks: [guardHook(guard)], onFailure: "block" },
       ],
     },
 
@@ -234,7 +241,12 @@ export function sessionOptions(request: WakeRequest, abort: AbortController, cla
     persistSession: false,
     settingSources: [],
     // The only tool servers a wake ever sees: ours, when it was given app tools, and a connector's own service.
-    mcpServers: { ...sandbox.servers, ...(appTools.length > 0 ? { [APP_SERVER]: appServer(appTools) } : {}) },
+    mcpServers: {
+      ...sandbox.servers,
+      ...(appTools.length > 0 ? { [APP_SERVER]: appServer(appTools) } : {}),
+      // alwaysLoad, as for a connector: its tools are in front of the model from the first word.
+      ...(outside ? { [outside.name]: { type: "http", url: outside.url, alwaysLoad: true } } : {}),
+    },
     strictMcpConfig: true,
     env: {
       ...process.env,
