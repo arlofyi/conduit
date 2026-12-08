@@ -3,8 +3,33 @@
  * imported under the node-env vitest). `store.ts` re-exports the tab types.
  */
 
-export type TopTab = "files" | "changes" | "history" | "search";
-export type BottomTab = "terminals" | "session" | "activity";
+/**
+ * The built-in tabs of each panel, in strip order. This is the ONE list: the types, the tab
+ * strip, and the check that sends an unknown stored tab back to the first one all read it.
+ * (They were three hand-written lists once; a merge added "search" to two of them and the
+ * third sent every click on Search back to Files.)
+ */
+export const TOP_TABS = [
+  { id: "files", label: "Files" },
+  { id: "changes", label: "Changes" },
+  { id: "history", label: "History" },
+  { id: "search", label: "Search" },
+] as const;
+export const BOTTOM_TABS = [
+  { id: "terminals", label: "Terminals" },
+  { id: "session", label: "Session" },
+  { id: "activity", label: "Activity" },
+] as const;
+
+export type TopTab = (typeof TOP_TABS)[number]["id"];
+export type BottomTab = (typeof BOTTOM_TABS)[number]["id"];
+
+export const TOP_TAB_IDS: readonly TopTab[] = TOP_TABS.map((t) => t.id);
+
+/** The bottom tabs that exist right now: Activity only while it has a segment. */
+export function bottomTabIds(hasActivity: boolean): BottomTab[] {
+  return BOTTOM_TABS.map((t) => t.id).filter((id) => id !== "activity" || hasActivity);
+}
 
 /** A plugin tab in the store: `plugin:` plus the registry id (`<pluginId>:<localId>`). */
 export type PluginTabId = `plugin:${string}`;

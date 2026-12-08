@@ -20,7 +20,17 @@ import { ContinuityDetail, type ContinuityRow } from "./ContinuityPanels";
 import { supersededMap } from "../continuityFeed";
 import { useJobs } from "../hooks/useJobs";
 import { jobsForProject, runningJobCount } from "../jobs";
-import { activitySegments, shouldFocusShell, type TopTab, type BottomTab, type PluginTabId } from "../rightTabs";
+import {
+  BOTTOM_TABS,
+  TOP_TABS,
+  TOP_TAB_IDS,
+  activitySegments,
+  bottomTabIds,
+  shouldFocusShell,
+  type TopTab,
+  type BottomTab,
+  type PluginTabId,
+} from "../rightTabs";
 import { branchBarLabel } from "../sessionDirRule";
 import { projectSubOf } from "../hooks/useSessionDirs";
 import { useContinuityFeed } from "../hooks/useContinuityFeed";
@@ -48,7 +58,7 @@ export function RightColumn({
   const pluginTabs = usePoint("rightTabs");
   const topPluginTabs = useMemo(() => pluginTabs.filter((t) => t.zone === "top"), [pluginTabs]);
   const bottomPluginTabs = useMemo(() => pluginTabs.filter((t) => t.zone === "bottom"), [pluginTabs]);
-  const topTab = activeTabOr(storedTopTab, ["files", "changes", "history"], topPluginTabs, "files");
+  const topTab = activeTabOr(storedTopTab, TOP_TAB_IDS, topPluginTabs, "files");
   useEffect(() => {
     if (topTab !== storedTopTab) setTopTab(topTab as TopTab);
   }, [topTab, storedTopTab, setTopTab]);
@@ -81,7 +91,7 @@ export function RightColumn({
   const hasActivity = activitySegments(jobs.length, feedAvailable).length > 0;
   const bottomTab = activeTabOr(
     storedBottomTab,
-    hasActivity ? ["terminals", "session", "activity"] : ["terminals", "session"],
+    bottomTabIds(hasActivity),
     bottomPluginTabs,
     "terminals",
   );
@@ -287,22 +297,14 @@ export function RightColumn({
       {/* TOP PANEL */}
       <div className="panel top-panel" ref={topRef} style={{ height: topH }}>
         <div className="panel-tabs">
-          <PanelTab label="Files" active={topTab === "files"} onClick={() => setTopTab("files")} />
-          <PanelTab
-            label={`Changes${changes.length ? ` ${changes.length}` : ""}`}
-            active={topTab === "changes"}
-            onClick={() => setTopTab("changes")}
-          />
-          <PanelTab
-            label="History"
-            active={topTab === "history"}
-            onClick={() => setTopTab("history")}
-          />
-          <PanelTab
-            label="Search"
-            active={topTab === "search"}
-            onClick={() => setTopTab("search")}
-          />
+          {TOP_TABS.map((t) => (
+            <PanelTab
+              key={t.id}
+              label={t.id === "changes" && changes.length ? `${t.label} ${changes.length}` : t.label}
+              active={topTab === t.id}
+              onClick={() => setTopTab(t.id)}
+            />
+          ))}
           {topPluginTabs.map((t) => (
             <PanelTab
               key={t.id}
@@ -361,15 +363,14 @@ export function RightColumn({
       {/* BOTTOM PANEL */}
       <div className="panel bottom-panel">
         <div className="panel-tabs">
-          <PanelTab label="Terminals" active={bottomTab === "terminals"} onClick={() => pickBottomTab("terminals")} />
-          <PanelTab label="Session" active={bottomTab === "session"} onClick={() => pickBottomTab("session")} />
-          {hasActivity && (
+          {BOTTOM_TABS.filter((t) => t.id !== "activity" || hasActivity).map((t) => (
             <PanelTab
-              label={runningJobs > 0 ? `Activity ${runningJobs}` : "Activity"}
-              active={bottomTab === "activity"}
-              onClick={() => pickBottomTab("activity")}
+              key={t.id}
+              label={t.id === "activity" && runningJobs > 0 ? `${t.label} ${runningJobs}` : t.label}
+              active={bottomTab === t.id}
+              onClick={() => pickBottomTab(t.id)}
             />
-          )}
+          ))}
           {bottomPluginTabs.map((t) => (
             <PanelTab
               key={t.id}

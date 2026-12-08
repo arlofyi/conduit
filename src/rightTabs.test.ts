@@ -1,5 +1,41 @@
 import { describe, expect, it } from "vitest";
-import { SECTION_CAPTIONS, activitySegments, pickSegment, readCollapsed, shouldFocusShell } from "./rightTabs";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import {
+  BOTTOM_TABS,
+  SECTION_CAPTIONS,
+  TOP_TABS,
+  TOP_TAB_IDS,
+  activitySegments,
+  bottomTabIds,
+  pickSegment,
+  readCollapsed,
+  shouldFocusShell,
+} from "./rightTabs";
+import { activeTabOr } from "./extensions/select";
+
+describe("the tab lists", () => {
+  it("keeps every built-in top tab when it is the stored one", () => {
+    expect(TOP_TAB_IDS).toEqual(["files", "changes", "history", "search"]);
+    for (const t of TOP_TABS) expect(activeTabOr(t.id, TOP_TAB_IDS, [], "files")).toBe(t.id);
+    expect(activeTabOr("gone", TOP_TAB_IDS, [], "files")).toBe("files");
+  });
+  it("offers Activity only while it has a segment", () => {
+    expect(bottomTabIds(true)).toEqual(BOTTOM_TABS.map((t) => t.id));
+    expect(bottomTabIds(false)).toEqual(["terminals", "session"]);
+    expect(activeTabOr("activity", bottomTabIds(false), [], "terminals")).toBe("terminals");
+  });
+  it("is the only list the right column reads", () => {
+    const src = readFileSync(fileURLToPath(new URL("./components/RightColumn.tsx", import.meta.url)), "utf8");
+    // A hand-written list of tab ids beside this one is how Search became unreachable.
+    expect(src).not.toMatch(/activeTabOr\([^)]*\[/);
+    for (const t of [...TOP_TABS, ...BOTTOM_TABS]) {
+      expect(src).not.toContain(`<PanelTab label="${t.label}"`);
+    }
+    expect(src).toContain("TOP_TAB_IDS");
+    expect(src).toContain("bottomTabIds(");
+  });
+});
 
 describe("activity segments", () => {
   it("lists only what has content", () => {

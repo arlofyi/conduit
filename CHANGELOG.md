@@ -317,6 +317,8 @@ All notable changes to Conduit are documented here. This project uses
   conversation: the history stays visible, and the next message continues where the room
   left off. Existing rooms are copied on launch. A room whose transcript was already deleted
   before this version cannot be recovered. Antigravity rooms are unchanged.
+- **Fixed — Find in Files opens.** The Search tab in the right column, and Edit → Find in
+  Files (⇧⌘F), went straight back to Files. They now show the search panel.
 
 ## 0.60.1 — 2026-12-08
 
