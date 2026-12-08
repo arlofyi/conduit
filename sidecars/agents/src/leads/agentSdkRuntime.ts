@@ -8,12 +8,13 @@ import {
   type SDKAssistantMessageError,
   type SDKMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import { newId, type LeadFailure } from "@rooms/shared";
+import { newId, type LeadFailure, type ReplyStep } from "@rooms/shared";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   allowingAppTools,
+  allowingOutside,
   createRepoGuard,
   createServiceGuard,
   createWebGuard,
@@ -22,7 +23,7 @@ import {
   WEB_TOOLS,
   type ToolGuard,
 } from "./repoGuard";
-import { stepOf } from "./stepOf";
+import { resultsIn, stepAfterResult, stepOf } from "./stepOf";
 import {
   APP_TOOL_CALLS,
   type AppTool,
@@ -64,7 +65,7 @@ function sandboxFor(access: WakeAccess): Sandbox {
       tools: [...READ_TOOLS],
       // Reads inside the working folder need no approval. Nothing is pre-approved beyond that.
       allowedTools: [],
-      guard: createRepoGuard(access.roots, access.maxReads),
+      guard: createRepoGuard(access.roots, access.maxReads, access.denied),
       budget: access.maxReads,
       servers: {},
     };
@@ -157,6 +158,9 @@ async function* runWake(
 ): AsyncGenerator<WakeEvent> {
   const firstTextTimer = startFirstTextTimer(request, abort, state);
   let hasText = false;
+  /** Each tool call still waiting for its result, with the step it was shown as. */
+  const waiting = new Map<string, Called>();
+  let stepsGiven = 0;
 
   try {
     const messages = query({
@@ -173,7 +177,18 @@ async function* runWake(
         continue;
       }
 
-      for (const step of stepsIn(message, request)) yield step;
+      for (const called of callsIn(message, request)) {
+        waiting.set(called.toolUseId, { ...called, index: stepsGiven });
+        stepsGiven += 1;
+        yield { type: "step", step: called.step };
+      }
+
+      for (const result of resultsIn(message)) {
+        const called = waiting.get(result.toolUseId);
+        waiting.delete(result.toolUseId);
+        const changed = called && stepAfterResult(called.toolName, called.step, result.text);
+        if (called && changed) yield { type: "step_changed", index: called.index, step: changed };
+      }
 
       const failure = failureIn(message);
       if (failure) {
@@ -208,6 +223,9 @@ export function sessionOptions(request: WakeRequest, abort: AbortController, cla
   const appTools = request.appTools ?? [];
   const appToolNames = appTools.map((appTool) => appToolName(appTool.name));
   const appToolCalls = request.appToolCalls ?? APP_TOOL_CALLS;
+  const outside = request.outside;
+  const appGuard = allowingAppTools(sandbox.guard, appToolNames, appToolCalls);
+  const guard = outside ? allowingOutside(appGuard, outside.name, outside.maxCalls) : appGuard;
 
   return {
     ...(claudePath ? { pathToClaudeCodeExecutable: claudePath } : {}),
@@ -217,16 +235,19 @@ export function sessionOptions(request: WakeRequest, abort: AbortController, cla
     systemPrompt: request.systemPrompt,
     abortController: abort,
     includePartialMessages: true,
-    maxTurns: sandbox.budget + (appTools.length > 0 ? appToolCalls : 0) + TURNS_BEYOND_READS,
+    maxTurns:
+      sandbox.budget + (appTools.length > 0 ? appToolCalls : 0) + (outside?.maxCalls ?? 0) + TURNS_BEYOND_READS,
 
     // Only this wake's tools exist for it. Anything else that would ask is denied.
     tools: sandbox.tools,
     // App tools would ask before running too. They are approved here and limited by the guard.
-    allowedTools: [...sandbox.allowedTools, ...appToolNames],
+    // An outside server's tools are approved as a group: under "dontAsk" one that is not
+    // on this list is refused before the server is reached.
+    allowedTools: [...sandbox.allowedTools, ...appToolNames, ...(outside ? [`mcp__${outside.name}`] : [])],
     permissionMode: "dontAsk",
     hooks: {
       PreToolUse: [
-        { hooks: [guardHook(allowingAppTools(sandbox.guard, appToolNames, appToolCalls))], onFailure: "block" },
+        { hooks: [guardHook(guard)], onFailure: "block" },
       ],
     },
 
@@ -234,7 +255,12 @@ export function sessionOptions(request: WakeRequest, abort: AbortController, cla
     persistSession: false,
     settingSources: [],
     // The only tool servers a wake ever sees: ours, when it was given app tools, and a connector's own service.
-    mcpServers: { ...sandbox.servers, ...(appTools.length > 0 ? { [APP_SERVER]: appServer(appTools) } : {}) },
+    mcpServers: {
+      ...sandbox.servers,
+      ...(appTools.length > 0 ? { [APP_SERVER]: appServer(appTools) } : {}),
+      // alwaysLoad, as for a connector: its tools are in front of the model from the first word.
+      ...(outside ? { [outside.name]: { type: "http", url: outside.url, alwaysLoad: true } } : {}),
+    },
     strictMcpConfig: true,
     env: {
       ...process.env,
@@ -294,12 +320,22 @@ function textDelta(message: SDKMessage, hasText: boolean): string | null {
   return null;
 }
 
+/** A tool call and the step it is shown as. `index` is the step's place among this wake's steps. */
+interface Called {
+  toolUseId: string;
+  toolName: string;
+  step: ReplyStep;
+  index: number;
+}
+
 /** One step for each tool the lead has just decided to call. */
-function stepsIn(message: SDKMessage, request: WakeRequest): WakeEvent[] {
+function callsIn(message: SDKMessage, request: WakeRequest): Omit<Called, "index">[] {
   if (message.type !== "assistant" || message.parent_tool_use_id !== null) return [];
 
-  return message.message.content.flatMap((block): WakeEvent[] =>
-    block.type === "tool_use" ? [{ type: "step", step: stepFor(block.name, block.input, request) }] : [],
+  return message.message.content.flatMap((block) =>
+    block.type === "tool_use"
+      ? [{ toolUseId: block.id, toolName: block.name, step: stepFor(block.name, block.input, request) }]
+      : [],
   );
 }
 

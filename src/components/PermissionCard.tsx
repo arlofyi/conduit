@@ -114,7 +114,8 @@ export function PermissionCard({ perm, sessionName }: { perm: PendingPermission;
       ) : (
         <>
           <p className="ask-card-q">
-            Allow <span className="perm-card-tool">{perm.toolName}</span>?
+            <span>Allow</span>
+            <span className="perm-card-tool">{perm.toolName}</span>
           </p>
           <div className="ask-card-who">
             <span className="ask-card-dot" aria-hidden />

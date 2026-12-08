@@ -12,6 +12,7 @@ import {
   worktreeIsDirty,
   worktreeRemove,
   globalSelectedSessionId,
+  selectedSessionId,
   resolvedAccountKey,
   WINDOWED,
   type Project,
@@ -32,7 +33,8 @@ import {
   type ProductEntry,
 } from "../sidebarArrange";
 import { ProductDialog } from "./ProductDialog";
-import { AgentsSection, ConnectDialog, ServicesSection, useHireAgent } from "../agents/index";
+import { AgentsSection, ConnectDialog, ServicesSection, useHireAgent, useLeadsAvailable } from "../agents/index";
+import { leadIsOpen, offersConductor, projectNameClick } from "../leadClick";
 import { needsYouCount } from "../nowList";
 import { isMacPlatform } from "../keyboardGuards";
 import {
@@ -259,8 +261,10 @@ export function Sidebar() {
     () => rootChats.filter((c) => inProfile(c.profileId, filterProfileId, knownProfileIds)),
     [rootChats, filterProfileId, knownProfileIds],
   );
+  // The SELECTED session's agent (not the one in front), so the ambient status keeps its
+  // agent on the canvas and the board instead of falling back to Claude.
   const selectedAgent = useStore((s) => {
-    const id = globalSelectedSessionId(s);
+    const id = selectedSessionId(s);
     if (!id) return "claude" as const;
     return findSession(s.projects, id)?.session.agent ?? "claude";
   });
@@ -629,7 +633,7 @@ function ColorSwatches({
  * among its projects; beneath it are the ones with something going on, and the rest wait
  * behind one line.
  *
- * It holds ProjectBlocks, which hold no terminals (those live in WorkspaceCenter), so a
+ * It holds ProjectBlocks, which hold no terminals (those live in the pages), so a
  * project moving in or out of a product rebuilds sidebar rows and nothing else.
  */
 function ProductBlock({ entry }: { entry: ProductEntry<Project, Product> }) {
@@ -844,6 +848,13 @@ function ProjectBlock({
       return next;
     });
 
+  // The name opens the project's Lead where the agents engine answered; elsewhere it folds
+  // the project, as it always did. The arrow folds either way (leadClick.ts).
+  const leadsAvailable = useLeadsAvailable();
+  const nameClick = projectNameClick(leadsAvailable);
+  const openLead = useStore((s) => s.openLead);
+  const leadOpen = useStore((s) => s.selectedRootChatId === null && leadIsOpen(s.globalView, project.id));
+
   return (
     <div
       className={`project-block ${groupId ? "nested" : ""} ${collapsed ? "collapsed" : ""} ${
@@ -892,7 +903,7 @@ function ProjectBlock({
       }}
     >
       <div
-        className="project-head"
+        className={`project-head ${leadOpen ? "selected" : ""}`}
         // The project's accent, as a variable rather than a colour on the icon: the same
         // colour the tab badge and the pane edge use when panes hold more than one
         // project. Without this anchor in the sidebar, a coloured badge over there would
@@ -904,8 +915,8 @@ function ProjectBlock({
             : undefined
         }
         role="button"
-        aria-expanded={!collapsed}
-        title={collapsed ? "Expand project" : "Collapse project"}
+        aria-current={leadOpen ? "page" : undefined}
+        title={nameClick === "lead" ? "Open this project's Lead" : collapsed ? "Expand project" : "Collapse project"}
         draggable={!editing}
         onDragStart={(e) => {
           sidebarDrag = { kind: "project", projectId: project.id };
@@ -919,7 +930,9 @@ function ProjectBlock({
           setDragSelf(false);
         }}
         onClick={() => {
-          if (!editing) toggleCollapsed();
+          if (editing) return;
+          if (nameClick === "lead") openLead(project.id);
+          else toggleCollapsed();
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
@@ -931,10 +944,24 @@ function ProjectBlock({
           openProjectMenu(e.clientX, e.clientY);
         }}
       >
-        <ChevronRightIcon
-          size={12}
-          className={`project-chevron ${collapsed ? "" : "expanded"}`}
-        />
+        {/* Its own button, so folding never depends on what the name does. */}
+        <button
+          type="button"
+          className="project-fold"
+          aria-label={collapsed ? "Expand project" : "Collapse project"}
+          aria-expanded={!collapsed}
+          title={collapsed ? "Expand project" : "Collapse project"}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleCollapsed();
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
+          <ChevronRightIcon
+            size={12}
+            className={`project-chevron ${collapsed ? "" : "expanded"}`}
+          />
+        </button>
         <FolderIcon size={11} className="folder-icon" />
         {editing ? (
           <ProjectRenameInput projectId={project.id} initial={project.name} />
@@ -984,6 +1011,7 @@ function ProjectBlock({
           projectPath={project.path}
           hasConductor={project.sessions.some((s) => s.role === "conductor")}
           initialConductor={newAsConductor}
+          offerConductor={offersConductor(leadsAvailable, newAsConductor)}
           onCancel={() => setShowNew(false)}
           onCreate={(opts) => {
             setShowNew(false);
@@ -1426,7 +1454,6 @@ function SessionContextMenu() {
   const startProjectRename = useStore((s) => s.startProjectRename);
   const startRootChatRename = useStore((s) => s.startRootChatRename);
   const removeRootChat = useStore((s) => s.removeRootChat);
-  const selectProject = useStore((s) => s.selectProject);
   const setCenterMode = useStore((s) => s.setCenterMode);
   const boardEnabled = useStore((s) => s.boardEnabled);
   const setProjectColor = useStore((s) => s.setProjectColor);
@@ -1565,7 +1592,8 @@ function SessionContextMenu() {
         {boardEnabled && (
           <button
             onClick={() => {
-              selectProject(menu.projectId);
+              // One navigation: the board route selects the project too. (Selecting it
+              // first, then switching mode, made two history entries.)
               setCenterMode(menu.projectId, "board");
               closeMenu();
             }}

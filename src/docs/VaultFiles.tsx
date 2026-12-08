@@ -5,7 +5,7 @@ import { ChevronRightIcon, FileIcon, FolderIcon } from "../components/Icons";
 import { desktopOs, revealLabel } from "../platform";
 import { useStore } from "../store";
 import { useDocsStore } from "./docsStore";
-import { buildTree, folderOf, renamedPath, type TreeNode } from "./vaultTree";
+import { backlinks, buildTree, folderOf, renamedPath, type TreeNode } from "./vaultTree";
 
 const DRAG_MIME = "application/x-conduit-vault-path";
 
@@ -44,18 +44,48 @@ export function VaultTree() {
 
   const move = async (from: string, to: string) => {
     if (from === to) return;
-    const wasOpen = useDocsStore.getState().openPath;
+    const docs = useDocsStore.getState();
+    // How many links point at what is moving, so the question can say.
+    let pointing = 0;
+    if (docs.index) {
+      for (const n of docs.index.notes) {
+        if (n.path === from || n.path.startsWith(`${from}/`)) pointing += backlinks(docs.index, n.path).length;
+      }
+      for (const f of docs.index.files) {
+        if (f.path === from || f.path.startsWith(`${from}/`)) pointing += backlinks(docs.index, f.path).length;
+      }
+    }
+    // The vault's own setting decides; with none, ask.
+    const always = docs.settings?.alwaysUpdateLinks;
+    const name = from.slice(from.lastIndexOf("/") + 1).replace(/\.md$/i, "");
+    const updateLinks =
+      pointing > 0 &&
+      (always === true ||
+        (always !== false &&
+          (await confirmDialog(`Update ${pointing} ${pointing === 1 ? "link" : "links"} to “${name}”?`))));
     try {
-      await invoke("vault_rename", { from, to });
-      const docs = useDocsStore.getState();
-      docs.moved(from, to);
-      // The index refresh may have closed the note before `moved` ran; reopen it there.
-      if (wasOpen !== null && (wasOpen === from || wasOpen.startsWith(`${from}/`))) {
-        const now = wasOpen === from ? to : to + wasOpen.slice(from.length);
-        if (useDocsStore.getState().openPath !== now) docs.open(now);
+      // Open notes are saved first: a rewrite must find the files as the editors left them.
+      await docs.flushAll();
+      docs.protect(from);
+      const report = await invoke<{ links: number; notes: number; skipped: string[] }>("vault_rename", {
+        from,
+        to,
+        updateLinks,
+      });
+      useDocsStore.getState().moved(from, to);
+      if (report.links > 0) {
+        useStore
+          .getState()
+          .pushToast(`Updated ${report.links} ${report.links === 1 ? "link" : "links"} in ${report.notes} ${report.notes === 1 ? "note" : "notes"}.`);
+      }
+      if (report.skipped.length > 0) {
+        fail(`Not updated (changed while renaming): ${report.skipped.join(", ")}`);
       }
     } catch (e) {
       fail(e);
+    } finally {
+      docs.protect(null);
+      void docs.refreshIndex();
     }
   };
 

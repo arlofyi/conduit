@@ -41,6 +41,7 @@ mod continuity_watch;
 mod conversation_repair;
 mod diag;
 mod fleet;
+mod fleet_caller;
 mod fleet_mcp;
 mod fleet_news;
 mod fleet_wait;
@@ -57,6 +58,7 @@ pub mod ide_diagnostics;
 pub mod ide_host;
 mod input_gate;
 pub mod jobs;
+mod lead_news;
 mod local_llm;
 mod local_ports;
 mod machines;
@@ -85,6 +87,7 @@ mod routing;
 mod vault;
 mod vault_commands;
 mod vault_index;
+mod vault_links;
 mod vault_ops;
 mod vault_paths;
 mod vault_scan;
@@ -130,7 +133,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use tauri::ipc::Channel;
 use tauri::{Emitter, Manager, State};
 
 use hooks::HookState;
@@ -224,7 +226,12 @@ fn pty_spawn(
     // server and points claude at it. None = true (the pref's default), so older
     // frontends keep announcing without resending the arg.
     announce_ide: Option<bool>,
-    on_event: Channel<String>,
+    // Optional: omitted = HEADLESS spawn (the session starts with no terminal attached; one
+    // attaches later by calling again with a channel). `Option<Channel>` is not a valid
+    // command argument, so the id is read and bound to the calling webview below.
+    on_event: Option<tauri::ipc::JavaScriptChannelId>,
+    attachment: Option<String>,
+    webview: tauri::Webview,
     pty: State<Arc<PtyManager>>,
     hook_state: State<Arc<HookState>>,
     fleet: State<Arc<crate::fleet::FleetState>>,
@@ -233,6 +240,24 @@ fn pty_spawn(
     agy_resume: State<Arc<crate::agy_usage::AgyResumeState>>,
 ) -> Result<(), String> {
     let _gate = SPAWN_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    // A session that is already running is a RE-ATTACH, and runs none of the setup below.
+    // Since terminals unmount with their page this happens on every return to a page, and
+    // much of that setup is not idempotent: it appends fleet blocks to AGENTS.md, re-baselines
+    // agy's conversation capture, shells out to find node, rewrites hook and MCP files.
+    let channel: Option<tauri::ipc::Channel<String>> = on_event.map(|id| id.channel_on(webview));
+    match &channel {
+        Some(ch) => {
+            if pty.reattach(&session_id, cols, rows, ch.clone(), attachment.clone()) {
+                return Ok(());
+            }
+        }
+        // Headless on a live session: it is running, which is all the caller asked.
+        None => {
+            if pty.has(&session_id) {
+                return Ok(());
+            }
+        }
+    }
     let port = hook_state.port.load(Ordering::SeqCst);
     let agent = if shell_only {
         crate::agent::AgentId::Claude // shell companion: agent is irrelevant
@@ -836,7 +861,8 @@ fn pty_spawn(
         strict_mcp,
         denied_mcp,
         ide_port,
-        on_event,
+        channel,
+        attachment,
     );
     match &res {
         Ok(()) if !shell_only => diag::bump(diag::Counter::SessionsSpawned),
@@ -1000,6 +1026,13 @@ fn pty_resize(
 #[tauri::command(async)]
 fn pty_kill(session_id: String, pty: State<Arc<PtyManager>>) {
     pty.kill(&session_id);
+}
+
+/// Sync on purpose: one mutex write, and it must not queue behind spawns. Clears the output
+/// sink only if `attachment` is still the one that installed it (see `detach_attachment`).
+#[tauri::command]
+fn pty_detach(session_id: String, attachment: String, pty: State<Arc<PtyManager>>) -> bool {
+    pty.detach_attachment(&session_id, &attachment)
 }
 
 /// Destroy every companion shell of a session (not the agent).
@@ -1376,7 +1409,15 @@ fn remove_cli_shim() -> Result<cli_shim::ShimStatus, String> {
 }
 
 #[tauri::command(async)]
-fn remove_project(id: String, store: State<Arc<Store>>, pty: State<Arc<PtyManager>>) {
+fn remove_project(
+    id: String,
+    store: State<Arc<Store>>,
+    pty: State<Arc<PtyManager>>,
+    fleet: State<Arc<crate::fleet::FleetState>>,
+) {
+    fleet.lead_news.forget_project(&id);
+    // Wakes a held `/lead-news` poll, so the agents engine learns the project is gone.
+    fleet.notify_changed();
     if let Some(p) = store.list().into_iter().find(|p| p.id == id) {
         for s in p.sessions {
             pty.kill(&s.id);
@@ -1569,6 +1610,54 @@ fn agents_endpoint(
     host: State<Arc<agents_host::AgentsHost>>,
 ) -> Result<agents_host::Endpoint, String> {
     host.endpoint()
+}
+
+/// What a project's Lead needs to reach Conduit (see `fleet_caller.rs`, `lead_news.rs`).
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadEndpoint {
+    /// The fleet server, as this project's Lead. Carries the Lead's key: never logged.
+    pub fleet_url: String,
+    /// Where the agents engine polls for news of the sessions the Lead is driving.
+    pub news_url: String,
+    /// A Conductor session runs this project, so the Lead may only read.
+    pub has_conductor: bool,
+}
+
+fn lead_endpoint_for(
+    store: &Store,
+    mcp_port: u16,
+    project_id: &str,
+) -> Result<LeadEndpoint, String> {
+    let snap = store
+        .project_snapshot(project_id)
+        .ok_or("no such project")?;
+    if mcp_port == 0 {
+        return Err("the fleet server is not running".into());
+    }
+    Ok(LeadEndpoint {
+        fleet_url: fleet::lead_url(mcp_port, project_id),
+        news_url: fleet::lead_news_url(mcp_port, project_id),
+        has_conductor: snap
+            .sessions
+            .iter()
+            .any(|s| s.role == store::SessionRole::Conductor),
+    })
+}
+
+/// The addresses the window hands the agents engine when a project's Lead chat is opened.
+/// Async with the rest of the agents commands; it only reads.
+#[tauri::command(async)]
+fn lead_endpoint(
+    project_id: String,
+    store: State<Arc<Store>>,
+    fleet: State<Arc<crate::fleet::FleetState>>,
+) -> Result<LeadEndpoint, String> {
+    lead_endpoint_for(
+        &store,
+        fleet.mcp_port.load(std::sync::atomic::Ordering::SeqCst),
+        &project_id,
+    )
 }
 
 /// Stop the agents engine (the feature was switched off). Async: it waits for the exit.
@@ -2865,6 +2954,7 @@ fn remove_session(
     jobs: State<Arc<jobs::Jobs>>,
 ) {
     fleet.news.forget(&session_id);
+    fleet.lead_news.forget_session(&session_id);
     jobs.kill_owned_by(&session_id);
     pty.kill(&session_id);
     pty.kill_shells(&session_id);
@@ -4226,6 +4316,7 @@ pub fn run() {
             pty_write,
             pty_resize,
             pty_kill,
+            pty_detach,
             pty_kill_shells,
             worktree_root,
             stop_session,
@@ -4280,6 +4371,7 @@ pub fn run() {
             close_window,
             set_project_color,
             agents_endpoint,
+            lead_endpoint,
             agents_stop,
             list_products,
             add_product,
@@ -4408,6 +4500,9 @@ pub fn run() {
             vault_commands::vault_asset,
             vault_commands::vault_download,
             vault_commands::vault_absolute_path,
+            vault_commands::vault_write,
+            vault_commands::vault_create_named,
+            vault_commands::vault_save_attachment,
             vault_commands::vault_open_in_obsidian,
             vault_commands::vault_open_privacy_settings,
             notify_user,
@@ -4609,6 +4704,66 @@ mod endpoint_tests {
 
 #[cfg(test)]
 mod tests {
+    // ---- lead_endpoint ----
+
+    fn lead_endpoint_store(tag: &str) -> (Store, String) {
+        let dir = std::env::temp_dir().join(format!(
+            "conduit_lead_endpoint_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::for_test(&dir);
+        let project = store.add_project("/repo".into(), store.active_profile());
+        (store, project.id)
+    }
+
+    #[test]
+    fn lead_endpoint_gives_the_one_builders_addresses() {
+        let (store, project) = lead_endpoint_store("ok");
+        let got = lead_endpoint_for(&store, 8475, &project).unwrap();
+        assert_eq!(got.fleet_url, fleet::lead_url(8475, &project));
+        assert_eq!(got.news_url, fleet::lead_news_url(8475, &project));
+        assert!(!got.has_conductor);
+        store
+            .add_session(
+                &project,
+                "Conductor".into(),
+                false,
+                agent::AgentId::Claude,
+                SessionRole::Conductor,
+            )
+            .unwrap();
+        assert!(
+            lead_endpoint_for(&store, 8475, &project)
+                .unwrap()
+                .has_conductor
+        );
+    }
+
+    #[test]
+    fn lead_endpoint_refuses_an_unknown_project_and_a_server_that_is_not_up() {
+        let (store, project) = lead_endpoint_store("refuse");
+        assert_eq!(
+            lead_endpoint_for(&store, 8475, "nope"),
+            Err("no such project".to_string())
+        );
+        assert_eq!(
+            lead_endpoint_for(&store, 0, &project),
+            Err("the fleet server is not running".to_string())
+        );
+    }
+
+    #[test]
+    fn lead_endpoint_reaches_the_window_in_camel_case() {
+        let (store, project) = lead_endpoint_store("wire");
+        let wire =
+            serde_json::to_value(lead_endpoint_for(&store, 8475, &project).unwrap()).unwrap();
+        let mut keys: Vec<&String> = wire.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["fleetUrl", "hasConductor", "newsUrl"]);
+    }
+
     use super::*;
 
     #[test]

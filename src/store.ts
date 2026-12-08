@@ -15,9 +15,31 @@ import {
   writeStoredPref,
 } from "./themes";
 import type { TerminalRenderer } from "./terminalRenderer";
-import { initialProjectSelection, type OpenBehavior } from "./startup";
+import { initialRoute, lastRouteWrite, savedRoutePath, type OpenBehavior } from "./startup";
+import { router } from "./router/history";
+import { sessionInFront } from "./inFront";
+import {
+  resolveRoute,
+  sameRoute,
+  type Exists,
+  type ProjectMode,
+  type Route,
+} from "./router/routes";
+import {
+  coverExit,
+  coverExitRoute,
+  followActiveTab,
+  isWorkspaceRoute,
+  mirrorOf,
+  projectModeOf,
+  projectRoute,
+  routeOfGlobalView,
+  sameMirror,
+  type Mirror,
+} from "./routeMirror";
 import { insertTabAt, repairLayout } from "./layout";
-import { pushDiff, popDiff, closeDiffs, pruneHidden, type PendingDiff } from "./ideBridge";
+import { pushDiff, popDiff, closeDiffs, diffQueueState, type PendingDiff } from "./ideBridge";
+import { chatDrafts, diffDrafts } from "./drafts";
 import { mergeSlices } from "./storeSync";
 import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
@@ -411,8 +433,11 @@ export type { ContinuityFeed, FeedDecision, FeedMessage } from "./continuityFeed
  *  still-mounted terminals — none of them may unmount or reparent a TerminalView. */
 export type { CenterMode } from "./centerViews";
 
-/** Now, Work, Docs, or one hired agent's chat (`agent:<id>`; see src/agents). */
-export type GlobalView = "now" | "work" | "docs" | `agent:${string}`;
+/** Now, Work, Docs, one hired agent's chat (`agent:<id>`; see src/agents), or one
+ *  project's Lead (`lead:<project id>`; spelled and read by src/leadClick.ts). Defined
+ *  beside the route mirror, which is its only writer. */
+export type { GlobalView } from "./routeMirror";
+import type { GlobalView } from "./routeMirror";
 export type PaletteKind = "quickopen" | "search" | "commands";
 export type SessionStatus = "idle" | "running" | "needsInput" | "done";
 
@@ -717,6 +742,14 @@ function clearLegacyKeepRunning(): void {
 
 /** Whether this app run has applied the launch rule yet (see `load`). */
 let launchDecided = false;
+/** Whether `load` has chosen the launch route. Until then the route mirror mirrors without
+ *  resolving and the store-change re-resolve is off: with no projects loaded every project
+ *  route would resolve to home, and a dev reload's address-bar route would be thrown away
+ *  before `load` could honour it. */
+let routeReady = false;
+/** The last WORKSPACE route shown (a project, the canvas or home): what a room or
+ *  Now/Work/Docs covers, and where leaving one goes back to (`coverExit`). Runtime only. */
+let lastWorkspace: Route | null = null;
 
 // Session lifecycle prefs (Settings → Sessions); the rules live in sessionLifecycle.ts.
 // The legacy restore switch below is read once, only to carry over an explicit opt-out.
@@ -857,7 +890,12 @@ function writeAutoProjectColors(v: boolean): void {
 }
 
 const OPEN_BEHAVIOR_KEY = "conduit.openBehavior";
+/** Pre-router launch memory: a bare project id. Read once as a migration when
+ *  `conduit.lastRoute` is absent, and removed the first time a route is written. */
 const LAST_PROJECT_KEY = "conduit.lastProject";
+/** The launch memory: the last PROJECT route, formatted (`/project/abc/board`). Rooms,
+ *  Now/Work/Docs and the canvas are runtime-only and never written here. */
+const LAST_ROUTE_KEY = "conduit.lastRoute";
 function readOpenBehavior(): OpenBehavior {
   try {
     return localStorage.getItem(OPEN_BEHAVIOR_KEY) === "none" ? "none" : "last";
@@ -879,12 +917,20 @@ function readLastProject(): string | null {
     return null;
   }
 }
-function writeLastProject(id: string | null): void {
+function readLastRoute(): string | null {
   try {
-    // Closing the last project forgets it, rather than leaving the next launch pointed at
-    // a project the user deliberately closed.
-    if (id) localStorage.setItem(LAST_PROJECT_KEY, id);
-    else localStorage.removeItem(LAST_PROJECT_KEY);
+    return localStorage.getItem(LAST_ROUTE_KEY);
+  } catch {
+    return null;
+  }
+}
+function writeLastRoute(path: string | null): void {
+  try {
+    // null (home) forgets: closing the last project must not leave the next launch
+    // pointed at a project the user deliberately closed.
+    if (path) localStorage.setItem(LAST_ROUTE_KEY, path);
+    else localStorage.removeItem(LAST_ROUTE_KEY);
+    localStorage.removeItem(LAST_PROJECT_KEY);
   } catch {
     /* quota — non-fatal */
   }
@@ -1319,12 +1365,54 @@ export function activeSessionIdOf(layout: ProjectLayout | undefined): string | n
   return tab?.kind === "session" ? tab.ref : null;
 }
 
+/**
+ * "Which session is the person LOOKING AT", or null: `sessionInFront` (src/inFront.ts) over
+ * the current route and that route's project's layout, with window focus passed as `true`
+ * (every caller that cares about focus checks it itself: `document.hasFocus()`, a focus
+ * event). Null under the canvas, the board, the Continuity view, a room, Now/Work/Docs and
+ * home. Use it for: the question/permission hand-off, the hold dock's filter, done-seen,
+ * suppressing a needs-you badge or OS notification, the focus-return clear, and the
+ * sidebar's highlighted row.
+ *
+ * NOT for "which session would an action apply to" (a new session's `--effort`, the usage
+ * bar's "selected" layout, the sidebar's ambient agent): that is `selectedSessionId`.
+ *
+ * Reads the router, so as a store selector it re-runs on the mirror write every route
+ * change that can move the answer makes.
+ */
 export function globalSelectedSessionId(state: {
+  layouts: Record<string, ProjectLayout>;
+}): string | null {
+  return inFrontIn(state, true);
+}
+
+/**
+ * "Which session is SELECTED", or null: the active session tab of the last project (the
+ * mirrored `selectedProjectId`), whatever page or mode is showing -- it stays set on the
+ * canvas, the board, the Continuity view, a room and Now/Work/Docs. Use it for things that
+ * act on or describe the current session without the person looking at its terminal
+ * (applying a new session's `--effort`, the usage bar's "selected" layout, the sidebar's
+ * ambient agent).
+ *
+ * NOT for "is the person looking at it" (hand-offs, done-seen, notification suppression,
+ * the highlighted row): that is `globalSelectedSessionId`.
+ */
+export function selectedSessionId(state: {
   selectedProjectId: string | null;
   layouts: Record<string, ProjectLayout>;
 }): string | null {
   if (!state.selectedProjectId) return null;
   return activeSessionIdOf(state.layouts[state.selectedProjectId]);
+}
+
+/** `sessionInFront` for the current route against the store's layouts. */
+export function inFrontIn(
+  state: { layouts: Record<string, ProjectLayout> },
+  windowFocused: boolean,
+): string | null {
+  const route = router.current();
+  const layout = route.name === "project" ? state.layouts[route.projectId] : undefined;
+  return sessionInFront(route, layout, windowFocused);
 }
 
 /** The account key a session resolves to (session → project default → global default →
@@ -1436,6 +1524,9 @@ function persistLayout(projectId: string, layout: ProjectLayout) {
 
 interface AppState {
   projects: Project[];
+  /** The project on screen, or under a cover (canvas, room, Now/Work/Docs) the last one
+   *  shown. Mirror of the route: written only by the route mirror (bottom of this file);
+   *  change it by navigating (`selectProject`, `selectSession`, ...). */
   selectedProjectId: string | null;
   layouts: Record<string, ProjectLayout>;
   live: Record<string, LiveState>;
@@ -1542,13 +1633,19 @@ interface AppState {
 
   // ---- root chat (HQ): read-only claude -p conversations above all projects ----
   rootChats: RootChat[];
-  /** Non-null while the chat view overlays the (still-mounted) terminal workspace. */
+  /** Non-null while the chat view overlays the (still-mounted) terminal workspace. Mirror
+   *  of the `/rooms/:chatId` route: written only by the route mirror; open and close a room
+   *  with `openRootChat` / `closeRootChat`, which navigate. */
   selectedRootChatId: string | null;
   /** Now / Work / Docs: a global view covering the workspace exactly as a root chat does
-   *  (CSS only; every terminal stays mounted). Runtime only, never persisted, and
-   *  mutually exclusive with `selectedRootChatId`. */
+   *  (CSS only; every terminal stays mounted). Mirror of the `/now`, `/work`, `/docs`
+   *  routes, so mutually exclusive with `selectedRootChatId` and `canvasOpen`. Written only
+   *  by the route mirror. */
   globalView: GlobalView | null;
   openGlobalView: (view: GlobalView) => void;
+  /** Show a project's Lead (its chat on the agents engine). Selects the project too, so
+   *  the workspace behind the cover is the one the Lead talks about. */
+  openLead: (projectId: string) => void;
   /** Which palette overlay is open. Lives here so the sidebar's "Find or jump" can open it. */
   palette: PaletteKind | null;
   setPalette: (palette: PaletteKind | null) => void;
@@ -1640,7 +1737,7 @@ interface AppState {
   setTurnReview: (sessionId: string | null) => void;
   /** Persisted. Whether a launch reopens the project you were last on ("last", the
    *  default) or opens nothing ("none"). Neither one reopens the topmost project as
-   *  such — see `initialProjectSelection`. */
+   *  such — see `initialRoute` (startup.ts). */
   openBehavior: OpenBehavior;
   setOpenBehavior: (v: OpenBehavior) => void;
   /** Persisted. Which xterm rasterizer panes ask for; live panes swap on change. Intent
@@ -1681,8 +1778,8 @@ interface AppState {
   /** Persisted. When true, the sidebar (and its resizer) is hidden. */
   sidebarCollapsed: boolean;
   toggleSidebar: () => void;
-  /** Persisted. When true, the right panel is hidden (kept mounted — it holds a
-   *  keep-alive shell terminal; never conditionally unmount it). */
+  /** Persisted. When true, the right panel is hidden. While its page is mounted the column
+   *  stays mounted under CSS (`PageRightColumn`): it holds the companion shells. */
   rightCollapsed: boolean;
   toggleRight: () => void;
   /** Non-persisted ephemeral UI: Settings dialog, hosted at the App root so it still
@@ -1902,9 +1999,20 @@ interface AppState {
   pendingPrompts: Record<string, string>;
   /** Read + clear a session's pending first prompt (consumed once, at PTY spawn). */
   takePendingPrompt: (sessionId: string) => string | undefined;
+  /** Put a consumed first prompt back (a spawn that failed), unless a newer one exists. */
+  restorePendingPrompt: (sessionId: string, prompt: string) => void;
 
   selectProject: (projectId: string) => void;
   selectSession: (projectId: string, sessionId: string) => void;
+  /**
+   * What a project page does with its route's session id: open or focus that session's tab
+   * in `projectId`'s layout and clear its "needs you", WITHOUT navigating (the route is
+   * already there) and WITHOUT starting or unparking it -- arriving at a URL is not an act
+   * on a session; `selectSession` is. A session borrowed into the layout is focused where
+   * it sits. Returns false, and does nothing, when the session is neither the project's own
+   * nor in its layout (deleted, or never opened here).
+   */
+  focusSessionTab: (projectId: string, sessionId: string) => boolean;
 
   openTab: (projectId: string, tab: WsTab) => void;
   openToSide: (projectId: string, tab: WsTab) => void;
@@ -2081,7 +2189,10 @@ interface AppState {
   setAgyUsageTracking: (enabled: boolean) => Promise<boolean>;
 
   // ---- Task board (Conductor board) ----
-  /** Center pane mode per project ("terminals" | "board"); default (unset) is "terminals". */
+  /** Center pane mode per project ("terminals" | "board" | "continuity"); default (unset)
+   *  is "terminals". Each entry mirrors the mode of the last `/project/:pid…` route for that
+   *  project (so a project comes back in the mode it was left in); written only by the
+   *  route mirror. Change it with `setCenterMode`, which navigates. */
   centerMode: Record<string, CenterMode>;
   /** Latest board snapshot per project, refreshed by useBoard. */
   boards: Record<string, BoardSnapshot>;
@@ -2144,7 +2255,8 @@ interface AppState {
   canvas: CanvasState;
   setGlobalCanvas: (next: CanvasState) => void;
   /** Whether the board is showing. Workspace-level, deliberately NOT per project — the
-   *  board holds sessions from every project, so there is no project for it to belong to. */
+   *  board holds sessions from every project, so there is no project for it to belong to.
+   *  Mirror of the `/canvas` route; written only by the route mirror. */
   canvasOpen: boolean;
   setCanvasOpen: (open: boolean) => void;
   setBoard: (projectId: string, snapshot: BoardSnapshot) => void;
@@ -2176,7 +2288,77 @@ export const useStore = create<AppState>((set, get) => {
       }
       return patch;
     });
+    // The URL's session id follows the active tab of the project on screen, by REPLACE.
+    // Safe because every action that navigates pushes BEFORE it calls this, and this runs
+    // only after the layout is committed (see `followActiveTab`).
+    const follow = followActiveTab(
+      router.current(),
+      projectId,
+      activeSessionIdOf(get().layouts[projectId]),
+    );
+    if (follow) router.navigate(follow, { replace: true });
   };
+
+  // ---- navigation: every change of page is a `router.navigate`; the five selection
+  // fields are written only by the route mirror at the bottom of this file ----
+  const modePrefs = () => ({
+    boardEnabled: get().boardEnabled,
+    continuityViewEnabled: get().continuityViewEnabled,
+  });
+  /** "Go to project P": in the mode P was left in, unless `mode` says otherwise. A panes
+   *  route carries the layout's current active session, or `active` when the caller is
+   *  about to change the layout: it names the tab that WILL be active (null for a file), so
+   *  the push is a distinct history entry and the follow-up replace has nothing to fix.
+   *  (Pushing the current session and letting the follower replace it would rewrite the
+   *  PREVIOUS entry whenever the push was a no-op.) */
+  const routeToProject = (
+    projectId: string,
+    mode?: ProjectMode,
+    active?: string | null,
+  ): Route => {
+    const s = get();
+    return projectRoute(projectId, {
+      stored: s.centerMode[projectId],
+      prefs: modePrefs(),
+      activeSessionId: active !== undefined ? active : activeSessionIdOf(s.layouts[projectId]),
+      mode,
+    });
+  };
+  /** Leaving a room or Now/Work/Docs: back to the workspace route under it (the canvas, a
+   *  project in its mode, or home), else the last project, else home. */
+  const leaveCover = (): Route => {
+    const s = get();
+    const visible = new Set(visibleProjectIds(s));
+    return coverExit(
+      lastWorkspace,
+      mirrorFieldsOf(s),
+      existsIn(s),
+      (pid) => activeSessionIdOf(s.layouts[pid]),
+      (pid) => visible.has(pid),
+    );
+  };
+  /** Leaving the canvas (closed, or its pref switched off): the last project, else home.
+   *  There is no workspace "under" the canvas; it is one. */
+  const canvasExit = (): Route => {
+    const s = get();
+    const pid = s.selectedProjectId;
+    const last =
+      pid && s.projects.some((p) => p.id === pid)
+        ? {
+            projectId: pid,
+            stored: s.centerMode[pid],
+            activeSessionId: activeSessionIdOf(s.layouts[pid]),
+          }
+        : null;
+    return coverExitRoute(last, modePrefs());
+  };
+  const go = (route: Route, replace = false) => router.navigate(route, { replace });
+  /** The panes route that shows `tab` once it is opened: a session tab is in the URL, a
+   *  file tab is not. */
+  const panesFor = (projectId: string, tab: WsTab): Route =>
+    tab.kind === "session"
+      ? { name: "project", projectId, mode: "panes", sessionId: tab.ref }
+      : { name: "project", projectId, mode: "panes" };
 
   // Which profile a newly created project/root-chat gets stamped with. In switch mode
   // this is just the active profile; in window mode it MUST be this window's own pinned
@@ -2205,9 +2387,38 @@ export const useStore = create<AppState>((set, get) => {
     });
   };
 
+  /** Can `projectId`'s layout show this session: its own, or already borrowed into it. */
+  const showableIn = (projectId: string, sessionId: string): boolean => {
+    const s = get();
+    const project = s.projects.find((p) => p.id === projectId);
+    if (!project) return false;
+    if (project.sessions.some((x) => x.id === sessionId)) return true;
+    return !!s.layouts[projectId]?.groups.some((g) =>
+      g.tabs.some((t) => t.kind === "session" && t.ref === sessionId),
+    );
+  };
+  /** Open (or re-activate, in the first group holding it) a session's tab in `projectId`'s
+   *  layout and clear its "needs you". Shared by `selectSession`, which adds start and
+   *  unpark on top, and `focusSessionTab`, which must not. */
+  const focusTabHere = (projectId: string, sessionId: string) => {
+    applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: sessionId }));
+    clearNeeds(sessionId);
+  };
+  /** `selectSession`'s explicit-act half: an opened session runs. Opening a hibernated
+   *  session is what un-hibernates it — that's the promise the stop toast and the dimmed
+   *  sidebar row both make ("reopen it to resume"). Without this, the tab would reopen
+   *  onto a terminal whose PTY was killed and never respawn. */
+  const startAndUnpark = (projectId: string, sessionId: string) => {
+    const session = findSession(get().projects, sessionId)?.session;
+    if (session?.stopped) void get().startSession(projectId, sessionId);
+    get().unparkSession(sessionId);
+  };
+
   return {
     projects: [],
+    // route-mirror:begin  (initial value; afterwards only the route mirror writes it)
     selectedProjectId: null,
+    // route-mirror:end
     layouts: {},
     live: {},
     dirVersion: {},
@@ -2240,9 +2451,12 @@ export const useStore = create<AppState>((set, get) => {
     windowProfile: { label: "main", profileId: null, isMain: true },
     profileWindowMode: readProfileWindowMode(),
     rootChats: [],
+    // route-mirror:begin  (initial values; afterwards only the route mirror writes them)
     selectedRootChatId: null,
     globalView: null,
-    openGlobalView: (view) => set({ globalView: view, selectedRootChatId: null }),
+    // route-mirror:end
+    openGlobalView: (view) => go(routeOfGlobalView(view)),
+    openLead: (projectId) => go({ name: "lead", projectId }),
     palette: null,
     setPalette: (palette) => set({ palette }),
     rootChatItems: {},
@@ -2344,6 +2558,7 @@ export const useStore = create<AppState>((set, get) => {
         profiles,
         activeProfileId,
         wp,
+        rootChats,
       ] = await Promise.all([
         invoke<Project[]>("load_projects"),
         getHomeDir().catch(() => null),
@@ -2359,6 +2574,9 @@ export const useStore = create<AppState>((set, get) => {
         invoke<WindowProfile>("window_profile").catch(
           (): WindowProfile => ({ label: "main", profileId: null, isMain: true }),
         ),
+        // With the projects, not after them: a remembered room is a launch route too, and
+        // it can only be resolved against the list of rooms.
+        invoke<RootChat[]>("list_root_chats").catch(() => [] as RootChat[]),
       ]);
       const layouts: Record<string, ProjectLayout> = {};
       for (const p of projects) {
@@ -2376,21 +2594,25 @@ export const useStore = create<AppState>((set, get) => {
       // one-shot as panes create models. Never blocks load.
       const hotExit: Record<string, string> = {};
       for (const e of hotExitEntries) hotExit[e.path] = e.content;
-      // Reopen in the profile you left: the launch pick is constrained to the projects the
-      // sidebar will actually show under the persisted active profile. A remembered project
-      // the profile hides resolves to null (open nothing) — it must not leak on screen.
+      // Reopen in the profile you left: the launch route is resolved against the projects
+      // (and rooms) the sidebar will actually show under the persisted active profile. A
+      // remembered project the profile hides resolves to home (open nothing) — it must not
+      // leak on screen.
       const knownProfiles = new Set(profiles.map((p) => p.id));
-      const visibleIds = projects
-        .filter((p) => inProfile(p.profileId, activeProfileId, knownProfiles))
-        .map((p) => p.id);
-      // A secondary window is permanently pinned to its own profile, not the global
-      // active one (that field is main's boot-time value here — see `stampProfileId`) —
-      // so it lands on the first project IN ITS OWN profile and ignores the last-project
-      // memory and openBehavior entirely, both of which are main's concept of "where I
-      // left off".
-      const selectedProjectId = wp.isMain
-        ? initialProjectSelection(visibleIds, get().openBehavior, readLastProject())
-        : (projects.find((p) => inProfile(p.profileId, wp.profileId, knownProfiles))?.id ?? null);
+      const visibleIds = new Set(visibleIdsIn(projects, profiles, activeProfileId));
+      const launchExists: Exists = {
+        ...existsIn({
+          projects,
+          layouts,
+          rootChats: rootChats.filter((c) => inProfile(c.profileId, activeProfileId, knownProfiles)),
+          boardEnabled: get().boardEnabled,
+          continuityViewEnabled: get().continuityViewEnabled,
+          canvasEnabled: get().canvasEnabled,
+          windowProfile: wp,
+          agentsEnabled: get().agentsEnabled,
+        }),
+        project: (id) => visibleIds.has(id),
+      };
       // The launch rule, decided ONCE per app run (a later load must not re-park a session
       // the user has since opened). `working`: only agents that were mid-task when Conduit
       // closed come back by themselves; every other session is parked until you ask for it.
@@ -2416,13 +2638,16 @@ export const useStore = create<AppState>((set, get) => {
           () => {},
         );
       }
+      // The launch maps land in the same `set` as the projects, and the selection follows
+      // in the same tick through the route mirror (synchronous). So no subscriber can see
+      // a project selected while the launch maps are missing; the only in-between state
+      // it can see is "projects and launch maps loaded, nothing selected yet".
       set({
         ...launchPatch,
         projects,
         stateLoaded: true,
         homeDir: home,
         layouts,
-        selectedProjectId,
         accounts,
         defaultAccounts,
         privateMode: trust.privateMode,
@@ -2431,8 +2656,32 @@ export const useStore = create<AppState>((set, get) => {
         profiles,
         activeProfileId,
         windowProfile: wp,
+        rootChats,
       });
-      void get().loadRootChats();
+      if (!routeReady) {
+        // A secondary window is permanently pinned to its own profile, not the global
+        // active one (that field is main's boot-time value here — see `stampProfileId`) —
+        // so it lands on the first project IN ITS OWN profile and ignores the last-route
+        // memory and openBehavior entirely, both of which are main's concept of "where I
+        // left off".
+        let launch: Route;
+        if (wp.isMain) {
+          launch = initialRoute(
+            savedRoutePath(readLastRoute(), readLastProject()),
+            get().openBehavior,
+            launchExists,
+            router.current(),
+          );
+        } else {
+          const first = projects.find((p) => inProfile(p.profileId, wp.profileId, knownProfiles));
+          launch = first ? routeToProject(first.id) : { name: "home" };
+        }
+        routeReady = true;
+        go(launch, true);
+      }
+      // Navigating to the route already in the address bar is a no-op, so mirror it
+      // explicitly; a later `load` (e.g. after removing an account) only re-resolves.
+      applyRoute();
       // One-time move of this machine's legacy "keep running" pins into the store. Main
       // window only (one writer). The localStorage key is removed once every copy landed;
       // a failure keeps it, and the next launch tries again.
@@ -2573,8 +2822,13 @@ export const useStore = create<AppState>((set, get) => {
     agentsEnabled: readAgentsEnabled(),
     setAgentsEnabled: (v) => {
       writeAgentsEnabled(v);
-      // Leaving an agent's chat on screen with nothing behind it would be a dead view.
-      set((s) => ({ agentsEnabled: v, globalView: !v && s.globalView?.startsWith("agent:") ? null : s.globalView }));
+      // Leaving an agent's chat on screen with nothing behind it would be a dead view. A
+      // project's Lead runs on the same engine, so its view goes too: back to the workspace
+      // under it, as closing any cover does. Before the flag flips, so the route mirror
+      // never resolves the dead page to home first. Replace: that page is gone.
+      const here = router.current();
+      if (!v && (here.name === "agent" || here.name === "lead")) go(leaveCover(), true);
+      set({ agentsEnabled: v });
       // Off means off now: the engine is stopped, and with it every schedule.
       if (!v) void invoke("agents_stop").catch(() => {});
     },
@@ -2608,25 +2862,31 @@ export const useStore = create<AppState>((set, get) => {
     setActiveProfile: async (id) => {
       const ok = await invoke<boolean>("set_active_profile", { id }).catch(() => false);
       if (!ok) return;
-      set((s) => {
-        const known = new Set(s.profiles.map((p) => p.id));
-        const patch: Partial<AppState> = { activeProfileId: id };
-        // Selection repair: never leave the workspace on a project (or the chat layer on
-        // a chat) the sidebar just hid. Terminals stay mounted either way — this only
-        // moves focus.
-        const selected = s.projects.find((p) => p.id === s.selectedProjectId);
-        if (!selected || !inProfile(selected.profileId, id, known)) {
-          patch.selectedProjectId =
-            s.projects.find((p) => inProfile(p.profileId, id, known))?.id ?? null;
-        }
-        const chat = s.selectedRootChatId
-          ? s.rootChats.find((c) => c.id === s.selectedRootChatId)
-          : undefined;
-        if (chat && !inProfile(chat.profileId, id, known)) {
-          patch.selectedRootChatId = null;
-        }
-        return patch;
-      });
+      // Selection repair: never leave the workspace on a project (or the chat layer on
+      // a chat) the sidebar just hid. Terminals stay mounted either way — this only
+      // moves focus. Under a cover (canvas, room, Now/Work/Docs) the "last project"
+      // underneath is repaired by the route mirror itself, which re-runs on this change
+      // and moves a kept project the profile hides to the first one it shows.
+      set({ activeProfileId: id });
+      const s = get();
+      const known = new Set(s.profiles.map((p) => p.id));
+      const visible = (pid: string | null) => {
+        const p = pid ? s.projects.find((x) => x.id === pid) : undefined;
+        return !!p && inProfile(p.profileId, id, known);
+      };
+      const firstVisible = s.projects.find((p) => inProfile(p.profileId, id, known))?.id ?? null;
+      const here = router.current();
+      if ((here.name === "project" && !visible(here.projectId)) || here.name === "home") {
+        // Home included: a profile switch with nothing open lands on that profile's first
+        // project, as it always has.
+        go(firstVisible ? routeToProject(firstVisible) : { name: "home" }, true);
+      } else if (here.name === "room") {
+        const chat = s.rootChats.find((c) => c.id === here.chatId);
+        if (chat && !inProfile(chat.profileId, id, known)) go(leaveCover(), true);
+      } else if (here.name === "lead" && !visible(here.projectId)) {
+        // A Lead is about one project: the profile now hides it.
+        go(leaveCover(), true);
+      }
     },
 
     setProfileWindowMode: (v) => {
@@ -3078,8 +3338,8 @@ export const useStore = create<AppState>((set, get) => {
       set((s) => ({
         projects: [...s.projects, project],
         layouts: { ...s.layouts, [project.id]: defaultLayout(project) },
-        selectedProjectId: project.id,
       }));
+      go(routeToProject(project.id));
     },
 
     removeProject: async (id) => {
@@ -3096,6 +3356,17 @@ export const useStore = create<AppState>((set, get) => {
         if (!ok) return;
       }
       await invoke("remove_project", { id });
+      // Showing the project being removed: move to the first project left, as before the
+      // route existed. BEFORE the removal, so the route never names a gone project (the
+      // mirror would otherwise resolve it to home first). Replace: that page is gone.
+      // Under a cover, the "last project" is repaired by the route mirror.
+      // A Lead of the project being removed is the same case: before routes it closed and
+      // showed the first project left (`viewAfterProjectRemoved`).
+      const here = router.current();
+      if ((here.name === "project" || here.name === "lead") && here.projectId === id) {
+        const next = get().projects.find((p) => p.id !== id);
+        go(next ? routeToProject(next.id) : { name: "home" }, true);
+      }
       for (const ref of fileTabs) {
         // Clear dirty only when this was the model's last reference — the same
         // absolute path can be open under another project, whose buffer (and its
@@ -3119,9 +3390,7 @@ export const useStore = create<AppState>((set, get) => {
           st.windowProfile.profileId,
           knownProfileIds,
         );
-        const selectedProjectId =
-          st.selectedProjectId === id ? projects[0]?.id ?? null : st.selectedProjectId;
-        return { projects, layouts, selectedProjectId, maximized };
+        return { projects, layouts, maximized };
       });
     },
 
@@ -3159,7 +3428,6 @@ export const useStore = create<AppState>((set, get) => {
         projects: s.projects.map((p) =>
           p.id === projectId ? { ...p, sessions: [...p.sessions, session] } : p,
         ),
-        selectedProjectId: projectId,
         // Same `set()` that adds the session, so the Terminal's first `takePendingPrompt`
         // can never run before the prompt is there. Consumed once; never persisted.
         pendingPrompts: opts?.prompt
@@ -3167,6 +3435,8 @@ export const useStore = create<AppState>((set, get) => {
           : s.pendingPrompts,
       }));
       feedSession("session.start", { id: session.id, title: session.name });
+      // Push first, naming the tab about to open, then open it (see `routeToProject`).
+      go(routeToProject(projectId, undefined, session.id));
       applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: session.id }));
     },
 
@@ -3182,6 +3452,14 @@ export const useStore = create<AppState>((set, get) => {
           : s.pendingPrompts,
       }));
       applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: session.id }));
+    },
+
+    restorePendingPrompt: (sessionId, prompt) => {
+      set((s) =>
+        s.pendingPrompts[sessionId] !== undefined
+          ? s
+          : { pendingPrompts: { ...s.pendingPrompts, [sessionId]: prompt } },
+      );
     },
 
     takePendingPrompt: (sessionId) => {
@@ -3304,9 +3582,9 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     requestSessionStart: async (projectId, sessionId) => {
-      // `launchResume` is the one flag both the lazy mount (WorkspaceCenter) and the eager
-      // spawn (Terminal.tsx) read for a session in ANY project, selected or not. Setting
-      // it mounts the terminal and lets it spawn where it sits; nothing is selected.
+      // `launchResume` is the flag `useSessionStarter` (App) reads for a session in ANY
+      // project, selected or not: it starts the session with no terminal mounted, where
+      // it sits; nothing is selected or navigated.
       set((s) => ({ launchResume: { ...s.launchResume, [sessionId]: true } }));
       get().unparkSession(sessionId);
       await get().startSession(projectId, sessionId);
@@ -3387,8 +3665,7 @@ export const useStore = create<AppState>((set, get) => {
       });
     },
 
-    selectProject: (projectId) =>
-      set({ selectedProjectId: projectId, selectedRootChatId: null, globalView: null }),
+    selectProject: (projectId) => go(routeToProject(projectId)),
 
     // ---- root chat (HQ) ----
 
@@ -3404,10 +3681,9 @@ export const useStore = create<AppState>((set, get) => {
       if (!chat) return;
       set((st) => ({
         rootChats: [...st.rootChats, chat],
-        selectedRootChatId: chat.id,
-        globalView: null,
         rootChatItems: { ...st.rootChatItems, [chat.id]: [] },
       }));
+      go({ name: "room", chatId: chat.id });
     },
 
     renameRootChat: async (id, name) => {
@@ -3424,12 +3700,15 @@ export const useStore = create<AppState>((set, get) => {
     cancelRootChatRename: () => set({ editingRootChatId: null }),
 
     removeRootChat: async (id) => {
+      // In the room being removed: back to the last project (else home), BEFORE the room
+      // goes, so the route never names a gone room. Replace: that page is gone.
+      const here = router.current();
+      if (here.name === "room" && here.chatId === id) go(leaveCover(), true);
       set((st) => {
         const { [id]: _items, ...rootChatItems } = st.rootChatItems;
         const { [id]: _run, ...rootChatRunning } = st.rootChatRunning;
         return {
           rootChats: st.rootChats.filter((c) => c.id !== id),
-          selectedRootChatId: st.selectedRootChatId === id ? null : st.selectedRootChatId,
           rootChatItems,
           rootChatRunning,
         };
@@ -3438,7 +3717,7 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     openRootChat: async (id) => {
-      set({ selectedRootChatId: id, globalView: null });
+      go({ name: "room", chatId: id });
       const items = await invoke<ChatItem[]>("root_chat_history", { chatId: id }).catch(
         () => [] as ChatItem[],
       );
@@ -3447,7 +3726,17 @@ export const useStore = create<AppState>((set, get) => {
       set((st) => ({ rootChatItems: { ...st.rootChatItems, [id]: items } }));
     },
 
-    closeRootChat: () => set({ selectedRootChatId: null, globalView: null }),
+    // Leaves a room, a Now/Work/Docs view, an agent's chat or a Lead for the workspace under
+    // it (else home), as clearing both cover fields did before routes. It never closed the
+    // canvas, and still does not.
+    closeRootChat: () => {
+      const here = router.current().name;
+      if (
+        here === "room" || here === "now" || here === "work" || here === "docs" ||
+        here === "agent" || here === "lead"
+      )
+        go(leaveCover());
+    },
 
     sendRootChat: async (id, text) => {
       if (get().rootChatRunning[id]) return;
@@ -3556,7 +3845,7 @@ export const useStore = create<AppState>((set, get) => {
         // session is not in the store yet.
         if (before) {
           const focus = approvalFocus(before);
-          set({ selectedProjectId: focus.projectId, selectedRootChatId: null, globalView: null });
+          go(routeToProject(focus.projectId));
           get().pushToast(focus.toast);
         }
       } catch (e) {
@@ -3572,9 +3861,11 @@ export const useStore = create<AppState>((set, get) => {
       await invoke("deny_root_proposal", { id, reason: null }).catch(() => {});
     },
 
-    // Every workspace-focus action below also clears selectedRootChatId: the HQ chat
-    // is a CSS layer OVER the (still-mounted) terminal workspace, so any action that
-    // means "show me the workspace" must drop the layer or the chat hijacks the click.
+    // Every workspace-focus action below navigates to a project's panes route. A room,
+    // the canvas and Now/Work/Docs are routes of their own, so landing on a project route
+    // is what drops them (the route mirror clears their fields); none of these actions
+    // writes a selection field itself. Each one pushes BEFORE it changes the layout, so
+    // `applyLayout`'s follow-the-active-tab replace lands on the new history entry.
     selectSession: (projectId, sessionId) => {
       // If this session is already borrowed into the layout on screen, focus it THERE
       // rather than jumping to its own project. Switching would tear down the side-by-side
@@ -3584,30 +3875,33 @@ export const useStore = create<AppState>((set, get) => {
         const hosted = get().layouts[host];
         const g = hosted?.groups.find((x) => x.tabs.some((t) => t.ref === sessionId));
         if (g) {
-          set({ selectedRootChatId: null, globalView: null });
-          get().setActiveTab(host, g.id, sessionId);
-          clearNeeds(sessionId);
+          // The HOST project's panes, not the session's own project: only the cover is
+          // dropped. (If a later navigation finds the route already here, it is a no-op.)
+          go({ name: "project", projectId: host, mode: "panes", sessionId });
+          // rOpenTab activates the first group holding the tab, which is `g`.
+          focusTabHere(host, sessionId);
+          get().unparkSession(sessionId);
           return;
         }
       }
-      set({ selectedProjectId: projectId, selectedRootChatId: null, globalView: null });
-      applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: sessionId }));
-      clearNeeds(sessionId);
-      // Opening a hibernated session is what un-hibernates it — that's the promise the
-      // stop toast and the dimmed sidebar row both make ("reopen it to resume"). Without
-      // this, the tab would reopen onto a terminal whose PTY was killed and never respawn.
-      const session = findSession(get().projects, sessionId)?.session;
-      if (session?.stopped) void get().startSession(projectId, sessionId);
-      get().unparkSession(sessionId);
+      go({ name: "project", projectId, mode: "panes", sessionId });
+      focusTabHere(projectId, sessionId);
+      startAndUnpark(projectId, sessionId);
+    },
+
+    focusSessionTab: (projectId, sessionId) => {
+      if (!showableIn(projectId, sessionId)) return false;
+      focusTabHere(projectId, sessionId);
+      return true;
     },
 
     openTab: (projectId, tab) => {
-      set({ selectedRootChatId: null, globalView: null });
+      go(panesFor(projectId, tab));
       if (tab.kind === "session") get().unparkSession(tab.ref);
       applyLayout(projectId, (l) => rOpenTab(l, tab));
     },
     openToSide: (projectId, tab) => {
-      set({ selectedProjectId: projectId, selectedRootChatId: null, globalView: null });
+      go(panesFor(projectId, tab));
       applyLayout(projectId, (l) => rOpenToSide(l, tab));
       if (tab.kind === "session") {
         clearNeeds(tab.ref);
@@ -3618,7 +3912,7 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
     openFile: (projectId, path, opts) => {
-      set({ selectedRootChatId: null, globalView: null });
+      go({ name: "project", projectId, mode: "panes" });
       const l = get().layouts[projectId];
       // Only a genuinely new tab bumps the ref (rOpenTab just re-activates an existing one).
       const already = !!l && l.groups.some((g) => g.tabs.some((t) => t.ref === path));
@@ -3904,7 +4198,8 @@ export const useStore = create<AppState>((set, get) => {
       while (stack.length) {
         const c = stack.pop()!;
         if (!get().projects.some((p) => p.id === c.projectId)) continue;
-        set({ closedTabs: stack, selectedProjectId: c.projectId });
+        set({ closedTabs: stack });
+        go(routeToProject(c.projectId, undefined, null));
         const l = get().layouts[c.projectId];
         const already = !!l && l.groups.some((g) => g.tabs.some((t) => t.ref === c.ref));
         applyLayout(c.projectId, (l2) =>
@@ -4182,7 +4477,7 @@ export const useStore = create<AppState>((set, get) => {
         ref: sessionId,
         ...(ownerProjectId === hostProjectId ? {} : { projectId: ownerProjectId }),
       };
-      set({ selectedProjectId: hostProjectId });
+      go(routeToProject(hostProjectId, "panes", sessionId));
       applyLayout(hostProjectId, (l) => {
         const group = l.groups.find((g) => g.id === groupId);
         // Land it in the target group first either way: splitting reads the tab out of a
@@ -4260,24 +4555,19 @@ export const useStore = create<AppState>((set, get) => {
       set({ announceAsIde: v });
     },
 
-    // Every queue change prunes `hiddenDiffs` to what is still queued: diff ids restart
-    // at d0 per IDE connection, so a stale key would hide a reconnected session's
-    // first new review.
+    // Every queue change prunes `hiddenDiffs` and the reviews' edited drafts to what is
+    // still queued: diff ids restart at d0 per IDE connection, so a stale key would hide a
+    // reconnected session's first new review, or hand it the old review's edits.
     ideDiffArrived: (d) =>
-      set((s) => {
-        const pendingDiffs = pushDiff(s.pendingDiffs, d);
-        return { pendingDiffs, hiddenDiffs: pruneHidden(s.hiddenDiffs, pendingDiffs) };
-      }),
+      set((s) => diffQueueState(s.hiddenDiffs, pushDiff(s.pendingDiffs, d), diffDrafts)),
     ideDiffResolved: (sessionId, diffId) =>
-      set((s) => {
-        const pendingDiffs = popDiff(s.pendingDiffs, sessionId, diffId);
-        return { pendingDiffs, hiddenDiffs: pruneHidden(s.hiddenDiffs, pendingDiffs) };
-      }),
+      set((s) =>
+        diffQueueState(s.hiddenDiffs, popDiff(s.pendingDiffs, sessionId, diffId), diffDrafts),
+      ),
     ideDiffsClosed: (sessionId, tabName) =>
-      set((s) => {
-        const pendingDiffs = closeDiffs(s.pendingDiffs, sessionId, tabName);
-        return { pendingDiffs, hiddenDiffs: pruneHidden(s.hiddenDiffs, pendingDiffs) };
-      }),
+      set((s) =>
+        diffQueueState(s.hiddenDiffs, closeDiffs(s.pendingDiffs, sessionId, tabName), diffDrafts),
+      ),
     setDiffHidden: (key, hidden) =>
       set((s) => {
         const hiddenDiffs = { ...s.hiddenDiffs };
@@ -4823,7 +5113,9 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     // ---- Task board (Conductor board) ----
+    // route-mirror:begin  (initial value; afterwards only the route mirror writes it)
     centerMode: {},
+    // route-mirror:end
     canvasEnabled: readViewPref(CANVAS_ENABLED_KEY, false),
     boardEnabled: readViewPref(BOARD_ENABLED_KEY, false),
     continuityViewEnabled: readViewPref(CONTINUITY_VIEW_ENABLED_KEY, true),
@@ -4885,22 +5177,23 @@ export const useStore = create<AppState>((set, get) => {
         return { continuityRendered: next };
       }),
     canvas: readCanvas(),
+    // route-mirror:begin  (initial value; afterwards only the route mirror writes it)
     canvasOpen: false,
+    // route-mirror:end
     boards: {},
     continuity: {},
     continuityFeed: {},
+    // A project's mode is part of its route, so this navigates to it. Exclusion is the
+    // route's: the canvas, a room and Now/Work/Docs are other routes, so any project mode
+    // leaves them. (`terminals` keeps the URL's current session; going to it from panes
+    // is a no-op.)
     setCenterMode: (projectId, mode) => {
       const next = resolveCenterMode(mode, prefsOf());
-      set((s) => ({
-        centerMode: { ...s.centerMode, [projectId]: next },
-        // Exclusion lives here, not in each caller: every non-terminals overlay closes the
-        // global canvas, so the palette and native-menu paths can no longer leave both up.
-        canvasOpen: next === "terminals" ? s.canvasOpen : false,
-      }));
+      go(routeToProject(projectId, projectModeOf(next)));
     },
 
     // The canvas is one global board; a secondary window mounts only its own profile's
-    // projects (see mountedInWindow/allSessions in WorkspaceCenter.tsx), so opening it
+    // projects (see mountedInWindow in CanvasPage.tsx), so opening it
     // there would show a board that can place nothing from another profile. This is the
     // ONE choke point every entry point routes through (the header toggle, ⇧⌘C in
     // App.tsx, the command palette) — gating only the button would leave the keyboard
@@ -4909,15 +5202,17 @@ export const useStore = create<AppState>((set, get) => {
     // project's overlay to terminals (three-way exclusion).
     setCanvasOpen: (open) => {
       const ok = open && canOpenCanvas(prefsOf(), WINDOWED && !get().windowProfile.isMain);
-      set((s) => {
-        const pid = s.selectedProjectId;
-        const centerMode = ok && pid ? { ...s.centerMode, [pid]: "terminals" as CenterMode } : s.centerMode;
-        return { canvasOpen: ok, centerMode };
-      });
+      if (ok) go({ name: "canvas" });
+      // Closing (or a refused open) leaves the canvas for the last project; when the
+      // canvas is not showing there is nothing to close.
+      else if (router.current().name === "canvas") go(canvasExit());
     },
     setCanvasEnabled: (v) => {
       writeViewPref(CANVAS_ENABLED_KEY, v);
-      set((s) => ({ canvasEnabled: v, canvasOpen: v ? s.canvasOpen : false }));
+      // Switched off while showing: back to the last project, not home (which is where the
+      // route mirror's re-resolve would otherwise send a canvas route that stopped existing).
+      if (!v && router.current().name === "canvas") go(canvasExit(), true);
+      set({ canvasEnabled: v });
     },
     setBoardEnabled: (v) => {
       writeViewPref(BOARD_ENABLED_KEY, v);
@@ -4945,19 +5240,182 @@ export const useStore = create<AppState>((set, get) => {
   };
 });
 
-// Record which project is open so the next launch can come back to it. A subscription
-// rather than a line in each action: `selectProject` is only one of seven places that move
-// the selection (opening a session, opening to the side, adding a project or a session,
-// reopening a closed tab, removing a project), and a memory that six of them forget to
-// update is worse than none. Cheap — one localStorage write per project switch, and only when
-// the id actually changes.
+// ---- the route mirror ----
+//
+// The route (src/router/) is the truth for which page is showing. The five selection
+// fields -- `selectedProjectId`, `selectedRootChatId`, `globalView`, `canvasOpen`,
+// `centerMode` -- are its mirror, kept because ~170 places read them, and written ONLY
+// here (plus their initial values). Actions navigate; they never set these fields.
+// `src/store.routeSeam.test.ts` fails on any other write. Every decision lives in the
+// pure `src/routeMirror.ts`; this wiring stays thin because vitest cannot import it.
+//
+// Registered at module load, before any action can run, and notified SYNCHRONOUSLY by
+// `router.navigate`: an action that navigates and then reads `get().selectedProjectId`
+// (or runs `applyLayout` assuming the project is selected) already sees the new value.
+
+/** What exists, as the router's `resolveRoute` asks it. A session "exists" in a project
+ *  it belongs to, or in a project whose layout holds it as a borrowed tab (the URL follows
+ *  the active tab, and a borrowed session can be the active tab). */
+function existsIn(
+  s: Pick<
+    AppState,
+    | "projects"
+    | "layouts"
+    | "rootChats"
+    | "boardEnabled"
+    | "continuityViewEnabled"
+    | "canvasEnabled"
+    | "windowProfile"
+    | "agentsEnabled"
+  >,
+): Exists {
+  return {
+    project: (id) => s.projects.some((p) => p.id === id),
+    session: (pid, sid) => {
+      const p = s.projects.find((x) => x.id === pid);
+      if (!p) return false;
+      if (p.sessions.some((x) => x.id === sid)) return true;
+      const borrowed = s.layouts[pid]?.groups.some((g) =>
+        g.tabs.some((t) => t.kind === "session" && t.ref === sid),
+      );
+      return !!borrowed && findSession(s.projects, sid) !== null;
+    },
+    room: (id) => s.rootChats.some((c) => c.id === id),
+    boardEnabled: s.boardEnabled,
+    continuityEnabled: s.continuityViewEnabled,
+    canvasEnabled: canOpenCanvas(
+      {
+        canvasEnabled: s.canvasEnabled,
+        boardEnabled: s.boardEnabled,
+        continuityViewEnabled: s.continuityViewEnabled,
+      },
+      WINDOWED && !s.windowProfile.isMain,
+    ),
+    agentsEnabled: s.agentsEnabled,
+  };
+}
+
+/** The ONE definition of "a project this window shows": the projects whose profile is
+ *  `filterProfileId`. Used by the launch route (main, under the persisted active profile),
+ *  the mirror's kept-project repair and `coverExit` (both via `visibleProjectIds`). */
+function visibleIdsIn(
+  projects: Project[],
+  profiles: Profile[],
+  filterProfileId: string | null,
+): string[] {
+  const known = new Set(profiles.map((p) => p.id));
+  return projects.filter((p) => inProfile(p.profileId, filterProfileId, known)).map((p) => p.id);
+}
+
+/** The projects the sidebar shows (same filter as `useVisibleProjects`): what a kept "last
+ *  project" under a cover, or the workspace a cover returns to, may be. */
+function visibleProjectIds(s: AppState): string[] {
+  return visibleIdsIn(
+    s.projects,
+    s.profiles,
+    WINDOWED ? s.windowProfile.profileId : s.activeProfileId,
+  );
+}
+
+// route-mirror:begin  (the ONE writer of the five selection fields)
+/** The five fields as they stand, as a `Mirror` (a read, kept in here so no object literal
+ *  naming them exists outside the mirror). */
+function mirrorFieldsOf(s: AppState): Mirror {
+  return {
+    selectedProjectId: s.selectedProjectId,
+    selectedRootChatId: s.selectedRootChatId,
+    globalView: s.globalView,
+    canvasOpen: s.canvasOpen,
+    centerMode: s.centerMode,
+  };
+}
+
+/**
+ * Re-resolve the current route against the store and mirror it.
+ *
+ * A route that no longer resolves to itself (its project, session or room was removed, or
+ * its view switched off) is replaced by what it resolves to, and the replace re-enters
+ * here. Otherwise the five fields are set from `mirrorOf`, and only when they changed.
+ *
+ * A project route's session id is NOT applied here: arriving at `/project/p/s/x` from
+ * history (back/forward) selects p in the mode the route names, and opening and focusing
+ * x's tab from the URL is the page's job (the next routing task), not the mirror's.
+ */
+function applyRoute(): void {
+  const s = useStore.getState();
+  const route = router.current();
+  // Before `load` has chosen the launch route nothing is resolved: no project is loaded
+  // yet, so every project route would read as gone (see `routeReady`).
+  const resolved = routeReady ? resolveRoute(route, existsIn(s)) : route;
+  if (!sameRoute(resolved, route)) {
+    router.navigate(resolved, { replace: true });
+    return;
+  }
+  if (isWorkspaceRoute(route)) lastWorkspace = route;
+  const prev = mirrorFieldsOf(s);
+  const next = mirrorOf(route, prev, visibleProjectIds(s));
+  if (!sameMirror(prev, next)) useStore.setState(next);
+}
+
+router.subscribe(() => {
+  applyRoute();
+  // Remember where we are for the next launch. Main window only: a secondary window
+  // restores from its own pinned profile and never reads this memory, and letting it
+  // write would clobber main's memory with whatever the secondary happened to show.
+  // Only a project route is remembered; home forgets; a cover leaves the memory alone.
+  const s = useStore.getState();
+  if (routeReady && s.windowProfile.isMain) {
+    const w = lastRouteWrite(router.current());
+    if (w !== undefined) writeLastRoute(w);
+  }
+});
+
+// A route can stop existing without a navigation: a project, session or room removed, a
+// view pref switched off, a profile switch hiding the kept "last project".
 useStore.subscribe((s, prev) => {
-  // A secondary window's "last project" is not a memory Conduit should overwrite with —
-  // it never reads this memory back (`load()` restores it from its own pinned profile
-  // instead), and letting it write would clobber main's memory with whatever the
-  // secondary happened to have selected.
-  if (!s.windowProfile.isMain) return;
-  if (s.selectedProjectId !== prev.selectedProjectId) writeLastProject(s.selectedProjectId);
+  if (!routeReady) return;
+  // A profile change can hide the project a cover would return to: forget it, so it cannot
+  // resurface later (the canvas and home belong to no project and are kept).
+  if (
+    (s.activeProfileId !== prev.activeProfileId ||
+      s.windowProfile !== prev.windowProfile ||
+      s.profiles !== prev.profiles ||
+      s.projects !== prev.projects) &&
+    lastWorkspace?.name === "project" &&
+    !visibleProjectIds(s).includes(lastWorkspace.projectId)
+  )
+    lastWorkspace = null;
+  if (
+    s.projects !== prev.projects ||
+    s.rootChats !== prev.rootChats ||
+    s.profiles !== prev.profiles ||
+    s.activeProfileId !== prev.activeProfileId ||
+    s.windowProfile !== prev.windowProfile ||
+    s.boardEnabled !== prev.boardEnabled ||
+    s.continuityViewEnabled !== prev.continuityViewEnabled ||
+    s.canvasEnabled !== prev.canvasEnabled ||
+    s.agentsEnabled !== prev.agentsEnabled
+  )
+    applyRoute();
+});
+// route-mirror:end
+
+// Back and forward skip history entries whose route no longer resolves to itself, so one
+// press lands on a page that exists instead of on one the mirror would immediately rewrite.
+// Same `existsIn` as `applyRoute`, plus profile visibility: a project this profile hides is
+// not a place to go back to.
+router.setAlive((r) => {
+  if (!routeReady) return true;
+  const s = useStore.getState();
+  if (resolveRoute(r, existsIn(s)) !== r) return false;
+  return (r.name !== "project" && r.name !== "lead") || visibleProjectIds(s).includes(r.projectId);
+});
+
+// The rich session view's unsent drafts live outside the component (it unmounts with its
+// page); a removed session's draft goes with it.
+useStore.subscribe((s, prev) => {
+  if (s.projects !== prev.projects)
+    chatDrafts.prune(s.projects.flatMap((p) => p.sessions.map((x) => x.id)));
 });
 
 // ---- selectors / helpers ----

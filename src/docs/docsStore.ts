@@ -7,7 +7,24 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import type { ObsidianSettings, VaultDiff, VaultIndex, VaultStatus } from "./types";
+import {
+  activePath,
+  back as tabBack,
+  closeTab as tabClose,
+  dropMissing,
+  EMPTY_TABS,
+  followMove,
+  forward as tabForward,
+  graphOf,
+  tabPathExists,
+  openInTab,
+  setMode as tabSetMode,
+  type Mode,
+  type TabsState,
+} from "./tabs";
 import { folderOf } from "./vaultTree";
+import type { LocalOptions } from "./graph/local";
+import { DEFAULT_LOCAL, DEFAULT_SETTINGS, fromStored, localFromStored, type GraphSettings } from "./graph/settings";
 
 export type LeftTab = "files" | "search" | "tags";
 
@@ -16,26 +33,59 @@ interface Prefs {
   expanded: Record<string, boolean>;
   recent: string[];
   leftTab: LeftTab;
-  openPath: string | null;
+  tabs: TabsState;
+  sideOpen: boolean;
+  /** The graph's settings once changed here; null while the vault's own are in use. */
+  graph: GraphSettings | null;
+  localGraph: LocalOptions;
 }
 
 const PREFS_KEY = "conduit.docs";
 const RECENT_MAX = 20;
-const HISTORY_MAX = 100;
-const EMPTY_PREFS: Prefs = { expanded: {}, recent: [], leftTab: "files", openPath: null };
+
+let tabCounter = 0;
+const newTabId = () => `t${Date.now().toString(36)}-${++tabCounter}`;
+
+function readTabs(raw: unknown, legacyOpenPath: unknown): TabsState {
+  const r = raw as Partial<TabsState> | undefined;
+  if (r && Array.isArray(r.tabs)) {
+    const tabs = r.tabs.filter(
+      (t) =>
+        t &&
+        typeof t.id === "string" &&
+        Array.isArray(t.history) &&
+        t.history.length > 0 &&
+        t.history.every((h) => typeof h === "string") &&
+        Number.isInteger(t.at) &&
+        t.at >= 0 &&
+        t.at < t.history.length,
+    );
+    for (const t of tabs) if (t.mode !== "source" && t.mode !== "reading") t.mode = "live";
+    const active = tabs.some((t) => t.id === r.active) ? (r.active as string) : (tabs[0]?.id ?? null);
+    return { tabs, active };
+  }
+  // Written before tabs existed: one open note.
+  if (typeof legacyOpenPath === "string") {
+    return openInTab(EMPTY_TABS, legacyOpenPath, { newTab: true, id: newTabId });
+  }
+  return EMPTY_TABS;
+}
 
 function readPrefs(vault: string): Prefs {
   try {
-    const all = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Record<string, Partial<Prefs>>;
+    const all = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Record<string, Record<string, unknown>>;
     const p = all[vault] ?? {};
     return {
-      expanded: p.expanded && typeof p.expanded === "object" ? p.expanded : {},
-      recent: Array.isArray(p.recent) ? p.recent.filter((r) => typeof r === "string") : [],
+      expanded: p.expanded && typeof p.expanded === "object" ? (p.expanded as Record<string, boolean>) : {},
+      recent: Array.isArray(p.recent) ? p.recent.filter((r): r is string => typeof r === "string") : [],
       leftTab: p.leftTab === "search" || p.leftTab === "tags" ? p.leftTab : "files",
-      openPath: typeof p.openPath === "string" ? p.openPath : null,
+      tabs: readTabs(p.tabs, p.openPath),
+      sideOpen: p.sideOpen !== false,
+      graph: p.graph && typeof p.graph === "object" ? fromStored(p.graph, DEFAULT_SETTINGS) : null,
+      localGraph: localFromStored(p.localGraph),
     };
   } catch {
-    return { ...EMPTY_PREFS };
+    return { expanded: {}, recent: [], leftTab: "files", tabs: EMPTY_TABS, sideOpen: true, graph: null, localGraph: { ...DEFAULT_LOCAL } };
   }
 }
 
@@ -57,34 +107,54 @@ interface DocsState {
   indexing: boolean;
   error: string | null;
 
+  tabs: TabsState;
+  /** The active tab's note (kept beside `tabs` so most components select one string). */
   openPath: string | null;
   /** Where to scroll once the open note is drawn. */
   openHeading: string | null;
   /** Moves on every `open`, so asking for the heading already shown still scrolls to it. */
   openTick: number;
-  history: string[];
-  historyAt: number;
   leftTab: LeftTab;
+  /** The backlinks and outline column. */
+  sideOpen: boolean;
   expanded: Record<string, boolean>;
   recent: string[];
+  /** Null until changed here: the vault's own `graph.json` is then what the graph uses. */
+  graphSettings: GraphSettings | null;
+  localGraph: LocalOptions;
   searchQuery: string;
-  /** Paths the last `vault-changed` named; the reader re-reads when its note is among them. */
+  /** Paths the last `vault-changed` named; an editor checks its note against them. */
   lastDiff: VaultDiff | null;
 
   load(): Promise<void>;
   attach(path: string): Promise<void>;
   create(path: string): Promise<void>;
   refreshIndex(diff?: VaultDiff): Promise<void>;
-  open(path: string, heading?: string | null): void;
-  close(): void;
+  open(path: string, heading?: string | null, opts?: { newTab?: boolean }): void;
+  focusTab(id: string): void;
+  closeTab(id: string): void;
   back(): void;
   forward(): void;
+  setMode(id: string, mode: Mode): void;
   setLeftTab(tab: LeftTab): void;
+  toggleSide(): void;
+  /** Null goes back to the vault's own graph settings. */
+  setGraphSettings(settings: GraphSettings | null): void;
+  setLocalGraph(options: LocalOptions): void;
   toggleFolder(path: string): void;
   reveal(path: string): void;
   search(query: string): void;
-  /** A note or folder moved: follow it if it (or something under it) is open. */
+  /** A note or folder moved: every tab showing it (or something under it) follows. */
   moved(from: string, to: string): void;
+  /** An open editor registers how to save itself; returns how to unregister. */
+  registerFlusher(flush: () => Promise<void>): () => void;
+  /** Save every open note now (before a rename rewrites files underneath them). */
+  flushAll(): Promise<void>;
+  /**
+   * While a rename is in flight, keep tabs on the path being moved: the vault reports the
+   * old path gone a moment before `moved` can point the tabs at the new one.
+   */
+  protect(path: string | null): void;
 }
 
 function vaultPath(status: VaultStatus | null): string | null {
@@ -94,11 +164,18 @@ function vaultPath(status: VaultStatus | null): string | null {
 export const useDocsStore = create<DocsState>((set, get) => {
   let refreshing = false;
   let refreshAgain = false;
+  const flushers = new Set<() => Promise<void>>();
+  let protectedPath: string | null = null;
+  /** Put a new tab state in place, with the path the rest of the view reads. */
+  const setTabs = (tabs: TabsState, extra: Partial<DocsState> = {}) => {
+    set({ tabs, openPath: activePath(tabs), ...extra });
+    persist();
+  };
   const persist = () => {
     const vault = vaultPath(get().status);
     if (!vault) return;
-    const { expanded, recent, leftTab, openPath } = get();
-    writePrefs(vault, { expanded, recent, leftTab, openPath });
+    const { expanded, recent, leftTab, tabs, sideOpen, graphSettings, localGraph } = get();
+    writePrefs(vault, { expanded, recent, leftTab, tabs, sideOpen, graph: graphSettings, localGraph });
   };
 
   const adopt = async (status: VaultStatus) => {
@@ -114,13 +191,15 @@ export const useDocsStore = create<DocsState>((set, get) => {
         status,
         index: null,
         settings: null,
-        openPath: prefs.openPath,
+        tabs: prefs.tabs,
+        openPath: activePath(prefs.tabs),
         openHeading: null,
-        history: prefs.openPath ? [prefs.openPath] : [],
-        historyAt: prefs.openPath ? 0 : -1,
+        sideOpen: prefs.sideOpen,
         leftTab: prefs.leftTab,
         expanded: prefs.expanded,
         recent: prefs.recent,
+        graphSettings: prefs.graph,
+        localGraph: prefs.localGraph,
         searchQuery: "",
       });
     } else {
@@ -135,14 +214,16 @@ export const useDocsStore = create<DocsState>((set, get) => {
     settings: null,
     indexing: false,
     error: null,
+    tabs: EMPTY_TABS,
     openPath: null,
     openHeading: null,
     openTick: 0,
-    history: [],
-    historyAt: -1,
+    sideOpen: true,
     leftTab: "files",
     expanded: {},
     recent: [],
+    graphSettings: null,
+    localGraph: { ...DEFAULT_LOCAL },
     searchQuery: "",
     lastDiff: null,
 
@@ -186,16 +267,14 @@ export const useDocsStore = create<DocsState>((set, get) => {
           ]);
           // The vault may have been switched while this was in flight.
           if (vaultPath(get().status) !== vault) break;
-          const open = get().openPath;
-          const stillThere =
-            open === null || index.notes.some((n) => n.path === open) || index.files.some((f) => f.path === open);
-          set({
-            index,
-            settings,
-            indexing: false,
-            ...(stillThere ? {} : { openPath: null, openHeading: null }),
-          });
-          if (!stillThere) persist();
+          const known = new Set<string>();
+          for (const n of index.notes) known.add(n.path);
+          for (const f of index.files) known.add(f.path);
+          set({ index, settings, indexing: false });
+          const moving = protectedPath;
+          const exists = (p: string) => known.has(p) || (moving !== null && (p === moving || p.startsWith(`${moving}/`)));
+          const tabs = dropMissing(get().tabs, (p) => tabPathExists(p, exists));
+          if (tabs !== get().tabs) setTabs(tabs, { openHeading: null });
         } while (refreshAgain);
       } catch (e) {
         set({ error: String(e) });
@@ -205,44 +284,50 @@ export const useDocsStore = create<DocsState>((set, get) => {
       }
     },
 
-    open(path, heading = null) {
-      const { history, historyAt, recent, openPath } = get();
-      if (path === openPath) {
-        // Same note: only the place in it changes.
-        set({ openHeading: heading, openTick: get().openTick + 1 });
-        return;
-      }
-      const trail = history.slice(0, historyAt + 1);
-      trail.push(path);
-      const cut = Math.max(0, trail.length - HISTORY_MAX);
-      set({
-        openPath: path,
+    open(path, heading = null, opts = {}) {
+      const { recent, tabs } = get();
+      setTabs(openInTab(tabs, path, { newTab: opts.newTab === true, id: newTabId }), {
         openHeading: heading,
         openTick: get().openTick + 1,
-        history: trail.slice(cut),
-        historyAt: trail.length - cut - 1,
-        recent: [path, ...recent.filter((r) => r !== path)].slice(0, RECENT_MAX),
+        // The graph is not a note: it is neither a recent note nor a place in the tree.
+        recent: graphOf(path) ? recent : [path, ...recent.filter((r) => r !== path)].slice(0, RECENT_MAX),
       });
-      get().reveal(path);
-      persist();
+      if (!graphOf(path)) get().reveal(path);
     },
 
-    close() {
-      set({ openPath: null, openHeading: null });
-      persist();
+    focusTab(id) {
+      const { tabs } = get();
+      if (tabs.active !== id && tabs.tabs.some((t) => t.id === id)) setTabs({ ...tabs, active: id }, { openHeading: null });
+    },
+
+    closeTab(id) {
+      setTabs(tabClose(get().tabs, id), { openHeading: null });
     },
 
     back() {
-      const { history, historyAt } = get();
-      if (historyAt <= 0) return;
-      set({ historyAt: historyAt - 1, openPath: history[historyAt - 1], openHeading: null });
-      persist();
+      setTabs(tabBack(get().tabs), { openHeading: null });
     },
 
     forward() {
-      const { history, historyAt } = get();
-      if (historyAt >= history.length - 1) return;
-      set({ historyAt: historyAt + 1, openPath: history[historyAt + 1], openHeading: null });
+      setTabs(tabForward(get().tabs), { openHeading: null });
+    },
+
+    setMode(id, mode) {
+      setTabs(tabSetMode(get().tabs, id, mode));
+    },
+
+    toggleSide() {
+      set({ sideOpen: !get().sideOpen });
+      persist();
+    },
+
+    setGraphSettings(settings) {
+      set({ graphSettings: settings });
+      persist();
+    },
+
+    setLocalGraph(options) {
+      set({ localGraph: options });
       persist();
     },
 
@@ -281,16 +366,25 @@ export const useDocsStore = create<DocsState>((set, get) => {
 
     moved(from, to) {
       const follow = (p: string): string => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : p);
-      const { openPath, history, recent, expanded } = get();
+      const { recent, expanded, tabs } = get();
       const nextExpanded: Record<string, boolean> = {};
       for (const k of Object.keys(expanded)) nextExpanded[follow(k)] = true;
-      set({
-        openPath: openPath === null ? null : follow(openPath),
-        history: history.map(follow),
-        recent: recent.map(follow),
-        expanded: nextExpanded,
-      });
-      persist();
+      setTabs(followMove(tabs, from, to), { recent: recent.map(follow), expanded: nextExpanded });
+    },
+
+    protect(path) {
+      protectedPath = path;
+    },
+
+    registerFlusher(flush) {
+      flushers.add(flush);
+      return () => {
+        flushers.delete(flush);
+      };
+    },
+
+    async flushAll() {
+      await Promise.all(Array.from(flushers).map((f) => f().catch(() => undefined)));
     },
   };
 });

@@ -1,5 +1,7 @@
 import type { LeadStatus, Message, Project } from "@rooms/shared";
-import { directChatPrompt, directChatSystemPrompt } from "../leads/prompts";
+import { FLEET_SERVER, LEAD_REPLY, type LeadOf } from "../leads/conduitLead";
+import { newsLine, type NewsItem } from "../leads/leadNews";
+import { conduitLeadSystemPrompt, directChatPrompt, directChatSystemPrompt, workerNewsPrompt } from "../leads/prompts";
 import type { Db } from "../store/db";
 import { touchDirectChat, type StoredDirectChat as DirectChat } from "../store/directChats";
 import { saveDraft } from "../store/drafts";
@@ -33,12 +35,22 @@ export interface DirectChatService {
   messages(chat: DirectChat): Message[];
   /** One page of it: the newest, or the one before a message already held. */
   page(chat: DirectChat, beforeId?: string): MessagePage;
+  /** True while a reply is being written, or one is owed and about to be. */
+  isBusy(chat: DirectChat): boolean;
+  /**
+   * Inside Conduit: news of sessions the project's Lead is driving. Each item becomes a
+   * line in the chat, and the Lead is woken once with all of them. Resolves when that
+   * reply is settled. Does nothing more than write the lines if the chat is not a Lead's.
+   */
+  report(chat: DirectChat, project: Project, items: readonly NewsItem[]): Promise<void>;
 }
 
 interface Deps {
   db: Db;
   bus: ConversationBus;
   turns: LeadTurns;
+  /** Inside Conduit: says when a project's chat is its Lead's (leads/conduitLead.ts). Left out, never. */
+  leadOf?: LeadOf;
 }
 
 /** A lead sees its brief plus this many recent messages, and nothing older (R-DM-16). */
@@ -49,21 +61,48 @@ interface RoomState {
   /** True when you have said something the lead has not yet answered. */
   owesReply: boolean;
   running: boolean;
+  /** News the Lead has not been woken with yet. */
+  news: NewsItem[];
 }
 
-export function createDirectChatService({ db, bus, turns }: Deps): DirectChatService {
+export function createDirectChatService({ db, bus, turns, leadOf }: Deps): DirectChatService {
   const states = new Map<string, RoomState>();
 
   function stateOf(chat: DirectChat): RoomState {
     let state = states.get(chat.id);
     if (!state) {
-      state = { owesReply: false, running: false };
+      state = { owesReply: false, running: false, news: [] };
       states.set(chat.id, state);
     }
     return state;
   }
 
-  function turnFor(chat: DirectChat, project: Project): Turn {
+  async function turnFor(chat: DirectChat, project: Project): Promise<Turn> {
+    const lead = (await leadOf?.(project)) ?? null;
+    // Taken here, as the turn is made: news that arrives while it runs waits for the next.
+    const state = stateOf(chat);
+    const news = state.news;
+    state.news = [];
+
+    if (lead) {
+      const reports = news.map((item) => item.text);
+      return {
+        conversationId: chat.id,
+        project,
+        reason: news.length > 0 ? "worker_news" : "direct",
+        contextMessages: CONTEXT_MESSAGES,
+        prompts: (knowledge, history) => ({
+          systemPrompt: conduitLeadSystemPrompt(project, knowledge, { orchestrating: lead.orchestrating }),
+          prompt: news.length > 0 ? workerNewsPrompt(project, reports, history) : directChatPrompt(project, history),
+        }),
+        budget: { limits: LEAD_REPLY.limits, lookups: LEAD_REPLY.lookups, appToolCalls: 0 },
+        conduit: {
+          outside: { name: FLEET_SERVER, url: lead.fleetUrl, maxCalls: LEAD_REPLY.fleetCalls },
+          denied: lead.denied,
+        },
+      };
+    }
+
     return {
       conversationId: chat.id,
       project,
@@ -85,7 +124,7 @@ export function createDirectChatService({ db, bus, turns }: Deps): DirectChatSer
     try {
       while (state.owesReply) {
         state.owesReply = false;
-        await turns.run(turnFor(chat, project));
+        await turns.run(await turnFor(chat, project));
         touchDirectChat(db, chat.id, new Date().toISOString());
       }
     } finally {
@@ -144,6 +183,34 @@ export function createDirectChatService({ db, bus, turns }: Deps): DirectChatSer
 
     page(chat, beforeId) {
       return turns.page(chat.id, beforeId);
+    },
+
+    isBusy(chat) {
+      const state = stateOf(chat);
+      return state.running || state.owesReply || turns.isBusy(chat.id);
+    },
+
+    async report(chat, project, items) {
+      if (items.length === 0) return;
+
+      for (const item of items) {
+        const line = insertMessage(db, {
+          conversationId: chat.id,
+          authorKind: "system",
+          body: newsLine(item),
+          status: "complete",
+        });
+        bus.publish(chat.id, { type: "message.created", message: line });
+      }
+      touchDirectChat(db, chat.id, new Date().toISOString());
+
+      // Only a Lead is woken by news. Any other chat keeps the lines and says nothing.
+      if (!(await leadOf?.(project))) return;
+
+      const state = stateOf(chat);
+      state.news.push(...items);
+      state.owesReply = true;
+      await runPendingTurns(chat, project);
     },
   };
 }

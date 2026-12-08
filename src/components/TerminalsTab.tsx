@@ -12,8 +12,25 @@ import {
   shellsToRemount,
 } from "../shellRows";
 import { useShells } from "../hooks/useShells";
+import { forget } from "../sessionRuntime";
 import { TerminalView } from "./Terminal";
 import { ChevronRightIcon, CloseIcon } from "./Icons";
+
+/**
+ * Per-window, per-run state that must outlive one page visit. The tab unmounts with its
+ * page (routing), but a shell's process does not, so what this window knows about a shell
+ * stays here, not in component state:
+ * - `expanded`: explicit expand/collapse choices (absent = the default, first row open).
+ * - `overrides`: "New shell there" directories, fixed for the shell's life. Losing one on a
+ *   page change would hand the row the base directory, and the mount would then kill and
+ *   respawn the shell there (`terminalMount`'s `respawn-shell`).
+ * - `createdHere`: shells THIS window created this run (see `closeNeedsConfirm`).
+ */
+const kept = {
+  expanded: {} as Record<string, boolean>,
+  overrides: {} as Record<string, string>,
+  createdHere: new Set<string>(),
+};
 
 export interface TerminalsTabHandle {
   /** Add a shell to `sessionId`, expand it and focus it. */
@@ -21,25 +38,32 @@ export interface TerminalsTabHandle {
 }
 
 /**
- * The bottom panel's Terminals tab: every shell of every session, as an accordion.
+ * The bottom panel's Terminals tab: the shells of this page's sessions, as an accordion.
  *
- * KEEP-ALIVE. Every row of every session is rendered here for the whole run, in
- * `allShells`' stable id order, and hidden with CSS. Nothing about which session is
- * active, which rows are expanded, what the rows are called or where the sidebar puts a
- * session may change that order or unmount a row: a TerminalView that unmounts or moves
- * kills the shell under it. The ONLY unmount is a shell the person closed, or a deleted
- * session's shells. The visual order (the session's own list order) is CSS `order`.
+ * One instance per page visit (RightColumn under `PageRightColumn`). It renders rows only
+ * for `scope` (the page project's sessions and those borrowed into its layout), in
+ * `allShells`' stable id order, and mounts a row's TerminalView the first time that row is
+ * shown during the visit, then keeps it until the page unmounts. Inside a visit nothing
+ * about which session is active, which rows are expanded, what they are called or where the
+ * sidebar puts a session may change that order or unmount a mounted row: a TerminalView that
+ * moves detaches and re-attaches (its scrollback position and selection are lost). Leaving
+ * the page unmounts them all, which only DETACHES: the shells keep running in Rust and the
+ * next visit re-attaches. The only kill here is a shell the person closed. The visual order
+ * (the session's own list order) is CSS `order`.
  *
  * Mounted by RightColumn unconditionally; `tabActive` hides the whole area with CSS.
  */
 export function TerminalsTab({
   projects,
+  scope,
   activeSessionId,
   tabActive,
   tabJustOpened,
   ref,
 }: {
   projects: Project[];
+  /** The sessions whose shells this page may show. */
+  scope: ReadonlySet<string>;
   activeSessionId: string | null;
   tabActive: boolean;
   /** True on exactly the render where the person opened the Terminals tab. */
@@ -50,11 +74,16 @@ export function TerminalsTab({
   const sessionDirs = useStore((s) => s.sessionDirs);
   const shellBaseDirs = useStore((s) => s.shellBaseDirs);
 
-  /** Explicit expand/collapse choices; absent = the default (first row expanded). Runtime only. */
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  /** Explicit expand/collapse choices; absent = the default (first row expanded). Runtime
+   *  only, kept across page visits (`kept`). */
+  const [expanded, setExpandedState] = useState<Record<string, boolean>>(() => kept.expanded);
+  const setExpanded = (f: (e: Record<string, boolean>) => Record<string, boolean>) =>
+    setExpandedState((e) => (kept.expanded = f(e)));
   /** "New shell there" directories. Fixed for the shell's life, so Terminal.tsx never
-   *  respawns it because the agent moved again. Runtime only. */
-  const [overrides, setOverrides] = useState<Record<string, string>>({});
+   *  respawns it because the agent moved again. Runtime only, kept across page visits. */
+  const [overrides, setOverridesState] = useState<Record<string, string>>(() => kept.overrides);
+  const setOverrides = (f: (o: Record<string, string>) => Record<string, string>) =>
+    setOverridesState((o) => (kept.overrides = f(o)));
   /** Bumped when a shell is closed, so an id that comes back (`::term`) mounts fresh, and
    *  for every shell of a session started again after a stop. */
   const [gens, setGens] = useState<Record<string, number>>({});
@@ -65,7 +94,9 @@ export function TerminalsTab({
   /** Shells THIS window created during this run (+, "New shell there", the fresh first
    *  shell left after closing the last one). Only these may close without a prompt: any
    *  other shell may be alive in tmux from a previous run without being re-attached. */
-  const createdHere = useRef(new Set<string>());
+  const createdHere = useRef(kept.createdHere);
+  /** Shell ids whose TerminalView this visit has mounted (first shown, then kept). */
+  const mounted = useRef(new Set<string>());
 
   // focusOnReveal is read by TerminalView's reveal effect, which (as a child effect) runs
   // before this one: clearing here means the flag covers exactly one render, so a later
@@ -79,7 +110,21 @@ export function TerminalsTab({
     for (const p of projects) for (const s of p.sessions) m.set(s.id, { session: s, project: p });
     return m;
   }, [projects]);
-  const sessionIds = useMemo(() => [...bySession.keys()], [bySession]);
+  // This page's sessions only. A session that leaves the scope mid-visit (a borrowed tab
+  // closed) keeps its rows while one of its shells is mounted, so nothing mounted unmounts
+  // before the page does.
+  const mountedKey = [...mounted.current].join("\n");
+  const sessionIds = useMemo(
+    () =>
+      [...bySession.keys()].filter(
+        (id) =>
+          scope.has(id) ||
+          shellsOf(shells.map, id).some((sh) => mounted.current.has(sh.id)),
+      ),
+    // mountedKey stands for the ref's contents.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bySession, scope, shells.map, mountedKey],
+  );
 
   // A session started again after a stop gets fresh shell rows. The stop retired every one
   // of its shells, and Terminal.tsx does not respawn a shell pane it has already spawned, so
@@ -152,6 +197,9 @@ export function TerminalsTab({
       // re-attached yet, and closing must leave nothing behind. Awaited, so a re-created
       // `::term` can never re-attach to the PTY being torn down.
       await invoke("pty_kill", { sessionId: shell.id }).catch(() => {});
+      // The process is gone: a re-created `::term` starts from "never spawned".
+      forget(shell.id);
+      mounted.current.delete(shell.id);
       const wasLast = shells.close(sessionId, shell.id);
       createdHere.current.delete(shell.id);
       // The fresh first shell left behind has never been spawned by anyone.
@@ -195,6 +243,10 @@ export function TerminalsTab({
             ? driftTarget(sessionDirs[sessionId], baseDir, dir)
             : null;
         const order = shellsOf(shells.map, sessionId).findIndex((s) => s.id === shell.id);
+        const visible = tabActive && isActive && open;
+        // Mounted the first time it is shown during this visit, then kept.
+        if (visible) mounted.current.add(shell.id);
+        const mountTerm = mounted.current.has(shell.id);
         return (
           <div
             key={shellRowKey(shell.id, gens[shell.id])}
@@ -258,17 +310,19 @@ export function TerminalsTab({
               </button>
             </div>
             <div className="shell-body">
-              <TerminalView
-                sessionId={shell.id}
-                projectId={project.id}
-                workingDirectory={dir}
-                dirReady={
-                  override !== undefined || !session.worktreePath || baseDir !== undefined
-                }
-                visible={tabActive && isActive && open}
-                focusOnReveal={focusId === shell.id || tabFocusId === shell.id}
-                shellOnly
-              />
+              {mountTerm && (
+                <TerminalView
+                  sessionId={shell.id}
+                  projectId={project.id}
+                  workingDirectory={dir}
+                  dirReady={
+                    override !== undefined || !session.worktreePath || baseDir !== undefined
+                  }
+                  visible={visible}
+                  focusOnReveal={focusId === shell.id || tabFocusId === shell.id}
+                  shellOnly
+                />
+              )}
             </div>
           </div>
         );

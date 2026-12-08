@@ -8,6 +8,32 @@ All notable changes to Conduit are documented here. This project uses
 - **Added — agents and services on Windows and Linux.** Hired agents, their schedules and
   connected services now come with Conduit on all three systems. On Windows, an unsigned
   build is stopped by Smart App Control where that is switched on.
+- **Added — the graph in Docs.** The button beside the vault's name opens the whole vault
+  as a graph in a tab: every note, the notes that are linked to but not written yet, and
+  (when switched on) tags and attachments. Drag to move around, scroll or pinch to zoom,
+  drag a note to move it, point at one to see what it links to, click to open it
+  (⌘-click for a new tab). A click on a note that does not exist yet creates it.
+- **Added — graph settings, starting from Obsidian's.** Filters (search with `tag:`,
+  `path:`, `file:`, tags, attachments, existing files only, orphans), colour groups,
+  display (arrows, text fade, node size, link thickness, and Animate, which replays the
+  vault growing in the order its notes were made) and forces. The first graph uses the
+  vault's own `.obsidian/graph.json`; changes are kept on this computer and never written
+  back to that file.
+- **Added — a note's own graph.** Beside each note, above its backlinks, and as a tab from
+  the note's menu: the notes within one to five links of it, with switches for incoming,
+  outgoing and neighbour links.
+
+- **Added — project Lead.** Click a project's name to chat with its Lead. It reads the
+  repository, starts and briefs sessions in that project, and tells you in the chat when one
+  of them finishes or needs you. Private sessions stay out of its sight. macOS, with the
+  agents engine; a project that has a Conductor session keeps it, and its Lead then only
+  answers questions until you remove the Conductor from the Lead's chat.
+- **Added — session cards in the Lead's chat.** A reply that started a session, or sent one
+  more work, shows a card for it with what it is doing now. Click it to open that session.
+- **Changed — folding a project.** A project is folded and unfolded with its arrow. Where
+  the agents engine is available the name opens the Lead; elsewhere it still folds.
+- **Changed — the Conductor option.** The New Session dialog no longer offers a Conductor
+  where a project has a Lead to open. Existing Conductor sessions are untouched.
 - **Changed — the right column has six tabs.** Files, Changes and History sit on top;
   Terminals, Session and Activity below. Session holds Model, Subagents (the old Agents tab)
   and Agent profile as collapsible sections. Activity holds Jobs, Decisions and Messages
@@ -63,11 +89,30 @@ All notable changes to Conduit are documented here. This project uses
   settings. Pick a different vault under Settings → Docs.
 - **Added — Vault files and folders.** Browse the vault as a tree; create, rename, move (by
   dragging) and delete notes and folders. Deleted items go to the vault's own trash folder,
-  where both apps can get them back. Renaming a note does not yet update links that point to it.
+  where both apps can get them back.
 - **Added — Notes drawn with Obsidian syntax.** Wikilinks, embedded images and notes, callouts,
   tags, highlights, task lists and properties are drawn as in Obsidian's reading view. A link
-  opens the note it points to, and each note lists the notes that link to it. Notes are
-  read-only for now; editing comes next.
+  opens the note it points to, and each note lists the notes that link to it.
+- **Added — Edit notes in Docs.** Notes open in an editor with three modes: Live Preview
+  (formatting drawn as you type, with the markdown shown where your cursor is), Source and
+  Reading; ⌘E switches between editing and reading. Headings, bold and italic, highlights,
+  code, links, tags, lists, task boxes you can tick, quotes, callouts and embedded images are
+  drawn in place. Tables, embedded notes and properties show as markdown while editing and
+  fully drawn in Reading.
+- **Added — Notes save themselves, and never over someone else's change.** A note saves two
+  seconds after you stop typing, when you switch away, and on ⌘S. If Obsidian or another app
+  changed the note while you had unsaved edits, Docs asks whether to keep yours or load
+  theirs; a note you only looked at is never rewritten, and line endings are kept as found.
+- **Added — Tabs, backlinks and outline.** Open several notes in tabs (⌘-click a link, ⌘W to
+  close), go back and forward within a tab, and see the notes that link here and this note's
+  headings in a column beside it.
+- **Added — Link and tag completion, pasted images.** Typing `[[` offers notes (then `#` for a
+  heading in one) and `#` offers tags in use. Pasting an image saves it where the vault keeps
+  attachments and embeds it; pasting a web address over selected text makes a link. Clicking
+  a link to a note that does not exist creates it.
+- **Added — Renaming a note updates its links.** Renaming or moving a note or folder rewrites
+  the links that pointed at it, each in its own style, following the vault's "always update
+  links" setting or asking first. Links that still work are left as written.
 - **Added — Vault search, tags and quick switcher.** Search every note, browse by tag, and
   jump to a note by name with ⌘O. A note changed in Obsidian or any other app shows up within
   a couple of seconds.
@@ -99,6 +144,21 @@ All notable changes to Conduit are documented here. This project uses
   checks again when you come back from your terminal.
 - **Added — first steps.** A short list at the top of Now of the first things worth doing,
   ticked as you do them. Put it away, or bring it back, from Settings → General.
+- **Fixed — a question no longer goes unseen while you are in a room or on Now, Work or Docs.** If you had left a project in the Continuity view, a question a session asked while you were elsewhere could stay hidden for up to ten minutes, with no card anywhere and no menu in the session's terminal. It now shows as a card wherever you are.
+- **Fixed — a session you cannot see no longer counts as the one in front of you.** On Now, Work, Docs or in a room, the last session's sidebar row stayed highlighted, its questions were sent to a terminal that was not on screen, and returning to the window cleared its "needs you".
+- **Changed — pages are real pages.** Going to another project, a room, Now, or the canvas shows only that page, and your sessions keep running underneath. Coming back shows the session's current screen.
+- **Changed — leaving a room or Now, Work or Docs returns to the page it covered.** That is the canvas, or the project in the view you left it in.
+- **Changed — an agent's chat and a project's Lead are pages too.** Back and forward reach them like any other page, and leaving one returns to the page it covered. A project's shells in the right column belong to that project's page: going elsewhere leaves them running, and coming back shows them again.
+- **Added — back and forward.** Go back to the page you were on and forward again, as in a browser: Cmd+[ and Cmd+] on macOS (they work inside a terminal), Alt+Left and Alt+Right on Windows and Linux (not inside a terminal, editor or text field), the mouse's side buttons, and Back and Forward in the View menu. Pages that no longer exist are skipped.
+- **Changed — sessions that are not on screen no longer hold a terminal in memory.** Only the pages you are looking at keep terminals open; the sessions themselves keep running.
+- **Changed — a session created in a project you are not looking at starts right away.** A session you or an agent create in another project no longer waits for you to open that project before it starts.
+- **Changed — the sidebar leaves the canvas.** Clicking a project or session in the sidebar while on the canvas goes to that project.
+- **Changed — opening a session or file takes you to the panes.** Opening a session or file in a project that is showing its task board or Continuity view switches it back to panes.
+- **Changed — no session is "in front" on the canvas, task board or Continuity view.** A question or permission prompt from a session there shows as a card, and the session shows its badge and sends notifications, because you are not looking at its terminal.
+- **Changed — a stopped session explains itself.** The first time its pane appears after a relaunch it shows the "session stopped" line, instead of a blank pane.
+- **Changed — closing a tab or removing a card lets go of its terminal.** Reopening it shows the session's current screen.
+- **Fixed — drafts survive going to another page.** Edits made in a diff review and an unsent draft in the rich session view are still there when you come back.
+- **Fixed — a failed background start is retried.** A session that fails to start with no terminal open is tried again, up to three times ten seconds apart, and the failure is logged, instead of silently never starting.
 - **Added — a project row says what the project is doing.** Each project in the sidebar now
   shows "needs you", "done" or "working" beside its name, also while it is collapsed, so a
   busy project no longer looks like an idle one.

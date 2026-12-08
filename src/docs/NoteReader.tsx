@@ -6,7 +6,7 @@ import { useDocsStore } from "./docsStore";
 import { renderNote, type ReadingContext } from "./reading";
 import { sectionOf } from "./section";
 import type { NoteRead, VaultAsset, VaultIndex } from "./types";
-import { backlinks, displayName, folderOf } from "./vaultTree";
+import { displayName } from "./vaultTree";
 
 /** How deep a note embedded in a note embedded in a note goes. */
 const EMBED_DEPTH = 3;
@@ -81,40 +81,66 @@ function fillEmbeds(root: HTMLElement, index: VaultIndex, depth: number, seen: S
   }
 }
 
-/** One note in Reading mode. Read-only in this stage: the editor arrives next. */
-export function NoteReader({ path }: { path: string }) {
+/** A vault image, drawn from Rust. Cached for the life of the window. */
+const imageCache = new Map<string, Promise<string>>();
+export function loadVaultImage(path: string): Promise<string> {
+  let known = imageCache.get(path);
+  if (!known) {
+    known = invoke<VaultAsset>("vault_asset", { path }).then((a) => `data:${a.mime};base64,${a.base64}`);
+    known.catch(() => imageCache.delete(path));
+    imageCache.set(path, known);
+  }
+  return known;
+}
+
+/** Follow a link the reader or the editor was asked to open; a missing note is created. */
+export async function followLink(target: string, heading: string | null, unresolved: boolean, newTab: boolean): Promise<void> {
+  const docs = useDocsStore.getState();
+  try {
+    const path = unresolved
+      ? await invoke<string>("vault_create_named", { name: target, activeNote: docs.openPath })
+      : target;
+    docs.open(path, heading, { newTab });
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/**
+ * A note drawn as Obsidian's Reading view, or a file Docs cannot edit (an image, a note
+ * still in iCloud, something too large). With `text`, it draws that text (an editor's
+ * unsaved buffer) instead of reading the file.
+ */
+export function NoteReader({ path, text }: { path: string; text?: string }) {
   const index = useDocsStore((s) => s.index);
-  const heading = useDocsStore((s) => s.openHeading);
+  const heading = useDocsStore((s) => (s.openPath === path ? s.openHeading : null));
   const openTick = useDocsStore((s) => s.openTick);
   const lastDiff = useDocsStore((s) => s.lastDiff);
-  const historyAt = useDocsStore((s) => s.historyAt);
-  const historyLen = useDocsStore((s) => s.history.length);
-  const open = useDocsStore((s) => s.open);
-  const back = useDocsStore((s) => s.back);
-  const forward = useDocsStore((s) => s.forward);
   const search = useDocsStore((s) => s.search);
 
   const [read, setRead] = useState<NoteRead | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [image, setImage] = useState<string | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const isNote = /\.md$/i.test(path);
   const isImage = IMAGE_EXT.test(path);
+  const given = text !== undefined;
 
   // (Re)read when the note changes, or when the vault says this file moved under us.
   const touched = lastDiff !== null && (lastDiff.changed.includes(path) || lastDiff.added.includes(path));
   const reloadKey = touched ? lastDiff : null;
   useEffect(() => {
+    if (given) return;
     let stale = false;
     setError(null);
     setImage(null);
     if (!isNote) {
       setRead(null);
       if (isImage) {
-        invoke<VaultAsset>("vault_asset", { path })
-          .then((a) => !stale && setImage(`data:${a.mime};base64,${a.base64}`))
+        loadVaultImage(path)
+          .then((src) => !stale && setImage(src))
           .catch((e) => !stale && setError(String(e)));
       }
       return () => {
@@ -132,18 +158,16 @@ export function NoteReader({ path }: { path: string }) {
     return () => {
       stale = true;
     };
-  }, [path, isNote, isImage, reloadKey]);
+  }, [path, isNote, isImage, reloadKey, given]);
 
-  useEffect(() => {
-    setDownloading(false);
-    setMenuOpen(false);
-  }, [path]);
+  useEffect(() => setDownloading(false), [path]);
 
+  const source = given ? text : read?.kind === "text" ? read.text : null;
   const html = useMemo(() => {
-    if (!index || read?.kind !== "text") return null;
-    return renderNote(read.text, contextFor(index, path));
+    if (!index || source === null) return null;
+    return renderNote(source, contextFor(index, path));
     // The file list changes which links resolve, so the index is a dependency.
-  }, [read, index, path]);
+  }, [source, index, path]);
 
   // After the HTML is in the DOM: images, embedded notes, and the place to scroll to.
   useEffect(() => {
@@ -161,10 +185,7 @@ export function NoteReader({ path }: { path: string }) {
   useEffect(() => {
     const root = bodyRef.current;
     if (!root || html === null) return;
-    if (!heading) {
-      root.parentElement?.scrollTo({ top: 0 });
-      return;
-    }
+    if (!heading) return;
     const want = heading.trim().toLowerCase();
     const target = Array.from(root.querySelectorAll("h1,h2,h3,h4,h5,h6")).find(
       (h) => (h.textContent ?? "").trim().toLowerCase() === want,
@@ -181,11 +202,12 @@ export function NoteReader({ path }: { path: string }) {
       return;
     }
     if (el.classList.contains("docs-link")) {
-      if (el.getAttribute("data-unresolved") === "true") {
-        useStore.getState().pushToast(`“${el.getAttribute("data-vault-target") ?? ""}” doesn't exist yet.`);
-        return;
-      }
-      open(el.getAttribute("data-vault-target") ?? "", el.getAttribute("data-heading"));
+      void followLink(
+        el.getAttribute("data-vault-target") ?? "",
+        el.getAttribute("data-heading"),
+        el.getAttribute("data-unresolved") === "true",
+        e.metaKey || e.ctrlKey,
+      );
       return;
     }
     const href = el.getAttribute("href");
@@ -222,120 +244,59 @@ export function NoteReader({ path }: { path: string }) {
       fail(e);
     }
   };
-
-  const copyPath = async () => {
-    try {
-      const abs = await invoke<string>("vault_absolute_path", { path });
-      await invoke("clipboard_write_text", { text: abs });
-      useStore.getState().pushToast("Path copied.");
-    } catch (e) {
-      fail(e);
-    }
-  };
-
-  const links = useMemo(() => (index ? backlinks(index, path) : []), [index, path]);
-  const linkers = useMemo(() => {
-    const by = new Map<string, number>();
-    for (const l of links) by.set(l.from, (by.get(l.from) ?? 0) + 1);
-    return Array.from(by.entries());
-  }, [links]);
-  const folder = folderOf(path);
   const revealText = revealLabel(desktopOs(navigator.userAgent));
 
   return (
-    <section className="docs-reader">
-      <header className="docs-reader-head">
-        <button className="docs-nav" disabled={historyAt <= 0} onClick={back} aria-label="Back">
-          ‹
-        </button>
-        <button className="docs-nav" disabled={historyAt >= historyLen - 1} onClick={forward} aria-label="Forward">
-          ›
-        </button>
-        <div className="docs-crumbs" title={path}>
-          {folder !== "" && <span className="docs-crumb-folder">{folder.split("/").join(" / ")} / </span>}
-          <span className="docs-crumb-name">{displayName(path)}</span>
-        </div>
-        <span className="docs-mode" title="Editing arrives with the next update">
-          Reading
-        </span>
-        <div className="docs-reader-menu">
-          <button className="docs-nav" onClick={() => setMenuOpen((v) => !v)} aria-label="More" aria-expanded={menuOpen}>
-            ⋯
+    <div className="docs-reader-scroll" ref={scrollRef}>
+      {error && <p className="docs-notice">{error}</p>}
+
+      {!isNote && isImage && image && <img className="docs-image-view" src={image} alt={displayName(path)} />}
+      {!isNote && !isImage && (
+        <div className="docs-notice">
+          <p>Docs can't show this kind of file.</p>
+          <button className="docs-btn" onClick={() => void reveal()}>
+            {revealText}
           </button>
-          {menuOpen && (
-            <div className="docs-menu docs-menu-anchored" onMouseLeave={() => setMenuOpen(false)}>
-              <button onClick={() => (setMenuOpen(false), invoke("vault_open_in_obsidian", { path }).catch(fail))}>
-                Open in Obsidian
-              </button>
-              <button onClick={() => (setMenuOpen(false), void reveal())}>{revealText}</button>
-              <button onClick={() => (setMenuOpen(false), void copyPath())}>Copy path</button>
-            </div>
-          )}
         </div>
-      </header>
+      )}
 
-      <div className="docs-reader-scroll">
-        {error && <p className="docs-notice">{error}</p>}
+      {!given && read?.kind === "notDownloaded" && (
+        <div className="docs-notice">
+          <p>This note is in iCloud and not on this computer yet.</p>
+          <button className="docs-btn primary" disabled={downloading} onClick={() => void download()}>
+            {downloading ? "Downloading from iCloud…" : "Download"}
+          </button>
+        </div>
+      )}
+      {!given && read?.kind === "tooLarge" && (
+        <div className="docs-notice">
+          <p>This note is too large to show here ({(read.size / (1024 * 1024)).toFixed(1)} MB).</p>
+          <button className="docs-btn" onClick={() => void reveal()}>
+            {revealText}
+          </button>
+        </div>
+      )}
+      {!given && read?.kind === "notText" && (
+        <div className="docs-notice">
+          <p>This file is named like a note but isn't text.</p>
+          <button className="docs-btn" onClick={() => void reveal()}>
+            {revealText}
+          </button>
+        </div>
+      )}
 
-        {!isNote && isImage && image && <img className="docs-image-view" src={image} alt={displayName(path)} />}
-        {!isNote && !isImage && (
-          <div className="docs-notice">
-            <p>Docs can't show this kind of file.</p>
-            <button className="docs-btn" onClick={() => void reveal()}>
-              {revealText}
-            </button>
-          </div>
-        )}
-
-        {read?.kind === "notDownloaded" && (
-          <div className="docs-notice">
-            <p>This note is in iCloud and not on this computer yet.</p>
-            <button className="docs-btn primary" disabled={downloading} onClick={() => void download()}>
-              {downloading ? "Downloading from iCloud…" : "Download"}
-            </button>
-          </div>
-        )}
-        {read?.kind === "tooLarge" && (
-          <div className="docs-notice">
-            <p>This note is too large to show here ({(read.size / (1024 * 1024)).toFixed(1)} MB).</p>
-            <button className="docs-btn" onClick={() => void reveal()}>
-              {revealText}
-            </button>
-          </div>
-        )}
-        {read?.kind === "notText" && (
-          <div className="docs-notice">
-            <p>This file is named like a note but isn't text.</p>
-            <button className="docs-btn" onClick={() => void reveal()}>
-              {revealText}
-            </button>
-          </div>
-        )}
-
-        {html !== null && (
-          <>
-            <h1 className="docs-title">{displayName(path)}</h1>
-            <div
-              ref={bodyRef}
-              className="docs-note"
-              onClick={onClick}
-              // Sanitized by renderNote (whitelist over the parsed DOM); see reading.ts.
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
-            {linkers.length > 0 && (
-              <footer className="docs-backlinks">
-                <h3>Backlinks</h3>
-                {linkers.map(([from, n]) => (
-                  <button key={from} className="docs-backlink" onClick={() => open(from)} title={from}>
-                    {displayName(from)}
-                    {n > 1 && <span className="docs-backlink-count">{n}</span>}
-                  </button>
-                ))}
-              </footer>
-            )}
-          </>
-        )}
-      </div>
-    </section>
+      {html !== null && (
+        <>
+          <h1 className="docs-title">{displayName(path)}</h1>
+          <div
+            ref={bodyRef}
+            className="docs-note"
+            onClick={onClick}
+            // Sanitized by renderNote (whitelist over the parsed DOM); see reading.ts.
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        </>
+      )}
+    </div>
   );
 }

@@ -28,9 +28,13 @@ import { join } from "node:path";
 const ALLOWED = new Map<string, string>([
   ["src/store.ts", "defines it, and documents the restriction in the comment above it"],
   [
-    "src/components/WorkspaceCenter.tsx",
-    "the agent-terminal spawn — the one sanctioned consumer, since a spawn must " +
-      "create the worktree it is about to run in",
+    "src/components/TerminalStack.tsx",
+    "the agent terminal's workingDirectory (moved here from WorkspaceCenter) — the one " +
+      "sanctioned consumer, since a spawn must create the worktree it is about to run in",
+  ],
+  [
+    "src/sessionSpawn.ts",
+    "the one pty_spawn caller: an agent spawn must use intent so it creates its worktree",
   ],
   ["src/store.seam.test.ts", "this test"],
 ]);
@@ -113,7 +117,9 @@ describe("root-chat approval seam", () => {
       "approveDecision must apply `approvalFocus` (rootProposals.ts) so the work it just " +
         "created actually starts — see the root-chat orchestration section of CLAUDE.md.",
     ).toBe(true);
-    expect(body).toContain("selectedProjectId");
+    // The selection is the route's now: approving navigates to the card's project, and
+    // the route mirror sets `selectedProjectId` from it (store.routeSeam.test.ts).
+    expect(body).toContain("routeToProject(focus.projectId)");
   });
 
   it("routes decision cards per project, not off the shared `routes` slot", () => {

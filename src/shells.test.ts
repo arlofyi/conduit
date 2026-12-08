@@ -8,6 +8,7 @@ import {
   parseShells,
   pruneShells,
   renameShell,
+  shellOwner,
   shellsOf,
 } from "./shells";
 
@@ -150,5 +151,27 @@ describe("pruneShells / allShells", () => {
     expect(x).toEqual(y);
     expect(x.map((e) => e.shell.id)).toEqual(["a::term", "a::term-zz", "b::term", "b::term-aa"]);
     expect(x[0].sessionId).toBe("a");
+  });
+});
+
+describe("shellOwner (the grammar Rust's shell_ids::owner reads)", () => {
+  it("names the session of the first shell and of an added one", () => {
+    expect(shellOwner("s1::term")).toBe("s1");
+    expect(shellOwner("s1::term-a1")).toBe("s1");
+    expect(shellOwner("abc-def::term-0123456789abcdef")).toBe("abc-def");
+  });
+  it("is null for anything that is not a shell id", () => {
+    for (const id of [
+      "s1", "", "::term", "::term-a", "s1::term-", "s1::term-A", "s1::term-a_b",
+      "s1::term-0123456789abcdefg", "s1::terminal", "s1::term::term", "s1::term-a::term",
+      "s1:term",
+    ]) {
+      expect(shellOwner(id)).toBeNull();
+    }
+  });
+  it("agrees with every id addShell produces", () => {
+    const { shell } = addShell({}, "sess", "k9");
+    expect(shellOwner(shell.id)).toBe("sess");
+    expect(shellOwner(firstShellId("sess"))).toBe("sess");
   });
 });

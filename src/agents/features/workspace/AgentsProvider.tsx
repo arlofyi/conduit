@@ -43,6 +43,18 @@ export function useAgentsStatus(): AgentsStatus {
   return status;
 }
 
+/**
+ * Whether the agents engine answered here: built in, this system, switched on, and its
+ * first read came back. A project's Lead runs on it, so this is also "a Lead can be
+ * opened". False while that first read is still out, so a click made in that moment does
+ * what it did before there were Leads. It does not notice an engine that dies later; the
+ * Lead's own screen says so when it is opened.
+ */
+export function useLeadsAvailable(): boolean {
+  const status = use(StatusContext);
+  return status !== null && !status.loading && status.error === null;
+}
+
 /** A function that opens the Hire dialog, for a "+" drawn by the host. */
 export function useHireAgent(): () => void {
   return useAgentsStatus().hire;

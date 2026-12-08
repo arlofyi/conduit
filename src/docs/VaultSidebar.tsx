@@ -4,6 +4,7 @@ import { useDocsStore, type LeftTab } from "./docsStore";
 import type { SearchHit } from "./types";
 import { buildTagTree, displayName, folderOf, notesWithTag, type TagNode } from "./vaultTree";
 import { VaultTree } from "./VaultFiles";
+import { GRAPH_TAB } from "./tabs";
 
 const SEARCH_DEBOUNCE_MS = 200;
 const TABS: { id: LeftTab; label: string }[] = [
@@ -26,6 +27,19 @@ export function VaultSidebar({ vaultName }: { vaultName: string }) {
           {vaultName}
         </span>
         <span className="docs-vault-count">{indexing ? "reading…" : count === null ? "" : `${count} notes`}</span>
+        <button
+          className="docs-graph-open"
+          onClick={() => useDocsStore.getState().open(GRAPH_TAB, null, { newTab: true })}
+          aria-label="Open the graph"
+          title="Open the graph"
+        >
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path d="M4 11.5 7.5 5M8.6 5l3.2 5.6M5.2 12.4h5.4" stroke="currentColor" strokeWidth="1.2" fill="none" />
+            <circle cx="8" cy="3.6" r="1.9" fill="currentColor" />
+            <circle cx="3.4" cy="12.4" r="1.9" fill="currentColor" />
+            <circle cx="12.6" cy="12.4" r="1.9" fill="currentColor" />
+          </svg>
+        </button>
       </div>
       <div className="docs-side-tabs" role="tablist">
         {TABS.map((t) => (

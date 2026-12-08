@@ -309,7 +309,7 @@ function tagsIn(masked: string[], out: RawTag[]): void {
   }
 }
 
-function analyze(text: string): { links: FoundLink[]; tags: FoundTag[] } {
+function analyze(text: string, blocks = true): { links: FoundLink[]; tags: FoundTag[] } {
   const links: FoundLink[] = [];
   const tags: FoundTag[] = [];
   const bom = text.startsWith("﻿") ? 1 : 0;
@@ -323,13 +323,13 @@ function analyze(text: string): { links: FoundLink[]; tags: FoundTag[] } {
     starts.push(at);
     at += l.length + 1;
   }
-  const fmEnd = frontmatterEnd(lines);
+  const fmEnd = blocks ? frontmatterEnd(lines) : null;
   const first = fmEnd === null ? 0 : fmEnd + 1;
   let fence: { ch: string; run: number } | null = null;
   const state = { inComment: false };
   for (let n = first; n < lines.length; n++) {
     const line = lines[n];
-    if (!state.inComment) {
+    if (blocks && !state.inComment) {
       const marker = fenceMarker(line);
       if (marker) {
         if (fence === null) fence = { ch: marker.ch, run: marker.run };
@@ -359,6 +359,16 @@ function analyze(text: string): { links: FoundLink[]; tags: FoundTag[] } {
     for (const t of lineTags) tags.push({ tag: t.tag, from: offs[t.start], to: offs[t.end] });
   }
   return { links, tags };
+}
+
+/**
+ * Links and tags in a run of lines taken from the MIDDLE of a note (the editor's visible
+ * range). No frontmatter or code-fence state is assumed: the caller knows where those
+ * are from the syntax tree and drops what falls inside them. Inline code and HTML
+ * comments on a line are still skipped.
+ */
+export function findInline(text: string): { links: FoundLink[]; tags: FoundTag[] } {
+  return analyze(text, false);
 }
 
 /** Every vault link in the text, in document order. */

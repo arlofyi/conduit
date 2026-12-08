@@ -11,7 +11,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { AGENTS, type AgentId } from "./agents";
 import { eventInThisWindow, normalizeProfileId } from "./profiles";
-import { globalSelectedSessionId, useStore, WINDOWED } from "./store";
+import { selectedSessionId, useStore, WINDOWED } from "./store";
 
 /** Guard wrapper for per-window listeners, binding the pure (and tested, profiles.test.ts)
  *  `eventInThisWindow` to `WINDOWED` and this window's live profile list. The item's
@@ -130,7 +130,9 @@ export async function applyCliOpenPayload(payload: CliOpenPayload): Promise<void
       provider: payload.provider ?? null,
     });
     if (payload.effort) {
-      const id = globalSelectedSessionId(useStore.getState());
+      // `addSession` selected the new session's tab; the page may be the project's board
+      // (its stored mode survives), where no session is "in front", so ask what is SELECTED.
+      const id = selectedSessionId(useStore.getState());
       if (id) await useStore.getState().setSessionEffort(id, payload.effort);
     }
   }

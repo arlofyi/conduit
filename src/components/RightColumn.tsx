@@ -8,6 +8,7 @@ import {
   activeGroup,
   type Project,
 } from "../store";
+import { workspaceSessionIds } from "../pageSessions";
 import { GitGraph, type GraphCommit } from "./GitGraph";
 import { FileTree } from "./FileTree";
 import { ChangesView, type Change } from "./ChangesView";
@@ -243,6 +244,15 @@ export function RightColumn({
 
   const terminalsRef = useRef<TerminalsTabHandle>(null);
 
+  // The sessions whose shells this column may mount: this project's own and the ones
+  // borrowed into its layout. One column per page visit (`PageRightColumn`), so another
+  // project's shells are never mounted here; leaving the page detaches these.
+  const pageSessions = useMemo(() => {
+    const ids = new Set(project?.sessions.map((s) => s.id) ?? []);
+    for (const id of workspaceSessionIds(layout)) ids.add(id);
+    return ids;
+  }, [project, layout]);
+
   return (
     <div className="right-col">
       {/* TOP PANEL */}
@@ -320,11 +330,12 @@ export function RightColumn({
           )}
         </div>
         <div className="panel-content bottom-content">
-          {/* Every session's shells stay mounted (keep-alive): TerminalsTab is never
+          {/* This page's shells stay mounted while the page is: TerminalsTab is never
               conditionally rendered, and hides itself with CSS on the other tabs. */}
           <TerminalsTab
             ref={terminalsRef}
             projects={projects}
+            scope={pageSessions}
             activeSessionId={selected ? selected.session.id : null}
             tabActive={bottomTab === "terminals"}
             tabJustOpened={focusShellOnReveal}

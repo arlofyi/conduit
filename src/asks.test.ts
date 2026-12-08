@@ -18,14 +18,14 @@ describe("ask gate", () => {
 });
 
 describe("hand-off", () => {
+  // `inFront` is `sessionInFront`'s answer (src/inFront.ts, tested there): it is already
+  // null for an unfocused window, the board, the Continuity view and every non-panes page.
   it("hands off when the user is looking at that session's terminal", () => {
-    expect(askShouldHandOff(ask, { selectedSessionId: "s1", continuityVisible: false, windowFocused: true })).toBe(true);
+    expect(askShouldHandOff(ask, { inFront: "s1" })).toBe(true);
   });
-  it("keeps the card while the graph is the visible surface, another session is selected, or the window is unfocused", () => {
-    expect(askShouldHandOff(ask, { selectedSessionId: "s1", continuityVisible: true, windowFocused: true })).toBe(false);
-    expect(askShouldHandOff(ask, { selectedSessionId: "s2", continuityVisible: false, windowFocused: true })).toBe(false);
-    expect(askShouldHandOff(ask, { selectedSessionId: "s1", continuityVisible: false, windowFocused: false })).toBe(false);
-    expect(askShouldHandOff(ask, { selectedSessionId: null, continuityVisible: false, windowFocused: true })).toBe(false);
+  it("keeps the card while another session, or none, is in front", () => {
+    expect(askShouldHandOff(ask, { inFront: "s2" })).toBe(false);
+    expect(askShouldHandOff(ask, { inFront: null })).toBe(false);
   });
 });
 
@@ -33,12 +33,11 @@ describe("permissionsToShow", () => {
   const perm = (id: string, session: string) => ({ id, session, toolName: "Bash", summary: "ls", createdMs: 0 });
   const list = [perm("p1", "s1"), perm("p2", "s2")];
   it("hides a permission for the terminal already in front of the user (Claude is asking there)", () => {
-    expect(permissionsToShow(list, { selectedSessionId: "s1", continuityVisible: false, windowFocused: true }).map((p) => p.id)).toEqual(["p2"]);
+    expect(permissionsToShow(list, { inFront: "s1" }).map((p) => p.id)).toEqual(["p2"]);
   });
   it("shows it again once the user looks away", () => {
-    expect(permissionsToShow(list, { selectedSessionId: "s2", continuityVisible: false, windowFocused: true }).map((p) => p.id)).toEqual(["p1"]);
-    expect(permissionsToShow(list, { selectedSessionId: "s1", continuityVisible: false, windowFocused: false }).map((p) => p.id)).toEqual(["p1", "p2"]);
-    expect(permissionsToShow(list, { selectedSessionId: "s1", continuityVisible: true, windowFocused: true }).map((p) => p.id)).toEqual(["p1", "p2"]);
+    expect(permissionsToShow(list, { inFront: "s2" }).map((p) => p.id)).toEqual(["p1"]);
+    expect(permissionsToShow(list, { inFront: null }).map((p) => p.id)).toEqual(["p1", "p2"]);
   });
 });
 

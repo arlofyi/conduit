@@ -142,7 +142,8 @@ describe("the Continuity view", () => {
           const head = Array.from(document.querySelectorAll(".project-head .name")).find(
             (e) => (e.textContent ?? "").trim() === want,
           ) as HTMLElement | undefined;
-          head?.click();
+          // The arrow, not the name: the name opens the project's Lead where there is one.
+          (head?.closest(".project-head")?.querySelector(".project-fold") as HTMLElement | null)?.click();
           return false;
         }, name) as Promise<boolean>,
       "Alpha's session row never appeared",

@@ -2,7 +2,9 @@ import { describe, expect, test } from "vitest";
 import {
   buildEditorContext,
   closeDiffs,
+  diffKey,
   diffQueueInfo,
+  diffQueueState,
   ideTargetSession,
   toMarkers,
   popDiff,
@@ -10,6 +12,7 @@ import {
   visibleDiff,
   type PendingDiff,
 } from "./ideBridge";
+import { createDrafts } from "./drafts";
 
 const d = (sessionId: string, diffId: string, tabName = diffId): PendingDiff => ({
   sessionId,
@@ -140,4 +143,34 @@ test("diffQueueInfo counts one session's queue", () => {
   const q = [d("s1", "a"), d("s1", "b"), d("s2", "c")];
   expect(diffQueueInfo(q, "s1").total).toBe(2);
   expect(diffQueueInfo(q, "s3").total).toBe(0);
+});
+
+describe("diffQueueState", () => {
+  const d = (sessionId: string, diffId: string): PendingDiff => ({
+    sessionId,
+    diffId,
+    oldFilePath: "/r/a.ts",
+    newFilePath: "/r/a.ts",
+    newFileContents: "proposal",
+    tabName: diffId,
+  });
+
+  test("prunes hiddenDiffs and the review drafts to the queue, in one step", () => {
+    const drafts = createDrafts();
+    drafts.save("s1:d0", "edited d0", { live: true });
+    drafts.save("s1:d1", "edited d1", { live: true });
+    const next = diffQueueState({ "s1:d0": true, "s1:d1": true }, [d("s1", "d1")], drafts);
+    expect(next.pendingDiffs.map(diffKey)).toEqual(["s1:d1"]);
+    expect(next.hiddenDiffs).toEqual({ "s1:d1": true });
+    expect(drafts.get("s1:d0")).toBeUndefined();
+    expect(drafts.get("s1:d1")).toBe("edited d1");
+  });
+
+  test("a reconnected session's new d0 does not inherit the old d0's edits", () => {
+    const drafts = createDrafts();
+    drafts.save("s1:d0", "old edits", { live: true });
+    diffQueueState({}, [], drafts); // the connection went: its diffs were closed
+    diffQueueState({}, [d("s1", "d0")], drafts); // a new connection's first review
+    expect(drafts.get("s1:d0")).toBeUndefined();
+  });
 });
