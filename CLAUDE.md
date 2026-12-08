@@ -348,6 +348,44 @@ dragged in from the sidebar.
   write rather than silently overwriting it).
 - Design: `docs/superpowers/specs/2026-09-08-canvas-orchestration-board-design.md`.
 
+## Where the agents engine lives
+
+Hired agents (their own chats, with schedules) run on **Conduit Rooms' sidecar**, copied
+into `sidecars/agents/` and compiled to ONE binary with Bun. `agents_host.rs` starts and
+stops it; the window talks to it over loopback HTTP. Chosen over porting onto
+`root_chat.rs` because the founder wanted Rooms' chat itself.
+
+- **`sidecars/agents/README.md` lists every difference from Rooms' sidecar** (six small
+  ones, all behind `CONDUIT_EMBEDDED=1`). Keep it that way: add a difference to that
+  table, or do not make it. The copy must stay a readable diff from Rooms.
+- **Bun has no `node:sqlite`.** `build.ts` points that import at `runtime/sqlite.ts`, for
+  the sidecar's code and for `open-graph-memory`'s. The one behaviour relied on that
+  differs: a missing row is `undefined` in Node and `null` in Bun. Two test runs must both
+  be green: `pnpm test` (Node, real module) and
+  `bunx --bun vitest run --config vitest.bun.config.ts` (Bun, the stand-in).
+- **Embedded, nothing reaches a session, a terminal, a repo or the browser**: the tools
+  (`appTools.ts` `embedded`), the routes (`isBlockedWhenEmbedded`) and their timers. Rooms'
+  agents drive tmux on Conduit's own socket and have leads read repos; neither passes the
+  input gate or the private-session rules. To give an agent one of these back, route it
+  through Conduit's own doors (`write_machine`, `session_is_private`), not around them.
+- **The engine writes only under `<dataDir>/agents/`.** It reads `state.json` and must
+  never write there or beside it (the orphan-sweep rule).
+- **Started on demand** (`agents_endpoint`), never at launch, and **stopped by two
+  independent paths**: `AgentsHost::stop` (quit, `prepare_for_update`, `agents_stop`) and
+  the engine watching `CONDUIT_PARENT_PID`. A scheduled agent spends the user's Claude
+  plan; it must not keep running behind an app that is gone.
+- **`parse_runtime_file` believes a runtime file only for the pid we started** and a port
+  in `agents_host::PORTS` (8559..=8579, inside `CONDUIT_RESERVED`). `Endpoint` hand-writes
+  `Debug`; the token goes to the window and nowhere else.
+- **`connect-src` allows `http://127.0.0.1:*`** for this: the port is not known at build
+  time. The engine still demands its token and refuses a foreign `Origin`.
+- macOS only (`#[cfg(target_os = "macos")]`); elsewhere `agents_endpoint` says so. The
+  binary is built, never committed (`src-tauri/binaries/`), and a build without it must
+  still run: `find_binary` returning `None` is an ordinary answer.
+- `open-graph-memory` is a PRIVATE git dependency of the sidecar: installing it needs
+  access to that repository.
+- Design: `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
+
 ## Where the sidebar's order and products live
 
 `src/sidebarArrange.ts` (pure, tested) decides what the project list shows; `Sidebar.tsx`

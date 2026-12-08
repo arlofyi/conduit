@@ -7,6 +7,7 @@
 mod agent;
 mod agent_activity;
 mod agent_profile;
+mod agents_host;
 mod agy_prompts;
 mod agy_transcript;
 mod agy_usage;
@@ -1503,6 +1504,23 @@ fn deny_root_proposal(
 #[tauri::command]
 fn set_project_color(id: String, color: Option<String>, store: State<Arc<Store>>) -> bool {
     store.set_project_color(&id, color)
+}
+
+// ---- Agents engine (see agents_host.rs) ------------------------------------------
+
+/// Where the agents engine is, starting it if needed. Async: a start waits for the engine
+/// to listen, and detecting `claude` reads the login shell's PATH.
+#[tauri::command(async)]
+fn agents_endpoint(
+    host: State<Arc<agents_host::AgentsHost>>,
+) -> Result<agents_host::Endpoint, String> {
+    host.endpoint()
+}
+
+/// Stop the agents engine (the feature was switched off). Async: it waits for the exit.
+#[tauri::command(async)]
+fn agents_stop(host: State<Arc<agents_host::AgentsHost>>) {
+    host.stop();
 }
 
 // ---- Product commands (sidebar groups of projects; see store.rs) ----------------
@@ -3330,6 +3348,7 @@ fn prepare_for_update(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     app.state::<Arc<jobs::Jobs>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.state::<Arc<machines::Machines>>().shut_down();
+    app.state::<Arc<agents_host::AgentsHost>>().stop();
 }
 
 /// A file that carries a per-session key: readable by the owner only where the OS allows.
@@ -3759,6 +3778,7 @@ pub fn run() {
 
     builder
         .manage(Arc::new(PtyManager::new()))
+        .manage(Arc::new(agents_host::AgentsHost::new()))
         .manage(crate::ide_host::IdeHost::new())
         .manage(Arc::new(Store::new()))
         .manage(bridge_controller)
@@ -4194,6 +4214,8 @@ pub fn run() {
             take_pending_opens,
             close_window,
             set_project_color,
+            agents_endpoint,
+            agents_stop,
             list_products,
             add_product,
             rename_product,
@@ -4377,6 +4399,7 @@ pub fn run() {
                 app_handle.state::<Arc<PtyManager>>().kill_all();
                 app_handle.state::<Arc<jobs::Jobs>>().kill_all();
                 app_handle.state::<Arc<machines::Machines>>().shut_down();
+                app_handle.state::<Arc<agents_host::AgentsHost>>().stop();
                 app_handle
                     .state::<Arc<root_chat::RootChatState>>()
                     .kill_all();
