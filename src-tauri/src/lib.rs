@@ -119,6 +119,7 @@ mod sudo_relay;
 mod tailscale;
 mod tasks;
 mod telemetry;
+mod text_search;
 #[cfg_attr(windows, allow(dead_code))]
 mod tmux;
 mod transcript;
@@ -3344,6 +3345,56 @@ fn search_content(dir: String, query: String) -> Result<search::SearchResult, St
     search::search(&dir, &query)
 }
 
+/// Search across a project's files (the Search tab). `overrides` are the window's edited
+/// buffers by absolute path; `id` lets a newer search end this one.
+#[tauri::command(async)]
+fn text_search(
+    window: tauri::Window,
+    dir: String,
+    query: text_search::Query,
+    replacement: Option<String>,
+    overrides: std::collections::HashMap<String, String>,
+    id: u64,
+) -> Result<text_search::Outcome, String> {
+    text_search::search(
+        &dir,
+        &query,
+        replacement.as_deref(),
+        &overrides,
+        window.label(),
+        id,
+    )
+}
+
+#[tauri::command(async)]
+fn text_replace_in_files(
+    dir: String,
+    query: text_search::Query,
+    replacement: String,
+    targets: Vec<text_search::Target>,
+) -> Result<Vec<text_search::Replaced>, String> {
+    text_search::replace_in_files(&dir, &query, &replacement, &targets)
+}
+
+/// The same replace, on text the window holds (an open buffer). Returns the new text and
+/// the number of matches replaced.
+#[tauri::command(async)]
+fn text_replace_in_text(
+    text: String,
+    query: text_search::Query,
+    replacement: String,
+    only: Option<usize>,
+) -> Result<(String, usize), String> {
+    let re = text_search::build_regex(&query)?;
+    Ok(text_search::replace_text(
+        &text,
+        &re,
+        &replacement,
+        query.regex,
+        only,
+    ))
+}
+
 // ---- Git (mutating — confirm-guarded in the UI) --------------------------------
 
 #[tauri::command(async)]
@@ -4532,6 +4583,9 @@ pub fn run() {
             clone_project_repo,
             list_project_files,
             search_content,
+            text_search,
+            text_replace_in_files,
+            text_replace_in_text,
             format_content,
             resolve_prettier_options,
             hotexit_save,
