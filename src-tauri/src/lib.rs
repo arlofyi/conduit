@@ -92,6 +92,7 @@ mod search;
 mod session_budget;
 mod session_files;
 mod session_options;
+mod setup_facts;
 mod status_rules;
 mod store;
 mod subagents;
@@ -1007,6 +1008,13 @@ struct TmuxInfo {
     /// already installed -- a hardcoded `brew install tmux` is wrong on every Linux and on a
     /// Mac without Homebrew.
     install: Option<tmux::InstallHint>,
+}
+
+/// What the welcome's computer check found. Async: it starts processes (a login shell for
+/// `claude --version`, git, tmux), each under its own deadline.
+#[tauri::command(async)]
+fn setup_facts() -> setup_facts::SetupFacts {
+    setup_facts::read()
 }
 
 #[tauri::command(async)]
@@ -4160,6 +4168,7 @@ pub fn run() {
             turn_review::turn_changes,
             pty_is_running,
             tmux_available,
+            setup_facts,
             session_context,
             session_subagents,
             search_transcripts,
