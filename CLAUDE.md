@@ -1424,6 +1424,30 @@ the spawn path underneath.
   not control, and a chat pinned to another account reads a different settings tree.
 - Design: `docs/superpowers/specs/2026-09-08-root-chat-orchestrator-design.md`.
 
+## Where a root chat's own transcript copy lives
+
+`room_transcripts.rs` + four call sites in `root_chat.rs`/`lib.rs`. Claude Code deletes a
+transcript after 30 days by default (`cleanupPeriodDays`), and a root chat's history AND its
+`--resume` both read that file; an older chat opened empty and restarted silently.
+
+- **`<dataDir>/room-transcripts/<chat-id>.jsonl`, never under `<dataDir>/rootchat/`.** That
+  folder rides every chat's `--add-dir`. `send_turn` also pushes the mirror directory onto
+  `denied_paths`: a chat may have peeked a private session, and Read/Glob/Grep have no path
+  limit. A new place that holds chat text needs the same deny.
+- **`save` never shrinks a mirror.** A transcript only grows, so a SHORTER source is a
+  conversation that started over under the same id, and the mirror is then the only copy
+  of the old one. It runs after each Claude turn's child exits and once at startup
+  (`backfill_room_transcripts`).
+- **`restore` runs before `resume` is decided** and writes with create-new under
+  `claude_slug(cwd)`, the folder Claude looks in. It does nothing while Claude has the
+  transcript ANYWHERE under the projects dir.
+- **`history_items` reads through `room_transcripts::readable`** (Claude's file, else the
+  mirror). Its callers' privacy checks (`peeked_private`, `chat_may_peek`) are unchanged
+  and are what guard the mirror from a phone.
+- Claude chats only: an Antigravity chat's history is agy's database. Project SESSIONS have
+  the same 30-day hazard and are not covered.
+- Design: `docs/superpowers/specs/2026-12-08-room-transcript-mirror-design.md`.
+
 ## Where the unified session directory lives
 
 Every panel (Files/Changes/Git, tab-strip path, Open in VS Code) and the right-panel
