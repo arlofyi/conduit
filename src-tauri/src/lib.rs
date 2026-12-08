@@ -77,6 +77,7 @@ mod phone_fs;
 mod phone_usage;
 mod plugin_app;
 mod plugin_native;
+mod plugin_proc;
 mod plugins;
 mod port_tunnel;
 mod project_new;
@@ -3537,6 +3538,7 @@ fn set_dirty_count(window: tauri::Window, count: usize, dirty: State<DirtyGuard>
 fn quit_app(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     pty.kill_all();
     app.state::<Arc<jobs::Jobs>>().kill_all();
+    app.state::<Arc<plugin_proc::PluginProcs>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.exit(0);
 }
@@ -3552,6 +3554,7 @@ fn prepare_for_update(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     diag::log_stats("before update");
     pty.kill_all();
     app.state::<Arc<jobs::Jobs>>().kill_all();
+    app.state::<Arc<plugin_proc::PluginProcs>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.state::<Arc<machines::Machines>>().shut_down();
     app.state::<Arc<agents_host::AgentsHost>>().stop();
@@ -3994,6 +3997,7 @@ pub fn run() {
         .manage(Arc::new(HookState::default()))
         .manage(Arc::new(crate::fleet::FleetState::default()))
         .manage(Arc::new(crate::jobs::Jobs::default()))
+        .manage(Arc::new(plugin_proc::PluginProcs::new()))
         .manage(Arc::new(
             machines::Machines::load(&crate::store::data_dir()),
         ))
@@ -4674,6 +4678,11 @@ pub fn run() {
             plugin_native::plugin_fs_stat,
             plugin_native::plugin_fs_mkdir,
             plugin_native::plugin_fs_remove,
+            plugin_proc::plugin_exec,
+            plugin_proc::plugin_spawn,
+            plugin_proc::plugin_proc_write,
+            plugin_proc::plugin_proc_kill,
+            plugin_proc::plugin_kill_all,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Conduit")
@@ -4681,6 +4690,9 @@ pub fn run() {
             tauri::RunEvent::ExitRequested { .. } => {
                 app_handle.state::<Arc<PtyManager>>().kill_all();
                 app_handle.state::<Arc<jobs::Jobs>>().kill_all();
+                app_handle
+                    .state::<Arc<plugin_proc::PluginProcs>>()
+                    .kill_all();
                 app_handle.state::<Arc<machines::Machines>>().shut_down();
                 app_handle.state::<Arc<agents_host::AgentsHost>>().stop();
                 app_handle
