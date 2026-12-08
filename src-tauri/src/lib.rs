@@ -982,6 +982,13 @@ fn pty_kill(session_id: String, pty: State<Arc<PtyManager>>) {
     pty.kill(&session_id);
 }
 
+/// Which worktree of `project_path`'s repository `cwd` is in (its root), or None when
+/// `cwd` is elsewhere. Spawns git, so it runs on the thread pool.
+#[tauri::command(async)]
+fn worktree_root(project_path: String, cwd: String) -> Option<String> {
+    worktree::root_for(&project_path, &cwd)
+}
+
 #[tauri::command]
 fn pty_is_running(session_id: String, pty: State<Arc<PtyManager>>) -> bool {
     pty.has(&session_id)
@@ -4145,6 +4152,7 @@ pub fn run() {
             pty_write,
             pty_resize,
             pty_kill,
+            worktree_root,
             stop_session,
             start_session,
             set_session_keep_running,
