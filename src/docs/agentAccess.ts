@@ -78,6 +78,7 @@ const VERBS: Record<string, string> = {
   vault_create: "created",
   vault_write: "rewrote",
   vault_append: "added to",
+  vault_edit: "edited",
   restore: "restored",
 };
 

@@ -118,6 +118,42 @@ pub fn allowed_tool_names(level: Level) -> Vec<String> {
         .collect()
 }
 
+/// The file the hired agents' engine finds this server through.
+pub const ENDPOINT_FILE: &str = "docs-endpoint.json";
+
+/// What the engine reads: where the server is (with the engine's key) and what hired
+/// agents may do, so it offers only tools that will work. The server decides again on
+/// every call; `level` here is a courtesy, not the gate.
+pub fn endpoint_json(port: u16, level: Level) -> String {
+    json!({
+        "url": format!(
+            "http://127.0.0.1:{port}/mcp?engine={ENGINE_ID}&key={}",
+            url_key::key(url_key::DOCS_ENGINE, ENGINE_ID)
+        ),
+        "level": level,
+    })
+    .to_string()
+}
+
+/// Write the engine's endpoint file (0600), or remove it while the server is not up.
+/// Called when the server binds and whenever the access switches change.
+pub fn publish_endpoint(data_dir: &std::path::Path, level: Level) {
+    let path = data_dir.join(ENDPOINT_FILE);
+    let port = port();
+    if port == 0 {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Err(e) =
+        crate::machines::write_private(&path, endpoint_json(port, level).as_bytes(), 0o600)
+    {
+        crate::diag::warn(
+            "docs",
+            format!("could not write the engine's endpoint file: {e}"),
+        );
+    }
+}
+
 fn path_arg() -> Value {
     json!({ "type": "string", "description": "A path inside the vault, as vault_list and vault_search give it: Projects/Roadmap.md" })
 }
@@ -201,6 +237,18 @@ fn all_tools() -> Vec<(Level, Value)> {
                 "inputSchema": { "type": "object", "required": ["path", "text"], "properties": {
                     "path": path_arg(),
                     "text": { "type": "string", "description": "The text to add." }
+                }}
+            }),
+        ),
+        (
+            Level::Write,
+            json!({
+                "name": "vault_edit",
+                "description": "Change one stretch of a note and leave the rest exactly as it is. Give the text to find, copied exactly from the note, and what to put in its place. It is refused when that text is not in the note, or is there more than once: give more of the text around it so it can only mean one place.",
+                "inputSchema": { "type": "object", "required": ["path", "find", "replace"], "properties": {
+                    "path": path_arg(),
+                    "find": { "type": "string", "description": "The exact text to replace, as it is in the note now." },
+                    "replace": { "type": "string", "description": "What to put there instead. Empty removes the text." }
                 }}
             }),
         ),
@@ -612,6 +660,58 @@ fn append(
     Err(CHANGED_SINCE.into())
 }
 
+fn edit(
+    root: &std::path::Path,
+    journal: &Journal,
+    caller: &Caller,
+    args: &Value,
+) -> Result<(String, String), String> {
+    let path = note_path(str_arg(args, "path"))?;
+    let raw = |key: &str| args.get(key).and_then(|v| v.as_str());
+    let (Some(find), Some(replace)) = (raw("find"), raw("replace")) else {
+        return Err("Give the text to find and what to put in its place.".into());
+    };
+    if find.is_empty() {
+        return Err("Give the text to find.".into());
+    }
+    if replace.len() > WRITE_MAX_BYTES {
+        return Err(format!(
+            "That is too much text for one write (at most {} KB).",
+            WRITE_MAX_BYTES / 1024
+        ));
+    }
+    let (before, expect) = current(root, &path)?;
+    let shape = vault_ops::text_shape(&before);
+    // Matched on plain text: the agent copied what it was shown, which has `\n` endings.
+    let plain = vault_ops::in_shape(&before, vault_ops::TextShape::default());
+    let find = vault_ops::in_shape(find, vault_ops::TextShape::default());
+    match plain.matches(find.as_str()).count() {
+        0 => {
+            return Err(
+                "That text is not in the note. Read the note and copy the text exactly.".into(),
+            )
+        }
+        1 => {}
+        n => {
+            return Err(format!(
+                "That text is in the note {n} times. Give more of the text around the one you mean."
+            ))
+        }
+    }
+    let next = vault_ops::in_shape(&plain.replacen(find.as_str(), replace, 1), shape);
+    let outcome =
+        vault_ops::write_note(root, &path, &next, Some(&expect)).map_err(|e| e.message())?;
+    let done = saved(outcome, &format!("Edited {path}."))?;
+    journal.record(
+        &caller.label,
+        "vault_edit",
+        root,
+        &path,
+        Some(before.as_bytes()),
+    );
+    Ok((done, path))
+}
+
 /// What a tool call did: the answer, and the note it changed (if it changed one).
 pub struct Done {
     pub text: String,
@@ -643,6 +743,7 @@ pub fn dispatch(
         "vault_create" => changed(create(&root, journal, caller, args)),
         "vault_write" => changed(write(&root, journal, caller, args)),
         "vault_append" => changed(append(&root, journal, caller, args)),
+        "vault_edit" => changed(edit(&root, journal, caller, args)),
         _ => {
             let index = vault.index();
             let text = match tool {
@@ -771,6 +872,10 @@ pub fn start(ctx: Ctx) {
             crate::diag::error("docs", "no free docs MCP port in 8444..=8454");
             return;
         };
+        publish_endpoint(
+            &crate::store::data_dir(),
+            ctx.vault.agent_access().hired_agents,
+        );
         for request in server.incoming_requests() {
             let ctx = ctx.clone();
             // Its own thread: a search reads every note.
@@ -1151,6 +1256,67 @@ mod tests {
     }
 
     #[test]
+    fn edit_changes_one_stretch_and_only_when_it_can_mean_one_place() {
+        let (root, vault) = temp_vault();
+        let j = journal();
+        fs::write(
+            root.join("Doc.md"),
+            "\u{feff}alpha\r\nbeta beta\r\ngamma\r\n",
+        )
+        .unwrap();
+        vault.refresh();
+        let edit = |find: &str, replace: &str| {
+            as_writer(
+                &vault,
+                &j,
+                "vault_edit",
+                json!({ "path": "Doc.md", "find": find, "replace": replace }),
+            )
+        };
+        assert!(edit("delta", "x")
+            .err()
+            .unwrap()
+            .contains("not in the note"));
+        assert!(edit("beta", "x").err().unwrap().contains("2 times"));
+        assert!(edit("", "x").is_err());
+        // Found across a line break as the agent saw it, and the file keeps its shape.
+        let done = edit("alpha\nbeta beta", "ALPHA\n$1 beta").ok().unwrap();
+        assert!(done.text.starts_with("Edited Doc.md."), "{}", done.text);
+        assert_eq!(
+            fs::read_to_string(root.join("Doc.md")).unwrap(),
+            "\u{feff}ALPHA\r\n$1 beta\r\ngamma\r\n"
+        );
+        assert_eq!(j.list(&root)[0].tool, "vault_edit");
+        assert!(j.list(&root)[0].has_copy);
+        edit("gamma\n", "").ok().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("Doc.md")).unwrap(),
+            "\u{feff}ALPHA\r\n$1 beta\r\n"
+        );
+    }
+
+    #[test]
+    fn the_engine_is_told_where_the_server_is_and_what_it_may_do() {
+        let v: Value = serde_json::from_str(&endpoint_json(8444, Level::Read)).unwrap();
+        assert_eq!(v["level"], "read");
+        let url = v["url"].as_str().unwrap();
+        assert!(
+            url.starts_with("http://127.0.0.1:8444/mcp?engine=engine&key="),
+            "{url}"
+        );
+        assert_eq!(
+            admit(false, &url["http://127.0.0.1:8444".len()..]),
+            Ok(Claim::Engine {
+                agent: String::new()
+            })
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&endpoint_json(1, Level::Off)).unwrap()["level"],
+            "off"
+        );
+    }
+
+    #[test]
     fn append_adds_a_line_and_changes_nothing_else() {
         let (root, vault) = temp_vault();
         let j = journal();
@@ -1321,7 +1487,7 @@ mod tests {
         assert_eq!(names(Level::Read), READ_TOOLS);
         assert_eq!(
             names(Level::Write)[READ_TOOLS.len()..],
-            ["vault_create", "vault_write", "vault_append"]
+            ["vault_create", "vault_write", "vault_append", "vault_edit"]
         );
         assert!(names(Level::Off).is_empty());
         for tool in READ_TOOLS {

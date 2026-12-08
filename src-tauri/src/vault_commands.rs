@@ -68,7 +68,11 @@ pub fn vault_set_agent_access(
     access: crate::docs_access::AgentAccess,
     vault: Vault,
 ) -> Result<(), String> {
-    vault.set_agent_access(access)
+    let hired = access.hired_agents;
+    vault.set_agent_access(access)?;
+    // The hired agents' engine reads what it may do from its endpoint file.
+    crate::docs_mcp::publish_endpoint(&crate::store::data_dir(), hired);
+    Ok(())
 }
 
 /// What agents wrote in this vault, newest first (Settings → Docs → Agents).

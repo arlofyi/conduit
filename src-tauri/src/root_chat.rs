@@ -923,8 +923,9 @@ pub fn docs_charter(may_write: bool) -> String {
     if may_write {
         text.push_str(
             " You may also change them: `vault_create` makes a new note, `vault_append` \
-             adds to the end of one, and `vault_write` replaces a note's text (read it \
-             first; it needs the mtimeMs and size that read gave). Write a note only when \
+             adds to the end of one, `vault_edit` changes one stretch of one, and \
+             `vault_write` replaces a note's whole text (read it first; it needs the \
+             mtimeMs and size that read gave). Write a note only when \
              the user asked for it, change only what they asked, and say which note you \
              wrote. Nobody approves each write, so the user is trusting you with their \
              own notes.",
