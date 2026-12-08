@@ -1,6 +1,7 @@
 import type { ReplyStep } from "@rooms/shared";
 import { basename, isAbsolute, relative } from "node:path";
 import { wordsOf } from "../connectors/words";
+import { FLEET_SERVER } from "./conduitLead";
 import type { WakeAccess } from "./runtime";
 
 /**
@@ -27,7 +28,28 @@ export function stepOf(toolName: string, toolInput: unknown, access: WakeAccess)
     case "WebFetch":
       return { kind: "web_page", subject: hostOf(text("url")) };
     default:
+      if (toolName.startsWith(FLEET_PREFIX)) return fleetStep(toolName.slice(FLEET_PREFIX.length), text);
       return access.kind === "service" ? serviceStep(toolName) : { kind: "other", subject: toolName };
+  }
+}
+
+const FLEET_PREFIX = `mcp__${FLEET_SERVER}__`;
+
+/**
+ * A call to Conduit's fleet server by a project's Lead. Starting a session and sending
+ * one more work are the steps Rooms already shows for its own sessions, with the
+ * session's name as the label it is found again by. The rest are named in words.
+ */
+function fleetStep(tool: string, text: (key: string) => string): ReplyStep {
+  switch (tool) {
+    case "fleet_spawn":
+      return { kind: "start_session", subject: "this project", label: clip(text("name") || "Worker") };
+    case "fleet_send":
+      return { kind: "message_session", subject: "this project", label: clip(text("id")) };
+    case "fleet_list":
+      return { kind: "sessions", subject: "this project" };
+    default:
+      return { kind: "tool", subject: wordsOf(tool.replace(/^fleet_/, "")) };
   }
 }
 

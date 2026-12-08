@@ -7,6 +7,7 @@ import { TOKEN_HEADER } from "../runtimeFile";
 import type { AppContext } from "./context";
 import { HttpError } from "./errors";
 import { agentRoutes } from "./routes/agents";
+import { leadRoutes } from "./routes/leads";
 import { artifactRoutes } from "./routes/artifacts";
 import { connectorRoutes } from "./routes/connectors";
 import { docRoutes } from "./routes/docs";
@@ -76,6 +77,8 @@ export function createApp(ctx: AppContext): Hono {
   app.route("/", projectRoutes(ctx));
   app.route("/", ownProjectRoutes(ctx));
   app.route("/", agentRoutes(ctx));
+  // A project's Lead exists only inside Conduit, which is what hands over its addresses.
+  if (ctx.config.embedded) app.route("/", leadRoutes(ctx));
   app.route("/", artifactRoutes(ctx));
   app.route("/", connectorRoutes(ctx));
   app.route("/", docRoutes(ctx));

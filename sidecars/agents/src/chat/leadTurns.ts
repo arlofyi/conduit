@@ -24,6 +24,7 @@ import {
   type WakeAccess,
   type WakeLimits,
 } from "../leads/runtime";
+import type { OutsideServer } from "../leads/runtime";
 import type { Db } from "../store/db";
 import { logEvent } from "../store/events";
 import {
@@ -79,6 +80,11 @@ export interface Turn {
    * decline with the pass tool, and the room is told it had nothing to add.
    */
   pass?: PassChoice;
+  /**
+   * Set for a project's Lead inside Conduit. It reaches Conduit's fleet server and none
+   * of Rooms' own app tools, and its reads stay out of the folders named here.
+   */
+  conduit?: { outside: OutsideServer; denied: readonly string[] };
 }
 
 export interface PassChoice {
@@ -207,6 +213,8 @@ export function createLeadTurns({ db, ledger, runtime, briefs, accessOf, appTool
       return;
     }
 
+    if (turn.conduit && access.kind === "repo") access = { ...access, denied: turn.conduit.denied };
+
     // Filled in below, once the reply has an id. Tools that attach to the reply read it when they run.
     const replyBeingWritten = { conversationId, messageId: null as string | null };
 
@@ -224,7 +232,10 @@ export function createLeadTurns({ db, ledger, runtime, briefs, accessOf, appTool
       ...turn.prompts(knowledge, history),
       access,
       limits: turn.budget?.limits ?? (project.kind === "project" ? REPLY_LIMITS : ASKING_REPLY_LIMITS),
-      appTools: [...appTools.for(project, replyBeingWritten), ...(turn.pass ? [pass] : [])],
+      // A Lead inside Conduit works through Conduit's tools. Rooms' tracker and docs are
+      // not shown there, so their tools are not offered and its prompt does not name them.
+      appTools: turn.conduit ? [] : [...appTools.for(project, replyBeingWritten), ...(turn.pass ? [pass] : [])],
+      outside: turn.conduit?.outside,
       appToolCalls: turn.budget?.appToolCalls,
     });
 

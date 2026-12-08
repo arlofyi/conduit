@@ -1,6 +1,8 @@
 import { createChannelService } from "./chat/channelService";
 import { createConversationBus } from "./chat/conversationBus";
 import { createDirectChatService } from "./chat/directChatService";
+import { readConduitProjects } from "./conduit/readProjects";
+import { createLeadLinks, createLeadOf } from "./leads/conduitLead";
 import { createLeadTurns } from "./chat/leadTurns";
 import { conduitSessionStarter, SESSION_NAME_MAX_LENGTH } from "./conduit/startSession";
 import { routes, taskKey, YOU } from "@rooms/shared";
@@ -162,7 +164,13 @@ async function main(): Promise<void> {
   const scheduler = createScheduler({ db, bus, turns });
   const stopSchedules = scheduler.start();
 
-  const directChats = createDirectChatService({ db, bus, turns });
+  // Inside Conduit a project's chat is its Lead's once Conduit has handed over that
+  // project's addresses (POST /leads/open). Outside it there are none, so this is never one.
+  const leadLinks = createLeadLinks();
+  const leadOf = config.embedded
+    ? createLeadOf({ links: leadLinks, conduitProjects: () => readConduitProjects(config.conduitDataDir).catch(() => []) })
+    : undefined;
+  const directChats = createDirectChatService({ db, bus, turns, leadOf });
   const personas = createPersonas({
     db,
     ledger,
@@ -180,7 +188,7 @@ async function main(): Promise<void> {
   if (!config.embedded) void warmGate(gate, gateName);
 
   const token = newToken();
-  const app = createApp({ config, db, ledger, runtime, bus, directChats, channels, personas, connectors, work, docs, scheduler, memory, browser, settings, sessions, hosted, live, terminalStreams: createTerminalStreams(live), token, toolsToken: hostFiles.toolsToken });
+  const app = createApp({ config, db, ledger, runtime, bus, directChats, channels, personas, connectors, work, docs, scheduler, memory, browser, settings, sessions, hosted, live, terminalStreams: createTerminalStreams(live), leadLinks, watchLeadNews: () => undefined, token, toolsToken: hostFiles.toolsToken });
   const server = await listen(app, config.port);
 
   writeRuntimeFile(config.dataDir, { port: config.port, token, pid: process.pid });

@@ -129,6 +129,21 @@ export interface ProjectsResponse {
   projects: Project[];
 }
 
+/**
+ * Inside Conduit: opens the chat with a project's Lead. Conduit's window sends the two
+ * addresses Conduit made for that project (its `lead_endpoint` command). They carry a
+ * key and are held in memory only.
+ */
+export interface OpenLeadRequest {
+  projectId: string;
+  fleetUrl: string;
+  newsUrl: string;
+}
+
+export interface OpenLeadResponse {
+  conversationId: string;
+}
+
 /** Adds a folder on this Mac as a project. The name is the folder's own when left out. */
 export interface AddProjectRequest {
   path: string;

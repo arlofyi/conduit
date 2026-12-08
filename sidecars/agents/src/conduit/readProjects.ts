@@ -24,11 +24,12 @@ export interface ConduitProject {
    * Folders inside the project its lead may not read: the worktrees of private sessions
    * (Conduit's `silo` or `localOnly`). Absolute. A private session with no worktree works
    * in the project's own folder and cannot be kept out; Conduit accepts the same limit
-   * for its own chats. Never sent to the app.
+   * for its own chats. Never sent to the app. Always set by a read of Conduit's file;
+   * optional so a project built by hand elsewhere need not name it.
    */
-  deniedPaths: string[];
+  deniedPaths?: string[];
   /** True when one of its sessions is Conduit's Conductor, which then runs the project. */
-  hasConductor: boolean;
+  hasConductor?: boolean;
 }
 
 export interface ConduitSession {

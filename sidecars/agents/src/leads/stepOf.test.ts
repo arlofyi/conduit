@@ -46,3 +46,27 @@ describe("stepOf", () => {
     expect(stepOf("mcp__linear__create_issue", { title: "Fix login" }, linear)).toEqual({ kind: "tool", subject: "create issue" });
   });
 });
+
+describe("a Lead's calls to Conduit", () => {
+  it("shows a started session by the name it was given", () => {
+    expect(stepOf("mcp__conduit-fleet__fleet_spawn", { name: "fix-auth", task: "..." }, oneRepo)).toEqual({
+      kind: "start_session",
+      subject: "this project",
+      label: "fix-auth",
+    });
+  });
+
+  it("shows work sent to a session", () => {
+    expect(stepOf("mcp__conduit-fleet__fleet_send", { id: "s9", text: "..." }, oneRepo)).toMatchObject({
+      kind: "message_session",
+      label: "s9",
+    });
+  });
+
+  it("names the others in words", () => {
+    expect(stepOf("mcp__conduit-fleet__fleet_list", {}, oneRepo)).toEqual({ kind: "sessions", subject: "this project" });
+    expect(stepOf("mcp__conduit-fleet__fleet_peek", { id: "s9" }, oneRepo)).toEqual({ kind: "tool", subject: "peek" });
+    expect(stepOf("mcp__conduit-fleet__task_list", {}, oneRepo)).toEqual({ kind: "tool", subject: "task list" });
+  });
+});
+

@@ -1,5 +1,6 @@
 import type { LeadStatus, Message, Project } from "@rooms/shared";
-import { directChatPrompt, directChatSystemPrompt } from "../leads/prompts";
+import { FLEET_SERVER, LEAD_REPLY, type LeadOf } from "../leads/conduitLead";
+import { conduitLeadSystemPrompt, directChatPrompt, directChatSystemPrompt } from "../leads/prompts";
 import type { Db } from "../store/db";
 import { touchDirectChat, type StoredDirectChat as DirectChat } from "../store/directChats";
 import { saveDraft } from "../store/drafts";
@@ -39,6 +40,8 @@ interface Deps {
   db: Db;
   bus: ConversationBus;
   turns: LeadTurns;
+  /** Inside Conduit: says when a project's chat is its Lead's (leads/conduitLead.ts). Left out, never. */
+  leadOf?: LeadOf;
 }
 
 /** A lead sees its brief plus this many recent messages, and nothing older (R-DM-16). */
@@ -51,7 +54,7 @@ interface RoomState {
   running: boolean;
 }
 
-export function createDirectChatService({ db, bus, turns }: Deps): DirectChatService {
+export function createDirectChatService({ db, bus, turns, leadOf }: Deps): DirectChatService {
   const states = new Map<string, RoomState>();
 
   function stateOf(chat: DirectChat): RoomState {
@@ -63,7 +66,26 @@ export function createDirectChatService({ db, bus, turns }: Deps): DirectChatSer
     return state;
   }
 
-  function turnFor(chat: DirectChat, project: Project): Turn {
+  async function turnFor(chat: DirectChat, project: Project): Promise<Turn> {
+    const lead = (await leadOf?.(project)) ?? null;
+    if (lead) {
+      return {
+        conversationId: chat.id,
+        project,
+        reason: "direct",
+        contextMessages: CONTEXT_MESSAGES,
+        prompts: (knowledge, history) => ({
+          systemPrompt: conduitLeadSystemPrompt(project, knowledge, { orchestrating: lead.orchestrating }),
+          prompt: directChatPrompt(project, history),
+        }),
+        budget: { limits: LEAD_REPLY.limits, lookups: LEAD_REPLY.lookups, appToolCalls: 0 },
+        conduit: {
+          outside: { name: FLEET_SERVER, url: lead.fleetUrl, maxCalls: LEAD_REPLY.fleetCalls },
+          denied: lead.denied,
+        },
+      };
+    }
+
     return {
       conversationId: chat.id,
       project,
@@ -85,7 +107,7 @@ export function createDirectChatService({ db, bus, turns }: Deps): DirectChatSer
     try {
       while (state.owesReply) {
         state.owesReply = false;
-        await turns.run(turnFor(chat, project));
+        await turns.run(await turnFor(chat, project));
         touchDirectChat(db, chat.id, new Date().toISOString());
       }
     } finally {

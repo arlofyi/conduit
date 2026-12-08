@@ -1,3 +1,5 @@
+import type { Project } from "@rooms/shared";
+import type { ConduitProject } from "../conduit/readProjects";
 import type { WakeLimits } from "./runtime";
 
 /**
@@ -59,3 +61,37 @@ export const LEAD_REPLY: { limits: WakeLimits; lookups: number; fleetCalls: numb
   lookups: 40,
   fleetCalls: 30,
 };
+
+/** What a turn of a project's Lead is given, as things stand when the turn starts. */
+export interface LeadTurnSetup {
+  fleetUrl: string;
+  /** Folders inside the project it may not read. */
+  denied: readonly string[];
+  /** False while a Conductor session runs the project: the Lead may then only read. */
+  orchestrating: boolean;
+}
+
+export type LeadOf = (project: Project) => Promise<LeadTurnSetup | null>;
+
+/**
+ * Says whether a project's chat is a Conduit Lead's, and with what. It is one when
+ * Conduit has handed over that project's addresses and still lists the project. Read
+ * afresh for every turn, because a session can be made private, and a Conductor can be
+ * added or removed, between two messages.
+ */
+export function createLeadOf(deps: {
+  links: LeadLinks;
+  conduitProjects: () => Promise<readonly ConduitProject[]>;
+}): LeadOf {
+  return async (project) => {
+    if (project.kind !== "project") return null;
+
+    const link = deps.links.get(project.id);
+    if (!link) return null;
+
+    const conduit = (await deps.conduitProjects()).find((candidate) => candidate.id === project.id);
+    if (!conduit) return null;
+
+    return { fleetUrl: link.fleetUrl, denied: conduit.deniedPaths ?? [], orchestrating: !conduit.hasConductor };
+  };
+}
