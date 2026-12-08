@@ -169,3 +169,11 @@ export const StackIcon = ({ size = 12, className }: P) =>
       <path d="m3 16.5 9 4.5 9-4.5" />
     </>
   ));
+
+export const SearchIcon = ({ size = 12, className }: P) =>
+  svg(size, className, (
+    <>
+      <circle cx="11" cy="11" r="7" />
+      <path d="M20 20l-3.5-3.5" />
+    </>
+  ));
