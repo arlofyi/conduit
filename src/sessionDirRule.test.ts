@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { branchBarLabel, decideDirs, relativeSub, type DirFacts } from "./sessionDirRule";
+import {
+  branchBarLabel,
+  decideDirs,
+  hookCwd,
+  observedConfirmed,
+  relativeSub,
+  type DirFacts,
+} from "./sessionDirRule";
 
 const base: DirFacts = {
   projectPath: "/p",
@@ -56,6 +63,38 @@ describe("panel", () => {
   });
   it("no observed root: panel is the shell base", () => {
     expect(decideDirs(f({ prevBase: "/p" })).panel).toBe("/p");
+  });
+});
+
+describe("observedConfirmed", () => {
+  it("matches the panel dir whatever the separator or trailing slash", () => {
+    expect(observedConfirmed("C:\\p\\.claude\\worktrees\\x", "C:/p/.claude/worktrees/x", "")).toBe(true);
+    expect(observedConfirmed("/p/wt/", "/p/wt", "")).toBe(true);
+  });
+  it("recognises the subfolder-mapped panel dir", () => {
+    expect(observedConfirmed("/repo/.claude/worktrees/x/sub", "/repo/.claude/worktrees/x", "sub")).toBe(true);
+    expect(observedConfirmed("/repo/.claude/worktrees/x/sub", "/repo/.claude/worktrees/x", "")).toBe(false);
+  });
+  it("is false when the panel shows something else or nothing yet", () => {
+    expect(observedConfirmed("/p", "/p/.claude/worktrees/x", "")).toBe(false);
+    expect(observedConfirmed(undefined, "/p/.claude/worktrees/x", "")).toBe(false);
+  });
+});
+
+describe("hookCwd", () => {
+  it("takes the main thread's cwd", () => {
+    expect(hookCwd({ cwd: "/p/wt" })).toBe("/p/wt");
+    expect(hookCwd({ cwd: "/p/wt", agent_id: "" })).toBe("/p/wt");
+  });
+  it("ignores a subagent's cwd", () => {
+    expect(hookCwd({ cwd: "/elsewhere", agent_id: "a1b2" })).toBeNull();
+  });
+  it("is null for a missing, empty or non-string cwd", () => {
+    expect(hookCwd({})).toBeNull();
+    expect(hookCwd({ cwd: "" })).toBeNull();
+    expect(hookCwd({ cwd: 3 })).toBeNull();
+    expect(hookCwd(null)).toBeNull();
+    expect(hookCwd(undefined)).toBeNull();
   });
 });
 

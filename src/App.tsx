@@ -32,6 +32,7 @@ import {
 import { type ChatItem } from "./rootChat";
 import { type PendingDecision } from "./rootProposals";
 import { awaitsUser, holdsOffWorking, needsKind, notificationStatus } from "./statusRules";
+import { hookCwd } from "./sessionDirRule";
 import { type ThemePref } from "./themes";
 import { useClaudeAmbient } from "./hooks/useClaudeAmbient";
 import { useDoneSeen } from "./hooks/useDoneSeen";
@@ -361,7 +362,9 @@ export default function App() {
       if (event === "prompt" || event === "tooluse" || event === "stop" || event === "stopfailure" || event === "sessionend") {
         awaiting.delete(session);
       }
-      if (typeof body?.cwd === "string" && body.cwd) st.noteSessionCwd(session, body.cwd);
+      // Where the agent is working, for the panels. A subagent's hooks are ignored (hookCwd).
+      const cwd = hookCwd(body);
+      if (cwd) st.noteSessionCwd(session, cwd);
       switch (event) {
         case "prompt":
           st.setStatus(session, "running");

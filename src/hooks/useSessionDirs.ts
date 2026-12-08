@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
-import { decideDirs, joinDir, relativeSub, sameDir } from "../sessionDirRule";
+import { decideDirs, joinDir, observedConfirmed, relativeSub, sameDir } from "../sessionDirRule";
 
 const FAST_POLL_MS = 1000;
 /** Confirmed worktrees are re-checked only every Nth tick (the deletion sweep). */
@@ -120,30 +120,35 @@ export function useSessionDirs(): void {
             let projectSub = "";
             let observedSubExists = false;
             if (observedRoot) {
-              const confirmed = prevPanel === observedRoot;
-              if (confirmed && !sweep) {
-                observedExists = true;
-              } else {
-                observedExists = await invoke<boolean>("dir_exists", { path: observedRoot }).catch(
-                  () => confirmed,
-                );
-                if (cancelled) return;
-              }
               const baseDir = wt && (worktreeExists ?? prevBase === wt) ? wt : project.path;
               baseRoot = await resolveRoot(project.path, baseDir, false);
               if (cancelled) return;
+              // No drift (the agent is in its own checkout): whether the observed root exists
+              // decides nothing, so it is not checked at all.
               if (baseRoot && !sameDir(observedRoot, baseRoot)) {
                 const projectRoot = await resolveRoot(project.path, project.path, false);
                 if (cancelled) return;
                 projectSub = relativeSub(project.path, projectRoot);
                 subByProject.set(project.path, projectSub);
+                // Once the panel shows this checkout, its existence falls back to the sweep
+                // cadence like a confirmed worktree.
+                const confirmed = observedConfirmed(prevPanel, observedRoot, projectSub);
+                if (confirmed && !sweep) {
+                  observedExists = true;
+                } else {
+                  observedExists = await invoke<boolean>("dir_exists", {
+                    path: observedRoot,
+                  }).catch(() => confirmed);
+                  if (cancelled) return;
+                }
                 if (projectSub) {
                   const cand = joinDir(observedRoot, projectSub);
-                  if (prevPanel === cand && !sweep) {
+                  const subConfirmed = prevPanel !== undefined && sameDir(prevPanel, cand);
+                  if (subConfirmed && !sweep) {
                     observedSubExists = true;
                   } else {
                     observedSubExists = await invoke<boolean>("dir_exists", { path: cand }).catch(
-                      () => prevPanel === cand,
+                      () => subConfirmed,
                     );
                     if (cancelled) return;
                   }

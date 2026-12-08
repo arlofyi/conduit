@@ -52,6 +52,34 @@ export const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
 export const sameDir = (a: string, b: string) => norm(a) === norm(b);
 export const joinDir = (root: string, sub: string) => norm(root) + "/" + sub;
 
+/**
+ * Is the panel already showing the observed checkout (confirmed on an earlier tick)? Then
+ * its existence is re-checked only on the sweep cadence, not every tick. Compared as
+ * directories, not strings: git prints `C:/…` where the stored path may say `C:\…`, and a
+ * subfolder project's panel is `<observedRoot>/<projectSub>`, not the root itself.
+ */
+export function observedConfirmed(
+  prevPanel: string | undefined,
+  observedRoot: string,
+  projectSub: string,
+): boolean {
+  if (prevPanel === undefined) return false;
+  if (sameDir(prevPanel, observedRoot)) return true;
+  return projectSub !== "" && sameDir(prevPanel, joinDir(observedRoot, projectSub));
+}
+
+/**
+ * The directory a hook body reports, if it may move the panels. A subagent's hooks carry a
+ * non-empty `agent_id` (the main thread's never do), and a subagent can wander or run in its
+ * own isolated worktree: following it would move the panels off the session's real work.
+ */
+export function hookCwd(body: unknown): string | null {
+  if (body === null || typeof body !== "object") return null;
+  const { cwd, agent_id } = body as { cwd?: unknown; agent_id?: unknown };
+  if (typeof agent_id === "string" && agent_id !== "") return null;
+  return typeof cwd === "string" && cwd !== "" ? cwd : null;
+}
+
 /** Path of `projectPath` relative to its repo root ("" if equal or not beneath it). */
 export function relativeSub(projectPath: string, projectRoot: string | null): string {
   if (!projectRoot) return "";
