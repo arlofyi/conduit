@@ -1,0 +1,91 @@
+// Typed routes over a path string. Pure: imports nothing from the app.
+// Paths carry no leading "#"; history.ts adds and strips it.
+// Trailing slash policy: strict. "/" is home; "/now/" is NOT a route, so it is home.
+
+export type ProjectMode = "panes" | "board" | "continuity";
+export type Route =
+  | { name: "home" }
+  | { name: "project"; projectId: string; mode: ProjectMode; sessionId?: string }
+  | { name: "canvas" }
+  | { name: "room"; chatId: string }
+  | { name: "now" }
+  | { name: "work" }
+  | { name: "docs" };
+
+const HOME: Route = { name: "home" };
+
+export function parseRoute(path: string): Route {
+  try {
+    if (!path.startsWith("/") || path === "/") return HOME;
+    const raw = path.slice(1).split("/");
+    if (raw.some((s) => s === "")) return HOME;
+    const seg = raw.map(decodeURIComponent);
+    const [head, a, b, c] = seg;
+    switch (head) {
+      case "canvas": case "now": case "work": case "docs":
+        return seg.length === 1 ? { name: head } : HOME;
+      case "rooms":
+        return seg.length === 2 ? { name: "room", chatId: a } : HOME;
+      case "project":
+        if (seg.length === 2) return { name: "project", projectId: a, mode: "panes" };
+        if (seg.length === 3 && (b === "board" || b === "continuity"))
+          return { name: "project", projectId: a, mode: b };
+        if (seg.length === 4 && b === "s")
+          return { name: "project", projectId: a, mode: "panes", sessionId: c };
+        return HOME;
+      default:
+        return HOME;
+    }
+  } catch {
+    return HOME;
+  }
+}
+
+export function formatRoute(r: Route): string {
+  const e = encodeURIComponent;
+  switch (r.name) {
+    case "home": return "/";
+    case "canvas": case "now": case "work": case "docs": return "/" + r.name;
+    case "room": return `/rooms/${e(r.chatId)}`;
+    case "project": {
+      const base = `/project/${e(r.projectId)}`;
+      if (r.mode === "board" || r.mode === "continuity") return `${base}/${r.mode}`;
+      return r.sessionId ? `${base}/s/${e(r.sessionId)}` : base;
+    }
+  }
+}
+
+export function sameRoute(a: Route, b: Route): boolean {
+  if (a.name !== b.name) return false;
+  if (a.name === "project" && b.name === "project")
+    return a.projectId === b.projectId && a.mode === b.mode
+      && (a.mode === "panes" ? a.sessionId : undefined) === (b.mode === "panes" ? b.sessionId : undefined);
+  if (a.name === "room" && b.name === "room") return a.chatId === b.chatId;
+  return true;
+}
+
+export type Exists = {
+  project(id: string): boolean;
+  session(projectId: string, id: string): boolean;
+  room(id: string): boolean;
+  boardEnabled: boolean;
+  continuityEnabled: boolean;
+  canvasEnabled: boolean;
+};
+
+/** Returns `r` itself when nothing needs to change, a new object otherwise. */
+export function resolveRoute(r: Route, e: Exists): Route {
+  switch (r.name) {
+    case "canvas": return e.canvasEnabled ? r : HOME;
+    case "room": return e.room(r.chatId) ? r : HOME;
+    case "project": {
+      if (!e.project(r.projectId)) return HOME;
+      if ((r.mode === "board" && !e.boardEnabled) || (r.mode === "continuity" && !e.continuityEnabled))
+        return { name: "project", projectId: r.projectId, mode: "panes" };
+      if (r.sessionId !== undefined && !e.session(r.projectId, r.sessionId))
+        return { name: "project", projectId: r.projectId, mode: r.mode };
+      return r;
+    }
+    default: return r;
+  }
+}
