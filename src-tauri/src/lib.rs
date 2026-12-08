@@ -82,10 +82,12 @@ mod root_chat_options;
 mod root_mcp;
 mod routing;
 mod vault;
+mod vault_commands;
 mod vault_index;
 mod vault_ops;
 mod vault_paths;
 mod vault_scan;
+mod vault_watch;
 // tmux is the only source of a rendered screen, and tmux is not a Windows thing.
 #[cfg(not(windows))]
 mod screen_rules;
@@ -3784,6 +3786,9 @@ pub fn run() {
         .manage(Arc::new(root_chat::RootChatState::default()))
         .manage(Arc::new(hookbus::HookBus::default()))
         .manage(Arc::new(broker::Broker::default()))
+        .manage(Arc::new(vault_watch::VaultState::new(
+            store::data_dir().join("docs.json"),
+        )))
         .manage(Arc::new(asks::Asks::default()))
         .manage(Arc::new(asks::AskGate::default()))
         .manage(Arc::new(proposals::Proposals::default()))
@@ -3853,6 +3858,10 @@ pub fn run() {
             let pty = app.state::<Arc<PtyManager>>().inner().clone();
             let store = app.state::<Arc<Store>>().inner().clone();
             let tasks = app.state::<Arc<TaskBoard>>().inner().clone();
+            vault_watch::start(
+                app.handle().clone(),
+                app.state::<Arc<vault_watch::VaultState>>().inner().clone(),
+            );
 
             // Windows: never let a child inherit Conduit's own working directory. For the
             // installed app that is `C:\Program Files\Conduit`, and after an MSI update it can
@@ -4309,6 +4318,23 @@ pub fn run() {
             quit_app,
             prepare_for_update,
             resolve_terminal_path,
+            vault_commands::vault_status,
+            vault_commands::vault_registered,
+            vault_commands::vault_attach,
+            vault_commands::vault_create,
+            vault_commands::vault_index,
+            vault_commands::vault_settings,
+            vault_commands::vault_set_visible,
+            vault_commands::vault_refresh,
+            vault_commands::vault_read,
+            vault_commands::vault_create_note,
+            vault_commands::vault_create_folder,
+            vault_commands::vault_rename,
+            vault_commands::vault_trash,
+            vault_commands::vault_search,
+            vault_commands::vault_asset,
+            vault_commands::vault_download,
+            vault_commands::vault_absolute_path,
             notify_user,
             open_in_vscode,
             open_external,

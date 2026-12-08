@@ -121,14 +121,9 @@ fn fence_marker(line: &str) -> Option<(char, usize, bool)> {
 }
 
 fn starts_with_at(chars: &[char], at: usize, pat: &str) -> bool {
-    let mut i = at;
-    for p in pat.chars() {
-        if chars.get(i) != Some(&p) {
-            return false;
-        }
-        i += 1;
-    }
-    true
+    pat.chars()
+        .enumerate()
+        .all(|(i, p)| chars.get(at + i) == Some(&p))
 }
 
 fn blank(chars: &mut [char], from: usize, to: usize) {

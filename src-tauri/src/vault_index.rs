@@ -340,6 +340,9 @@ impl<'a> Resolver<'a> {
 }
 
 /// Resolve one link target, by Obsidian's rules. `aliases` maps a note path to its aliases.
+/// `build` keeps one `Resolver` for a whole index; this one-shot form is what the shared
+/// fixture is checked through.
+#[cfg(test)]
 pub fn resolve(
     target: &str,
     from: &str,

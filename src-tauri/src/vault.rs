@@ -239,6 +239,7 @@ pub fn decide(
     registered: &[RegisteredVault],
     documents: &Path,
 ) -> (VaultStatus, Option<String>) {
+    let mut gone: Option<&str> = None;
     if let Some(saved) = saved.filter(|s| !s.is_empty()) {
         let p = Path::new(saved);
         match fs::read_dir(p) {
@@ -252,10 +253,19 @@ pub fn decide(
                     None,
                 );
             }
-            Err(_) => {}
+            Err(_) => gone = Some(saved),
         }
     }
     match registered {
+        // The saved folder is missing and there is nothing else to offer: say so. An
+        // unplugged drive must not read as "you have no vault, make one".
+        [] if gone.is_some() => (
+            VaultStatus::Unreadable {
+                path: gone.unwrap_or_default().to_string(),
+                reason: "This folder is no longer there.".into(),
+            },
+            None,
+        ),
         [] => (
             VaultStatus::None {
                 suggested_path: documents
@@ -480,6 +490,17 @@ mod tests {
             matches!(status, VaultStatus::Attached { ref path, .. } if *path == other.to_string_lossy())
         );
         assert_eq!(save, Some(other.to_string_lossy().to_string()));
+    }
+
+    #[test]
+    fn decide_saved_path_gone_with_nothing_registered_is_unreadable_not_create() {
+        // An unplugged drive must not look like "you have no vault, make one".
+        let (status, save) = decide(Some("/nope/gone"), &[], Path::new("/docs"));
+        assert!(
+            matches!(status, VaultStatus::Unreadable { ref path, .. } if path == "/nope/gone"),
+            "{status:?}"
+        );
+        assert_eq!(save, None);
     }
 
     #[cfg(unix)]
