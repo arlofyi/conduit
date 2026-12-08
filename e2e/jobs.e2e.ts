@@ -7,10 +7,11 @@ import { E2E_DATA_DIR } from "../wdio.conf";
 
 /**
  * `conduit run`, as the user sees it: an agent hands Conduit a command through the real
- * shim, and the Jobs tab appears, shows its output, and can stop it.
+ * shim, and it shows under Activity, with its output, and can be stopped there.
  *
  * `src-tauri/tests/cli_jobs.rs` covers the shim-to-engine chain. What only this can check
- * is the window: the tab existing only while there are jobs, the live output, the Stop
+ * is the window: the Jobs segment existing only while there are jobs, the Activity tab's
+ * count of running ones, the live output, the Stop
  * button, and the list following a job to its end.
  *
  * No agent is spawned: the shim is run directly, exactly as an agent's shell tool would.
@@ -40,7 +41,13 @@ const clickFirst = (selector: string, startsWith?: string): Promise<boolean> =>
     startsWith ?? null,
   ) as Promise<boolean>;
 
-const jobsTab = async () => (await text(".bottom-panel .panel-tab")).find((t) => t.startsWith("Jobs"));
+// Jobs are a segment of the bottom panel's Activity tab. The tab carries the number of
+// running jobs; the segment exists only while the project has a job. The tab itself can be
+// there with no job at all (Decisions and Messages live in it too), so only the segment
+// answers "is there a job".
+const activityTab = async () =>
+  (await text(".bottom-panel .panel-tab")).find((t) => t.startsWith("Activity"));
+const jobsSegment = async () => (await text(".bottom-panel .seg-btn")).find((t) => t === "Jobs");
 
 describe("jobs started with conduit run", () => {
   let shim: string;
@@ -62,8 +69,10 @@ describe("jobs started with conduit run", () => {
     );
   });
 
-  it("has no Jobs tab until there is a job", async () => {
-    expect(await jobsTab()).toBeUndefined();
+  it("has no Jobs segment until there is a job", async () => {
+    // Open Activity if it exists (continuity may have put it there) so the segments render.
+    await clickFirst(".bottom-panel .panel-tab", "Activity");
+    expect(await jobsSegment()).toBeUndefined();
   });
 
   it("shows a running job with its output", async () => {
@@ -74,11 +83,16 @@ describe("jobs started with conduit run", () => {
     }).trim();
     expect(id).toMatch(/^j\d+$/);
 
-    await browser.waitUntil(async () => (await jobsTab()) === "Jobs 1", {
+    await browser.waitUntil(async () => (await activityTab()) === "Activity 1", {
       timeout: 10_000,
-      timeoutMsg: "the Jobs tab did not appear with one running job",
+      timeoutMsg: "the Activity tab did not show one running job",
     });
-    expect(await clickFirst(".bottom-panel .panel-tab", "Jobs")).toBe(true);
+    expect(await clickFirst(".bottom-panel .panel-tab", "Activity")).toBe(true);
+    await browser.waitUntil(async () => (await jobsSegment()) === "Jobs", {
+      timeout: 5_000,
+      timeoutMsg: "the Jobs segment did not appear",
+    });
+    expect(await clickFirst(".bottom-panel .seg-btn", "Jobs")).toBe(true);
 
     await browser.waitUntil(async () => (await text(".job-row .job-name")).includes("e2e-job"), {
       timeout: 5_000,
@@ -97,8 +111,10 @@ describe("jobs started with conduit run", () => {
       timeout: 15_000,
       timeoutMsg: "the job did not read as stopped after Stop",
     });
-    // Nothing running: the label drops its count, and the Stop button is gone.
-    expect(await jobsTab()).toBe("Jobs");
+    // Nothing running: the tab drops its count, the finished job keeps its segment, and
+    // the Stop button is gone.
+    expect(await activityTab()).toBe("Activity");
+    expect(await jobsSegment()).toBe("Jobs");
     expect(await text(".job-stop")).toEqual([]);
   });
 
