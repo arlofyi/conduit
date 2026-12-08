@@ -98,10 +98,16 @@ fn record_of(store: &crate::store::Store, id: &str) -> Option<PluginRecord> {
     store.list_plugins().into_iter().find(|r| r.id == id)
 }
 
-/// Pin the user's approval to the files as they are right now.
+/// True when the hash computed from disk is the one the user was shown.
+pub fn approval_matches(computed: &str, expected: &str) -> bool {
+    !computed.is_empty() && computed == expected
+}
+
+/// Pin the user's approval to the files the user reviewed (`expected_hash`).
 #[tauri::command(async)]
 pub fn approve_app_plugin(
     id: String,
+    expected_hash: String,
     store: State<'_, Arc<crate::store::Store>>,
 ) -> Result<(), String> {
     let dir = checked_dir(&id)?;
@@ -113,6 +119,11 @@ pub fn approve_app_plugin(
     }
     if m.id != id || !validate_manifest(&m, &id, env!("CARGO_PKG_VERSION")).is_empty() {
         return Err(Refusal::Invalid.message().into());
+    }
+    if !approval_matches(&bundle.hash, &expected_hash) {
+        return Err(
+            "this plugin's files changed while you were reviewing it; review it again".into(),
+        );
     }
     let hash = bundle.hash;
     store.update_plugin_record(&id, |r| {
@@ -174,9 +185,27 @@ pub fn write_data_file(dir: &Path, json: &str) -> Result<(), String> {
         return Err("data is too large".into());
     }
     serde_json::from_str::<serde_json::Value>(json).map_err(|_| "data is not valid JSON")?;
-    // Temp file beside data.json, then rename into place.
-    crate::machines::write_private(&dir.join("data.json"), json.as_bytes(), 0o600)
-        .map_err(|e| e.to_string())
+    // Unique temp file beside data.json (never an existing name), then rename.
+    use std::io::Write;
+    let tmp = dir.join(format!("data.json.{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, dir.join("data.json"))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(|e| e.to_string())
 }
 
 /// Data commands serve only a plugin that may run as it stands on disk.
@@ -387,5 +416,40 @@ mod tests {
         // a refused write leaves the good file in place
         assert_eq!(read_data_file(&dir).as_deref(), Some(r#"{"a":1}"#));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_saves_leave_a_parseable_file() {
+        let dir = temp_plugin_dir();
+        let handles: Vec<_> = (0..8)
+            .map(|t| {
+                let d = dir.clone();
+                std::thread::spawn(move || {
+                    for i in 0..25 {
+                        let json = format!(r#"{{"t":{t},"i":{i},"pad":"{}"}}"#, "x".repeat(4096));
+                        write_data_file(&d, &json).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let got = read_data_file(&dir).expect("data.json parses");
+        assert!(serde_json::from_str::<serde_json::Value>(&got).is_ok());
+        let tmps = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(tmps, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn approval_matches_cases() {
+        assert!(approval_matches("abc", "abc"));
+        assert!(!approval_matches("abc", "xyz"));
+        assert!(!approval_matches("", ""));
     }
 }
