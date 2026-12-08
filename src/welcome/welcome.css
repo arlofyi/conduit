@@ -1,0 +1,1211 @@
+/*
+ * The welcome a new copy of Conduit opens on (src/welcome), and the first-steps list on
+ * Now. Ported from Conduit Rooms' welcome: its measurements, its motion.
+ *
+ * Everything here is scoped under .welcome or .first-steps and built on theme.css's
+ * variables, so all three themes carry. Motion is opacity and transform only.
+ */
+
+.welcome,
+.first-steps {
+  --w-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --w-line: color-mix(in srgb, var(--border) 70%, transparent);
+  --w-line-strong: color-mix(in srgb, var(--border) 55%, var(--text-dim));
+  --w-raise: color-mix(in srgb, var(--sidebar-bg) 70%, transparent);
+  --w-raise-quiet: color-mix(in srgb, var(--sidebar-bg) 55%, transparent);
+  --w-accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --w-accent-line: color-mix(in srgb, var(--accent) 34%, transparent);
+  --w-accent-wash: color-mix(in srgb, var(--accent) 6%, var(--sidebar-bg));
+  --w-soft: color-mix(in srgb, var(--text-bright) 45%, var(--text-mid));
+}
+
+/* ---- The window ---- */
+
+.welcome {
+  position: fixed;
+  inset: 0;
+  /* Over the app and its panels; under dialogs (1000), so an update prompt still shows. */
+  z-index: 950;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel-bg);
+  color: var(--text-bright);
+  font-family: var(--ui-font);
+  font-size: 12px;
+  -webkit-font-smoothing: antialiased;
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.welcome-drag {
+  height: var(--titlebar-h);
+  flex-shrink: 0;
+}
+
+.welcome-scroll {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 24px 24px;
+}
+
+.welcome-column {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  height: 536px;
+  margin: auto;
+}
+
+.welcome-top {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 26px;
+}
+
+.welcome-top .welcome-btn {
+  margin-left: auto;
+  margin-right: -10px;
+}
+
+.welcome-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+}
+
+.welcome-progress li {
+  width: 6px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--w-line-strong);
+  transition:
+    width 300ms var(--w-ease),
+    background-color 300ms var(--w-ease);
+}
+
+.welcome-progress li.passed {
+  background: var(--w-accent-line);
+}
+
+.welcome-progress li.current {
+  width: 24px;
+  background: var(--accent);
+}
+
+.welcome-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+/* ---- One step ---- */
+
+.welcome-step {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  margin-top: 24px;
+}
+
+.welcome-step.forward {
+  animation: welcome-step-forward 320ms var(--w-ease) both;
+}
+
+.welcome-step.back {
+  animation: welcome-step-back 320ms var(--w-ease) both;
+}
+
+.welcome-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.welcome-header {
+  flex-shrink: 0;
+}
+
+.welcome-header h1 {
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--text-bright);
+}
+
+.welcome-header.hero h1 {
+  margin-top: 16px;
+  font-size: 26px;
+  letter-spacing: -0.02em;
+}
+
+.welcome-header.hero img {
+  display: block;
+  width: 44px;
+  height: 44px;
+  margin-left: -2px;
+}
+
+.welcome-lead {
+  max-width: 66ch;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.625;
+  color: var(--text-mid);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.welcome-header.hero .welcome-lead {
+  max-width: 62ch;
+  font-size: 14px;
+}
+
+/*
+ * The scrollbar has a gutter of its own outside the column, kept whether or not there is
+ * anything to scroll, so the content is the same width on every step. What runs past the
+ * bottom fades out instead of being cut by a line, and the padding keeps the last of it
+ * clear of the fade.
+ */
+.welcome-body {
+  flex: 1;
+  min-height: 0;
+  margin: 20px -20px 0 0;
+  padding: 0 12px 20px 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to bottom, black calc(100% - 20px), transparent);
+}
+
+.welcome-hero-body {
+  flex: 1;
+  min-height: 0;
+  margin-top: 24px;
+  padding-bottom: 20px;
+  /* The scene is sized to fit; a larger system font must not run it under the buttons. */
+  overflow: hidden;
+}
+
+.welcome-footer {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+  height: 30px;
+}
+
+.welcome-footer-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.welcome-footer .welcome-btn.back {
+  margin-left: -10px;
+  padding-left: 10px;
+}
+
+/* ---- Buttons ---- */
+
+.welcome-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--sidebar-bg);
+  color: var(--text-bright);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 120ms ease-out,
+    background-color 120ms ease-out,
+    border-color 120ms ease-out,
+    transform 120ms ease-out;
+}
+
+.welcome-btn:hover:not(:disabled) {
+  border-color: var(--w-accent-line);
+  background: var(--w-accent-wash);
+}
+
+.welcome-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.welcome-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.welcome-btn:focus-visible,
+.welcome-theme:focus-visible,
+.welcome-link:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 1px;
+}
+
+.welcome-btn.sm {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.welcome-btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--panel-bg);
+  font-weight: 500;
+}
+
+.welcome-btn.primary:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-bright));
+}
+
+.welcome-btn.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-mid);
+}
+
+.welcome-btn.ghost:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--selection-bg);
+  color: var(--text-bright);
+}
+
+.welcome-btn.icon {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-mid);
+}
+
+.welcome-link {
+  border: 0;
+  background: none;
+  color: var(--text-mid);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--w-line-strong);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.welcome-link:hover {
+  color: var(--text-bright);
+}
+
+/* ---- Words ---- */
+
+.welcome-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-bright);
+}
+
+.welcome-note {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-mid);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.welcome-note.dim {
+  color: var(--text-dim);
+}
+
+.welcome-note.bad {
+  color: var(--red);
+}
+
+.welcome-rise-in {
+  animation: welcome-rise-in 200ms var(--w-ease) both;
+}
+
+/* ---- The mark at the head of a row ---- */
+
+.welcome-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+}
+
+.welcome-mark.ready {
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+  color: var(--green);
+  animation: welcome-pop-in 220ms var(--w-ease) both;
+}
+
+.welcome-mark.open {
+  border: 1px dashed var(--w-line-strong);
+}
+
+.welcome-mark.open.urgent,
+.welcome-mark.partial {
+  border: 1px solid color-mix(in srgb, var(--amber) 70%, transparent);
+}
+
+.welcome-mark.partial::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--amber);
+}
+
+/* ---- The preview on the first step ---- */
+
+.welcome-preview {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--w-raise);
+}
+
+.welcome-preview-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.welcome-preview-place {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.welcome-line {
+  display: flex;
+  gap: 10px;
+  transition:
+    opacity 300ms var(--w-ease),
+    transform 300ms var(--w-ease);
+}
+
+.welcome-line.waiting {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.welcome-line-face {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: var(--selection-bg);
+  color: var(--text-mid);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.welcome-line-words {
+  flex: 1;
+  min-width: 0;
+}
+
+.welcome-line-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--text-bright);
+}
+
+.welcome-line-name span {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-dim);
+}
+
+.welcome-line-said {
+  position: relative;
+  margin-top: 2px;
+}
+
+.welcome-line-said p {
+  font-size: 13px;
+  line-height: 1.625;
+  color: var(--w-soft);
+  transition: opacity 200ms;
+}
+
+.welcome-line.typing .welcome-line-said p {
+  opacity: 0;
+}
+
+.welcome-dots {
+  position: absolute;
+  top: 7px;
+  left: 0;
+  display: flex;
+  gap: 4px;
+}
+
+.welcome-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--text-mid);
+  animation: welcome-bob 1.4s ease-in-out infinite;
+}
+
+.welcome-dots span:nth-child(2) {
+  animation-delay: 160ms;
+}
+
+.welcome-dots span:nth-child(3) {
+  animation-delay: 320ms;
+}
+
+/* ---- The computer check ---- */
+
+.welcome-rows {
+  list-style: none;
+}
+
+.welcome-row {
+  display: flex;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--w-line);
+}
+
+.welcome-row:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.welcome-row .welcome-mark {
+  margin-top: 1px;
+}
+
+.welcome-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.welcome-row-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.welcome-row-found {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-mid);
+}
+
+.welcome-row-found.needed {
+  color: var(--amber);
+}
+
+.welcome-row-found.optional {
+  color: var(--text-dim);
+}
+
+.welcome-fix {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--w-raise);
+  animation: welcome-rise-in 200ms var(--w-ease) both;
+}
+
+.welcome-fix-step {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.welcome-fix-step > p {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-bright);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.welcome-fix-do {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.welcome-command {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 2px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-bg);
+  font-family: var(--mono-font);
+  font-size: 11px;
+}
+
+.welcome-command > span {
+  color: var(--text-dim);
+}
+
+.welcome-command code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-bright);
+  font-family: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.welcome-also {
+  padding-top: 10px;
+  border-top: 1px solid var(--w-line);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+.welcome-also > p {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.welcome-also .welcome-link {
+  font-size: inherit;
+}
+
+.welcome-agents {
+  margin-top: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  list-style: none;
+  animation: welcome-rise-in 200ms var(--w-ease) both;
+}
+
+.welcome-agent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 5px 8px 5px 12px;
+  border-top: 1px solid var(--w-line);
+  background: var(--w-raise-quiet);
+}
+
+.welcome-agent:first-child {
+  border-top: 0;
+}
+
+.welcome-agent .welcome-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.welcome-agent-found {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.welcome-agent-found.yes {
+  color: var(--text-mid);
+}
+
+.welcome-skeleton {
+  border-radius: 4px;
+  background: var(--selection-bg);
+  animation: welcome-pulse 1.6s ease-in-out infinite;
+}
+
+.welcome-looking-words {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  height: 37px;
+}
+
+.welcome-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-bright);
+}
+
+.welcome-notice p {
+  flex: 1;
+  min-width: 0;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* ---- Cards: projects, tips ---- */
+
+.welcome-card {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  list-style: none;
+}
+
+.welcome-card-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--w-line);
+  background: var(--w-raise-quiet);
+}
+
+.welcome-card-row:first-child {
+  border-top: 0;
+}
+
+.welcome-card-row.tip {
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.welcome-card-row.more {
+  font-size: 11.5px;
+  color: var(--text-mid);
+}
+
+.welcome-card-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.welcome-card-main p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.welcome-card-path {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.welcome-swatch {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--proj-accent, var(--selection-bg));
+  color: var(--panel-bg);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 24px;
+  text-align: center;
+}
+
+.welcome-card-add {
+  border-top: 1px solid var(--w-line);
+}
+
+.welcome-card-add:first-child {
+  border-top: 0;
+}
+
+.welcome-card-add button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-mid);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
+}
+
+.welcome-card-add button:hover:not(:disabled) {
+  background: var(--w-accent-wash);
+  color: var(--text-bright);
+}
+
+.welcome-card-add button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: -2px;
+}
+
+.welcome-swatch.add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--w-line-strong);
+  background: transparent;
+  color: var(--text-mid);
+}
+
+.welcome-card + .welcome-note {
+  margin-top: 10px;
+}
+
+.welcome-tip-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 18px;
+  color: var(--accent);
+}
+
+.welcome-kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel-bg);
+  color: var(--text-mid);
+  font-family: var(--ui-font);
+  font-size: 10.5px;
+}
+
+/* ---- The project form ---- */
+
+.welcome-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.welcome-field label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-bright);
+}
+
+.welcome-field-row {
+  display: flex;
+  gap: 6px;
+}
+
+.welcome-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--sidebar-bg);
+  color: var(--text-bright);
+  font-family: var(--mono-font);
+  font-size: 11.5px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.welcome-input::placeholder {
+  color: var(--text-dim);
+}
+
+.welcome-input:focus {
+  border-color: var(--w-accent-line);
+  outline: none;
+}
+
+/* ---- Look, notifications, statistics ---- */
+
+.welcome-section + .welcome-section {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--w-line);
+}
+
+.welcome-section.split {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.welcome-section.split > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The app's own switch row (TelemetryToggle), set flush in the welcome's column. */
+.welcome-section .setting-row {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.welcome-section .setting-row-head {
+  padding: 0;
+}
+
+.welcome-section .setting-row-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-bright);
+}
+
+.welcome-themes {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.welcome-theme {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 6px 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-mid);
+  font-family: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease-out,
+    color 120ms ease-out;
+}
+
+.welcome-theme:hover {
+  border-color: var(--w-accent-line);
+  color: var(--text-bright);
+}
+
+.welcome-theme.chosen {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  color: var(--text-bright);
+}
+
+.welcome-theme-window {
+  display: flex;
+  height: 44px;
+  overflow: hidden;
+  border-radius: 5px;
+}
+
+.welcome-theme-window.auto > div {
+  display: flex;
+  flex: 1;
+}
+
+.welcome-theme-side {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 34%;
+  padding: 7px 5px;
+}
+
+.welcome-theme-side i,
+.welcome-theme-main i {
+  display: block;
+  height: 3px;
+  border-radius: 999px;
+}
+
+.welcome-theme-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 6px;
+}
+
+.welcome-theme-label {
+  padding: 0 2px;
+}
+
+.welcome-allowed {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
+  height: 30px;
+  font-size: 12.5px;
+  color: var(--green);
+  animation: welcome-rise-in 200ms var(--w-ease) both;
+}
+
+/* ---- First steps, on Now ---- */
+
+.first-steps {
+  margin-bottom: 22px;
+  animation: welcome-rise-in 200ms var(--w-ease) both;
+}
+
+.first-steps-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 24px;
+}
+
+.first-steps-head h3 {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-mid);
+}
+
+.first-steps-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+.first-steps-bar {
+  width: 80px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.first-steps-bar span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transform-origin: left;
+  transition: transform 500ms var(--w-ease);
+}
+
+.first-steps-head .welcome-btn.icon {
+  margin-left: auto;
+}
+
+.first-steps-list {
+  margin-top: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--sidebar-bg);
+  list-style: none;
+}
+
+.first-steps-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 8px 0 14px;
+  border-top: 1px solid var(--w-line);
+  container-type: inline-size;
+  transition: background-color 200ms;
+}
+
+.first-steps-row:first-child {
+  border-top: 0;
+}
+
+.first-steps-row.next {
+  background: var(--w-accent-wash);
+}
+
+.first-steps-row h4 {
+  flex-shrink: 0;
+  width: 196px;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-bright);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.first-steps-row.done h4 {
+  color: var(--text-mid);
+  text-decoration: line-through;
+  text-decoration-color: var(--w-line-strong);
+}
+
+.first-steps-why {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--text-mid);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.first-steps-row.done .first-steps-why {
+  color: var(--text-dim);
+}
+
+/* The reason is the first thing to go when the page is narrow. */
+@container (max-width: 520px) {
+  .first-steps-why {
+    display: none;
+  }
+}
+
+.first-steps-end {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: auto;
+  padding-left: 8px;
+}
+
+.first-steps-end span {
+  padding-right: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.first-steps-end span.done {
+  color: var(--green);
+}
+
+.first-steps-all {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--sidebar-bg);
+}
+
+.first-steps-all p {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-bright);
+}
+
+/* ---- Motion ---- */
+
+/* A step arrives from the side you are heading to, so going back looks like going back. */
+@keyframes welcome-step-forward {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+@keyframes welcome-step-back {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+
+@keyframes welcome-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes welcome-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6) translateY(6px);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.05) translateY(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes welcome-bob {
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes welcome-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome *,
+  .welcome *::before,
+  .welcome *::after,
+  .first-steps,
+  .first-steps *,
+  .welcome-step {
+    animation: none !important;
+    transition: none !important;
+  }
+}

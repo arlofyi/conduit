@@ -106,3 +106,8 @@
     animation: none;
   }
 }
+
+/* The agent screens' own tokens and CSS (src/agents). Last on purpose: the `initial`
+   resets above clear every token defined before them, so tokens added here must come
+   after. Tailwind inlines an @import wherever it stands. */
+@import "./agents/tokens.css";

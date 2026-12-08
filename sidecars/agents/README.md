@@ -1,0 +1,80 @@
+# Conduit's agents engine
+
+The program behind the Agents section: hired agents, their chats, their schedules.
+
+It is **Conduit Rooms' sidecar**, copied from `conduit-rooms` at commit `458078e`
+(`apps/sidecar` → here, `packages/shared` → `shared/`), and compiled to one executable so
+Conduit can ship it with no Node and no `node_modules`. Design:
+`docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
+
+This is its own project, like `sidecars/matrix-adapter`: Conduit's root `pnpm install`
+does not install it.
+
+```bash
+pnpm install
+pnpm typecheck
+pnpm test           # on Node, with the real node:sqlite
+bunx --bun vitest run --config vitest.bun.config.ts   # on Bun, with runtime/sqlite.ts
+bun run build.ts              # → src-tauri/binaries/conduit-agents-<this machine's triple>
+bun run build.ts --universal  # → …/conduit-agents-universal-apple-darwin (both Macs, joined with lipo)
+```
+
+## How it ships
+
+Only the macOS release carries it (`.github/workflows/release.yml`, the macOS leg):
+the workflow builds the universal binary and passes
+`src-tauri/tauri.release-macos.conf.json`, which names it as an external binary and adds
+`entitlements.release.plist`. Tauri signs and notarizes it with the app, and it lands
+beside Conduit's own executable, where `agents_host::find_binary` looks.
+
+- **Not in `tauri.conf.json`, on purpose.** An external binary named there must exist for
+  every build: dev, CI, Windows, Linux. A build without the engine is an ordinary build
+  whose Agents section says so.
+- **`allow-jit` is required and is all that is required** (measured 2026-12-08 on an
+  ad-hoc hardened copy: without it the engine stops at `SharedArrayBuffer is not
+  defined`; with it alone it starts).
+- **The join survives.** Both halves of the universal binary were run after `lipo`
+  (the x86_64 half under Rosetta).
+- It builds from this repository alone. `open-graph-memory` (an agent's long memory) is
+  copied into `vendor/open-graph-memory`, unmodified, Apache-2.0; `vendor/…/NOTICE.md`
+  says from which commit and why. A test fails if a dependency fetched from a git
+  repository is added.
+- About 160 MB is added to the universal app (two runtimes of about 80 MB each).
+- NOT yet done by anyone: a real notarized release run. The entitlement was tested with
+  an ad-hoc signature, not Apple's notary service.
+
+## What differs from Rooms' sidecar
+
+Kept small and in few places on purpose, so a later copy from Rooms is a readable diff.
+
+| Where | What | Why |
+| --- | --- | --- |
+| `runtime/sqlite.ts`, `build.ts` | `node:sqlite` is replaced by a stand-in over `bun:sqlite` at build time | Bun has no `node:sqlite`; the compiled binary stopped at boot without it |
+| `src/config.ts` | `CONDUIT_EMBEDDED`, `ROOMS_ALLOWED_ORIGINS`, `CONDUIT_PARENT_PID`, `CONDUIT_CLAUDE_PATH` | What Conduit hands it |
+| `src/leads/agentSdkRuntime.ts` | `pathToClaudeCodeExecutable` when a path is given | The Agent SDK's own Claude runtime lives in its package folder, which a single binary does not have |
+| `src/leads/appTools.ts` | `embedded`: no tool that reaches a session or a repo | Conduit decides who may read or type into a session; these tools do not go through its rules |
+| `src/http/server.ts` | `/api/sessions`, `/api/session-tools`, `/api/browser` answer 404 when embedded | The same, for the routes |
+| `src/connectors/passThrough.ts`, mounted in `src/http/server.ts` before the token check; `target` on `Connectors`; `GET /api/connectors/:id/mcp-address` | A connected service is served again at `/api/mcp/<connector id>?key=…` for Conduit's own coding sessions, with the sign-in added on the way through | An agent cannot hold a sign-in that expires hourly, and a token must not sit in an agent's config. The key is derived per connector; any `Origin` is refused first |
+| `src/leads/agentSdkRuntime.ts` `failureFromError` | Logs the runtime's own error when a wake cannot start, and turns "Claude Code is too old" into a sentence naming both versions | Inside Conduit the `claude` is the user's own install. A service's reply failed with only "The lead could not start." while the cause was a Claude Code one version short (2026-12-08) |
+| `src/main.ts` | When embedded: no session watcher, no idle check, no gate warm-up; exits when Conduit's process is gone | Nothing to watch; no call to Ollama at boot; never outlive the app |
+
+Everything else is Rooms' code unchanged, including what Conduit does not show (rooms,
+leads, the tracker, docs). The sidecar is one program and an agent's turn imports most of
+it; switching families off at one flag is smaller and truer than carving them out.
+
+## Rules
+
+- **It writes only inside its own data directory** (`ROOMS_DATA_DIR`). It READS Conduit's
+  `state.json` and must never write there or beside it: an unreadable `state.json` is an
+  empty store, and Conduit's startup sweep then ends every running session.
+- **Two test runs, both green, before a build is trusted.** Node says the program is
+  right; the Bun run says the stand-in behaves the same under it. `runtime/sqlite.test.ts`
+  holds the behaviours relied on (a missing row is `undefined`, not `null`).
+- **`CONDUIT_EMBEDDED` is the exact value `1`.** Anything else is Rooms' own sidecar.
+
+## Checked by hand on 2026-12-08 (macOS arm64)
+
+With the compiled binary alone in an empty folder: it listens, refuses a missing token and
+a foreign `Origin`, answers 404 for a closed route, hires an agent, the agent replies to a
+message, a schedule runs and its report lands in the chat, it stops within two seconds of
+its parent process ending, and it left Conduit's data directory empty.

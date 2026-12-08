@@ -95,13 +95,7 @@ export const ClockIcon = ({ size = 12, className }: P) =>
     </>
   ));
 
-// Todo / status circles
-export const CircleIcon = ({ size = 13, className }: P) =>
-  svg(size, className, <circle cx="12" cy="12" r="8" />);
-
-export const CircleDashedIcon = ({ size = 13, className }: P) =>
-  svg(size, className, <circle cx="12" cy="12" r="8" strokeDasharray="3 3" />);
-
+// Status circle
 export const CircleFilledIcon = ({ size = 13, className }: P) =>
   svg(size, className, (
     <>

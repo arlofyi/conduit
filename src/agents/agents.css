@@ -1,0 +1,416 @@
+/*
+ * The agent screens' own CSS. Their layout is Tailwind (`tw:` utilities, src/tailwind.css,
+ * tokens in ./tokens.css); this file holds what utilities cannot say.
+ *
+ * Two parts, both copied from Conduit Rooms (apps/desktop/src/styles) at 458078e:
+ *
+ * 1. Colours DERIVED from Conduit's theme variables. They are on :root, not on
+ *    `.agents-root`, because dialogs (Hire, an agent's pane) are drawn in a portal on
+ *    <body>, outside any element of ours. They only ADD variables; none of Conduit's own
+ *    is redefined, so every Conduit theme carries through.
+ * 2. `.prose`: how an agent's markdown reads. Conduit has no `.prose` of its own.
+ */
+:root {
+  --ink-soft: color-mix(in srgb, var(--text-bright) 45%, var(--text-mid));
+  --line-strong: color-mix(in srgb, var(--border) 55%, var(--text-dim));
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 34%, transparent);
+  --accent-pressed: color-mix(in srgb, var(--accent) 85%, #000);
+  --accent-edge: color-mix(in srgb, var(--accent) 70%, var(--border));
+  --accent-wash: color-mix(in srgb, var(--accent) 6%, var(--sidebar-bg));
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, var(--text-bright));
+  --scrim: light-dark(
+    color-mix(in srgb, var(--text-bright) 26%, transparent),
+    color-mix(in srgb, #000 46%, transparent)
+  );
+  --shade-near: light-dark(
+    color-mix(in srgb, var(--text-bright) 12%, transparent),
+    color-mix(in srgb, #000 42%, transparent)
+  );
+  --shade-far: light-dark(
+    color-mix(in srgb, var(--text-bright) 20%, transparent),
+    color-mix(in srgb, #000 58%, transparent)
+  );
+  --edge-light: color-mix(in srgb, var(--text-bright) 7%, transparent);
+}
+
+/*
+ * The part of Tailwind's base reset these screens were written against.
+ *
+ * Conduit runs Tailwind WITHOUT its reset (src/tailwind.css): theme.css styles the whole
+ * app on browser defaults, and a global reset would restyle all of it. Rooms' components
+ * assume the reset, so without it every input shows the browser's inset border and its
+ * own background, lists show markers, headings are large and bold.
+ *
+ * So the reset is applied here to the agent screens alone. `.agents-root` is on each
+ * screen's outer element and on the surfaces dialogs, menus and popovers are drawn on
+ * (DIALOG_SURFACE, POPOVER_SURFACE), which live in a portal on <body>.
+ *
+ * `:where()` keeps each rule at the weight of its element alone: it comes after
+ * theme.css's `input`, `button` rules and so wins over them, and any `tw:` utility,
+ * being a class, wins over it. A utility must always be able to say otherwise.
+ */
+:where(.agents-root) :where(input, textarea, select, button) {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background-color: transparent;
+  border: 0 solid;
+  border-radius: 0;
+  opacity: 1;
+}
+/* The focus ring is drawn by each control's own box (focus-within), never by the field. */
+:where(.agents-root) :where(input, textarea, select):focus,
+:where(.agents-root) :where(input, textarea, select):focus-visible {
+  outline: none;
+}
+:where(.agents-root) :where(textarea) {
+  resize: vertical;
+}
+:where(.agents-root) ::placeholder {
+  opacity: 1;
+  color: color-mix(in oklab, currentcolor 50%, transparent);
+}
+:where(.agents-root) :where(h1, h2, h3, h4, h5, h6) {
+  font-size: inherit;
+  font-weight: inherit;
+}
+:where(.agents-root) :where(ol, ul, menu) {
+  list-style: none;
+}
+:where(.agents-root) :where(a) {
+  color: inherit;
+  text-decoration: inherit;
+}
+:where(.agents-root) :where(img, svg, video, canvas) {
+  display: block;
+  vertical-align: middle;
+}
+:where(.agents-root) :where(b, strong) {
+  font-weight: bolder;
+}
+/* Markdown sets its own lists, headings and links back: these rules are written after. */
+
+/* ---- prose.css, as in Rooms ---- */
+/*
+ * Rendered Markdown in a message body. Measurements follow Conduit's
+ * .hq-assistant (theme.css). Message bodies allow a subset only (R-UI-23):
+ * headings read as bold text, and images are not shown.
+ */
+/* (Rooms wraps this in @layer components. Conduit's theme.css is unlayered and
+   unlayered rules beat every layer, so here it is unlayered too.) */
+.prose {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text-bright);
+  word-break: break-word;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+
+.prose > :first-child {
+  margin-top: 0;
+}
+.prose > :last-child {
+  margin-bottom: 0;
+}
+
+.prose p {
+  margin: 8px 0;
+}
+
+.prose ul,
+.prose ol {
+  margin: 8px 0;
+  padding-left: 22px;
+}
+.prose ul {
+  list-style: disc;
+}
+.prose ol {
+  list-style: decimal;
+}
+.prose li > p {
+  margin: 2px 0;
+}
+
+.prose strong {
+  font-weight: 600;
+}
+
+.prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-line);
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: text-decoration-color 120ms ease-out;
+}
+.prose a:hover {
+  text-decoration-color: var(--accent);
+}
+
+.prose code {
+  font-family: var(--mono-font);
+  font-size: 12.5px;
+}
+.prose :not(pre) > code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--selection-bg) 70%, transparent);
+}
+
+.prose pre {
+  overflow-x: auto;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--sidebar-bg) 70%, transparent);
+}
+
+/*
+ * The button lib/codeCopy.ts puts in every block of code. It floats at the
+ * block's top right corner and stays there when a long line is scrolled
+ * sideways. Out of sight until the block is pointed at or it is tabbed to.
+ */
+.prose pre .copy-code {
+  position: sticky;
+  right: 0;
+  float: right;
+  margin: -4px -6px 0 10px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--sidebar-bg);
+  color: var(--text-mid);
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 120ms ease-out,
+    color 120ms ease-out,
+    scale 120ms ease-out;
+}
+.prose pre:hover .copy-code,
+.prose pre .copy-code:focus-visible,
+.prose pre .copy-code[data-copied] {
+  opacity: 1;
+}
+.prose pre .copy-code:hover {
+  color: var(--text-bright);
+}
+.prose pre .copy-code:active {
+  scale: 0.96;
+}
+.prose pre .copy-code[data-copied] {
+  color: var(--green);
+}
+
+.prose blockquote {
+  margin: 8px 0;
+  padding-left: 12px;
+  color: var(--ink-soft);
+  border-left: 1px solid var(--line-strong);
+}
+
+.prose h1,
+.prose h2,
+.prose h3,
+.prose h4,
+.prose h5,
+.prose h6 {
+  margin: 10px 0 4px;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.prose img {
+  display: none;
+}
+
+.prose hr {
+  margin: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+/*
+ * Tables: a rounded card with a tinted header and rules between rows only.
+ * The table is its own scroll box, so a wide one scrolls sideways inside
+ * the message instead of pushing the page wider.
+ */
+.prose table {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 12px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  border-spacing: 0;
+  background: color-mix(in srgb, var(--sidebar-bg) 55%, transparent);
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.prose th,
+.prose td {
+  padding: 8px 14px;
+  text-align: left;
+  vertical-align: top;
+}
+.prose :is(th, td)[align="right"] {
+  text-align: right;
+}
+.prose :is(th, td)[align="center"] {
+  text-align: center;
+}
+
+.prose th {
+  padding-block: 7px;
+  background: color-mix(in srgb, var(--selection-bg) 80%, transparent);
+  color: var(--text-mid);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+.prose td {
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  color: var(--ink-soft);
+}
+/* The first column names the row, so it reads a step brighter than the rest. */
+.prose td:first-child {
+  color: var(--text-bright);
+  font-weight: 500;
+}
+
+/* On the cells, not the row: the cells are what change color. */
+.prose tbody td {
+  transition: all 150ms ease-in;
+}
+.prose tbody tr:hover td {
+  background: color-mix(in srgb, var(--selection-bg) 55%, transparent);
+}
+
+/* What richTables.ts found in a column. */
+
+/* Numbers sit flush right so their digits line up down the column. */
+.prose :is(th, td).is-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Paths and addresses read as code. */
+.prose td.is-path {
+  font-family: var(--mono-font);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+/* A verdict: a small coloured mark, then what was said about it. */
+.prose .cell-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px 1px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--mark);
+  background: color-mix(in srgb, var(--mark) 14%, transparent);
+}
+.prose .cell-mark::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--mark);
+}
+.prose .cell-mark[data-tone="good"] {
+  --mark: var(--green);
+}
+.prose .cell-mark[data-tone="warn"] {
+  --mark: var(--amber);
+}
+.prose .cell-mark[data-tone="bad"] {
+  --mark: var(--red);
+}
+.prose .cell-note {
+  margin-left: 8px;
+  color: var(--text-mid);
+}
+
+
+/* A mention of a known project (R-UI-24): Conduit's .hq-chip at the size of the text around it. */
+/* (Rooms wraps this in @layer components. Conduit's theme.css is unlayered and
+   unlayered rules beat every layer, so here it is unlayered too.) */
+.mention {
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--accent-line) 60%, transparent);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.93em;
+  white-space: nowrap;
+}
+
+/* A task named by its key, T-12. It opens the task, so it reads as something to click. */
+.task-ref {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--sidebar-bg);
+  color: var(--text-bright);
+  font-family: var(--mono-font);
+  font-size: 0.88em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 120ms ease-out;
+}
+.task-ref:hover {
+  border-color: var(--accent-edge);
+}
+
+/*
+ * Long-form prose: a Claude session's turns run to many paragraphs, lists
+ * and tables, and at the spacing of a short chat message they read as a wall.
+ */
+.prose-roomy {
+  line-height: 1.65;
+}
+.prose-roomy p,
+.prose-roomy ul,
+.prose-roomy ol,
+.prose-roomy blockquote {
+  margin: 14px 0;
+}
+.prose-roomy li + li {
+  margin-top: 6px;
+}
+.prose-roomy li > ul,
+.prose-roomy li > ol {
+  margin: 6px 0;
+}
+.prose-roomy :is(h1, h2, h3, h4) {
+  margin: 22px 0 10px;
+}
+.prose-roomy pre,
+.prose-roomy table {
+  margin: 16px 0;
+}
+.prose-roomy > :first-child {
+  margin-top: 0;
+}
+.prose-roomy > :last-child {
+  margin-bottom: 0;
+}
+

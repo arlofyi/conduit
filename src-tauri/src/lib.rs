@@ -7,6 +7,7 @@
 mod agent;
 mod agent_activity;
 mod agent_profile;
+mod agents_host;
 mod agy_prompts;
 mod agy_transcript;
 mod agy_usage;
@@ -100,6 +101,9 @@ mod search;
 mod session_budget;
 mod session_files;
 mod session_options;
+mod setup_facts;
+mod shell_ids;
+mod shell_prompt;
 mod status_rules;
 mod store;
 mod subagents;
@@ -214,6 +218,9 @@ fn pty_spawn(
     // sends the definitions it already holds, looked up fresh at every spawn. None =
     // inherit (no MCP flags), which is the pre-allowlist behavior.
     mcp_allowlist: Option<Vec<crate::agent::McpServer>>,
+    // Names of the MCP rows that are connected SERVICES (the registry is the frontend's).
+    // A private session is not allowed to call them; see `agent::service_denies`.
+    mcp_services: Option<Vec<String>>,
     // IDE announce (2026-09-23 spec): whether this spawn starts a per-session IDE
     // server and points claude at it. None = true (the pref's default), so older
     // frontends keep announcing without resending the arg.
@@ -408,6 +415,11 @@ fn pty_spawn(
     // frontend's localStorage, so Rust can't resolve a name to a command on its own). If the
     // two disagree -- stale frontend state, a server deleted from the registry since -- the
     // persisted names win and an unresolvable one is simply dropped.
+    let denied_mcp = crate::agent::service_denies(
+        !shell_only && agent == crate::agent::AgentId::Claude,
+        store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id),
+        &mcp_services.unwrap_or_default(),
+    );
     let allowlist = (!shell_only && agent == crate::agent::AgentId::Claude)
         .then(|| store.session_mcp_servers(&session_id))
         .flatten()
@@ -823,6 +835,7 @@ fn pty_spawn(
         agent_effort.map(str::to_string),
         resume_token,
         strict_mcp,
+        denied_mcp,
         ide_port,
         on_event,
     );
@@ -990,6 +1003,19 @@ fn pty_kill(session_id: String, pty: State<Arc<PtyManager>>) {
     pty.kill(&session_id);
 }
 
+/// Destroy every companion shell of a session (not the agent).
+#[tauri::command(async)]
+fn pty_kill_shells(session_id: String, pty: State<Arc<PtyManager>>) {
+    pty.kill_shells(&session_id);
+}
+
+/// Which worktree of `project_path`'s repository `cwd` is in (its root), or None when
+/// `cwd` is elsewhere. Spawns git, so it runs on the thread pool.
+#[tauri::command(async)]
+fn worktree_root(project_path: String, cwd: String) -> Option<String> {
+    worktree::root_for(&project_path, &cwd)
+}
+
 #[tauri::command]
 fn pty_is_running(session_id: String, pty: State<Arc<PtyManager>>) -> bool {
     pty.has(&session_id)
@@ -1015,6 +1041,13 @@ struct TmuxInfo {
     /// already installed -- a hardcoded `brew install tmux` is wrong on every Linux and on a
     /// Mac without Homebrew.
     install: Option<tmux::InstallHint>,
+}
+
+/// What the welcome's computer check found. Async: it starts processes (a login shell for
+/// `claude --version`, git, tmux), each under its own deadline.
+#[tauri::command(async)]
+fn setup_facts() -> setup_facts::SetupFacts {
+    setup_facts::read()
 }
 
 #[tauri::command(async)]
@@ -1055,6 +1088,10 @@ fn tmux_available(pty: State<Arc<PtyManager>>) -> TmuxInfo {
 /// A Claude session with a subagent still working is busy too. Background subagents run
 /// inside the `claude` process, never in a shell, so the process tree cannot show them --
 /// their own `meta.json` (`subagents::has_running_subagent`) can.
+///
+/// So is a session one of whose shells is running a command. Stopping a session retires
+/// every shell with it, so a dev server in a shell would otherwise die minutes after the
+/// agent's turn ended. A shell at its prompt does not count (`has_running_command`).
 #[tauri::command(async)]
 fn busy_sessions(
     session_ids: Vec<String>,
@@ -1069,10 +1106,14 @@ fn busy_sessions(
     // A job started with `conduit run` is a child of Conduit, not of the agent, so the
     // process-tree check below cannot see it. It is the agent's work all the same.
     let with_jobs = jobs.busy_owners();
+    let shell_roots = pty.shell_root_pids(&session_ids);
     session_ids
         .into_iter()
         .filter(|id| {
             with_jobs.contains(id)
+                || shell_roots
+                    .get(id)
+                    .is_some_and(|roots| crate::agent_activity::any_shell_running(&procs, roots))
                 || pty
                     .session_root_pid(id)
                     .is_some_and(|root| crate::agent_activity::has_background_work(&procs, root))
@@ -1123,6 +1164,13 @@ fn remove_stray_nul_files(store: State<Arc<Store>>) -> usize {
 #[tauri::command]
 fn set_keep_agents_in_project(enabled: bool, pty: State<Arc<PtyManager>>) {
     pty.set_keep_in_project(enabled);
+}
+
+/// Push Settings -> Terminal "Short prompt in shells" down to the PTY manager. Called at
+/// boot and on toggle; applies to shells started afterwards.
+#[tauri::command]
+fn set_shell_short_prompt(enabled: bool, pty: State<Arc<PtyManager>>) {
+    pty.set_short_prompt(enabled);
 }
 
 /// Push the frontend's `persistSessions` setting down to the PTY manager. Called at boot
@@ -1328,12 +1376,12 @@ fn remove_cli_shim() -> Result<cli_shim::ShimStatus, String> {
     cli_shim::remove()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn remove_project(id: String, store: State<Arc<Store>>, pty: State<Arc<PtyManager>>) {
     if let Some(p) = store.list().into_iter().find(|p| p.id == id) {
         for s in p.sessions {
             pty.kill(&s.id);
-            pty.kill(&format!("{}::term", s.id));
+            pty.kill_shells(&s.id);
         }
     }
     store.remove_project(&id);
@@ -1511,6 +1559,23 @@ fn deny_root_proposal(
 #[tauri::command]
 fn set_project_color(id: String, color: Option<String>, store: State<Arc<Store>>) -> bool {
     store.set_project_color(&id, color)
+}
+
+// ---- Agents engine (see agents_host.rs) ------------------------------------------
+
+/// Where the agents engine is, starting it if needed. Async: a start waits for the engine
+/// to listen, and detecting `claude` reads the login shell's PATH.
+#[tauri::command(async)]
+fn agents_endpoint(
+    host: State<Arc<agents_host::AgentsHost>>,
+) -> Result<agents_host::Endpoint, String> {
+    host.endpoint()
+}
+
+/// Stop the agents engine (the feature was switched off). Async: it waits for the exit.
+#[tauri::command(async)]
+fn agents_stop(host: State<Arc<agents_host::AgentsHost>>) {
+    host.stop();
 }
 
 // ---- Product commands (sidebar groups of projects; see store.rs) ----------------
@@ -2803,7 +2868,7 @@ fn remove_session(
     fleet.news.forget(&session_id);
     jobs.kill_owned_by(&session_id);
     pty.kill(&session_id);
-    pty.kill(&format!("{session_id}::term"));
+    pty.kill_shells(&session_id);
     // A Hermes session owns a generated overlay directory under the data dir. Deleting the
     // session without it would leave one directory per session ever created. Unconditional
     // (and ignoring failure) because it is a cheap no-op for every other agent.
@@ -2839,7 +2904,7 @@ fn idle_stop_targets(
 /// restore-on-open path leaves it alone. The transcript, worktree and session record are
 /// untouched -- the next spawn resumes the conversation (`claude --resume <id>`, agy
 /// `--conversation=<id>`). Idempotent: stopping an already-stopped session is a no-op.
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_session(
     session_id: String,
     store: State<Arc<Store>>,
@@ -2860,7 +2925,7 @@ pub(crate) fn retire_session(
     // `retire`, never `kill`: the session is coming back, so its scrollback snapshot has to
     // outlive the teardown. `kill` means destroy and deletes it.
     pty.retire(session_id);
-    pty.retire(&format!("{session_id}::term"));
+    pty.retire_shells(session_id);
     // The status mirror is hook-driven; with the agent gone no hook will ever clear a
     // stale "running", which would keep the quit guard warning about a dead process.
     fleet.set_running(session_id, false);
@@ -2898,7 +2963,7 @@ fn toggle_session_auto_approve(session_id: String, store: State<Arc<Store>>) -> 
 
 /// Stop every idle session in one project. Returns the ids actually stopped, so the UI can
 /// report a count instead of guessing.
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_idle_sessions(
     project_id: String,
     store: State<Arc<Store>>,
@@ -2917,7 +2982,7 @@ fn stop_idle_sessions(
     for id in &targets {
         // Same contract as stop_session: retire, don't destroy.
         pty.retire(id);
-        pty.retire(&format!("{id}::term"));
+        pty.retire_shells(id);
         fleet.set_running(id, false);
         store.set_session_agent_state(id, Some("idle"));
         store.set_session_stopped(id, true);
@@ -3338,6 +3403,7 @@ fn prepare_for_update(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     app.state::<Arc<jobs::Jobs>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.state::<Arc<machines::Machines>>().shut_down();
+    app.state::<Arc<agents_host::AgentsHost>>().stop();
 }
 
 /// A file that carries a per-session key: readable by the owner only where the OS allows.
@@ -3767,6 +3833,7 @@ pub fn run() {
 
     builder
         .manage(Arc::new(PtyManager::new()))
+        .manage(Arc::new(agents_host::AgentsHost::new()))
         .manage(crate::ide_host::IdeHost::new())
         .manage(Arc::new(Store::new()))
         .manage(bridge_controller)
@@ -4160,6 +4227,8 @@ pub fn run() {
             pty_write,
             pty_resize,
             pty_kill,
+            pty_kill_shells,
+            worktree_root,
             stop_session,
             start_session,
             set_session_keep_running,
@@ -4175,6 +4244,7 @@ pub fn run() {
             turn_review::turn_changes,
             pty_is_running,
             tmux_available,
+            setup_facts,
             session_context,
             session_subagents,
             search_transcripts,
@@ -4182,6 +4252,7 @@ pub fn run() {
             adopt_claude_conversation,
             set_session_persistence,
             set_keep_agents_in_project,
+            set_shell_short_prompt,
             remove_stray_nul_files,
             busy_sessions,
             jobs_list,
@@ -4209,6 +4280,8 @@ pub fn run() {
             take_pending_opens,
             close_window,
             set_project_color,
+            agents_endpoint,
+            agents_stop,
             list_products,
             add_product,
             rename_product,
@@ -4414,6 +4487,7 @@ pub fn run() {
                 app_handle.state::<Arc<PtyManager>>().kill_all();
                 app_handle.state::<Arc<jobs::Jobs>>().kill_all();
                 app_handle.state::<Arc<machines::Machines>>().shut_down();
+                app_handle.state::<Arc<agents_host::AgentsHost>>().stop();
                 app_handle
                     .state::<Arc<root_chat::RootChatState>>()
                     .kill_all();

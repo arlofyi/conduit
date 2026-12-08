@@ -86,16 +86,37 @@ pub fn remove(session_id: &str) {
     let _ = fs::remove_file(path_for(session_id));
 }
 
+/// Is the snapshot with file stem `stem` (the sanitized id, see `path_for`) still wanted?
+/// `live` holds the sanitized stems of the live session ids. Pure.
+///
+/// A snapshot is wanted when it is a live id's own, or when it belongs to a shell
+/// (`<session>::term[-k]`) of a live session: extra shells are not in the persisted list,
+/// and a RETIRED one must keep its snapshot across a restart.
+fn keeps(stem: &str, live: &std::collections::HashSet<String>) -> bool {
+    live.contains(stem)
+        || crate::shell_ids::owner_of_tmux_rest(stem)
+            .is_some_and(|(session, _)| live.contains(session))
+}
+
 /// Delete snapshots for sessions that no longer exist. Called at boot with every live id.
 pub fn sweep(live_session_ids: &[String]) {
     let Ok(entries) = fs::read_dir(dir()) else {
         return; // no snapshots yet
     };
-    let live: std::collections::HashSet<PathBuf> =
-        live_session_ids.iter().map(|id| path_for(id)).collect();
+    let live: std::collections::HashSet<String> = live_session_ids
+        .iter()
+        .filter_map(|id| {
+            path_for(id)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+        })
+        .collect();
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.extension().is_some_and(|e| e == "bin") && !live.contains(&p) {
+        let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned());
+        if p.extension().is_some_and(|e| e == "bin")
+            && !stem.is_some_and(|stem| keeps(&stem, &live))
+        {
             let _ = fs::remove_file(p);
         }
     }
@@ -104,6 +125,37 @@ pub fn sweep(live_session_ids: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn live(ids: &[&str]) -> std::collections::HashSet<String> {
+        ids.iter()
+            .map(|id| {
+                path_for(id)
+                    .file_stem()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_live_sessions_shell_snapshots_survive_the_sweep() {
+        let l = live(&["abc", "abc::term"]);
+        assert!(keeps("abc", &l));
+        assert!(keeps("abc__term", &l));
+        assert!(keeps("abc__term-k2", &l));
+    }
+
+    #[test]
+    fn a_dead_sessions_snapshots_are_swept() {
+        let l = live(&["abc", "abc::term"]);
+        assert!(!keeps("dead", &l));
+        assert!(!keeps("dead__term", &l));
+        assert!(!keeps("dead__term-k2", &l));
+        // Not a shell name, so only an exact match keeps it.
+        assert!(!keeps("abc__terminal", &l));
+        assert!(!keeps("unrelated", &l));
+    }
 
     #[test]
     fn short_data_is_returned_whole() {

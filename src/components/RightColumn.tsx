@@ -1,47 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ask } from "@tauri-apps/plugin-dialog";
 import {
   useStore,
-  liveState,
   findSession,
   effectiveDirOf,
   activeSessionIdOf,
   activeGroup,
   type Project,
-  type TodoStatus,
 } from "../store";
-import { joinPath } from "../paths";
 import { GitGraph, type GraphCommit } from "./GitGraph";
-import { ModelPanel } from "./ModelPanel";
-import { AgentPanel } from "./AgentPanel";
 import { FileTree } from "./FileTree";
-import { SubagentsView } from "./SubagentsView";
-import { TerminalView } from "./Terminal";
-import {
-  ContinuityDetail,
-  DecisionsPanel,
-  MessagesPanel,
-  type ContinuityRow,
-} from "./ContinuityPanels";
+import { ChangesView, type Change } from "./ChangesView";
+import { SessionTab } from "./SessionTab";
+import { ActivityTab } from "./ActivityTab";
+import { TerminalsTab, type TerminalsTabHandle } from "./TerminalsTab";
+import { ContinuityDetail, type ContinuityRow } from "./ContinuityPanels";
 import { supersededMap } from "../continuityFeed";
-import { JobsPanel } from "./JobsPanel";
 import { useJobs } from "../hooks/useJobs";
-import { jobsForProject, jobsTabLabel } from "../jobs";
+import { jobsForProject, runningJobCount } from "../jobs";
+import { activitySegments } from "../rightTabs";
+import { branchBarLabel } from "../sessionDirRule";
+import { projectSubOf } from "../hooks/useSessionDirs";
 import { useContinuityFeed } from "../hooks/useContinuityFeed";
-import {
-  RefreshIcon,
-  CircleIcon,
-  CircleDashedIcon,
-  CircleFilledIcon,
-} from "./Icons";
-
-interface Change {
-  status: string;
-  path: string;
-  added: number;
-  removed: number;
-}
+import { PlusIcon, RefreshIcon } from "./Icons";
 
 // How often to re-read git state so the panel reflects branch switches / commits
 // made in the terminal. Fast local reads (rev-parse/status/log); the terminal and
@@ -64,9 +45,9 @@ export function RightColumn({
   // never when it's merely revealed by switching sessions (that focus belongs to the
   // agent terminal in the center). Otherwise switching Claude tabs lands the cursor in
   // this shell. `prevBottomTab` lags one render behind, so this is true on exactly the
-  // render where bottomTab flips to "terminal".
+  // render where bottomTab flips to "terminals".
   const prevBottomTab = useRef(bottomTab);
-  const focusShellOnReveal = bottomTab === "terminal" && prevBottomTab.current !== "terminal";
+  const focusShellOnReveal = bottomTab === "terminals" && prevBottomTab.current !== "terminals";
   useEffect(() => {
     prevBottomTab.current = bottomTab;
   }, [bottomTab]);
@@ -83,14 +64,6 @@ export function RightColumn({
   const superseded = useMemo(() => supersededMap(feedDecisions), [feedDecisions]);
   const [detail, setDetail] = useState<ContinuityRow | null>(null);
 
-  // A feed tab can vanish (continuity stops being reachable) while it is selected — fall
-  // back to Terminal rather than rendering a headless panel.
-  useEffect(() => {
-    if (!feedAvailable && (bottomTab === "decisions" || bottomTab === "messages")) {
-      setBottomTab("terminal");
-    }
-  }, [feedAvailable, bottomTab, setBottomTab]);
-
   // Jobs (`conduit run`). Like the feed tabs, this one does not exist until there is
   // something in it: most projects never start a job, and an always-empty tab is noise.
   const allJobs = useJobs();
@@ -102,9 +75,13 @@ export function RightColumn({
     () => Object.fromEntries(projects.flatMap((p) => p.sessions.map((s) => [s.id, s.name]))),
     [projects],
   );
+  // The Activity tab exists only while it has a segment (jobs, or an available feed). If it
+  // vanishes while selected, fall back to Terminals rather than rendering a headless panel.
+  const hasActivity = activitySegments(jobs.length, feedAvailable).length > 0;
   useEffect(() => {
-    if (jobs.length === 0 && bottomTab === "jobs") setBottomTab("terminal");
-  }, [jobs.length, bottomTab, setBottomTab]);
+    if (!hasActivity && bottomTab === "activity") setBottomTab("terminals");
+  }, [hasActivity, bottomTab, setBottomTab]);
+  const runningJobs = runningJobCount(jobs);
 
   const layout = useStore((s) => (projectId ? s.layouts[projectId] : undefined));
   const sessionDirs = useStore((s) => s.sessionDirs);
@@ -253,16 +230,18 @@ export function RightColumn({
     document.body.style.userSelect = "none";
   };
 
-  const branchLabel = selected?.session.worktreePath
-    ? `worktree · ${selected.session.branch ?? "session"}`
+  const branchLabel = selected
+    ? branchBarLabel(
+        workingDirectory,
+        selected.project.path,
+        selected.session.worktreePath ?? null,
+        selected.session.branch ?? null,
+        branch,
+        projectSubOf(selected.project.path),
+      )
     : branch ?? "no branch";
 
-  // All sessions' plain shells stay mounted (keep-alive). Stable id order, decoupled
-  // from sidebar order — a sidebar drag-reorder must not make React physically move
-  // these nodes (same reasoning as WorkspaceCenter's term-stack).
-  const allSessions = projects
-    .flatMap((p) => p.sessions.map((s) => ({ session: s, project: p })))
-    .sort((a, b) => a.session.id.localeCompare(b.session.id));
+  const terminalsRef = useRef<TerminalsTabHandle>(null);
 
   return (
     <div className="right-col">
@@ -275,11 +254,10 @@ export function RightColumn({
             active={topTab === "changes"}
             onClick={() => setTopTab("changes")}
           />
-          <PanelTab label="To-dos" active={topTab === "todos"} onClick={() => setTopTab("todos")} />
           <PanelTab
-            label="Agents"
-            active={topTab === "subagents"}
-            onClick={() => setTopTab("subagents")}
+            label="History"
+            active={topTab === "history"}
+            onClick={() => setTopTab("history")}
           />
           <div className="tab-strip-fill" data-tauri-drag-region />
           <button className="panel-action" title="Refresh" onClick={refresh}>
@@ -305,12 +283,10 @@ export function RightColumn({
               dir={workingDirectory}
               onDiscarded={refreshGit}
             />
-          ) : !activeSessionId ? (
-            <p className="placeholder">No session in this group.</p>
-          ) : topTab === "subagents" ? (
-            <SubagentsView sessionId={activeSessionId} />
           ) : (
-            <TodosView sessionId={activeSessionId} />
+            <div className="git-host">
+              <GitGraph commits={graph} />
+            </div>
           )}
         </div>
       </div>
@@ -323,74 +299,51 @@ export function RightColumn({
       {/* BOTTOM PANEL */}
       <div className="panel bottom-panel">
         <div className="panel-tabs">
-          <PanelTab label="Terminal" active={bottomTab === "terminal"} onClick={() => setBottomTab("terminal")} />
-          <PanelTab label="Git" active={bottomTab === "git"} onClick={() => setBottomTab("git")} />
-          <PanelTab label="Model" active={bottomTab === "model"} onClick={() => setBottomTab("model")} />
-          <PanelTab label="Agent" active={bottomTab === "agent"} onClick={() => setBottomTab("agent")} />
-          {jobs.length > 0 && (
+          <PanelTab label="Terminals" active={bottomTab === "terminals"} onClick={() => setBottomTab("terminals")} />
+          <PanelTab label="Session" active={bottomTab === "session"} onClick={() => setBottomTab("session")} />
+          {hasActivity && (
             <PanelTab
-              label={jobsTabLabel(jobs)}
-              active={bottomTab === "jobs"}
-              onClick={() => setBottomTab("jobs")}
+              label={runningJobs > 0 ? `Activity ${runningJobs}` : "Activity"}
+              active={bottomTab === "activity"}
+              onClick={() => setBottomTab("activity")}
             />
           )}
-          {feedAvailable && (
-            <>
-              <PanelTab
-                label="Decisions"
-                active={bottomTab === "decisions"}
-                onClick={() => setBottomTab("decisions")}
-              />
-              <PanelTab
-                label="Messages"
-                active={bottomTab === "messages"}
-                onClick={() => setBottomTab("messages")}
-              />
-            </>
+          <div className="tab-strip-fill" data-tauri-drag-region />
+          {bottomTab === "terminals" && selected && (
+            <button
+              className="panel-action"
+              title="New shell"
+              onClick={() => terminalsRef.current?.addShell(selected.session.id)}
+            >
+              <PlusIcon size={12} />
+            </button>
           )}
         </div>
         <div className="panel-content bottom-content">
-          {allSessions.map(({ session, project }) => (
-            <TerminalView
-              key={`${session.id}::term`}
-              sessionId={`${session.id}::term`}
-              projectId={project.id}
-              workingDirectory={effectiveDirOf(project, session, sessionDirs)}
-              dirReady={!session.worktreePath || sessionDirs[session.id] !== undefined}
-              visible={activeSessionId === session.id && bottomTab === "terminal"}
-              focusOnReveal={focusShellOnReveal}
-              shellOnly
-            />
-          ))}
-          {bottomTab === "git" && (
-            <div className="git-host">
-              <GitGraph commits={graph} />
-            </div>
-          )}
-          {bottomTab === "model" && (
+          {/* Every session's shells stay mounted (keep-alive): TerminalsTab is never
+              conditionally rendered, and hides itself with CSS on the other tabs. */}
+          <TerminalsTab
+            ref={terminalsRef}
+            projects={projects}
+            activeSessionId={selected ? selected.session.id : null}
+            tabActive={bottomTab === "terminals"}
+            tabJustOpened={focusShellOnReveal}
+          />
+          {bottomTab === "session" && (
             <div className="model-host">
-              <ModelPanel sessionId={activeSessionId} />
+              <SessionTab sessionId={activeSessionId} />
             </div>
           )}
-          {bottomTab === "agent" && (
-            <div className="model-host">
-              <AgentPanel sessionId={activeSessionId} />
-            </div>
-          )}
-          {bottomTab === "jobs" && <JobsPanel jobs={jobs} sessionNames={sessionNames} />}
-          {bottomTab === "decisions" && projectId && (
-            <DecisionsPanel
+          {bottomTab === "activity" && hasActivity && projectId && (
+            <ActivityTab
               projectId={projectId}
-              onOpen={(d) => setDetail({ kind: "decision", value: d })}
+              jobs={jobs}
+              sessionNames={sessionNames}
+              feedAvailable={feedAvailable}
+              onOpenRow={setDetail}
             />
           )}
-          {bottomTab === "messages" && projectId && (
-            <MessagesPanel
-              projectId={projectId}
-              onOpen={(m) => setDetail({ kind: "message", value: m })}
-            />
-          )}
-          {bottomTab === "terminal" && !selected && (
+          {bottomTab === "terminals" && !selected && (
             <p className="placeholder" style={{ padding: 12 }}>
               No session selected.
             </p>
@@ -423,119 +376,4 @@ function PanelTab({
       {label}
     </button>
   );
-}
-
-function ChangesView({
-  changes,
-  projectId,
-  dir,
-  onDiscarded,
-}: {
-  changes: Change[];
-  projectId: string;
-  /** Directory the change paths are relative to (project root or worktree). */
-  dir: string;
-  onDiscarded: () => void;
-}) {
-  const openFile = useStore((s) => s.openFile);
-  const requestDiff = useStore((s) => s.requestDiff);
-  const bumpDir = useStore((s) => s.bumpDir);
-
-  const absOf = (rel: string) => joinPath(dir, rel);
-
-  // Click a row -> open the file as a preview tab with the diff view armed.
-  const openDiff = (c: Change) => {
-    const abs = absOf(c.path);
-    openFile(projectId, abs, { preview: true });
-    requestDiff(abs, "on");
-  };
-
-  // Hover ↺ -> confirm-guarded discard to HEAD (delete, for untracked files).
-  const discard = async (c: Change) => {
-    const abs = absOf(c.path);
-    const dirtyToo = !!useStore.getState().dirty[abs];
-    const ok = await ask(
-      `Discard changes to ${c.path}?` +
-        (dirtyToo ? "\n\nUnsaved editor changes to this file will also be lost." : ""),
-      { title: "Discard Changes", kind: "warning", okLabel: "Discard", cancelLabel: "Cancel" },
-    );
-    if (!ok) return;
-    try {
-      await invoke<string>("git_discard_file", { dir, path: c.path });
-    } catch (e) {
-      void invoke("notify_user", { title: "Discard Changes", body: String(e) }).catch(() => {});
-      return;
-    }
-    // A dirty open buffer is reloaded immediately — the user just chose to discard,
-    // so surfacing the watcher's "changed on disk" banner would be noise. Clean
-    // buffers converge through the watcher's silent reload on its own.
-    if (dirtyToo) await useStore.getState().reloadBufferFromDisk(abs);
-    // The git poll and useFileWatch reconcile the list and any open buffer; the
-    // tree needs an explicit nudge for deleted untracked files.
-    bumpDir(abs.slice(0, Math.max(abs.lastIndexOf("/"), abs.lastIndexOf("\\"))));
-    onDiscarded();
-  };
-
-  if (changes.length === 0)
-    return <p className="placeholder">No changes against HEAD.</p>;
-  return (
-    <div className="panel-scroll">
-      {changes.map((c, i) => (
-        <div
-          className="mono-row clickable"
-          key={i}
-          onClick={() => openDiff(c)}
-          title="Open diff with HEAD"
-        >
-          <span className="st">{c.status}</span>
-          <span className="path">{c.path}</span>
-          <span className="spacer" />
-          {c.added > 0 && <span className="add">+{c.added}</span>}
-          {c.removed > 0 && <span className="rem">-{c.removed}</span>}
-          <button
-            className="row-action"
-            title="Discard changes (restore from HEAD)"
-            onClick={(e) => {
-              e.stopPropagation();
-              void discard(c);
-            }}
-          >
-            ↺
-          </button>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function TodosView({ sessionId }: { sessionId: string }) {
-  const todos = useStore((s) => liveState(s.live, sessionId).todos);
-  if (todos.length === 0)
-    return (
-      <p className="placeholder">No to-dos yet. They appear as claude plans its work.</p>
-    );
-  return (
-    <div className="panel-scroll">
-      {todos.map((t, i) => (
-        <div className={`todo ${t.status}`} key={i}>
-          <TodoIcon status={t.status} />
-          <span className={`content ${t.status}`}>
-            {t.status === "in_progress" && t.activeForm ? t.activeForm : t.content}
-          </span>
-        </div>
-      ))}
-      <div className="live-note">
-        <span className="dot" />
-        <span>live · via TodoWrite hook</span>
-      </div>
-    </div>
-  );
-}
-
-function TodoIcon({ status }: { status: TodoStatus }) {
-  if (status === "completed")
-    return <CircleFilledIcon size={13} className="ic completed" />;
-  if (status === "in_progress")
-    return <CircleDashedIcon size={13} className="ic in_progress" />;
-  return <CircleIcon size={13} className="ic pending" />;
 }

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  For the RELEASE build on macOS only (tauri.release-macos.conf.json).
+
+  The agents engine (binaries/conduit-agents) is a JavaScript program compiled with Bun.
+  Under the hardened runtime, which notarization requires, it does not start without
+  this: measured on 2026-12-08, with no entitlement it stops at
+  "ReferenceError: SharedArrayBuffer is not defined"; with allow-jit alone it starts.
+  Nothing more is asked for. Tauri signs the app and the engine with one entitlements
+  file, so Conduit itself carries it too.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+</dict>
+</plist>

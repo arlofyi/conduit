@@ -246,6 +246,9 @@ export function TerminalView({
       // A backend-spawned worker carries a first prompt; consumed once here.
       initialPrompt: useStore.getState().takePendingPrompt(sessionId) ?? null,
       mcpAllowlist,
+      // Which MCP rows are connected services: a private session may not call them
+      // (Rust decides whether this session is private).
+      mcpServices: st.mcpServers.filter((s) => s.serviceId).map((s) => s.name),
       // IDE announce pref (Settings → General): read at spawn time, not subscribed —
       // a toggle applies to the NEXT spawn, never respawns a live terminal.
       announceIde: useStore.getState().announceAsIde,

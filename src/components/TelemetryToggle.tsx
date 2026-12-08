@@ -4,7 +4,7 @@ import { SettingRow } from "./ui";
 /**
  * Opt-out control for anonymous usage telemetry. Framed positively (on =
  * sharing on) to avoid a confusing double negative. Shared by Settings and the
- * onboarding wizard. The store flag drives the engagement heartbeat in App.
+ * welcome (src/welcome/LookStep.tsx). The store flag drives the engagement heartbeat in App.
  */
 export function TelemetryToggle() {
   const telemetryOptOut = useStore((s) => s.telemetryOptOut);
