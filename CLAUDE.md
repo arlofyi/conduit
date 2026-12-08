@@ -496,8 +496,10 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
 - **`port_is_free` connects as well as binds.** `std` binds with SO_REUSEADDR and the bind
   succeeds on macOS while another engine listens on the wildcard address; a second
   Conduit (a dev build beside the installed app) was handed 8559 and its engine died.
-- `open-graph-memory` is a PRIVATE git dependency of the sidecar: installing it needs
-  access to that repository.
+- `open-graph-memory` is VENDORED (`sidecars/agents/vendor/open-graph-memory`, unmodified,
+  Apache-2.0, `NOTICE.md` names the commit). It used to be a git dependency on a private
+  repository, which no CI and no outside contributor could install. The engine must build
+  from this repository alone; a test in `agents_host.rs` refuses a git dependency.
 - **The screens are `src/agents/`** (Rooms' components; `src/agents/README.md` lists what
   differs). Import them as `./agents/index`: plain `./agents` is `src/agents.ts`, the agent
   CLI list. `AgentsProvider` wraps everything inside `.app-root` and must stay mounted

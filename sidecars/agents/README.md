@@ -11,7 +11,7 @@ This is its own project, like `sidecars/matrix-adapter`: Conduit's root `pnpm in
 does not install it.
 
 ```bash
-pnpm install        # needs read access to the private open-graph-memory repository
+pnpm install
 pnpm typecheck
 pnpm test           # on Node, with the real node:sqlite
 bunx --bun vitest run --config vitest.bun.config.ts   # on Bun, with runtime/sqlite.ts
@@ -35,8 +35,10 @@ beside Conduit's own executable, where `agents_host::find_binary` looks.
   defined`; with it alone it starts).
 - **The join survives.** Both halves of the universal binary were run after `lipo`
   (the x86_64 half under Rosetta).
-- The release needs the secret `AGENTS_ENGINE_DEPS_TOKEN`: a token that can read the
-  private `open-graph-memory` repository. Without it the macOS leg fails by name.
+- It builds from this repository alone. `open-graph-memory` (an agent's long memory) is
+  copied into `vendor/open-graph-memory`, unmodified, Apache-2.0; `vendor/…/NOTICE.md`
+  says from which commit and why. A test fails if a dependency fetched from a git
+  repository is added.
 - About 160 MB is added to the universal app (two runtimes of about 80 MB each).
 - NOT yet done by anyone: a real notarized release run. The entitlement was tested with
   an ad-hoc signature, not Apple's notary service.

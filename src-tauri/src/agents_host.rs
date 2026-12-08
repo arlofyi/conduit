@@ -158,18 +158,27 @@ impl AgentsHost {
             // Gone, or never came up: clear it away and start again.
             terminate(slot.take());
         }
-        let mut child = spawn(data_dir)?;
-        match await_endpoint(data_dir, &mut child) {
-            Ok(found) => {
-                crate::diag::info("agents", format!("engine listening on port {}", found.port));
-                *slot = Some(child);
-                Ok(found)
-            }
-            Err(e) => {
-                terminate(Some(child));
-                Err(e)
+        // Checking a port and then starting on it is a race: another Conduit's engine can
+        // take the port in between, and ours then stops at once. So a start that dies is
+        // tried again on the next port, a few times, before it is called a failure.
+        let mut tried: Vec<u16> = Vec::new();
+        let mut last = String::new();
+        for _ in 0..START_ATTEMPTS {
+            let (mut child, port) = spawn(data_dir, &tried)?;
+            match await_endpoint(data_dir, &mut child) {
+                Ok(found) => {
+                    crate::diag::info("agents", format!("engine listening on port {}", found.port));
+                    *slot = Some(child);
+                    return Ok(found);
+                }
+                Err(e) => {
+                    terminate(Some(child));
+                    tried.push(port);
+                    last = e;
+                }
             }
         }
+        Err(last)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -221,7 +230,7 @@ fn find_binary() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn spawn(data_dir: &Path) -> Result<Child, String> {
+fn spawn(data_dir: &Path, skip: &[u16]) -> Result<(Child, u16), String> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
@@ -229,8 +238,8 @@ fn spawn(data_dir: &Path) -> Result<Child, String> {
         .ok_or_else(|| "This build of Conduit does not include the agents engine.".to_string())?;
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("Could not make the agents folder: {}", e.kind()))?;
-    let port =
-        pick_port(port_is_free).ok_or_else(|| "No free port for the agents engine.".to_string())?;
+    let port = pick_port(|p| !skip.contains(&p) && port_is_free(p))
+        .ok_or_else(|| "No free port for the agents engine.".to_string())?;
     // A runtime file from an earlier engine must not be read as this one's.
     let _ = std::fs::remove_file(data_dir.join(RUNTIME_FILE));
 
@@ -273,8 +282,13 @@ fn spawn(data_dir: &Path) -> Result<Child, String> {
         // through `stop`, in order, not as a stray signal.
         .process_group(0)
         .spawn()
+        .map(|child| (child, port))
         .map_err(|e| format!("Could not start the agents engine: {}", e.kind()))
 }
+
+/// How many ports a start is tried on before giving up (see `endpoint_in`).
+#[cfg(target_os = "macos")]
+const START_ATTEMPTS: usize = 3;
 
 /// How long a start may take before it is called a failure.
 #[cfg(target_os = "macos")]
@@ -521,7 +535,12 @@ mod tests {
         // One app for both kinds of Mac needs one engine for both.
         assert!(workflow.contains("--target universal-apple-darwin"));
         assert!(workflow.contains("bun run build.ts --universal"));
-        // The private dependency: asked for by name, and its absence is an error, not a skip.
-        assert!(workflow.contains("AGENTS_ENGINE_DEPS_TOKEN"));
+        // The engine builds from this repository alone: no secret, no private repository.
+        assert!(!workflow.contains("AGENTS_ENGINE_DEPS_TOKEN"));
+        let engine = include_str!("../../sidecars/agents/package.json");
+        assert!(
+            !engine.contains("github:") && !engine.contains("git+"),
+            "a dependency fetched from a git repository cannot be installed in CI"
+        );
     }
 }
