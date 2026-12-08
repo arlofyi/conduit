@@ -291,8 +291,9 @@ export function TerminalView({
         // `--conversation=<id>`) it replays into the alternate screen and nothing repaints
         // it, so the pane can come back blank or half-drawn — the long-standing "resume
         // looks broken" symptom. pty_spawn's RE-ATTACH path already nudges the winsize
-        // for exactly this reason; the cold path never did. Harmless for a fresh session
-        // or a re-attach (a resize to rows+1 and straight back).
+        // itself, so an "attached" outcome skips this: a second nudge would send a running
+        // agent four size changes on every return to a page.
+        if (outcome !== "spawned") return;
         window.setTimeout(() => {
           // live(): judged by the ISSUED gen, so it holds for a queued attach that became
           // the real spawn, and fails once that process has since ended.
