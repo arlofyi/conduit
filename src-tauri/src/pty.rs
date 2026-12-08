@@ -511,6 +511,63 @@ impl PtyManager {
         self.sessions.contains_key(session_id)
     }
 
+    /// Attach a terminal to a session that is already running: send it the first frame,
+    /// make it the session's sink, and nudge the size so a full-screen program repaints.
+    /// True when the session was live and is now attached; false (nothing changed) when it
+    /// is not running, and the caller should do a full spawn.
+    ///
+    /// Takes the same `lifecycle` lock as `spawn` and the teardowns, and checks liveness
+    /// under it, so a `kill`/`retire` cannot remove the session between "it is live" and
+    /// "it is attached".
+    pub fn reattach(
+        &self,
+        session_id: &str,
+        cols: u16,
+        rows: u16,
+        on_event: Channel<String>,
+        attachment: Option<String>,
+    ) -> bool {
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        self.reattach_locked(session_id, cols, rows, on_event, attachment)
+    }
+
+    /// `reattach` for a caller already holding `lifecycle` (`spawn`).
+    fn reattach_locked(
+        &self,
+        session_id: &str,
+        cols: u16,
+        rows: u16,
+        on_event: Channel<String>,
+        attachment: Option<String>,
+    ) -> bool {
+        // Single atomic lookup (no contains_key/get gap).
+        let Some(existing) = self.sessions.get(session_id) else {
+            return false;
+        };
+        if let Ok(mut s) = existing.lock() {
+            // Everything under ONE hold of the sink lock: the flusher blocks on it, so
+            // nothing can reach the new channel before the replay, and it records how far
+            // the replay got so in-flight bytes are not sent a second time.
+            let (frame, through) = Self::attach_frame(&mut s);
+            if let Ok(mut sink) = s.sink.lock() {
+                if let Some(frame) = frame {
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(&frame);
+                    let _ = on_event.send(encoded);
+                }
+                sink.attach(on_event, attachment);
+                if let Some(t) = through {
+                    sink.replayed_through = t;
+                }
+            }
+        }
+        // Release the shard guard before `resize` re-locks it.
+        drop(existing);
+        // Replay done; now nudge the size so a full-screen program repaints.
+        let _ = self.resize(session_id, cols, rows.saturating_add(1));
+        let _ = self.resize(session_id, cols, rows);
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         &self,
@@ -556,37 +613,24 @@ impl PtyManager {
         attachment: Option<String>,
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        // Already running → re-attach the live reader to the new channel and force
-        // a repaint via a winsize nudge, rather than spawning a second process.
-        // Single atomic lookup (no contains_key/get gap that could race kill()).
-        if let Some(existing) = self.sessions.get(&session_id) {
+        // Already running → re-attach the live reader to the new channel rather than
+        // spawning a second process. `pty_spawn` normally takes `reattach` before any of its
+        // setup; this is the fallback for a session that went live between that check and
+        // here.
+        match on_event.as_ref() {
+            Some(ch) => {
+                if self.reattach_locked(&session_id, cols, rows, ch.clone(), attachment.clone()) {
+                    return Ok(());
+                }
+            }
             // A headless call on a live session must leave whoever is attached attached, and
             // must not nudge the size: this early return is what makes a background
             // "make sure it is running" call safe.
-            let Some(on_event) = on_event else {
-                return Ok(());
-            };
-            if let Ok(mut s) = existing.lock() {
-                // Everything under ONE hold of the sink lock: the flusher blocks on it, so
-                // nothing can reach the new channel before the replay, and it records how
-                // far the replay got so in-flight bytes are not sent a second time.
-                let (frame, through) = Self::attach_frame(&mut s);
-                if let Ok(mut sink) = s.sink.lock() {
-                    if let Some(frame) = frame {
-                        let encoded = base64::engine::general_purpose::STANDARD.encode(&frame);
-                        let _ = on_event.send(encoded);
-                    }
-                    sink.attach(on_event, attachment);
-                    if let Some(t) = through {
-                        sink.replayed_through = t;
-                    }
+            None => {
+                if self.sessions.contains_key(&session_id) {
+                    return Ok(());
                 }
             }
-            drop(existing); // release the shard guard before resize re-locks it
-                            // Replay done; now nudge the size so a full-screen program repaints.
-            let _ = self.resize(&session_id, cols, rows.saturating_add(1));
-            let _ = self.resize(&session_id, cols, rows);
-            return Ok(());
         }
 
         let pty_system = native_pty_system();
@@ -2318,6 +2362,29 @@ mod tests {
     #[test]
     fn an_empty_ring_replays_nothing() {
         assert_eq!(first_frame_decision(None, false, b""), None);
+    }
+
+    #[test]
+    fn reattach_of_an_unknown_session_is_false_and_changes_nothing() {
+        let pty = PtyManager::new();
+        assert!(!pty.reattach("no-such-session", 80, 24, live_channel(), Some("a".into())));
+        assert!(!pty.has("no-such-session"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reattach_of_a_live_session_installs_the_new_attachment() {
+        let pty = PtyManager::default();
+        let _rx = pty.insert_test_session("live-reattach", &["cat"]);
+        assert!(pty.reattach("live-reattach", 80, 24, live_channel(), Some("b".into())));
+        {
+            let entry = pty.sessions.get("live-reattach").unwrap();
+            let s = entry.lock().unwrap();
+            let sink = s.sink.lock().unwrap();
+            assert!(sink.channel.is_some());
+            assert_eq!(sink.attachment.as_deref(), Some("b"));
+        }
+        let _ = pty.kill("live-reattach");
     }
 
     #[test]

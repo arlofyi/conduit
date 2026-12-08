@@ -1211,9 +1211,16 @@ pub fn write_worker_brief_context(worktree_path: &str) {
 
 /// Append a block to the worktree's `AGENTS.md`, creating it if absent. The context file
 /// every non-Claude adapter reads (Claude uses `CLAUDE.md` and ignores this one).
+///
+/// Idempotent: a block already in the file verbatim is not appended again. A spawn that
+/// runs this twice for one worktree (a restart, or a re-attach that once reached here)
+/// would otherwise grow the file by one copy each time.
 fn append_agents_md(worktree_path: &str, block: &str) {
     let path = Path::new(worktree_path).join("AGENTS.md");
     let mut content = fs::read_to_string(&path).unwrap_or_default();
+    if content.contains(block) {
+        return;
+    }
     if !content.is_empty() && !content.ends_with('\n') {
         content.push('\n');
     }
@@ -2938,6 +2945,31 @@ mod tests {
             .filter(|e| e["matcher"] == "AskUserQuestion")
             .count();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn append_agents_md_does_not_repeat_a_block() {
+        let dir = fresh_test_dir("agents_md_once");
+        let wt = dir.to_str().unwrap();
+        fs::write(dir.join("AGENTS.md"), "# Project\n").unwrap();
+        append_agents_md(wt, "\n## Fleet tools\n\nbrief\n");
+        append_agents_md(wt, "\n## Fleet tools\n\nbrief\n");
+        let text = fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+        assert_eq!(text.matches("## Fleet tools").count(), 1);
+        assert!(text.starts_with("# Project\n"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_agents_md_still_appends_a_different_block() {
+        let dir = fresh_test_dir("agents_md_two");
+        let wt = dir.to_str().unwrap();
+        append_agents_md(wt, "\n## Fleet mission\n\n**Objective:** a\n");
+        append_agents_md(wt, "\n## Fleet tools\n\nbrief\n");
+        let text = fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+        assert_eq!(text.matches("## Fleet mission").count(), 1);
+        assert_eq!(text.matches("## Fleet tools").count(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A unique, empty temp directory for one test. Removed if a stale copy exists.

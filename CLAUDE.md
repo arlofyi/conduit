@@ -194,6 +194,11 @@ with the three files — is incomplete work.
   placed by CSS in stable id order; never reorder or reparent them, because that now costs a
   detach and re-attach (a repaint, and xterm-side state such as scroll position and
   selection is lost) on every visible agent. See "Where routing lives".
+  **`pty_spawn` for a live session runs NONE of the spawn setup**: right after `SPAWN_GATE`
+  it calls `PtyManager::reattach` (with a channel) or returns at once (headless). That path
+  now runs on every return to a page, once per mounted terminal, and the setup is not
+  idempotent (it appends fleet blocks to `AGENTS.md`, re-baselines agy's conversation
+  capture, shells out, rewrites hook/MCP files). Put new spawn-time work below that check.
 - **Lean dependencies.** The Rust side intentionally has no outbound HTTP client; network
   calls shell out to `curl` (see `claude_status.rs` / `claude_usage.rs`). Don't pull in
   `reqwest`/`tokio` for a couple of GETs without a real reason. The one exception is the

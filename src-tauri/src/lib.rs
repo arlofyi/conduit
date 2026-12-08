@@ -223,6 +223,24 @@ fn pty_spawn(
     agy_resume: State<Arc<crate::agy_usage::AgyResumeState>>,
 ) -> Result<(), String> {
     let _gate = SPAWN_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    // A session that is already running is a RE-ATTACH, and runs none of the setup below.
+    // Since terminals unmount with their page this happens on every return to a page, and
+    // much of that setup is not idempotent: it appends fleet blocks to AGENTS.md, re-baselines
+    // agy's conversation capture, shells out to find node, rewrites hook and MCP files.
+    let channel: Option<tauri::ipc::Channel<String>> = on_event.map(|id| id.channel_on(webview));
+    match &channel {
+        Some(ch) => {
+            if pty.reattach(&session_id, cols, rows, ch.clone(), attachment.clone()) {
+                return Ok(());
+            }
+        }
+        // Headless on a live session: it is running, which is all the caller asked.
+        None => {
+            if pty.has(&session_id) {
+                return Ok(());
+            }
+        }
+    }
     let port = hook_state.port.load(Ordering::SeqCst);
     let agent = if shell_only {
         crate::agent::AgentId::Claude // shell companion: agent is irrelevant
@@ -820,7 +838,7 @@ fn pty_spawn(
         resume_token,
         strict_mcp,
         ide_port,
-        on_event.map(|id| id.channel_on(webview)),
+        channel,
         attachment,
     );
     match &res {
