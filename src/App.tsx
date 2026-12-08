@@ -26,7 +26,9 @@ import { effectiveCenterMode } from "./centerViews";
 import { type PendingDiff } from "./ideBridge";
 import {
   isEditableTarget,
+  isInEditor,
   isInTerminal,
+  isInXterm,
   isMacPlatform,
   tabSwitchDigit,
 } from "./keyboardGuards";
@@ -46,6 +48,8 @@ import { getLastFocusedEditor } from "./monaco/setup";
 import { Sidebar } from "./components/Sidebar";
 import { PageSwitch } from "./pages/PageSwitch";
 import { useRoute } from "./router/useRoute";
+import { router } from "./router/history";
+import { navKey } from "./navKey";
 import { Onboarding } from "./components/Onboarding";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { TmuxNotice } from "./components/TmuxNotice";
@@ -322,6 +326,44 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  // Back and forward: Cmd+[ / Cmd+] on macOS, Alt+Left / Alt+Right elsewhere, and the mouse
+  // side buttons. The window-level capture phase gets the key before a focused xterm can
+  // swallow it. `navKey` owns which keys and where (it is tested); an event it does not claim
+  // is left completely alone.
+  useEffect(() => {
+    const mac = isMacPlatform(navigator.platform || navigator.userAgent);
+    const go = (dir: "back" | "forward") => (dir === "back" ? router.back() : router.forward());
+    const onKey = (e: KeyboardEvent) => {
+      // xterm's own input is a textarea, so "a text field" is decided AFTER "a terminal".
+      const inTerminal = isInXterm(e.target);
+      const dir = navKey(e, {
+        mac,
+        inTerminal,
+        inEditor: isInEditor(e.target),
+        inTextField: !inTerminal && isEditableTarget(e.target),
+      });
+      if (!dir) return;
+      e.preventDefault();
+      e.stopPropagation();
+      go(dir);
+    };
+    // Buttons 3 and 4 are the mouse's back and forward. The webview would also run its own
+    // history navigation for them, so both events they raise are cancelled.
+    const onMouse = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      e.preventDefault();
+      if (e.type === "mouseup") go(e.button === 3 ? "back" : "forward");
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("mouseup", onMouse, true);
+    window.addEventListener("auxclick", onMouse, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("mouseup", onMouse, true);
+      window.removeEventListener("auxclick", onMouse, true);
+    };
   }, []);
 
   // Claude Code hook events relayed by the Rust HTTP listener.
@@ -649,6 +691,12 @@ export default function App() {
           break;
         case "toggle-right":
           st.toggleRight();
+          break;
+        case "nav-back":
+          router.back();
+          break;
+        case "nav-forward":
+          router.forward();
           break;
         case "save": {
           const layout = st.selectedProjectId ? st.layouts[st.selectedProjectId] : undefined;

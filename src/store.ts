@@ -5195,6 +5195,17 @@ useStore.subscribe((s, prev) => {
 });
 // route-mirror:end
 
+// Back and forward skip history entries whose route no longer resolves to itself, so one
+// press lands on a page that exists instead of on one the mirror would immediately rewrite.
+// Same `existsIn` as `applyRoute`, plus profile visibility: a project this profile hides is
+// not a place to go back to.
+router.setAlive((r) => {
+  if (!routeReady) return true;
+  const s = useStore.getState();
+  if (resolveRoute(r, existsIn(s)) !== r) return false;
+  return r.name !== "project" || visibleProjectIds(s).includes(r.projectId);
+});
+
 // The rich session view's unsent drafts live outside the component (it unmounts with its
 // page); a removed session's draft goes with it.
 useStore.subscribe((s, prev) => {
