@@ -278,6 +278,16 @@ export function Sidebar() {
     if (typeof dir === "string") await addProject(dir);
   }
 
+  // The first-steps list on Now asks for the picker by name; it is owned here.
+  const addProjectAsked = useStore((s) => s.pendingCommand?.kind === "add-project");
+  const clearCommand = useStore((s) => s.clearCommand);
+  useEffect(() => {
+    if (!addProjectAsked) return;
+    clearCommand();
+    void pickProject();
+    // pickProject is recreated each render and reads only stable store actions.
+  }, [addProjectAsked, clearCommand]);
+
   return (
     <div className="sidebar">
       <div className="drag-region" data-tauri-drag-region />
@@ -818,6 +828,21 @@ function ProjectBlock({
   const startProjectRename = useStore((s) => s.startProjectRename);
   const editing = useStore((s) => s.editingProjectId === project.id);
   const [showNew, setShowNew] = useState(false);
+  /** Set when the dialog was asked for with the Conductor option chosen (first steps). */
+  const [newAsConductor, setNewAsConductor] = useState(false);
+  // The first-steps list on Now asks for this project's dialog by name; it is owned here.
+  const newSessionAsked = useStore((s) =>
+    s.pendingCommand?.kind === "new-session" && s.pendingCommand.projectId === project.id
+      ? s.pendingCommand
+      : null,
+  );
+  const clearCommand = useStore((s) => s.clearCommand);
+  useEffect(() => {
+    if (!newSessionAsked) return;
+    setNewAsConductor(newSessionAsked.conductor);
+    setShowNew(true);
+    clearCommand();
+  }, [newSessionAsked, clearCommand]);
   const [collapsed, setCollapsed] = useState(() => loadCollapsed().has(project.id));
   const [dragSelf, setDragSelf] = useState(false);
   const [drop, setDrop] = useState<null | "before" | "after">(null);
@@ -954,7 +979,13 @@ function ProjectBlock({
           <SessionRow key={s.id} project={project} session={s} collapsed={collapsed} />
         ))}
         <div className={`session-row-slot ${collapsed ? "collapsed" : ""}`}>
-          <button className={`new-session ${collapsed ? "collapsed-hidden" : ""}`} onClick={() => setShowNew(true)}>
+          <button
+            className={`new-session ${collapsed ? "collapsed-hidden" : ""}`}
+            onClick={() => {
+              setNewAsConductor(false);
+              setShowNew(true);
+            }}
+          >
             <PlusIcon size={12} />
             <span>New session</span>
           </button>
@@ -965,6 +996,7 @@ function ProjectBlock({
           projectId={project.id}
           projectPath={project.path}
           hasConductor={project.sessions.some((s) => s.role === "conductor")}
+          initialConductor={newAsConductor}
           onCancel={() => setShowNew(false)}
           onCreate={(opts) => {
             setShowNew(false);

@@ -2141,6 +2141,64 @@ which project launched.
   forget to update is worse than none.
 - User-facing switch: `openBehavior` (`"last"` default | `"none"`), Settings → General.
 
+## Where the welcome lives
+
+`src/welcome/` (the five steps, `FirstSteps.tsx` on Now, one stylesheet) + `setup_facts.rs`.
+Ported from Conduit Rooms' welcome; its files there are the visual reference.
+
+- **The welcome COVERS the app; it never wraps it.** `App.tsx` renders `<Welcome />` as a
+  fixed sibling layer (z-index 950, under dialogs), so `.term-stack` stays mounted beneath
+  it and "Show it again" mid-work costs no PTY (keep-alive rule).
+- **State is two `localStorage` keys** (`conduit.welcomedAt`, `conduit.firstStepsHidden`),
+  never `state.json` (the orphan-sweep rule). `welcomeState.ts` decides and returns the
+  writes; the store performs them. **The migration from `conduit.agentSetupComplete` must
+  stay**: without it everyone who set Conduit up before the welcome sees it after updating.
+- **`setup_facts` reads no secret.** The Claude sign-in probe asks the Keychain whether an
+  entry EXISTS (`find-generic-password`, no `-w`): nothing is read and no prompt is raised.
+  It looks at the default account only, and a login that has expired still reads as found,
+  which is why the row says "signed in" and never "working".
+- **Each probe has its own 4 s deadline, and a child that overruns is killed and reaped**
+  (`run_bounded`). A slow `claude --version` (a cold nvm shell) costs that row, never the
+  page. The page rechecks on every window focus, so an abandoned shell per check would
+  pile up without bound. `detect_agents` owns its own children and cannot be killed from
+  here; `AGENTS_PROBE_RUNNING` keeps a second one from starting on top of a hung first.
+- **Apple's `/usr/bin/git` stub is never run** (`apple_git_stub`). Without the developer
+  tools it raises the system's install dialog, and dismissing that refocuses the window,
+  which rechecks. Unverified on a Mac without the tools.
+- **The keyboard stays in the welcome while it covers the app.** Tab cycles inside it
+  (`welcomeRules.tabTarget`) and `App.tsx`'s shortcut handler returns early while
+  `welcomedAt` is unset: the terminals are mounted underneath, and a key that reached one
+  would be typed to an agent nobody can see.
+- **Only a project this window shows is opened or acted on** (`welcomeRules.projectToOpen`,
+  fed by `useVisibleProjects`): added on this run, else the one already selected, else the
+  first visible. `projects[0]` may belong to another profile, and "Show it again" must not
+  move the person off the project they are in.
+- **The project step adds only through the system's folder window**, and stays on the
+  step so the list grows as folders are chosen. No typed path: `Store::add_project` keeps
+  any string it is given and never fails, so free text made projects that point nowhere.
+  A folder that is already a project is matched (`matchProjectByPath`), never added twice.
+- **"More agents" opens inside the computer check**, drawn from the store's own agent scan
+  with the store's `installAgent`. It must not leave the welcome for Settings.
+- **Rust owns the install lines** (`AgentInfo.install_command`, `tmux::install_hint_here`,
+  `git_install_hint`); `setupRows.ts` only words them. tmux is absent from the facts on
+  Windows and curl is present only on Linux, and the rows follow.
+- **The copy must not promise what the release lacks.** Tests in `setupRows.test.ts`,
+  `stepList.test.ts` and `notifyPermission.test.ts` fail on the word "lead"; the hero scene
+  (`FleetPreview.tsx`) shows a Conductor and two sessions, which Conduit does.
+- **First steps tick from what exists**, never from a button press, and draw nothing until
+  `stateLoaded` (a list that flashed every step undone would be untrue). `agents: null` in
+  `StartProgress` leaves the "Hire an agent" step out; the hired-agents work passes a count.
+- **`pendingCommand` is how Now reaches a dialog the sidebar owns** (the add-project picker,
+  a project's New Session dialog). Runtime only; the owner clears it as it consumes it. A
+  first-steps button un-collapses the sidebar first, or the command would sit unconsumed
+  and fire whenever the sidebar next mounted.
+- **Notifications use no JS package.** `LookStep.tsx` makes the two calls the plugin's
+  package makes (`window.Notification`, `plugin:notification|is_permission_granted`);
+  anything that throws reads as "unavailable" (`notifyPermission.ts`, tested).
+- The e2e specs drive the page through `browser.execute`, so the covering layer does not
+  block them, exactly as the old setup dialog did not.
+- Design: `docs/superpowers/specs/2026-12-08-welcome-design.md`.
+
 ## Where session restore + safe shutdown lives
 
 VSCode-style "reopen where I left off" + a running-agent quit guard (Claude + agy; others

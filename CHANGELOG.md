@@ -29,6 +29,16 @@ All notable changes to Conduit are documented here. This project uses
   (i) button is now always shown under the setting's name.
 - **Changed — the section list follows the arrow keys.** Up and Down move through the
   Settings sections and the page follows.
+- **Changed — a new welcome.** A new copy of Conduit opens on five short steps in place of
+  the setup dialog: what Conduit is, what it needs on this computer and how to get anything
+  missing, your first project, a theme and notifications, and the way in. It can be left at
+  any step, and shown again from Settings → General. If you had already set Conduit up, you
+  will not see it.
+- **Added — the computer check.** The welcome names each program Conduit runs on, what it
+  is for and what you go without, with a button or a line to paste for anything missing. It
+  checks again when you come back from your terminal.
+- **Added — first steps.** A short list at the top of Now of the first things worth doing,
+  ticked as you do them. Put it away, or bring it back, from Settings → General.
 - **Added — a project row says what the project is doing.** Each project in the sidebar now
   shows "needs you", "done" or "working" beside its name, also while it is collapsed, so a
   busy project no longer looks like an idle one.

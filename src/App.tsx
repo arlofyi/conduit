@@ -49,7 +49,7 @@ import { StubView } from "./components/StubView";
 import { DocsView } from "./docs/DocsView";
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
 import { RightColumn } from "./components/RightColumn";
-import { Onboarding } from "./components/Onboarding";
+import { Welcome } from "./welcome/Welcome";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { TmuxNotice } from "./components/TmuxNotice";
 import { ConversationRepairNotice } from "./components/ConversationRepairNotice";
@@ -140,7 +140,7 @@ export default function App() {
   const home = useStore((s) => s.homeDir);
   const load = useStore((s) => s.load);
   const loadAgents = useStore((s) => s.loadAgents);
-  const agentSetupComplete = useStore((s) => s.agentSetupComplete);
+  const welcomedAt = useStore((s) => s.welcomedAt);
   const telemetryOptOut = useStore((s) => s.telemetryOptOut);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
   const rightCollapsed = useStore((s) => s.rightCollapsed);
@@ -266,6 +266,8 @@ export default function App() {
   //   see `tabSwitchDigit`, which owns that decision and is tested.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // The welcome covers the app: its shortcuts would act on panes nobody can see.
+      if (!useStore.getState().welcomedAt) return;
       if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
         e.preventDefault();
         e.stopPropagation();
@@ -1266,7 +1268,7 @@ export default function App() {
       style={{ ["--sidebar-w" as string]: `${sidebarWidth}px` }}
     >
       {!sidebarCollapsed && <Sidebar />}
-      {!agentSetupComplete && <Onboarding />}
+      {!welcomedAt && <Welcome />}
       {!sidebarCollapsed && (
         <div
           className={`sidebar-resizer ${sidebarDragging ? "dragging" : ""}`}

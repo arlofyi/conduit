@@ -7,6 +7,7 @@ import { applyTheme, resolveThemeId, readStoredPref, systemPrefersDark, watchSys
 import { initMonaco } from "./monaco/setup";
 import "@xterm/xterm/css/xterm.css";
 import "./theme.css";
+import "./welcome/welcome.css";
 // After theme.css: on equal specificity a Tailwind utility wins (see tailwind.css).
 import "./tailwind.css";
 

@@ -4228,68 +4228,6 @@ input[type="number"]:focus {
   background: var(--hover);
 }
 
-/* ---- Onboarding wizard ---- */
-.dialog.wizard {
-  min-width: 420px;
-  max-width: 520px;
-  width: 100%;
-  padding: 0;
-  gap: 0;
-  overflow: hidden;
-}
-
-.wizard-steps {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 10px 14px 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel-bg);
-  flex-shrink: 0;
-}
-
-.wizard-step {
-  font-size: 12px;
-  color: var(--text-dim);
-  padding: 6px 10px 8px;
-  border-bottom: 2px solid transparent;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.wizard-step.cur {
-  color: var(--text-bright);
-  border-bottom-color: var(--accent);
-}
-
-.wizard-step.done {
-  color: var(--green);
-  border-bottom-color: transparent;
-}
-
-.wizard-step.done::before {
-  content: "✓";
-  font-size: 10px;
-}
-
-.wizard-steps .settings-close {
-  margin-left: auto;
-}
-
-.wizard-welcome {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 6px 0 4px;
-}
-
-.wizard-welcome h3 {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-bright);
-}
-
 /* ---- MCP server matrix + add-server form ---- */
 
 .mcp-matrix-wrap {
@@ -4509,19 +4447,6 @@ input[type="number"]:focus {
 /* Unified hover/focus + monospace code fields for the add-server form. */
 
 /* "Skip" affordance inside the onboarding MCP step */
-.mcp-skip-link {
-  align-self: flex-start;
-  font-size: 11px;
-  color: var(--text-dim);
-  padding: 3px 0;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.mcp-skip-link:hover {
-  color: var(--text-mid);
-}
-
 /* ---- Auto-update notice ---- */
 /* Subagent activity log (right panel → Agents). Monospace because it is a transcript of
    commands and their results, not prose about them. */
