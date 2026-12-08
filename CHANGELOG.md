@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — agents and services on Windows and Linux.** Hired agents, their schedules and
+  connected services now come with Conduit on all three systems. On Windows, an unsigned
+  build is stopped by Smart App Control where that is switched on. Linux has been built
+  but not yet run on a Linux machine.
 - **Changed — the right column has six tabs.** Files, Changes and History sit on top;
   Terminals, Session and Activity below. Session holds Model, Subagents (the old Agents tab)
   and Agent profile as collapsible sections. Activity holds Jobs, Decisions and Messages
@@ -41,12 +45,12 @@ All notable changes to Conduit are documented here. This project uses
   switched on for a coding agent stops answering until the switch is back on.
 - **Fixed — the letter in an agent's badge sits in the middle.** It was drawn small in the
   bottom-left corner of its square.
-- **Added — talk to a connected service (macOS).** A service you connected appears under
+- **Added — talk to a connected service.** A service you connected appears under
   Services in the sidebar and has a chat of its own: ask it what is going on there, or to
   do something, and it answers through the service's own tools. The "+" beside Services
   opens the same "Connect a service" catalogue. Servers you add by hand are no longer
   listed there; they are under Settings → MCP servers.
-- **Added — connect a service, with sign-in (macOS).** Settings → MCP servers has a "Connect a
+- **Added — connect a service, with sign-in.** Settings → MCP servers has a "Connect a
   service" button: pick from a catalogue of services run by the companies behind them (Sentry,
   Linear, Notion, Stripe and more), or add one by its address, and sign in on the service's
   own page when it asks. A connected service appears in the list and can be switched on for
@@ -68,11 +72,11 @@ All notable changes to Conduit are documented here. This project uses
 - **Added — Vault search, tags and quick switcher.** Search every note, browse by tag, and
   jump to a note by name with ⌘O. A note changed in Obsidian or any other app shows up within
   a couple of seconds.
-- **Added — hire agents (macOS).** The Agents section is real: the "+" opens a dialog that
+- **Added — hire agents.** The Agents section is real: the "+" opens a dialog that
   drafts an agent from a name and what you want it for, and each agent you hire gets its own
   chat. From its row or its chat you can edit its persona and instructions, read its notes
   and memory, and let it go. This is Conduit Rooms' agent system, running on Rooms' engine
-  inside Conduit. Not on Windows or Linux yet.
+  inside Conduit.
 - **Added — schedules for agents.** Give an agent work on a clock: every so many minutes, or
   daily at a time on the days you pick, or run it now. Its report lands in its chat. A
   scheduled agent uses your Claude plan each time it runs, and stops when Conduit quits.
