@@ -251,11 +251,16 @@ pub fn create_named_note(
     {
         return Ok(join(&existing));
     }
-    fs::OpenOptions::new()
+    match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(dir.join(&file))?;
-    Ok(join(&file))
+        .open(dir.join(&file))
+    {
+        // Made by someone else between the listing and here: that is the note asked for.
+        Ok(_) => Ok(join(&file)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(join(&file)),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// A larger pasted image is refused.

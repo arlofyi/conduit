@@ -324,8 +324,12 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
     return () => {
       window.removeEventListener("blur", onBlur);
       unregister();
-      void flush().finally(() => view.destroy());
-      viewRef.current = null;
+      // The view stays reachable until the last save has read it: a save already in
+      // flight makes `flush` wait, and it must still find the text typed since.
+      void flush().finally(() => {
+        view.destroy();
+        if (viewRef.current === view) viewRef.current = null;
+      });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
