@@ -2190,17 +2190,13 @@ export const useStore = create<AppState>((set, get) => {
    *  project in its mode, or home), else the last project, else home. */
   const leaveCover = (): Route => {
     const s = get();
+    const visible = new Set(visibleProjectIds(s));
     return coverExit(
       lastWorkspace,
-      {
-        selectedProjectId: s.selectedProjectId,
-        selectedRootChatId: s.selectedRootChatId,
-        globalView: s.globalView,
-        canvasOpen: s.canvasOpen,
-        centerMode: s.centerMode,
-      },
+      mirrorFieldsOf(s),
       existsIn(s),
       (pid) => activeSessionIdOf(s.layouts[pid]),
+      (pid) => visible.has(pid),
     );
   };
   /** Leaving the canvas (closed, or its pref switched off): the last project, else home.
@@ -2429,11 +2425,7 @@ export const useStore = create<AppState>((set, get) => {
       // remembered project the profile hides resolves to home (open nothing) — it must not
       // leak on screen.
       const knownProfiles = new Set(profiles.map((p) => p.id));
-      const visibleIds = new Set(
-        projects
-          .filter((p) => inProfile(p.profileId, activeProfileId, knownProfiles))
-          .map((p) => p.id),
-      );
+      const visibleIds = new Set(visibleIdsIn(projects, profiles, activeProfileId));
       const launchExists: Exists = {
         ...existsIn({
           projects,
@@ -5031,14 +5023,41 @@ function existsIn(
   };
 }
 
-/** The projects the sidebar shows: what a kept "last project" under a cover may be. */
+/** The ONE definition of "a project this window shows": the projects whose profile is
+ *  `filterProfileId`. Used by the launch route (main, under the persisted active profile),
+ *  the mirror's kept-project repair and `coverExit` (both via `visibleProjectIds`). */
+function visibleIdsIn(
+  projects: Project[],
+  profiles: Profile[],
+  filterProfileId: string | null,
+): string[] {
+  const known = new Set(profiles.map((p) => p.id));
+  return projects.filter((p) => inProfile(p.profileId, filterProfileId, known)).map((p) => p.id);
+}
+
+/** The projects the sidebar shows (same filter as `useVisibleProjects`): what a kept "last
+ *  project" under a cover, or the workspace a cover returns to, may be. */
 function visibleProjectIds(s: AppState): string[] {
-  const filter = WINDOWED ? s.windowProfile.profileId : s.activeProfileId;
-  const known = new Set(s.profiles.map((p) => p.id));
-  return s.projects.filter((p) => inProfile(p.profileId, filter, known)).map((p) => p.id);
+  return visibleIdsIn(
+    s.projects,
+    s.profiles,
+    WINDOWED ? s.windowProfile.profileId : s.activeProfileId,
+  );
 }
 
 // route-mirror:begin  (the ONE writer of the five selection fields)
+/** The five fields as they stand, as a `Mirror` (a read, kept in here so no object literal
+ *  naming them exists outside the mirror). */
+function mirrorFieldsOf(s: AppState): Mirror {
+  return {
+    selectedProjectId: s.selectedProjectId,
+    selectedRootChatId: s.selectedRootChatId,
+    globalView: s.globalView,
+    canvasOpen: s.canvasOpen,
+    centerMode: s.centerMode,
+  };
+}
+
 /**
  * Re-resolve the current route against the store and mirror it.
  *
@@ -5061,13 +5080,7 @@ function applyRoute(): void {
     return;
   }
   if (isWorkspaceRoute(route)) lastWorkspace = route;
-  const prev: Mirror = {
-    selectedProjectId: s.selectedProjectId,
-    selectedRootChatId: s.selectedRootChatId,
-    globalView: s.globalView,
-    canvasOpen: s.canvasOpen,
-    centerMode: s.centerMode,
-  };
+  const prev = mirrorFieldsOf(s);
   const next = mirrorOf(route, prev, visibleProjectIds(s));
   if (!sameMirror(prev, next)) useStore.setState(next);
 }
@@ -5089,6 +5102,17 @@ router.subscribe(() => {
 // view pref switched off, a profile switch hiding the kept "last project".
 useStore.subscribe((s, prev) => {
   if (!routeReady) return;
+  // A profile change can hide the project a cover would return to: forget it, so it cannot
+  // resurface later (the canvas and home belong to no project and are kept).
+  if (
+    (s.activeProfileId !== prev.activeProfileId ||
+      s.windowProfile !== prev.windowProfile ||
+      s.profiles !== prev.profiles ||
+      s.projects !== prev.projects) &&
+    lastWorkspace?.name === "project" &&
+    !visibleProjectIds(s).includes(lastWorkspace.projectId)
+  )
+    lastWorkspace = null;
   if (
     s.projects !== prev.projects ||
     s.rootChats !== prev.rootChats ||

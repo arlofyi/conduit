@@ -88,7 +88,99 @@ export function strayWrites(src: string): string[] {
   const g = new RegExp(ASSIGN.source, "g");
   let m: RegExpExecArray | null;
   while ((m = g.exec(text))) report(m.index);
+  // Anywhere else: an object literal naming a field is a write waiting to happen
+  // (`const patch = { globalView: null }; set(patch)`, a helper returning one).
+  for (const at of literalKeys(text)) report(at);
   return [...new Set(hits)];
+}
+
+const blank = (m: string) => m.replace(/[^\n]/g, " ");
+
+/** Index of the bracket that closes the one at `open` (`{`/`(`/`[` all counted). */
+function closeOf(t: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < t.length; i++) {
+    const c = t[i];
+    if (c === "{" || c === "(" || c === "[") depth++;
+    else if ((c === "}" || c === ")" || c === "]") && --depth === 0) return i;
+  }
+  return t.length;
+}
+
+/** Comments, `interface X {…}` and `type X = …;` blanked (newlines kept), so type members
+ *  and prose never read as object keys. */
+function codeOnly(text: string): string {
+  let t = text
+    .replace(/\/\*[\s\S]*?\*\//g, blank)
+    .replace(/(^|[^:])(\/\/[^\n]*)/gm, (_m, a: string, b: string) => a + blank(b));
+  for (const re of [/\binterface\s+[\w$]+[^{]*\{/g, /\btype\s+[\w$]+\s*(?:<[^=]*>)?\s*=/g]) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(t))) {
+      let end: number;
+      if (m[0].startsWith("interface")) end = closeOf(t, m.index + m[0].length - 1);
+      else {
+        // A type alias runs to the first `;` outside brackets.
+        let depth = 0;
+        end = t.length - 1;
+        for (let i = m.index + m[0].length; i < t.length; i++) {
+          const c = t[i];
+          if (c === "{" || c === "(" || c === "[") depth++;
+          else if (c === "}" || c === ")" || c === "]") depth--;
+          else if (c === ";" && depth === 0) { end = i; break; }
+        }
+      }
+      t = t.slice(0, m.index) + blank(t.slice(m.index, end + 1)) + t.slice(end + 1);
+    }
+  }
+  return t;
+}
+
+/** Positions of a field used as an object-literal key (`field:` or shorthand) in code that is
+ *  not a type: skipping type members (an entry ended by `;`), destructuring patterns (a brace
+ *  group followed by `=`, `:` or `) =>`/`) {`), and inline parameter types (`: {…})`). */
+function literalKeys(text: string): number[] {
+  const t = codeOnly(text);
+  const out: number[] = [];
+  const probe = new RegExp(
+    `(?<![.\\w$?])(${NAME})\\s*:(?!:)|[{,]\\s*(${NAME})\\s*(?=[,}])`,
+    "g",
+  );
+  let m: RegExpExecArray | null;
+  while ((m = probe.exec(t))) {
+    const keyed = m[1] !== undefined;
+    const at = m.index + m[0].search(new RegExp(NAME));
+    // The brace group the key sits in.
+    let depth = 0;
+    let open = -1;
+    for (let i = at - 1; i >= 0; i--) {
+      const c = t[i];
+      if (c === "}") depth++;
+      else if (c === "{") {
+        if (depth === 0) { open = i; break; }
+        depth--;
+      }
+    }
+    if (open < 0) continue; // not inside braces: a label or a ternary over a bare name
+    const close = closeOf(t, open);
+    const after = t.slice(close + 1, close + 40);
+    const before = t.slice(Math.max(0, open - 20), open);
+    if (/^\s*(=(?![=>])|:|\)\s*(=>|\{))/.test(after)) continue; // destructuring pattern
+    if (/:\s*$/.test(before) && /^\s*[)>|&]/.test(after)) continue; // inline parameter type
+    if (keyed) {
+      // A type member ends with `;`; an object entry with `,` or the closing brace.
+      let d = 0;
+      let end = "";
+      for (let i = m.index + m[0].length; i < t.length; i++) {
+        const c = t[i];
+        if (c === "{" || c === "(" || c === "[") d++;
+        else if ((c === "}" || c === ")" || c === "]") && d-- === 0) { end = c; break; }
+        else if ((c === "," || c === ";") && d === 0) { end = c; break; }
+      }
+      if (end === ";") continue;
+    }
+    out.push(at);
+  }
+  return out;
 }
 
 function sourceFiles(dir: string, acc: string[] = []): string[] {
@@ -121,6 +213,23 @@ describe("the scanner itself", () => {
       `function f(selectedProjectId: string) { return selectedProjectId; }`,
       `if (s.canvasOpen === true && prev.centerMode !== s.centerMode) go();`,
       `const { selectedProjectId, globalView } = get();`,
+    ];
+    for (const src of clean) expect(strayWrites(src), src).toEqual([]);
+  });
+
+  it("catches a write built into a variable or returned from a helper", () => {
+    expect(strayWrites(`const patch: Partial<AppState> = { selectedProjectId: x };\nset(patch);`)).toHaveLength(1);
+    expect(strayWrites(`const patch = { globalView: null };\nset(patch);`)).toHaveLength(1);
+    expect(strayWrites(`function f() {\n  return { a: 1, canvasOpen };\n}`)).toHaveLength(1);
+    expect(strayWrites(`const g = () => ({ centerMode: {} });`)).toHaveLength(1);
+  });
+
+  it("ignores destructuring, typed params and inline parameter types", () => {
+    const clean = [
+      `const { selectedProjectId: pid, globalView } = get();`,
+      `function g({ canvasOpen }: { canvasOpen: boolean }) {}`,
+      `function h(state: {\n  selectedProjectId: string | null;\n  globalView?: GlobalView | null;\n}) {}`,
+      `type M = { selectedRootChatId: string | null }`,
     ];
     for (const src of clean) expect(strayWrites(src), src).toEqual([]);
   });

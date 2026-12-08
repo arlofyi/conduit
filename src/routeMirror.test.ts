@@ -235,19 +235,20 @@ describe("coverExit (leaving a room or Now/Work/Docs)", () => {
     ...over,
   });
   const active = (pid: string) => (pid === "p1" ? "s1" : null);
+  const all = () => true;
 
   it("canvas -> room -> close lands back on the canvas", () => {
-    expect(coverExit({ name: "canvas" }, base(), ex(), active)).toEqual({ name: "canvas" });
+    expect(coverExit({ name: "canvas" }, base(), ex(), active, all)).toEqual({ name: "canvas" });
   });
 
   it("a project's board -> now -> close lands on that project's board", () => {
     const last: Route = { name: "project", projectId: "p2", mode: "board" };
-    expect(coverExit(last, base({ centerMode: { p2: "board" } }), ex(), active)).toEqual(last);
+    expect(coverExit(last, base({ centerMode: { p2: "board" } }), ex(), active, all)).toEqual(last);
   });
 
   it("a panes route comes back with the layout's CURRENT active session", () => {
     const last: Route = { name: "project", projectId: "p1", mode: "panes", sessionId: "old" };
-    expect(coverExit(last, base(), ex(), active)).toEqual({
+    expect(coverExit(last, base(), ex(), active, all)).toEqual({
       name: "project",
       projectId: "p1",
       mode: "panes",
@@ -256,12 +257,12 @@ describe("coverExit (leaving a room or Now/Work/Docs)", () => {
   });
 
   it("home -> now -> close lands home", () => {
-    expect(coverExit({ name: "home" }, base(), ex(), active)).toEqual({ name: "home" });
+    expect(coverExit({ name: "home" }, base(), ex(), active, all)).toEqual({ name: "home" });
   });
 
   it("falls back to the mirrored last project when the last workspace is gone", () => {
     const gone: Route = { name: "project", projectId: "p-removed", mode: "panes" };
-    expect(coverExit(gone, base({ selectedProjectId: "p1" }), ex(), active)).toEqual({
+    expect(coverExit(gone, base({ selectedProjectId: "p1" }), ex(), active, all)).toEqual({
       name: "project",
       projectId: "p1",
       mode: "panes",
@@ -274,6 +275,7 @@ describe("coverExit (leaving a room or Now/Work/Docs)", () => {
         base({ selectedProjectId: "p2", centerMode: { p2: "continuity" } }),
         ex({ canvasEnabled: false }),
         active,
+        all,
       ),
     ).toEqual({ name: "project", projectId: "p2", mode: "continuity" });
     // A board that was switched off does not resolve to itself either.
@@ -283,14 +285,45 @@ describe("coverExit (leaving a room or Now/Work/Docs)", () => {
         base({ selectedProjectId: "p2", centerMode: { p2: "board" } }),
         ex({ boardEnabled: false }),
         active,
+        all,
       ),
     ).toEqual({ name: "project", projectId: "p2", mode: "panes" });
   });
 
   it("goes home when nothing is known", () => {
-    expect(coverExit(null, base({ selectedProjectId: null }), ex(), active)).toEqual({ name: "home" });
+    expect(coverExit(null, base({ selectedProjectId: null }), ex(), active, all)).toEqual({ name: "home" });
     expect(
-      coverExit(null, base({ selectedProjectId: "p-removed" }), ex(), active),
+      coverExit(null, base({ selectedProjectId: "p-removed" }), ex(), active, all),
     ).toEqual({ name: "home" });
+  });
+});
+
+describe("coverExit never lands on a project the profile hides", () => {
+  const ex: Exists = {
+    project: (id) => id === "p1" || id === "p2",
+    session: () => false,
+    room: () => true,
+    boardEnabled: true,
+    continuityEnabled: true,
+    canvasEnabled: true,
+  };
+  const none = () => null;
+  const hidden: Route = { name: "project", projectId: "p1", mode: "board" };
+
+  it("a hidden last-workspace project falls back to the visible last project", () => {
+    // setActiveProfile hid p1; the mirror already repaired the kept project to p2.
+    expect(
+      coverExit(hidden, base({ selectedProjectId: "p2" }), ex, none, (id) => id === "p2"),
+    ).toEqual({ name: "project", projectId: "p2", mode: "panes" });
+  });
+
+  it("goes home when no visible project is left", () => {
+    expect(coverExit(hidden, base({ selectedProjectId: "p1" }), ex, none, () => false)).toEqual({
+      name: "home",
+    });
+  });
+
+  it("the canvas belongs to no project, so a profile change keeps it", () => {
+    expect(coverExit({ name: "canvas" }, base(), ex, none, () => false)).toEqual({ name: "canvas" });
   });
 });

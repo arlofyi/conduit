@@ -175,15 +175,21 @@ export function isWorkspaceRoute(r: Route): boolean {
  * layout's CURRENT active session (`activeSessionOf`), which may have moved meanwhile.
  *
  * If that route no longer resolves to itself (its project removed, the canvas or the board
- * switched off), the mirrored last project in its remembered mode, else home.
+ * switched off), or names a project this window's profile hides (`visible`: the same
+ * predicate as the mirror's `keep` list), the mirrored last project in its remembered mode
+ * (already repaired to a visible one by the mirror), else home. Never a hidden project.
  */
 export function coverExit(
   lastWorkspace: Route | null,
   mirror: Mirror,
   exists: Exists,
   activeSessionOf: (projectId: string) => string | null,
+  visible: (projectId: string) => boolean,
 ): Route {
-  if (lastWorkspace && resolveRoute(lastWorkspace, exists) === lastWorkspace) {
+  const shown =
+    lastWorkspace !== null &&
+    (lastWorkspace.name !== "project" || visible(lastWorkspace.projectId));
+  if (lastWorkspace && shown && resolveRoute(lastWorkspace, exists) === lastWorkspace) {
     if (lastWorkspace.name === "project" && lastWorkspace.mode === "panes") {
       const sid = activeSessionOf(lastWorkspace.projectId);
       return sid
@@ -193,7 +199,7 @@ export function coverExit(
     return lastWorkspace;
   }
   const pid = mirror.selectedProjectId;
-  if (pid && exists.project(pid))
+  if (pid && exists.project(pid) && visible(pid))
     return projectRoute(pid, {
       stored: mirror.centerMode[pid],
       prefs: { boardEnabled: exists.boardEnabled, continuityViewEnabled: exists.continuityEnabled },
