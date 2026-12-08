@@ -19,6 +19,7 @@ export type FromSim = { type: "tick"; rev: number; positions: Float32Array; idle
 /** One frame. The layout gets most of it; the rest is left for messages to arrive. */
 const FRAME_MS = 16;
 const BUDGET_MS = 10;
+const STEPS_PER_FRAME = 2;
 
 const sim = new Sim();
 let rev = 0;
@@ -34,9 +35,12 @@ function post(): void {
 function frame(): void {
   timer = null;
   if (paused) return;
+  // A few steps a frame, so a small vault is seen settling instead of snapping into place;
+  // the time limit is what keeps a large one from holding the worker.
   const until = performance.now() + BUDGET_MS;
+  let steps = 0;
   do sim.tick(1);
-  while (!sim.idle && performance.now() < until);
+  while (++steps < STEPS_PER_FRAME && !sim.idle && performance.now() < until);
   post();
   if (!sim.idle) timer = setTimeout(frame, FRAME_MS);
 }
