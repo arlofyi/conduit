@@ -2,6 +2,7 @@
 // Tauri imports, so the node-env vitest runs it. The list model itself is shells.ts.
 
 import { norm, sameDir } from "./sessionDirRule";
+import { parseShells, type ShellMap } from "./shells";
 
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 export const SHELL_TOKEN_LEN = 6;
@@ -56,4 +57,33 @@ export function isExpanded(
  *  `<id>#<generation>`, so a re-created `::term` mounts a fresh terminal. */
 export function shellRowKey(shellId: string, generation: number | undefined): string {
   return generation ? `${shellId}#${generation}` : shellId;
+}
+
+/**
+ * Does closing this shell need the person's confirmation?
+ *
+ * Only a shell created during THIS run of the app (added with +, "New shell there", or the
+ * fresh first shell left after closing the last one) that has no live PTY closes silently.
+ * Anything else may be alive in tmux from a previous run without being re-attached yet,
+ * where `pty_is_running` cannot see it — a session's first shell included.
+ */
+export function closeNeedsConfirm(createdThisRun: boolean, running: boolean): boolean {
+  return running || !createdThisRun;
+}
+
+/**
+ * Read-modify-write for the stored shell list. Several windows share `conduit.shells`, so an
+ * op is applied to what storage holds NOW, not to this window's copy. A stored value that
+ * will not parse falls back to `fallback` (this window's map) and reports `corrupt`, so the
+ * caller can take its one-time backup before writing over it.
+ */
+export function applyToStored(
+  raw: string | null,
+  fallback: ShellMap,
+  op: (map: ShellMap) => ShellMap,
+): { map: ShellMap; corrupt: boolean } {
+  const parsed = parseShells(raw);
+  return parsed.corrupt
+    ? { map: op(fallback), corrupt: true }
+    : { map: op(parsed.map), corrupt: false };
 }

@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { driftTarget, isExpanded, lastSegment, shellRowKey, shellToken } from "./shellRows";
+import {
+  applyToStored,
+  closeNeedsConfirm,
+  driftTarget,
+  isExpanded,
+  lastSegment,
+  shellRowKey,
+  shellToken,
+} from "./shellRows";
+import { addShell, closeShell, type ShellMap } from "./shells";
 
 describe("shellToken", () => {
   it("makes six chars of [a-z0-9]", () => {
@@ -59,5 +68,42 @@ describe("shellRowKey", () => {
     expect(shellRowKey("s::term", undefined)).toBe("s::term");
     expect(shellRowKey("s::term", 0)).toBe("s::term");
     expect(shellRowKey("s::term", 2)).toBe("s::term#2");
+  });
+});
+
+describe("closeNeedsConfirm", () => {
+  it("skips the prompt only for a shell made this run with no live PTY", () => {
+    expect(closeNeedsConfirm(true, false)).toBe(false);
+  });
+  it("asks for a running shell, whenever it was made", () => {
+    expect(closeNeedsConfirm(true, true)).toBe(true);
+    expect(closeNeedsConfirm(false, true)).toBe(true);
+  });
+  it("asks for a shell from a previous run even when no PTY is attached", () => {
+    expect(closeNeedsConfirm(false, false)).toBe(true);
+  });
+});
+
+describe("applyToStored", () => {
+  const mine: ShellMap = { s: [{ id: "s::term", name: "shell 1" }] };
+  it("applies the op to what storage holds now, not this window's copy", () => {
+    const other = addShell({}, "s", "bbbbbb").map; // another window added a shell
+    const r = applyToStored(JSON.stringify(other), mine, (m) => addShell(m, "s", "aaaaaa").map);
+    expect(r.corrupt).toBe(false);
+    expect(r.map.s.map((x) => x.id)).toEqual(["s::term", "s::term-bbbbbb", "s::term-aaaaaa"]);
+  });
+  it("a close in one window keeps the other window's additions", () => {
+    const stored = addShell(addShell({}, "s", "bbbbbb").map, "s", "cccccc").map;
+    const r = applyToStored(JSON.stringify(stored), mine, (m) => closeShell(m, "s", "s::term-cccccc"));
+    expect(r.map.s.map((x) => x.id)).toEqual(["s::term", "s::term-bbbbbb"]);
+  });
+  it("treats nothing stored as an empty map", () => {
+    const r = applyToStored(null, mine, (m) => m);
+    expect(r).toEqual({ map: {}, corrupt: false });
+  });
+  it("falls back to this window's map and reports a corrupt value", () => {
+    const r = applyToStored("{not json", mine, (m) => addShell(m, "s", "aaaaaa").map);
+    expect(r.corrupt).toBe(true);
+    expect(r.map.s.map((x) => x.id)).toEqual(["s::term", "s::term-aaaaaa"]);
   });
 });

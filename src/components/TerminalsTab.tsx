@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useStore, type Project, type Session } from "../store";
 import { allShells, firstShellId, shellsOf, type Shell } from "../shells";
-import { driftTarget, isExpanded, lastSegment, shellRowKey } from "../shellRows";
+import { closeNeedsConfirm, driftTarget, isExpanded, lastSegment, shellRowKey } from "../shellRows";
 import { useShells } from "../hooks/useShells";
 import { TerminalView } from "./Terminal";
 import { ChevronRightIcon, CloseIcon } from "./Icons";
@@ -54,6 +54,10 @@ export function TerminalsTab({
   const [focusId, setFocusId] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const closing = useRef(new Set<string>());
+  /** Shells THIS window created during this run (+, "New shell there", the fresh first
+   *  shell left after closing the last one). Only these may close without a prompt: any
+   *  other shell may be alive in tmux from a previous run without being re-attached. */
+  const createdHere = useRef(new Set<string>());
 
   // focusOnReveal is read by TerminalView's reveal effect, which (as a child effect) runs
   // before this one: clearing here means the flag covers exactly one render, so a later
@@ -81,6 +85,7 @@ export function TerminalsTab({
 
   const add = (sessionId: string, dir?: string) => {
     const shell = shells.add(sessionId);
+    createdHere.current.add(shell.id);
     // Same event handler as the add, so the row mounts with its directory already set and
     // never spawns in the base dir first.
     if (dir !== undefined) setOverrides((o) => ({ ...o, [shell.id]: dir }));
@@ -104,7 +109,7 @@ export function TerminalsTab({
       const running = await invoke<boolean>("pty_is_running", { sessionId: shell.id }).catch(
         () => true,
       );
-      if (running) {
+      if (closeNeedsConfirm(createdHere.current.has(shell.id), running)) {
         const ok = await ask(`Close ${shell.name}? Anything running in it will stop.`, {
           title: "Close shell",
           kind: "warning",
@@ -118,6 +123,9 @@ export function TerminalsTab({
       // `::term` can never re-attach to the PTY being torn down.
       await invoke("pty_kill", { sessionId: shell.id }).catch(() => {});
       const wasLast = shells.close(sessionId, shell.id);
+      createdHere.current.delete(shell.id);
+      // The fresh first shell left behind has never been spawned by anyone.
+      if (wasLast) createdHere.current.add(firstShellId(sessionId));
       setGens((g) => ({ ...g, [shell.id]: (g[shell.id] ?? 0) + 1 }));
       setOverrides((o) => {
         if (!(shell.id in o)) return o;
@@ -150,7 +158,12 @@ export function TerminalsTab({
         const override = overrides[shell.id];
         const baseDir = shellBaseDirs[sessionId];
         const dir = override ?? baseDir ?? project.path;
-        const drift = isActive ? driftTarget(sessionDirs[sessionId], baseDir, dir) : null;
+        // Only a shell running in the session's base dir says the agent moved; a "New shell
+        // there" shell never does.
+        const drift =
+          isActive && override === undefined
+            ? driftTarget(sessionDirs[sessionId], baseDir, dir)
+            : null;
         const order = shellsOf(shells.map, sessionId).findIndex((s) => s.id === shell.id);
         return (
           <div
