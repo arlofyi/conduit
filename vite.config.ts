@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
@@ -11,7 +12,14 @@ const port = Number(process.env.CONDUIT_DEV_PORT) || 1420;
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
+
+  resolve: {
+    alias: {
+      "@agents": "/src/agents",
+      "@rooms/shared": "/sidecars/agents/shared/src/index.ts",
+    },
+  },
 
   // Monaco is a large ESM tree with CJS interop; pre-bundle it so dev cold-start and
   // the packaged `tauri build` resolve its entrypoints deterministically. (Phase 0 spike;

@@ -2,7 +2,7 @@
   "compilerOptions": {
     "target": "ES2020",
     "useDefineForClassFields": true,
-    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "skipLibCheck": true,
 
@@ -21,6 +21,13 @@
        has no Node runtime under it. Empty list = only types referenced explicitly, e.g.
        src/vite-env.d.ts's `/// <reference types="vite/client" />`. */
     "types": [],
+
+    /* Path aliases */
+    "baseUrl": ".",
+    "paths": {
+      "@agents/*": ["src/agents/*"],
+      "@rooms/shared": ["sidecars/agents/shared/src/index.ts"]
+    },
 
     /* Linting */
     "strict": true,

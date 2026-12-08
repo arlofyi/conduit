@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store";
 import type { McpServer } from "../agents";
 import { Dropdown } from "./Dropdown";
@@ -7,6 +7,9 @@ import { agentMeta, type AgentId } from "../agents";
 import { AgentGlyph } from "./AgentGlyph";
 import { PlusIcon } from "./Icons";
 import { Button, ButtonRow, Notice, SettingsSection } from "./ui";
+// "../agents/index", not "../agents": that name is src/agents.ts, the agent CLI list.
+import { ConnectDialog, disconnectService, useConnectedServices } from "../agents/index";
+import { serviceSync } from "../serviceSync";
 
 /**
  * MCP server registry matrix.
@@ -122,6 +125,39 @@ export function McpMatrix() {
     setFormOpen(false);
   };
 
+  // ---- Services: connected in the agents engine, listed here as servers (serviceSync.ts) ----
+  const readdressMcpServer = useStore((s) => s.readdressMcpServer);
+  const pushToast = useStore((s) => s.pushToast);
+  const agentsEnabled = useStore((s) => s.agentsEnabled);
+  const { services, awayFromHome, error: servicesError } = useConnectedServices();
+  const [connecting, setConnecting] = useState(false);
+  const serviceById = useMemo(
+    () => new Map((services ?? []).map((service) => [service.connectorId, service])),
+    [services],
+  );
+  // One pass at a time: a pass awaits each agent's own CLI, and a second one started
+  // meanwhile would plan from a list the first is still changing.
+  const syncing = useRef(false);
+  useEffect(() => {
+    if (syncing.current) return;
+    const plan = serviceSync(useStore.getState().mcpServers, services);
+    if (plan.add.length + plan.remove.length + plan.readdress.length === 0) return;
+    syncing.current = true;
+    void (async () => {
+      try {
+        for (const name of plan.remove) await removeMcpServer(name);
+        // An address given out while the engine is off its usual port would stop working
+        // at the next start, so nothing new is listed or re-addressed until it is back.
+        if (!awayFromHome) {
+          for (const change of plan.readdress) await readdressMcpServer(change.name, change.url);
+          for (const server of plan.add) addMcpServer(server);
+        }
+      } finally {
+        syncing.current = false;
+      }
+    })();
+  }, [services, awayFromHome, mcpServers, addMcpServer, removeMcpServer, readdressMcpServer]);
+
   const rowStyle: CSSProperties = {
     gridTemplateColumns: `1fr repeat(${cols.length}, 52px) 34px`,
   };
@@ -137,6 +173,19 @@ export function McpMatrix() {
           MCP management for {mcpUnsupported.join(", ")} is coming soon.
         </p>
       )}
+
+      {/* With agents switched off the reads answer "switched off": said once, plainly,
+          since services already on for an agent stop answering until it is back on. */}
+      {servicesError && <p className="mcp-scope-note">Services: {servicesError}</p>}
+      {awayFromHome && (
+        <p className="mcp-scope-note">
+          The agents engine is not on its usual port, so newly connected services are not
+          listed until Conduit is restarted.
+        </p>
+      )}
+      {/* The catalogue and its sign-in are the engine's (src/agents). Once a service is
+          connected it appears below as a row, by the sync above. */}
+      <ConnectDialog open={connecting} onClose={() => setConnecting(false)} onConnected={() => setConnecting(false)} />
 
       {/* ARIA grid */}
       <div role="grid" aria-label="MCP server enable matrix" className="mcp-grid">
@@ -169,7 +218,14 @@ export function McpMatrix() {
             >
               <span className="mcp-server-name">{server.name}</span>
               <span className="mcp-server-desc">
-                {server.transport === "stdio" ? server.command : server.url}
+                {/* A service's address carries its key: say what it is, never show it. */}
+                {server.serviceId
+                  ? serviceById.get(server.serviceId)?.status === "needs_sign_in"
+                    ? "Service · needs you to sign in again"
+                    : "Service · signed in through Conduit"
+                  : server.transport === "stdio"
+                    ? server.command
+                    : server.url}
               </span>
             </div>
 
@@ -219,9 +275,20 @@ export function McpMatrix() {
             >
               <button
                 className="mcp-remove-btn"
-                aria-label={`Remove ${server.name}`}
-                title={`Remove ${server.name}`}
-                onClick={() => void removeMcpServer(server.name)}
+                aria-label={`${server.serviceId ? "Disconnect" : "Remove"} ${server.name}`}
+                title={
+                  server.serviceId
+                    ? `Disconnect ${server.name}: its sign-in is forgotten and it leaves every agent`
+                    : `Remove ${server.name}`
+                }
+                // A service is removed where it lives, in the engine. Its row then goes by
+                // the sync above, which also takes it out of every agent it was on.
+                // Removing only the row would see it listed again a moment later.
+                onClick={() =>
+                  void (server.serviceId
+                    ? disconnectService(server.serviceId).catch((e) => pushToast(`Could not disconnect ${server.name}: ${String(e)}`))
+                    : removeMcpServer(server.name))
+                }
               >
                 ✕
               </button>
@@ -233,7 +300,7 @@ export function McpMatrix() {
         {mcpServers.length === 0 && (
           <div role="row" className="mcp-row" style={rowStyle}>
             <div role="gridcell" className="mcp-cell mcp-empty">
-              No MCP servers added yet — add one below.
+              Nothing here yet. Connect a service, or add a local server.
             </div>
           </div>
         )}
@@ -241,10 +308,18 @@ export function McpMatrix() {
 
       {/* Add-server form */}
       {!formOpen ? (
-        <Button variant="secondary" onClick={() => setFormOpen(true)}>
-          <PlusIcon size={11} />
-          Add server
-        </Button>
+        <ButtonRow>
+          {agentsEnabled && (
+            <Button variant="secondary" onClick={() => setConnecting(true)}>
+              <PlusIcon size={11} />
+              Connect a service
+            </Button>
+          )}
+          <Button variant="secondary" onClick={() => setFormOpen(true)}>
+            <PlusIcon size={11} />
+            Add a local server
+          </Button>
+        </ButtonRow>
       ) : (
         <SettingsSection title="Add MCP server" flush>
           <div className="mcp-form">

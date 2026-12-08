@@ -10,7 +10,9 @@ export type Route =
   | { name: "room"; chatId: string }
   | { name: "now" }
   | { name: "work" }
-  | { name: "docs" };
+  | { name: "docs" }
+  | { name: "agent"; agentId: string }
+  | { name: "lead"; projectId: string };
 
 const HOME: Route = { name: "home" };
 
@@ -26,6 +28,10 @@ export function parseRoute(path: string): Route {
         return seg.length === 1 ? { name: head } : HOME;
       case "rooms":
         return seg.length === 2 ? { name: "room", chatId: a } : HOME;
+      case "agents":
+        return seg.length === 2 ? { name: "agent", agentId: a } : HOME;
+      case "lead":
+        return seg.length === 2 ? { name: "lead", projectId: a } : HOME;
       case "project":
         if (seg.length === 2) return { name: "project", projectId: a, mode: "panes" };
         if (seg.length === 3 && (b === "board" || b === "continuity"))
@@ -47,6 +53,8 @@ export function formatRoute(r: Route): string {
     case "home": return "/";
     case "canvas": case "now": case "work": case "docs": return "/" + r.name;
     case "room": return `/rooms/${e(r.chatId)}`;
+    case "agent": return `/agents/${e(r.agentId)}`;
+    case "lead": return `/lead/${e(r.projectId)}`;
     case "project": {
       const base = `/project/${e(r.projectId)}`;
       if (r.mode === "board" || r.mode === "continuity") return `${base}/${r.mode}`;
@@ -61,6 +69,8 @@ export function sameRoute(a: Route, b: Route): boolean {
     return a.projectId === b.projectId && a.mode === b.mode
       && (a.mode === "panes" ? a.sessionId : undefined) === (b.mode === "panes" ? b.sessionId : undefined);
   if (a.name === "room" && b.name === "room") return a.chatId === b.chatId;
+  if (a.name === "agent" && b.name === "agent") return a.agentId === b.agentId;
+  if (a.name === "lead" && b.name === "lead") return a.projectId === b.projectId;
   return true;
 }
 
@@ -71,6 +81,10 @@ export type Exists = {
   boardEnabled: boolean;
   continuityEnabled: boolean;
   canvasEnabled: boolean;
+  /** The hired-agents engine is switched on. Which agents exist is not knowable here (the
+   *  list arrives asynchronously from the engine), so an agent route only needs the engine:
+   *  an unknown id is the page's to handle, as `AgentView` already does. */
+  agentsEnabled: boolean;
 };
 
 /** Returns `r` itself when nothing needs to change, a new object otherwise. */
@@ -78,6 +92,8 @@ export function resolveRoute(r: Route, e: Exists): Route {
   switch (r.name) {
     case "canvas": return e.canvasEnabled ? r : HOME;
     case "room": return e.room(r.chatId) ? r : HOME;
+    case "agent": return e.agentsEnabled ? r : HOME;
+    case "lead": return e.agentsEnabled && e.project(r.projectId) ? r : HOME;
     case "project": {
       if (!e.project(r.projectId)) return HOME;
       if ((r.mode === "board" && !e.boardEnabled) || (r.mode === "continuity" && !e.continuityEnabled))

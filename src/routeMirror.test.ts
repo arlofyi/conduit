@@ -4,8 +4,10 @@ import {
   coverExit,
   coverExitRoute,
   followActiveTab,
+  isWorkspaceRoute,
   mirrorOf,
   projectRoute,
+  routeOfGlobalView,
   sameMirror,
   type Mirror,
 } from "./routeMirror";
@@ -232,6 +234,7 @@ describe("coverExit (leaving a room or Now/Work/Docs)", () => {
     boardEnabled: true,
     continuityEnabled: true,
     canvasEnabled: true,
+    agentsEnabled: true,
     ...over,
   });
   const active = (pid: string) => (pid === "p1" ? "s1" : null);
@@ -306,6 +309,7 @@ describe("coverExit never lands on a project the profile hides", () => {
     boardEnabled: true,
     continuityEnabled: true,
     canvasEnabled: true,
+    agentsEnabled: true,
   };
   const none = () => null;
   const hidden: Route = { name: "project", projectId: "p1", mode: "board" };
@@ -325,5 +329,78 @@ describe("coverExit never lands on a project the profile hides", () => {
 
   it("the canvas belongs to no project, so a profile change keeps it", () => {
     expect(coverExit({ name: "canvas" }, base(), ex, none, () => false)).toEqual({ name: "canvas" });
+  });
+});
+
+describe("an agent's chat and a project's Lead", () => {
+  it("an agent route mirrors to `agent:<id>` as a cover: last project kept, no mode change", () => {
+    const prev = base({
+      selectedProjectId: "p1",
+      selectedRootChatId: "c1",
+      canvasOpen: true,
+      centerMode: { p1: "board" },
+    });
+    const m = mirrorOf({ name: "agent", agentId: "a7" }, prev);
+    expect(m).toEqual({
+      selectedProjectId: "p1",
+      selectedRootChatId: null,
+      globalView: "agent:a7",
+      canvasOpen: false,
+      centerMode: { p1: "board" },
+    });
+    expect(m.centerMode).toBe(prev.centerMode);
+  });
+
+  it("an agent route repairs a kept project the profile hides, as the other covers do", () => {
+    expect(mirrorOf({ name: "agent", agentId: "a" }, base({ selectedProjectId: "gone" }), ["p2"]).selectedProjectId).toBe("p2");
+  });
+
+  it("a lead route mirrors to `lead:<pid>` and selects that project, no mode change", () => {
+    const prev = base({ selectedProjectId: "p1", centerMode: { p1: "board", p2: "continuity" } });
+    const m = mirrorOf({ name: "lead", projectId: "p2" }, prev);
+    expect(m).toEqual({
+      selectedProjectId: "p2",
+      selectedRootChatId: null,
+      globalView: "lead:p2",
+      canvasOpen: false,
+      centerMode: { p1: "board", p2: "continuity" },
+    });
+    expect(m.centerMode).toBe(prev.centerMode);
+  });
+
+  it("a lead route for a project the profile hides keeps the (repaired) last project", () => {
+    expect(mirrorOf({ name: "lead", projectId: "hidden" }, base({ selectedProjectId: "p1" }), ["p1"]).selectedProjectId).toBe("p1");
+    expect(mirrorOf({ name: "lead", projectId: "p3" }, base(), ["p1", "p3"]).selectedProjectId).toBe("p3");
+  });
+
+  it("odd ids survive the spelling", () => {
+    expect(mirrorOf({ name: "agent", agentId: "a:b/c" }, base()).globalView).toBe("agent:a:b/c");
+    expect(mirrorOf({ name: "lead", projectId: "lead:x" }, base()).globalView).toBe("lead:lead:x");
+  });
+
+  it("neither is a workspace route, so leaving one uses coverExit", () => {
+    expect(isWorkspaceRoute({ name: "agent", agentId: "a" })).toBe(false);
+    expect(isWorkspaceRoute({ name: "lead", projectId: "p" })).toBe(false);
+  });
+});
+
+describe("routeOfGlobalView (what openGlobalView navigates to)", () => {
+  it("maps every spelling main passes", () => {
+    expect(routeOfGlobalView("now")).toEqual({ name: "now" });
+    expect(routeOfGlobalView("work")).toEqual({ name: "work" });
+    expect(routeOfGlobalView("docs")).toEqual({ name: "docs" });
+    expect(routeOfGlobalView("agent:a1")).toEqual({ name: "agent", agentId: "a1" });
+    expect(routeOfGlobalView("lead:p1")).toEqual({ name: "lead", projectId: "p1" });
+  });
+  it("round-trips through the mirror", () => {
+    for (const v of ["now", "work", "docs", "agent:x:y", "lead:p-1"] as const) {
+      expect(mirrorOf(routeOfGlobalView(v), base()).globalView).toBe(v);
+    }
+  });
+  it("an empty lead id names nothing: home", () => {
+    expect(routeOfGlobalView("lead:")).toEqual({ name: "home" });
+  });
+  it("an empty agent id names nothing either: home (it would have no URL)", () => {
+    expect(routeOfGlobalView("agent:")).toEqual({ name: "home" });
   });
 });

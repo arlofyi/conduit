@@ -1,6 +1,6 @@
-import { StubView } from "../components/StubView";
+import { DocsView } from "../docs/DocsView";
 
-/** Route `/docs`. Named in the sidebar, not built yet: replace the stub here. */
+/** Route `/docs`: the docs vault. */
 export function DocsPage() {
-  return <StubView name="Docs" />;
+  return <DocsView />;
 }

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useStore, WINDOWED } from "../store";
 import { mountedInWindow } from "../profiles";
-import { forget, markEnded, runtimeOf } from "../sessionRuntime";
+import { endShellsOf, forget, forgetShellsOf, markEnded, runtimeOf } from "../sessionRuntime";
 import {
   idsToStart,
   mayAttempt,
@@ -34,6 +34,8 @@ export function useSessionStarter(): void {
       for (const p of s.projects) for (const x of p.sessions) present.add(x.id);
       for (const id of removedIds(known, present)) {
         forget(id);
+        // Its shells went with it (`pty_kill_shells` / Rust's removal).
+        forgetShellsOf(id);
         attempts.delete(id);
       }
       known = present;
@@ -50,6 +52,9 @@ export function useSessionStarter(): void {
         ),
       )) {
         markEnded(id, "stopped");
+        // A stop retires every shell of the session too (Rust), and nothing re-starts a
+        // shell by itself: the next mount of one spawns it again.
+        endShellsOf(id);
       }
 
       // A deliberate stop gives the next start a fresh set of tries.

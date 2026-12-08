@@ -680,6 +680,7 @@ mod tests {
         );
         assert_eq!(query_session("/sudo?x=1"), None);
         assert_eq!(base_session("abc::term"), "abc");
+        assert_eq!(base_session("abc::term-k2"), "abc");
         assert_eq!(base_session("abc"), "abc");
     }
 

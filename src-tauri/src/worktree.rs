@@ -141,6 +141,50 @@ pub fn remove(repo_path: &str, worktree_path: &str, force: bool) -> Result<(), S
     }
 }
 
+/// True when two git common dirs are the same directory once links and `..` are resolved.
+/// False if either cannot be resolved: an unknown answer is never "same repo".
+pub fn same_repo(project_common_dir: &Path, cwd_common_dir: &Path) -> bool {
+    match (
+        std::fs::canonicalize(project_common_dir),
+        std::fs::canonicalize(cwd_common_dir),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// `(toplevel, common dir)` of the repository containing `dir`. A relative common dir
+/// (git prints `.git` from a main checkout) is resolved against `dir`.
+fn toplevel_and_common_dir(dir: &str) -> Option<(String, std::path::PathBuf)> {
+    let run = |arg: &str| -> Option<String> {
+        let out = crate::git::command(dir)
+            .args(["rev-parse", arg])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!text.is_empty()).then_some(text)
+    };
+    let top = run("--show-toplevel")?;
+    let common = std::path::PathBuf::from(run("--git-common-dir")?);
+    let common = if common.is_absolute() {
+        common
+    } else {
+        Path::new(dir).join(common)
+    };
+    Some((top, common))
+}
+
+/// The worktree root (git's own toplevel string) containing `cwd`, but only when `cwd`
+/// belongs to the same repository as `project_path`. Any failure is `None`.
+pub fn root_for(project_path: &str, cwd: &str) -> Option<String> {
+    let (_, project_common) = toplevel_and_common_dir(project_path)?;
+    let (top, cwd_common) = toplevel_and_common_dir(cwd)?;
+    same_repo(&project_common, &cwd_common).then_some(top)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,5 +430,79 @@ mod tests {
         )
         .unwrap_err();
         assert!(!err.is_empty());
+    }
+
+    fn git_available() -> bool {
+        Command::new("git")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    fn canon(p: &str) -> std::path::PathBuf {
+        fs::canonicalize(p).unwrap()
+    }
+
+    #[test]
+    fn root_for_resolves_main_and_linked_worktrees() {
+        if !git_available() {
+            return;
+        }
+        let repo = fresh_repo("rootfor");
+        let repo_s = repo.to_str().unwrap();
+        let wt = repo.with_file_name(format!(
+            "{}_linked",
+            repo.file_name().unwrap().to_string_lossy()
+        ));
+        let _ = fs::remove_dir_all(&wt);
+        git(
+            &[
+                "worktree",
+                "add",
+                "-q",
+                wt.to_str().unwrap(),
+                "-b",
+                "rootfor-b",
+            ],
+            &repo,
+        );
+        fs::create_dir_all(repo.join("sub")).unwrap();
+        fs::create_dir_all(wt.join("sub")).unwrap();
+
+        let got = root_for(repo_s, repo.join("sub").to_str().unwrap()).unwrap();
+        assert_eq!(canon(&got), canon(repo_s));
+        let got = root_for(repo_s, wt.to_str().unwrap()).unwrap();
+        assert_eq!(canon(&got), canon(wt.to_str().unwrap()));
+        let got = root_for(repo_s, wt.join("sub").to_str().unwrap()).unwrap();
+        assert_eq!(canon(&got), canon(wt.to_str().unwrap()));
+    }
+
+    #[test]
+    fn root_for_rejects_other_repos_missing_and_non_git_dirs() {
+        if !git_available() {
+            return;
+        }
+        let repo = fresh_repo("rootfor_a");
+        let other = fresh_repo("rootfor_b");
+        let repo_s = repo.to_str().unwrap();
+        assert_eq!(root_for(repo_s, other.to_str().unwrap()), None);
+        let missing = repo.join("does-not-exist");
+        assert_eq!(root_for(repo_s, missing.to_str().unwrap()), None);
+        let plain = std::env::temp_dir().join(format!("conduit_wt_plain_{}", std::process::id()));
+        fs::create_dir_all(&plain).unwrap();
+        assert_eq!(root_for(repo_s, plain.to_str().unwrap()), None);
+    }
+
+    #[test]
+    fn same_repo_compares_canonical_paths() {
+        let dir = std::env::temp_dir().join(format!("conduit_wt_same_{}", std::process::id()));
+        fs::create_dir_all(dir.join("a")).unwrap();
+        assert!(same_repo(
+            &dir.join("a"),
+            &dir.join("a").join("..").join("a")
+        ));
+        assert!(!same_repo(&dir.join("a"), &dir.join("missing")));
+        assert!(!same_repo(&dir.join("missing"), &dir.join("a")));
     }
 }

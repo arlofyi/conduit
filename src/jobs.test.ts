@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { jobDuration, jobStatus, jobsForProject, jobsTabLabel, sortJobs } from "./jobs";
+import { jobDuration, jobStatus, jobsForProject, jobsTabLabel, runningJobCount, sortJobs } from "./jobs";
 
 describe("job status", () => {
   it("names each end state, and a stopped job is not a failed one", () => {
@@ -82,5 +82,12 @@ describe("the Jobs tab label", () => {
     expect(jobsTabLabel([])).toBe("Jobs");
     expect(jobsTabLabel([{ running: false }])).toBe("Jobs");
     expect(jobsTabLabel([{ running: true }, { running: false }, { running: true }])).toBe("Jobs 2");
+  });
+});
+
+describe("running job count", () => {
+  it("counts only running jobs", () => {
+    expect(runningJobCount([])).toBe(0);
+    expect(runningJobCount([{ running: true }, { running: false }, { running: true }])).toBe(2);
   });
 });

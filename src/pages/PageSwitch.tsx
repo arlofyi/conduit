@@ -7,6 +7,8 @@ import { RoomPage } from "./RoomPage";
 import { NowPage } from "./NowPage";
 import { WorkPage } from "./WorkPage";
 import { DocsPage } from "./DocsPage";
+import { AgentPage } from "./AgentPage";
+import { LeadPage } from "./LeadPage";
 
 /**
  * Exactly one page for the route. A page change is a real unmount and mount: terminals on
@@ -21,7 +23,8 @@ import { DocsPage } from "./DocsPage";
  * session within the project re-renders the same one.
  *
  * Error boundaries: every page without terminals is wrapped, so one crashing view cannot
- * blank the app. Each boundary is keyed by its page (a room by its chat id): the five sit
+ * blank the app. Each boundary is keyed by its page (a room by its chat id, an agent's chat
+ * by its agent, a Lead by its project): they sit
  * in the same slot with the same type, so without a key one instance would be reused and a
  * tripped crash screen would follow the person to the next page. `WorkspacePage` and `CanvasPage` are NOT, and nothing between here and
  * them may be: a boundary's "Reload panel" remounts its children, which would tear down
@@ -68,6 +71,18 @@ export function PageSwitch({ route }: { route: Route }) {
       return (
         <ErrorBoundary key="docs" name="docs">
           <DocsPage />
+        </ErrorBoundary>
+      );
+    case "agent":
+      return (
+        <ErrorBoundary key={`agent:${route.agentId}`} name="agent">
+          <AgentPage agentId={route.agentId} />
+        </ErrorBoundary>
+      );
+    case "lead":
+      return (
+        <ErrorBoundary key={`lead:${route.projectId}`} name="lead">
+          <LeadPage projectId={route.projectId} />
         </ErrorBoundary>
       );
     default:

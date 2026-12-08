@@ -14,6 +14,8 @@ const table: Array<[string, Route]> = [
   ["/now", { name: "now" }],
   ["/work", { name: "work" }],
   ["/docs", { name: "docs" }],
+  ["/agents/a1", { name: "agent", agentId: "a1" }],
+  ["/lead/p1", { name: "lead", projectId: "p1" }],
 ];
 
 describe("parse/format", () => {
@@ -27,7 +29,8 @@ describe("parse/format", () => {
     "", "/", "/nope", "/project/", "/project", "/project//board", "/rooms/", "/rooms",
     "/now/", "/now/x", "/project/a/s", "/project/a/s/", "/project/a/s/b/extra",
     "/project/a/other", "/project/a/board/x", "/project/%E0%A4%A/board", "/rooms/%",
-    "project/a",
+    "project/a", "/agents", "/agents/", "/agents/a/b", "/agent/a", "/lead", "/lead/",
+    "/lead/p/x", "/agents/%", "/lead/%E0%A4%A",
   ])("parses %j to home", (p) => {
     expect(parseRoute(p)).toEqual(HOME);
   });
@@ -44,6 +47,12 @@ describe("parse/format", () => {
       expect(parseRoute(formatRoute({ name: "room", chatId: id }))).toEqual({ name: "room", chatId: id });
     }
     expect(formatRoute({ name: "room", chatId: "a/b" })).not.toContain("a/b");
+    for (const id of ["a/b", "50%", "a b", "héllo-日本", "?#&=", "..", "%2F", "agents", "lead"]) {
+      expect(parseRoute(formatRoute({ name: "agent", agentId: id }))).toEqual({ name: "agent", agentId: id });
+      expect(parseRoute(formatRoute({ name: "lead", projectId: id }))).toEqual({ name: "lead", projectId: id });
+    }
+    expect(formatRoute({ name: "agent", agentId: "a/b" })).toBe("/agents/a%2Fb");
+    expect(formatRoute({ name: "lead", projectId: "a/b" })).toBe("/lead/a%2Fb");
   });
 
   it("never throws on junk", () => {
@@ -72,6 +81,12 @@ describe("sameRoute", () => {
       { name: "project", projectId: "a", mode: "panes" },
       { name: "project", projectId: "a", mode: "board" })).toBe(false);
     expect(sameRoute({ name: "room", chatId: "a" }, { name: "room", chatId: "b" })).toBe(false);
+    expect(sameRoute({ name: "agent", agentId: "a" }, { name: "agent", agentId: "a" })).toBe(true);
+    expect(sameRoute({ name: "agent", agentId: "a" }, { name: "agent", agentId: "b" })).toBe(false);
+    expect(sameRoute({ name: "lead", projectId: "p" }, { name: "lead", projectId: "p" })).toBe(true);
+    expect(sameRoute({ name: "lead", projectId: "p" }, { name: "lead", projectId: "q" })).toBe(false);
+    expect(sameRoute({ name: "lead", projectId: "p" }, { name: "project", projectId: "p", mode: "panes" })).toBe(false);
+    expect(sameRoute({ name: "agent", agentId: "p" }, { name: "lead", projectId: "p" })).toBe(false);
   });
 });
 
@@ -80,7 +95,7 @@ describe("resolveRoute", () => {
     project: (id) => id === "p",
     session: (p, id) => p === "p" && id === "s",
     room: (id) => id === "r",
-    boardEnabled: true, continuityEnabled: true, canvasEnabled: true,
+    boardEnabled: true, continuityEnabled: true, canvasEnabled: true, agentsEnabled: true,
   };
 
   it("returns the same object when nothing changes", () => {
@@ -91,6 +106,7 @@ describe("resolveRoute", () => {
       { name: "project", projectId: "p", mode: "panes", sessionId: "s" },
       { name: "project", projectId: "p", mode: "board" },
       { name: "project", projectId: "p", mode: "continuity" },
+      { name: "agent", agentId: "any-id" }, { name: "lead", projectId: "p" },
     ] as Route[]) {
       expect(resolveRoute(r, e)).toBe(r);
     }
@@ -114,5 +130,17 @@ describe("resolveRoute", () => {
   });
   it("disabled canvas goes home", () => {
     expect(resolveRoute({ name: "canvas" }, { ...e, canvasEnabled: false })).toEqual(HOME);
+  });
+  it("a Lead of a missing project goes home", () => {
+    expect(resolveRoute({ name: "lead", projectId: "x" }, e)).toEqual(HOME);
+  });
+  it("agents switched off: an agent's chat and a Lead go home", () => {
+    const off = { ...e, agentsEnabled: false };
+    expect(resolveRoute({ name: "agent", agentId: "a" }, off)).toEqual(HOME);
+    expect(resolveRoute({ name: "lead", projectId: "p" }, off)).toEqual(HOME);
+  });
+  it("an agent id is not checked: the page handles an unknown one", () => {
+    const r: Route = { name: "agent", agentId: "never-heard-of-it" };
+    expect(resolveRoute(r, e)).toBe(r);
   });
 });

@@ -5,10 +5,113 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — project Lead.** Click a project's name to chat with its Lead. It reads the
+  repository, starts and briefs sessions in that project, and tells you in the chat when one
+  of them finishes or needs you. Private sessions stay out of its sight. macOS, with the
+  agents engine; a project that has a Conductor session keeps it, and its Lead then only
+  answers questions until you remove the Conductor from the Lead's chat.
+- **Added — session cards in the Lead's chat.** A reply that started a session, or sent one
+  more work, shows a card for it with what it is doing now. Click it to open that session.
+- **Changed — folding a project.** A project is folded and unfolded with its arrow. Where
+  the agents engine is available the name opens the Lead; elsewhere it still folds.
+- **Changed — the Conductor option.** The New Session dialog no longer offers a Conductor
+  where a project has a Lead to open. Existing Conductor sessions are untouched.
+- **Changed — the right column has six tabs.** Files, Changes and History sit on top;
+  Terminals, Session and Activity below. Session holds Model, Subagents (the old Agents tab)
+  and Agent profile as collapsible sections. Activity holds Jobs, Decisions and Messages
+  and appears only while there is something in it. Git is now History, beside Changes.
+- **Changed — the To-dos panel is gone.** It was already unreliable, and keeping it alive
+  meant Claude sessions were started with their own task tools switched off. They get those
+  tools back. The phone's to-do card no longer appears for Claude sessions either.
+- **Fixed — Files, Changes and History follow a worktree the agent enters.** When a session
+  runs `EnterWorktree` (or leaves again), the three panels and the branch bar move to where
+  the agent is working within a few seconds. Your shells stay where they are, so nothing
+  running in them is interrupted.
+- **Added — several shells per session.** Terminals shows a row per shell: add one with
+  "+", rename it by double-clicking, expand or collapse it, close it (you are asked first
+  unless you just made it and nothing is running in it). Shells are cleaned up with their
+  session. On macOS and Linux, with tmux, they and what runs in them survive an app restart;
+  on Windows the list survives and the processes do not.
+- **Added — a short prompt in shells.** The shells beside a session show just the folder
+  (`conduit %`) instead of your user and computer name as well. Only the system's standard
+  prompt is shortened; one you set up yourself is left alone. zsh and bash on macOS; a
+  distribution's own prompt on Linux is not changed. Switch it off under Settings →
+  Terminal.
+- **Fixed — a command running in a session's shell keeps the session alive.** Idle
+  auto-stop only looked at the agent, so a dev server left running in the shell was stopped
+  a few minutes after the agent finished its turn. A shell with something running in it now
+  counts as work in progress.
+- **Fixed — shells come back when a stopped session is started again.** They used to stay
+  on "[process exited]" until the app was restarted.
+- **Fixed — agents in a second Conduit.** With one Conduit already running (a dev build
+  beside the installed app), the second one's agents engine stopped as it started. Each now
+  finds a port of its own.
+- **Added — a switch for agents and services.** Settings → General → "Agents and services".
+  Off stops Conduit's agents engine and keeps it from starting: the Agents and Services
+  sections leave the sidebar and schedules stop, and nothing is deleted. A service you had
+  switched on for a coding agent stops answering until the switch is back on.
+- **Fixed — the letter in an agent's badge sits in the middle.** It was drawn small in the
+  bottom-left corner of its square.
+- **Added — talk to a connected service (macOS).** A service you connected appears under
+  Services in the sidebar and has a chat of its own: ask it what is going on there, or to
+  do something, and it answers through the service's own tools. The "+" beside Services
+  opens the same "Connect a service" catalogue. Servers you add by hand are no longer
+  listed there; they are under Settings → MCP servers.
+- **Added — connect a service, with sign-in (macOS).** Settings → MCP servers has a "Connect a
+  service" button: pick from a catalogue of services run by the companies behind them (Sentry,
+  Linear, Notion, Stripe and more), or add one by its address, and sign in on the service's
+  own page when it asks. A connected service appears in the list and can be switched on for
+  each of your agents; Conduit keeps the sign-in and renews it, so no token is written into
+  an agent's settings. Remove it with the ✕ to disconnect it everywhere. Servers you add by
+  hand work as before, under "Add a local server". A private Claude session cannot call a connected
+  service; private sessions on other agents are not yet kept from one.
+- **Added — Docs opens your Obsidian vault.** The Docs view finds the vault Obsidian already
+  uses, asks which one when there are several, and offers to create one when there is none.
+  Notes stay plain markdown files in your own folder, and Conduit never changes Obsidian's
+  settings. Pick a different vault under Settings → Docs.
+- **Added — Vault files and folders.** Browse the vault as a tree; create, rename, move (by
+  dragging) and delete notes and folders. Deleted items go to the vault's own trash folder,
+  where both apps can get them back. Renaming a note does not yet update links that point to it.
+- **Added — Notes drawn with Obsidian syntax.** Wikilinks, embedded images and notes, callouts,
+  tags, highlights, task lists and properties are drawn as in Obsidian's reading view. A link
+  opens the note it points to, and each note lists the notes that link to it. Notes are
+  read-only for now; editing comes next.
+- **Added — Vault search, tags and quick switcher.** Search every note, browse by tag, and
+  jump to a note by name with ⌘O. A note changed in Obsidian or any other app shows up within
+  a couple of seconds.
+- **Added — hire agents (macOS).** The Agents section is real: the "+" opens a dialog that
+  drafts an agent from a name and what you want it for, and each agent you hire gets its own
+  chat. From its row or its chat you can edit its persona and instructions, read its notes
+  and memory, and let it go. This is Conduit Rooms' agent system, running on Rooms' engine
+  inside Conduit. Not on Windows or Linux yet.
+- **Added — schedules for agents.** Give an agent work on a clock: every so many minutes, or
+  daily at a time on the days you pick, or run it now. Its report lands in its chat. A
+  scheduled agent uses your Claude plan each time it runs, and stops when Conduit quits.
+- **Changed — Settings has a new, wider look.** The Settings window is larger, with every
+  section visible in the list at once, a bigger title and more room for each page. It
+  follows the design of Conduit Rooms.
+- **Added — search in Settings.** A search box above the section list finds a page by what
+  it holds: type "tmux", "telemetry" or "ssh" and the list narrows to the pages that
+  mention it. Press `/` to jump to the box, Enter to open the first match, Escape to clear.
+- **Changed — every setting shows its explanation.** The text that used to sit behind the
+  (i) button is now always shown under the setting's name.
+- **Changed — the section list follows the arrow keys.** Up and Down move through the
+  Settings sections and the page follows.
+- **Changed — a new welcome.** A new copy of Conduit opens on five short steps in place of
+  the setup dialog: what Conduit is, what it needs on this computer and how to get anything
+  missing, your first project, a theme and notifications, and the way in. It can be left at
+  any step, and shown again from Settings → General. If you had already set Conduit up, you
+  will not see it.
+- **Added — the computer check.** The welcome names each program Conduit runs on, what it
+  is for and what you go without, with a button or a line to paste for anything missing. It
+  checks again when you come back from your terminal.
+- **Added — first steps.** A short list at the top of Now of the first things worth doing,
+  ticked as you do them. Put it away, or bring it back, from Settings → General.
 - **Fixed — a question no longer goes unseen while you are in a room or on Now, Work or Docs.** If you had left a project in the Continuity view, a question a session asked while you were elsewhere could stay hidden for up to ten minutes, with no card anywhere and no menu in the session's terminal. It now shows as a card wherever you are.
 - **Fixed — a session you cannot see no longer counts as the one in front of you.** On Now, Work, Docs or in a room, the last session's sidebar row stayed highlighted, its questions were sent to a terminal that was not on screen, and returning to the window cleared its "needs you".
 - **Changed — pages are real pages.** Going to another project, a room, Now, or the canvas shows only that page, and your sessions keep running underneath. Coming back shows the session's current screen.
 - **Changed — leaving a room or Now, Work or Docs returns to the page it covered.** That is the canvas, or the project in the view you left it in.
+- **Changed — an agent's chat and a project's Lead are pages too.** Back and forward reach them like any other page, and leaving one returns to the page it covered. A project's shells in the right column belong to that project's page: going elsewhere leaves them running, and coming back shows them again.
 - **Added — back and forward.** Go back to the page you were on and forward again, as in a browser: Cmd+[ and Cmd+] on macOS (they work inside a terminal), Alt+Left and Alt+Right on Windows and Linux (not inside a terminal, editor or text field), the mouse's side buttons, and Back and Forward in the View menu. Pages that no longer exist are skipped.
 - **Changed — sessions that are not on screen no longer hold a terminal in memory.** Only the pages you are looking at keep terminals open; the sessions themselves keep running.
 - **Changed — a session created in a project you are not looking at starts right away.** A session you or an agent create in another project no longer waits for you to open that project before it starts.
@@ -41,8 +144,7 @@ All notable changes to Conduit are documented here. This project uses
   product to move it and everything in it. A project's menu can also move it between
   products.
 - **Added — Services in the sidebar.** A section lists the MCP servers you have added;
-  clicking one, or the "+", opens the Settings page that manages them. An "Agents" section
-  sits above it as a placeholder for agents you will be able to hire.
+  clicking one, or the "+", opens the Settings page that manages them.
 - **Changed — a quieter project list.** The rules between projects are gone; one line now
   separates your products from the loose projects that are open, and the status control in
   the bottom bar is a square button like its neighbours.

@@ -95,13 +95,7 @@ export const ClockIcon = ({ size = 12, className }: P) =>
     </>
   ));
 
-// Todo / status circles
-export const CircleIcon = ({ size = 13, className }: P) =>
-  svg(size, className, <circle cx="12" cy="12" r="8" />);
-
-export const CircleDashedIcon = ({ size = 13, className }: P) =>
-  svg(size, className, <circle cx="12" cy="12" r="8" strokeDasharray="3 3" />);
-
+// Status circle
 export const CircleFilledIcon = ({ size = 13, className }: P) =>
   svg(size, className, (
     <>
@@ -167,5 +161,13 @@ export const StackIcon = ({ size = 12, className }: P) =>
       <path d="M12 3 3 7.5 12 12l9-4.5z" />
       <path d="m3 12 9 4.5 9-4.5" />
       <path d="m3 16.5 9 4.5 9-4.5" />
+    </>
+  ));
+
+export const SearchIcon = ({ size = 12, className }: P) =>
+  svg(size, className, (
+    <>
+      <circle cx="11" cy="11" r="7" />
+      <path d="M20 20l-3.5-3.5" />
     </>
   ));

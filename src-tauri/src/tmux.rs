@@ -17,6 +17,7 @@
 //! there on purpose: `InstallHint` is part of the `TmuxInfo` wire contract the frontend
 //! reads on every platform, and cfg-ing the module out would take that type with it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -378,6 +379,47 @@ pub fn pane_pid(tmux: &Path, session_id: &str) -> Option<u32> {
         .ok()
 }
 
+/// The pane process of every Conduit-owned tmux session, keyed by tmux session name, in ONE
+/// tmux call. `busy_sessions` asks this once per batch instead of `pane_pid` per shell.
+/// Empty when tmux is absent or not running.
+pub fn pane_pids(tmux: &Path) -> HashMap<String, u32> {
+    let out = Command::new(tmux)
+        .args([
+            "-L",
+            &socket(),
+            "list-panes",
+            "-a",
+            "-F",
+            "#{session_name} #{pane_pid}",
+        ])
+        .output();
+    let Ok(out) = out else {
+        return HashMap::new();
+    };
+    if !out.status.success() {
+        return HashMap::new();
+    }
+    parse_pane_pids(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// `list-panes -a -F "#{session_name} #{pane_pid}"` output to a map. Conduit sessions have
+/// one pane, so the first pane listed for a name is its process (what `pane_pid` returns).
+fn parse_pane_pids(out: &str) -> HashMap<String, u32> {
+    let mut m = HashMap::new();
+    for line in out.lines() {
+        let Some((name, pid)) = line.trim().rsplit_once(' ') else {
+            continue;
+        };
+        if !name.starts_with(PREFIX) {
+            continue;
+        }
+        if let Ok(pid) = pid.parse() {
+            m.entry(name.to_string()).or_insert(pid);
+        }
+    }
+    m
+}
+
 /// Is there already a live tmux session for this Conduit session?
 ///
 /// Asked at spawn time, before `new-session -A` runs, because attach-or-create deliberately
@@ -425,10 +467,28 @@ pub fn list_sessions(tmux: &Path) -> Vec<String> {
 /// A tmux session with no Conduit session is a real leak -- it holds a process forever and
 /// nothing will ever attach to it again.
 pub fn orphans(existing: &[String], live_session_ids: &[String]) -> Vec<String> {
-    let live: Vec<String> = live_session_ids.iter().map(|id| session_name(id)).collect();
+    // A live id names itself, and a live shell id also names its owner. A name survives when
+    // it is live, or when it is a shell (`<session>__term[-k]`) of a live session: extra
+    // shells are not in the persisted list, so they are kept by their owner.
+    let mut live: Vec<String> = Vec::new();
+    for id in live_session_ids {
+        live.push(session_name(id));
+        if let Some(owner) = crate::shell_ids::owner(id) {
+            live.push(session_name(owner));
+        }
+    }
     existing
         .iter()
-        .filter(|name| !live.contains(name))
+        .filter(|name| {
+            if live.contains(name) {
+                return false;
+            }
+            let owner_live = name
+                .strip_prefix(PREFIX)
+                .and_then(crate::shell_ids::owner_of_tmux_rest)
+                .is_some_and(|(session, _)| live.contains(&format!("{PREFIX}{session}")));
+            !owner_live
+        })
         .cloned()
         .collect()
 }
@@ -445,6 +505,16 @@ pub fn sweep_orphans(tmux: &Path, live_session_ids: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pane_pids_keeps_the_first_pane_of_each_conduit_session() {
+        let out = "cdt-abc 101\ncdt-abc 102\ncdt-abc__term-x1 201\nother 301\ncdt-bad pid\n\n";
+        let m = parse_pane_pids(out);
+        assert_eq!(m.get("cdt-abc"), Some(&101));
+        assert_eq!(m.get("cdt-abc__term-x1"), Some(&201));
+        assert_eq!(m.get("other"), None);
+        assert_eq!(m.len(), 2);
+    }
 
     #[test]
     fn session_name_is_prefixed_and_sanitized() {
@@ -592,6 +662,18 @@ mod tests {
         ];
         let live = vec!["alive".to_string(), "alive::term".to_string()];
         assert_eq!(orphans(&existing, &live), vec!["cdt-dead".to_string()]);
+    }
+
+    #[test]
+    fn extra_shells_follow_their_session() {
+        let existing = vec![
+            "cdt-alive".to_string(),
+            "cdt-alive__term".to_string(),
+            "cdt-alive__term-k2".to_string(),
+            "cdt-dead__term-k2".to_string(),
+        ];
+        let live = vec!["alive".to_string(), "alive::term".to_string()];
+        assert_eq!(orphans(&existing, &live), vec!["cdt-dead__term-k2"]);
     }
 
     #[test]

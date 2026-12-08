@@ -10,12 +10,19 @@ export function NewSessionDialog({
   projectId,
   projectPath,
   hasConductor,
+  initialConductor = false,
+  offerConductor = true,
   onCancel,
   onCreate,
 }: {
   projectId: string;
   projectPath: string;
   hasConductor: boolean;
+  /** Open with the Conductor option already chosen (ignored when the project has one). */
+  initialConductor?: boolean;
+  /** Whether the Conductor option is drawn at all. False where the project has a Lead to
+   *  open instead: a Conductor session would leave that Lead read-only (leadClick.ts). */
+  offerConductor?: boolean;
   onCancel: () => void;
   onCreate: (opts: {
     name?: string;
@@ -55,10 +62,12 @@ export function NewSessionDialog({
   const [name, setName] = useState("");
   const [useWorktree, setUseWorktree] = useState(false);
   const [gitOk, setGitOk] = useState(false);
-  const [agent, setAgent] = useState<AgentId>(defaultAgent);
+  const [agent, setAgent] = useState<AgentId>(
+    initialConductor && !hasConductor ? "claude" : defaultAgent,
+  );
   const [account, setAccount] = useState<string>("");
   // A Conductor is a Claude session in the project root that orchestrates the fleet.
-  const [conductor, setConductor] = useState(false);
+  const [conductor, setConductor] = useState(initialConductor && !hasConductor);
   // Agent Teams: Claude Code's own experimental teams, switched on for this one session.
   // Independent of the Conductor box -- a Conductor may lead a team too.
   const [agentTeams, setAgentTeams] = useState(false);
@@ -177,6 +186,7 @@ export function NewSessionDialog({
       <div className="dialog" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="dialog-title">New session</div>
 
+        {offerConductor && (
         <label
           className={`dialog-toggle ${hasConductor ? "disabled" : ""}`}
           title={
@@ -197,6 +207,7 @@ export function NewSessionDialog({
           />
           <span>Conductor (orchestrates this project)</span>
         </label>
+        )}
 
         <label
           className={`dialog-toggle ${isReady("claude") ? "" : "disabled"}`}

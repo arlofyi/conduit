@@ -97,4 +97,9 @@ export interface McpServer {
   args?: string[];
   url?: string;
   env?: [string, string][];
+  /**
+   * Set on a row that is a service connected in the agents engine (src/serviceSync.ts).
+   * Its `url` is then the engine's loopback pass-through, key included: never show it.
+   */
+  serviceId?: string;
 }

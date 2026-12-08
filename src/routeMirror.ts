@@ -11,14 +11,33 @@
  * Store-free and router-free apart from the pure `routes.ts` types.
  */
 import type { CenterMode } from "./centerViews";
+import { leadProjectOf, leadView } from "./leadClick";
 import { resolveRoute, type Exists, type ProjectMode, type Route } from "./router/routes";
 
-export type GlobalViewName = "now" | "work" | "docs";
+/** Now, Work, Docs, one hired agent's chat (`agent:<id>`; see src/agents), or one
+ *  project's Lead (`lead:<project id>`; spelled and read by src/leadClick.ts). The store
+ *  re-exports it as `GlobalView`: it is the mirrored spelling of the cover routes, which
+ *  the sidebar, the agents provider and the Lead read. */
+export type GlobalView = "now" | "work" | "docs" | `agent:${string}` | `lead:${string}`;
+
+const AGENT_PREFIX = "agent:";
+
+/** The route a global view value names (what `openGlobalView` navigates to). */
+export function routeOfGlobalView(view: GlobalView): Route {
+  if (view === "now" || view === "work" || view === "docs") return { name: view };
+  // An empty id names nothing (and has no URL: `/agents/` parses as home): go home.
+  if (view.startsWith(AGENT_PREFIX)) {
+    const agentId = view.slice(AGENT_PREFIX.length);
+    return agentId ? { name: "agent", agentId } : { name: "home" };
+  }
+  const pid = leadProjectOf(view);
+  return pid !== null ? { name: "lead", projectId: pid } : { name: "home" };
+}
 
 export type Mirror = {
   selectedProjectId: string | null;
   selectedRootChatId: string | null;
-  globalView: GlobalViewName | null;
+  globalView: GlobalView | null;
   canvasOpen: boolean;
   centerMode: Record<string, CenterMode>;
 };
@@ -37,9 +56,12 @@ export function projectModeOf(mode: CenterMode): ProjectMode {
  * - `home`: no project, no cover.
  * - `project`: that project, its `centerMode` entry from the route's mode (other projects'
  *   entries untouched -- each project remembers its own), every cover cleared.
- * - `canvas`, `room`, `now`/`work`/`docs`: their own field set, the other covers cleared,
- *   `selectedProjectId` KEPT. It is the "last project": the sidebar, the cover-exit route
- *   and several helpers read it while a cover is up. No `centerMode` entry changes.
+ * - `canvas`, `room`, `now`/`work`/`docs`, `agent`: their own field set, the other covers
+ *   cleared, `selectedProjectId` KEPT. It is the "last project": the sidebar, the
+ *   cover-exit route and several helpers read it while a cover is up. No `centerMode`
+ *   entry changes. `globalView` is the spelling main's readers expect (`agent:<id>`).
+ * - `lead`: as a cover, `globalView` = `lead:<project id>`, but `selectedProjectId` is the
+ *   Lead's project (when the profile shows it), as `openLead` did before routes.
  *
  * `keep`, when given, is the list of projects a kept selection may still point at (the
  * ones that exist and the sidebar shows). A kept project outside it moves to the first one
@@ -98,6 +120,26 @@ export function mirrorOf(route: Route, prev: Mirror, keep?: readonly string[]): 
         selectedProjectId: kept(),
         selectedRootChatId: null,
         globalView: route.name,
+        canvasOpen: false,
+        centerMode: prev.centerMode,
+      };
+    case "agent":
+      return {
+        selectedProjectId: kept(),
+        selectedRootChatId: null,
+        globalView: `${AGENT_PREFIX}${route.agentId}`,
+        canvasOpen: false,
+        centerMode: prev.centerMode,
+      };
+    case "lead":
+      // A Lead selects its project, as `openLead` always did: the "last project" (what the
+      // sidebar, the usage bar and the palettes read) is the one the Lead talks about.
+      // Unless the profile hides it (`keep`), which only a stale history entry can do.
+      return {
+        selectedProjectId:
+          !keep || keep.includes(route.projectId) ? route.projectId : kept(),
+        selectedRootChatId: null,
+        globalView: leadView(route.projectId),
         canvasOpen: false,
         centerMode: prev.centerMode,
       };

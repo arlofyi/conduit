@@ -1,0 +1,219 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * Docs against the REAL window: attach a vault, browse it, read a note with Obsidian
+ * syntax, follow a link, search, create a note, and see a change made outside Conduit.
+ *
+ * The vault is a fresh `mkdtemp` folder that this spec attaches by command, so the app
+ * never reads the developer's own vault here (Obsidian's registry is only consulted when
+ * Docs opens with nothing attached). Nothing in it is a git checkout and no agent runs.
+ */
+
+const invoke = <T>(cmd: string, args?: Record<string, unknown>): Promise<T> =>
+  browser.execute(
+    (c: string, a: Record<string, unknown> | undefined) => (window as any).__TAURI__.core.invoke(c, a),
+    cmd,
+    args,
+  ) as Promise<T>;
+
+const count = (sel: string) =>
+  browser.execute((s: string) => document.querySelectorAll(s).length, sel) as Promise<number>;
+
+const textOf = (sel: string) =>
+  browser.execute((s: string) => document.querySelector(s)?.textContent ?? null, sel) as Promise<string | null>;
+
+const waitFor = (fn: () => Promise<boolean>, msg: string, timeout = 15_000) =>
+  browser.waitUntil(fn, { timeout, timeoutMsg: msg, interval: 200 });
+
+const domClick = (sel: string, text?: string) =>
+  browser.execute(
+    (s: string, t: string | undefined) => {
+      const el = Array.from(document.querySelectorAll(s)).find(
+        (e) => t == null || (e.textContent ?? "").trim() === t,
+      ) as HTMLElement | undefined;
+      el?.click();
+      return !!el;
+    },
+    sel,
+    text,
+  ) as Promise<boolean>;
+
+const treeNames = () =>
+  browser.execute(() =>
+    Array.from(document.querySelectorAll(".docs-tree-row .docs-tree-name")).map((e) => e.textContent ?? ""),
+  ) as Promise<string[]>;
+
+/** A 1x1 PNG. */
+const PIXEL = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+const shot = async (name: string) => {
+  const dir = process.env.DOCS_E2E_SHOTS;
+  if (dir) await browser.saveScreenshot(join(dir, `${name}.png`));
+};
+
+describe("Docs vault", () => {
+  let vault: string;
+
+  before(async () => {
+    vault = mkdtempSync(join(tmpdir(), "conduit-e2e-vault-"));
+    mkdirSync(join(vault, ".obsidian"));
+    mkdirSync(join(vault, "Projects"));
+    mkdirSync(join(vault, "img"));
+    writeFileSync(join(vault, "img", "pic.png"), PIXEL);
+    writeFileSync(
+      join(vault, "Alpha.md"),
+      [
+        "---",
+        "tags: [topic]",
+        "aliases: [First]",
+        "---",
+        "# Alpha heading",
+        "",
+        "See [[Beta]] and #inline, then [[Missing note]].",
+        "",
+        "> [!tip] A hint",
+        "> Callout body.",
+        "",
+        "- [x] done",
+        "- [ ] todo",
+        "",
+        "![[pic.png]]",
+        "",
+        "![[Beta#Part two]]",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(join(vault, "Beta.md"), "# Beta heading\n\nBack to [[First]].\n\n## Part two\n\nEmbedded words.\n");
+    writeFileSync(join(vault, "Projects", "Gamma.md"), "Gamma mentions a needle.\n");
+    await waitFor(
+      () => browser.execute(() => !!(window as any).__TAURI__?.core) as Promise<boolean>,
+      "the Tauri bridge never appeared",
+    );
+    await invoke("vault_attach", { path: vault });
+  });
+
+  it("opens the attached vault and lists it as a tree", async () => {
+    expect(await domClick(".nav-rows button", "Docs")).toBe(true);
+    await waitFor(async () => (await count(".docs-tree-row")) >= 4, "the vault tree never drew");
+    expect(await treeNames()).toEqual(["img", "Projects", "Alpha", "Beta"]);
+    expect(await textOf(".docs-vault-count")).toBe("3 notes");
+    await shot("1-tree");
+  });
+
+  it("draws a note with Obsidian syntax", async () => {
+    await domClick(".docs-tree-row", "Alpha");
+    await waitFor(async () => (await textOf(".docs-note h1")) === "Alpha heading", "the note never drew");
+    expect(await textOf(".docs-title")).toBe("Alpha");
+    expect(await count(".docs-note table.docs-props tr")).toBe(2);
+    // (The embedded section further down adds its own header link to Beta.)
+    expect(
+      await count('.docs-note a.docs-link[data-vault-target="Beta.md"][data-unresolved="false"]:not(.docs-embed-title)'),
+    ).toBe(1);
+    expect(await count('.docs-note a.docs-link[data-unresolved="true"]')).toBe(1);
+    expect(await count('.docs-note a.docs-tag[data-tag="inline"]')).toBe(1);
+    expect(await count('.docs-note .docs-callout[data-callout="tip"]')).toBe(1);
+    expect(await count(".docs-note input[type=checkbox]")).toBe(2);
+    // The image is filled in from the vault after the note draws; the content security
+    // policy applies in this build, so a blocked image would never get here.
+    await waitFor(
+      () =>
+        browser.execute(() => {
+          const img = document.querySelector(".docs-note img.docs-embed-img") as HTMLImageElement | null;
+          return !!img && img.complete && img.naturalWidth === 1;
+        }) as Promise<boolean>,
+      "the embedded image never loaded",
+    );
+    await waitFor(
+      async () => ((await textOf(".docs-note .docs-embed-body")) ?? "").includes("Embedded words."),
+      "the embedded note section never filled",
+    );
+    expect((await textOf(".docs-note .docs-embed-body")) ?? "").not.toContain("Back to");
+    await shot("2-note");
+  });
+
+  it("follows a link, and shows where a note is linked from", async () => {
+    await domClick('.docs-note a.docs-link[data-vault-target="Beta.md"]:not(.docs-embed-title)');
+    await waitFor(async () => (await textOf(".docs-title")) === "Beta", "the link did not open Beta");
+    // Beta links to Alpha through its alias; Alpha links (and embeds) Beta.
+    expect(await count('.docs-note a.docs-link[data-vault-target="Alpha.md"]')).toBe(1);
+    expect(((await textOf(".docs-backlinks")) ?? "").includes("Alpha")).toBe(true);
+    await domClick(".docs-nav[aria-label=Back]");
+    await waitFor(async () => (await textOf(".docs-title")) === "Alpha", "Back did not return to Alpha");
+  });
+
+  it("searches every note", async () => {
+    await domClick(".docs-side-tabs button", "Search");
+    await waitFor(async () => (await count(".docs-search-input")) === 1, "the search tab never drew");
+    const input = await $(".docs-search-input");
+    await input.setValue("needle");
+    await waitFor(async () => (await count(".docs-hit")) === 1, "search found nothing");
+    expect(((await textOf(".docs-hit-name")) ?? "").startsWith("Gamma")).toBe(true);
+    expect(await textOf(".docs-hit-line")).toBe("Gamma mentions a needle.");
+    await domClick(".docs-side-tabs button", "Tags");
+    await waitFor(async () => (await count(".docs-tag-row")) === 2, "tags never listed");
+    await domClick(".docs-side-tabs button", "Files");
+  });
+
+  it("creates a note as a real file", async () => {
+    await domClick(".docs-tree-foot button", "+ note");
+    await waitFor(async () => existsSync(join(vault, "Untitled.md")), "no Untitled.md on disk");
+    expect(readFileSync(join(vault, "Untitled.md"), "utf8")).toBe("");
+    await waitFor(async () => (await count(".docs-rename")) === 1, "the new note was not offered for renaming");
+    await browser.keys("Escape");
+    await waitFor(async () => (await treeNames()).includes("Untitled"), "the new note is not in the tree");
+  });
+
+  it("moves a deleted note to the vault's own trash", async () => {
+    const to = await invoke<string>("vault_trash", { path: "Untitled.md" });
+    expect(to).toBe(".trash/Untitled.md");
+    expect(existsSync(join(vault, ".trash", "Untitled.md"))).toBe(true);
+    await waitFor(async () => !(await treeNames()).includes("Untitled"), "the trashed note is still in the tree");
+  });
+
+  it("notices a note written outside Conduit", async () => {
+    writeFileSync(join(vault, "Outside.md"), "written by another app\n");
+    await waitFor(async () => (await treeNames()).includes("Outside"), "the outside note never appeared", 20_000);
+  });
+
+  it("refuses a path that leaves the vault", async () => {
+    const outcome = await browser.execute(async () => {
+      const inv = (window as any).__TAURI__.core.invoke;
+      const tries: [string, Record<string, unknown>][] = [
+        ["vault_read", { path: "../outside.md" }],
+        ["vault_read", { path: ".obsidian/app.json" }],
+        ["vault_trash", { path: "../x" }],
+        ["vault_rename", { from: "Alpha.md", to: "../Alpha.md" }],
+      ];
+      const out: string[] = [];
+      for (const [cmd, args] of tries) {
+        try {
+          await inv(cmd, args);
+          out.push("allowed");
+        } catch {
+          out.push("refused");
+        }
+      }
+      return out;
+    });
+    expect(outcome).toEqual(["refused", "refused", "refused", "refused"]);
+    expect(existsSync(join(vault, "Alpha.md"))).toBe(true);
+  });
+
+  it("opens a note by name with the quick switcher", async () => {
+    await browser.execute(() =>
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", metaKey: true, bubbles: true, cancelable: true })),
+    );
+    await waitFor(async () => (await count(".palette-input")) === 1, "the quick switcher did not open");
+    const input = await $(".palette-input");
+    await input.setValue("gam");
+    await waitFor(async () => ((await textOf(".palette-row.selected")) ?? "").startsWith("Gamma"), "Gamma not ranked first");
+    await browser.keys("Enter");
+    await waitFor(async () => (await textOf(".docs-title")) === "Gamma", "the switcher did not open Gamma");
+    await shot("3-gamma");
+  });
+});

@@ -11,6 +11,7 @@ const exists = (over: Partial<Exists> = {}, ids: string[] = IDS): Exists => ({
   boardEnabled: true,
   continuityEnabled: true,
   canvasEnabled: true,
+  agentsEnabled: true,
   ...over,
 });
 

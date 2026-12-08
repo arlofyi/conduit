@@ -13,7 +13,7 @@
 //! at the new Channel and nudges the winsize to force a full repaint — so reloading
 //! the window reconnects to the running `claude` instead of orphaning it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -413,6 +413,9 @@ pub struct PtyManager {
     /// `set_keep_agents_in_project` like `persist`; read at spawn, so it applies to the
     /// next session started rather than to one already running.
     keep_in_project: AtomicBool,
+    /// Settings -> Terminal "Short prompt in shells" (`shell_prompt.rs`). Read when a shell
+    /// spawns, so it applies to the next shell started.
+    short_prompt: AtomicBool,
     /// What the person has typed into each session and not yet sent, so a machine write
     /// (`write_machine`) can stay out of a half-written message. See `input_gate`.
     gates: DashMap<String, Mutex<crate::input_gate::Gate>>,
@@ -464,8 +467,25 @@ impl PtyManager {
             lifecycle: Mutex::new(()),
             ide_host: std::sync::OnceLock::new(),
             keep_in_project: AtomicBool::new(true),
+            short_prompt: AtomicBool::new(true),
             gates: DashMap::new(),
         }
+    }
+
+    /// Mirror the frontend's "Short prompt in shells" setting.
+    pub fn set_short_prompt(&self, on: bool) {
+        self.short_prompt.store(on, Ordering::SeqCst);
+    }
+
+    /// What goes directly before `exec <shell> -i -l` for a companion shell: the short
+    /// prompt's environment, or "" when the setting is off or nothing could be prepared.
+    #[cfg(not(windows))]
+    fn shell_prompt_prefix(&self, shell: &str) -> String {
+        if !self.short_prompt.load(Ordering::SeqCst) {
+            return String::new();
+        }
+        let zsh_dir = crate::shell_prompt::write_zsh_dir(&crate::store::data_dir()).ok();
+        crate::shell_prompt::exec_prefix(shell, zsh_dir.as_deref())
     }
 
     /// Mirror the frontend's "Keep Claude in the project folder" setting.
@@ -625,6 +645,9 @@ impl PtyManager {
         // exactly that file's servers. Set only when the session has its own MCP allowlist
         // (Feature C); false keeps the pre-allowlist inheritance behavior.
         strict_mcp: bool,
+        // MCP servers this session must not call (`--disallowedTools mcp__<name>`): the
+        // connected services, for a private session. Empty for everyone else.
+        denied_mcp: Vec<String>,
         // IDE announce: this session's own WS/MCP server port (None = not announcing).
         // POSIX rides build_script's export line (the tmux boundary); Windows rides
         // cmd.env (no tmux there).
@@ -717,6 +740,7 @@ impl PtyManager {
                     effort.as_deref(),
                     resume_token.as_deref(),
                     strict_mcp,
+                    &denied_mcp,
                 );
                 // Never pass `inner` itself: a quoted argument inside it does not survive
                 // cmd's re-parse (see `write_spawn_script`). Route through a generated
@@ -743,9 +767,10 @@ impl PtyManager {
             let shell = login_shell();
             let inner = if shell_only {
                 format!(
-                    "{sudo}cd {dir} 2>/dev/null; exec {shell} -i -l",
+                    "{sudo}cd {dir} 2>/dev/null; {prompt}exec {shell} -i -l",
                     sudo = companion_sudo_env(&session_id),
                     dir = shell_quote(&working_directory),
+                    prompt = self.shell_prompt_prefix(&shell),
                     shell = shell,
                 )
             } else {
@@ -786,6 +811,7 @@ impl PtyManager {
                     effort.as_deref(),
                     resume_token.as_deref(),
                     strict_mcp,
+                    &denied_mcp,
                     ide_port,
                 );
                 // The fallback PATH rides the same line, so an agent that detection found in
@@ -1352,9 +1378,7 @@ impl PtyManager {
                 return Some(pid);
             }
         }
-        let entry = self.sessions.get(session_id)?;
-        let session = entry.lock().ok()?;
-        session.child.process_id()
+        self.registry_root_pid(session_id)
     }
 
     /// Ids of all currently-running sessions (for the bridge `list` message).
@@ -1476,6 +1500,85 @@ impl PtyManager {
     /// user was promised on their next launch.
     pub fn retire(&self, session_id: &str) {
         self.tear_down(session_id, Teardown::Retire);
+    }
+
+    /// Every shell id of `session`: the first one always, registered ones, and (with tmux)
+    /// ones that only survive in a tmux server from a previous run. Deduplicated.
+    pub fn shell_ids(&self, session: &str) -> Vec<String> {
+        #[cfg(not(windows))]
+        let tmux_names = self
+            .tmux_path()
+            .map(|t| crate::tmux::list_sessions(t))
+            .unwrap_or_default();
+        #[cfg(windows)]
+        let tmux_names: Vec<String> = Vec::new();
+        Self::shells_among(session, &self.session_ids(), &tmux_names)
+    }
+
+    /// `shell_ids` against an already-read registry and list of tmux session names.
+    fn shells_among(session: &str, registry: &[String], tmux_names: &[String]) -> Vec<String> {
+        let own = crate::tmux::session_name(session);
+        let own = own.strip_prefix(crate::tmux::PREFIX).unwrap_or(&own);
+        crate::shell_ids::collect(
+            session,
+            own,
+            registry.iter().map(String::as_str),
+            tmux_names
+                .iter()
+                .filter_map(|n| n.strip_prefix(crate::tmux::PREFIX)),
+        )
+    }
+
+    /// The root pid of every live shell of each of `sessions`, for `busy_sessions`. A shell
+    /// alive only in tmux (from a previous run, never re-attached) is found through its
+    /// pane, the same way `session_root_pid` finds an agent; a shell that is running nowhere
+    /// has no entry. One tmux call answers the whole batch: this runs on the auto-stop timer.
+    pub fn shell_root_pids(&self, sessions: &[String]) -> HashMap<String, Vec<u32>> {
+        #[cfg(not(windows))]
+        let panes = self
+            .tmux_path()
+            .map(|t| crate::tmux::pane_pids(t))
+            .unwrap_or_default();
+        #[cfg(windows)]
+        let panes: HashMap<String, u32> = HashMap::new();
+        let tmux_names: Vec<String> = panes.keys().cloned().collect();
+        let registry = self.session_ids();
+        sessions
+            .iter()
+            .map(|session| {
+                let roots = Self::shells_among(session, &registry, &tmux_names)
+                    .iter()
+                    .filter_map(|id| {
+                        panes
+                            .get(&crate::tmux::session_name(id))
+                            .copied()
+                            .or_else(|| self.registry_root_pid(id))
+                    })
+                    .collect();
+                (session.clone(), roots)
+            })
+            .collect()
+    }
+
+    /// The PTY child's pid for a session registered in this run, ignoring tmux.
+    fn registry_root_pid(&self, session_id: &str) -> Option<u32> {
+        let entry = self.sessions.get(session_id)?;
+        let session = entry.lock().ok()?;
+        session.child.process_id()
+    }
+
+    /// DESTROY every shell of `session` (snapshots deleted, as `kill`).
+    pub fn kill_shells(&self, session: &str) {
+        for id in self.shell_ids(session) {
+            self.kill(&id);
+        }
+    }
+
+    /// RETIRE every shell of `session` (snapshots kept, as `retire`).
+    pub fn retire_shells(&self, session: &str) {
+        for id in self.shell_ids(session) {
+            self.retire(&id);
+        }
     }
 
     /// The one implementation behind `kill` and `retire`. They differ only in the two
@@ -2074,6 +2177,8 @@ fn build_script(
     effort: Option<&str>,
     resume_token: Option<&str>,
     strict_mcp: bool,
+    // Servers the session may not call; see `spawn`. Claude only: the flag is its own.
+    denied_mcp: &[String],
     // IDE announce (2026-09-23 spec): the session's own WS/MCP server port. Rides the
     // export line because that is the ONLY per-session env channel that crosses the
     // tmux server boundary — `cmd.env` reaches the tmux CLIENT, and the server keeps
@@ -2103,6 +2208,15 @@ fn build_script(
         if strict_mcp {
             flags.push_str(" --strict-mcp-config");
         }
+    }
+    // A private session must not send its work to a hosted service. The servers stay
+    // listed (they are registered for every session of the user), but no tool of theirs
+    // can be called. Its own flag, apart from `--mcp-config`: it applies with or without one.
+    if !denied_mcp.is_empty() && adapter.id() == crate::agent::AgentId::Claude {
+        flags.push_str(&format!(
+            " --disallowedTools {}",
+            shell_quote(&denied_mcp.join(" "))
+        ));
     }
     // Continuity (Node-gated, board-enabled Claude sessions only): the bundled plugin
     // dir, resolved by `continuity::continuity_asset_dir`. None (continuity off) leaves
@@ -2275,6 +2389,8 @@ fn build_script_win(
     effort: Option<&str>,
     resume_token: Option<&str>,
     strict_mcp: bool,
+    // Servers the session may not call; see `spawn`. Claude only: the flag is its own.
+    denied_mcp: &[String],
 ) -> String {
     let mut flags = String::new();
     if adapter.id() == crate::agent::AgentId::Codex {
@@ -2297,6 +2413,13 @@ fn build_script_win(
         if strict_mcp {
             flags.push_str(" --strict-mcp-config");
         }
+    }
+    // See build_script: a private session may not call a connected service.
+    if !denied_mcp.is_empty() && adapter.id() == crate::agent::AgentId::Claude {
+        flags.push_str(&format!(
+            " --disallowedTools {}",
+            quote_arg(&denied_mcp.join(" "))
+        ));
     }
     // Continuity: same additive shape as the POSIX `build_script` above, cmd-quoted.
     if let Some(dir) = plugin_dir {
@@ -2743,6 +2866,7 @@ mod tests {
             None,
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             None,  // ide_port
         );
         assert!(script.contains("export CONDUIT_SESSION_ID='sid-1' CONDUIT_HOOK_PORT=7777"));
@@ -2839,6 +2963,7 @@ mod tests {
             None,
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             Some(61234),
         );
         let endpoint = shell_quote(&crate::hooks::endpoint_file_path().to_string_lossy());
@@ -2849,6 +2974,87 @@ mod tests {
     }
 
     #[cfg(not(windows))]
+    #[test]
+    fn build_script_keeps_a_private_session_from_calling_a_service() {
+        let denied = vec!["mcp__sentry".to_string(), "mcp__linear".to_string()];
+        let script = build_script(
+            &crate::agent::ClaudeAdapter,
+            "sid-1",
+            7777,
+            "/repo",
+            "/bin/zsh",
+            None,
+            None,
+            None, // mcp_config: the deny stands with no config at all
+            None, // plugin_dir
+            &[],  // extra_plugin_dirs
+            None,
+            None,
+            None, // prompt_file
+            None,
+            None,
+            None,
+            None,
+            false, // strict_mcp
+            &denied,
+            None, // ide_port
+        );
+        assert!(
+            script.contains("--disallowedTools 'mcp__sentry mcp__linear'"),
+            "{script}"
+        );
+
+        // Nothing denied: the flag is not there at all.
+        let script = build_script(
+            &crate::agent::ClaudeAdapter,
+            "sid-1",
+            7777,
+            "/repo",
+            "/bin/zsh",
+            None,
+            None,
+            None, // mcp_config: the deny stands with no config at all
+            None, // plugin_dir
+            &[],  // extra_plugin_dirs
+            None,
+            None,
+            None, // prompt_file
+            None,
+            None,
+            None,
+            None,
+            false, // strict_mcp
+            &[],
+            None, // ide_port
+        );
+        assert!(!script.contains("--disallowedTools"), "{script}");
+
+        // Claude's own flag: another agent's command line must never grow it.
+        let script = build_script(
+            &crate::agent::CodexAdapter,
+            "sid-1",
+            7777,
+            "/repo",
+            "/bin/zsh",
+            None,
+            None,
+            None, // mcp_config: the deny stands with no config at all
+            None, // plugin_dir
+            &[],  // extra_plugin_dirs
+            None,
+            None,
+            None, // prompt_file
+            None,
+            None,
+            None,
+            None,
+            false, // strict_mcp
+            &denied,
+            None, // ide_port
+        );
+        assert!(!script.contains("--disallowedTools"), "{script}");
+    }
+
     #[test]
     fn build_script_appends_strict_mcp_config_when_set() {
         let script = build_script(
@@ -2870,6 +3076,7 @@ mod tests {
             None,
             None,
             true, // strict_mcp
+            &[],  // denied_mcp
             None, // ide_port
         );
         assert!(script.contains("--mcp-config '/cfg/mcp.json'"));
@@ -2900,6 +3107,7 @@ mod tests {
             None,
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             None,  // ide_port
         );
         assert!(script.contains("--mcp-config '/cfg/mcp.json'"));
@@ -2929,6 +3137,7 @@ mod tests {
             None,                     // effort
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             None,  // ide_port
         );
         assert!(script.contains("--settings '/cfg/hooks.json'"), "{script}");
@@ -3034,6 +3243,7 @@ mod tests {
                 None,
                 None,
                 false, // strict_mcp
+                &[],   // denied_mcp
                 None,  // ide_port
             )
         };
@@ -3118,6 +3328,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
             None,
         );
         assert!(script.len() < 1024, "{} bytes: {script}", script.len());
@@ -3171,6 +3382,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
             None,
         );
         let path = format!(
@@ -3489,6 +3701,7 @@ mod tests {
             None,
             None,
             true, // strict_mcp
+            &[],  // denied_mcp
         );
         assert!(script.contains("--strict-mcp-config"), "{script}");
     }
@@ -3546,6 +3759,7 @@ mod tests {
             Some("high"),
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             None,  // ide_port
         );
         assert!(script.contains("--model 'claude-opus-4-8'"), "{script}");
@@ -3574,6 +3788,7 @@ mod tests {
             Some("high"),
             None,
             false,
+            &[], // denied_mcp
             None,
         );
         // The per-launch hook overrides lead and the pin follows them; the retry after
@@ -3667,6 +3882,7 @@ mod tests {
             None,
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             None,  // ide_port
         );
         assert!(
@@ -3694,6 +3910,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
             None,
         );
         assert!(!without_plugin.contains("--plugin-dir"), "{without_plugin}");

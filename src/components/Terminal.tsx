@@ -266,6 +266,9 @@ export function TerminalView({
       onIssue: (g) => {
         issuedGen = g;
       },
+      // A shell runs where its row says (the respawn check compares against the same
+      // value); an agent's directory is built from the store by `ensureSpawned`.
+      workingDirectory: shellOnly ? wdRef.current : undefined,
     })
       .then((outcome) => {
         if (outcome === "skipped") {
