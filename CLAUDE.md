@@ -199,6 +199,8 @@ with the three files — is incomplete work.
   now runs on every return to a page, once per mounted terminal, and the setup is not
   idempotent (it appends fleet blocks to `AGENTS.md`, re-baselines agy's conversation
   capture, shells out, rewrites hook/MCP files). Put new spawn-time work below that check.
+  A re-attach to a session whose program has exited (its entry stays in the map off Windows)
+  gets the `[process exited]` notice at the end of its first frame (`SinkState::exited`).
 - **Lean dependencies.** The Rust side intentionally has no outbound HTTP client; network
   calls shell out to `curl` (see `claude_status.rs` / `claude_usage.rs`). Don't pull in
   `reqwest`/`tokio` for a couple of GETs without a real reason. The one exception is the

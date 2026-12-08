@@ -38,7 +38,15 @@ struct SinkState {
     /// carried. The flusher drops or trims any batch up to it, so bytes that were in the
     /// ring but still in flight are not delivered twice. 0 = nothing replayed.
     replayed_through: u64,
+    /// The session's output has ended (its program exited) and the exit notice has been
+    /// sent to whoever was attached then. Set by the flusher under this lock, so an attach
+    /// that reads it under the same lock either gets the notice from the flusher or appends
+    /// it to its own first frame, never both and never neither.
+    exited: bool,
 }
+
+/// Printed after a session's last output once its program has exited.
+const EXIT_NOTICE: &str = "\r\n\u{1b}[90m[process exited]\u{1b}[0m\r\n";
 
 impl SinkState {
     fn attached(channel: Channel<String>, attachment: Option<String>) -> Self {
@@ -46,6 +54,7 @@ impl SinkState {
             channel: Some(channel),
             attachment,
             replayed_through: 0,
+            exited: false,
         }
     }
 
@@ -77,25 +86,35 @@ impl SinkState {
 /// cold-spawn snapshot a headless spawn held back (consumed by the caller, so it reaches the
 /// first attach only), else nothing. Without tmux: that snapshot followed by the output ring
 /// (a plain shell does not repaint on a resize, tmux does).
+///
+/// `exited`: the program has already exited, so nothing will repaint and the exit notice
+/// went to an earlier terminal. Whatever is replayed is followed by the notice, so a pane
+/// mounted after the exit is not blank.
 fn first_frame_decision(
     held_snapshot: Option<Vec<u8>>,
     tmux_wrapped: bool,
     ring: &[u8],
+    exited: bool,
 ) -> Option<Vec<u8>> {
-    // tmux redraws the whole pane itself, so the ring would print the screen twice; only
-    // the pre-spawn history a headless spawn held back is still missing.
-    if tmux_wrapped {
-        return held_snapshot.filter(|s| !s.is_empty());
+    let mut out = if tmux_wrapped {
+        // tmux redraws the whole pane itself, so the ring would print the screen twice;
+        // only the pre-spawn history a headless spawn held back is still missing.
+        held_snapshot.unwrap_or_default()
+    } else {
+        // No tmux: the snapshot is the history from before this spawn, the ring is
+        // everything since, in that order. The ring drops bytes from its front, so it may
+        // open inside a multi-byte character; skip the continuation bytes (0b10xxxxxx).
+        let start = ring
+            .iter()
+            .position(|b| (b & 0b1100_0000) != 0b1000_0000)
+            .unwrap_or(ring.len());
+        let mut out = held_snapshot.unwrap_or_default();
+        out.extend_from_slice(&ring[start..]);
+        out
+    };
+    if exited {
+        out.extend_from_slice(EXIT_NOTICE.as_bytes());
     }
-    // No tmux: the snapshot is the history from before this spawn, the ring is everything
-    // since, in that order. The ring drops bytes from its front, so it may open inside a
-    // multi-byte character; skip the continuation bytes (0b10xxxxxx).
-    let start = ring
-        .iter()
-        .position(|b| (b & 0b1100_0000) != 0b1000_0000)
-        .unwrap_or(ring.len());
-    let mut out = held_snapshot.unwrap_or_default();
-    out.extend_from_slice(&ring[start..]);
     if out.is_empty() {
         None
     } else {
@@ -547,10 +566,12 @@ impl PtyManager {
         };
         if let Ok(mut s) = existing.lock() {
             // Everything under ONE hold of the sink lock: the flusher blocks on it, so
-            // nothing can reach the new channel before the replay, and it records how far
-            // the replay got so in-flight bytes are not sent a second time.
-            let (frame, through) = Self::attach_frame(&mut s);
-            if let Ok(mut sink) = s.sink.lock() {
+            // nothing can reach the new channel before the replay, it records how far the
+            // replay got so in-flight bytes are not sent a second time, and `exited` cannot
+            // flip between being read here and the notice being sent.
+            let sink_lock = s.sink.clone();
+            if let Ok(mut sink) = sink_lock.lock() {
+                let (frame, through) = Self::attach_frame(&mut s, sink.exited);
                 if let Some(frame) = frame {
                     let encoded = base64::engine::general_purpose::STANDARD.encode(&frame);
                     let _ = on_event.send(encoded);
@@ -1042,14 +1063,16 @@ impl PtyManager {
                     }
                 }
             }
-            let notice = "\r\n\u{1b}[90m[process exited]\u{1b}[0m\r\n";
-            let enc_notice = engine.encode(notice);
+            let enc_notice = engine.encode(EXIT_NOTICE);
             if !suppress_for_reader.load(Ordering::Relaxed) {
                 if let Ok(mut subs) = subs_for_reader.lock() {
                     broadcast(&mut subs, &enc_notice);
                 }
             }
-            if let Ok(s) = sink.lock() {
+            // Flag and send under one hold: a terminal attaching later reads the flag and
+            // puts the notice in its own first frame (see `first_frame_decision`).
+            if let Ok(mut s) = sink.lock() {
+                s.exited = true;
                 if let Some(ch) = s.channel.as_ref() {
                     let _ = ch.send(enc_notice);
                 }
@@ -1381,8 +1404,9 @@ impl PtyManager {
 
     /// What a terminal attaching to this live session must be sent first, and (without
     /// tmux only) the stream offset that replay reaches. Takes the held snapshot, so only
-    /// the first attach gets it. Lock order: session -> ring.
-    fn attach_frame(session: &mut PtySession) -> (Option<Vec<u8>>, Option<u64>) {
+    /// the first attach gets it. `exited` is the sink's flag, read by the caller under the
+    /// sink lock. Lock order: session -> sink -> ring.
+    fn attach_frame(session: &mut PtySession, exited: bool) -> (Option<Vec<u8>>, Option<u64>) {
         let (ring, total) = session.output.snapshot(crate::scrollback::MAX_BYTES);
         let held = session.held_snapshot.take();
         let through = if session.tmux_wrapped {
@@ -1391,7 +1415,7 @@ impl PtyManager {
             Some(total)
         };
         (
-            first_frame_decision(held, session.tmux_wrapped, &ring),
+            first_frame_decision(held, session.tmux_wrapped, &ring, exited),
             through,
         )
     }
@@ -1402,7 +1426,8 @@ impl PtyManager {
     pub fn first_frame_for_attach(&self, session_id: &str) -> Option<Vec<u8>> {
         let entry = self.sessions.get(session_id)?;
         let mut session = entry.lock().ok()?;
-        Self::attach_frame(&mut session).0
+        let exited = session.sink.lock().map(|s| s.exited).unwrap_or(false);
+        Self::attach_frame(&mut session, exited).0
     }
 
     /// Detach a session's desktop consumer (its window closed). The PTY, tmux session and
@@ -2319,20 +2344,23 @@ mod tests {
 
     #[test]
     fn attach_under_tmux_replays_nothing() {
-        assert_eq!(first_frame_decision(None, true, b"some output"), None);
+        assert_eq!(
+            first_frame_decision(None, true, b"some output", false),
+            None
+        );
     }
 
     #[test]
     fn attach_without_tmux_replays_the_ring() {
         assert_eq!(
-            first_frame_decision(None, false, b"prompt$ ls\r\n"),
+            first_frame_decision(None, false, b"prompt$ ls\r\n", false),
             Some(b"prompt$ ls\r\n".to_vec())
         );
         // The replay is cut on a code-point boundary, like a scrollback snapshot.
         let mut ring = vec![0xA9u8]; // continuation byte of a split sequence
         ring.extend_from_slice("ok".as_bytes());
         assert_eq!(
-            first_frame_decision(None, false, &ring),
+            first_frame_decision(None, false, &ring, false),
             Some(b"ok".to_vec())
         );
     }
@@ -2340,7 +2368,7 @@ mod tests {
     #[test]
     fn without_tmux_a_held_snapshot_is_followed_by_the_ring() {
         assert_eq!(
-            first_frame_decision(Some(b"old|".to_vec()), false, b"new"),
+            first_frame_decision(Some(b"old|".to_vec()), false, b"new", false),
             Some(b"old|new".to_vec())
         );
     }
@@ -2348,7 +2376,7 @@ mod tests {
     #[test]
     fn under_tmux_a_held_snapshot_goes_alone() {
         assert_eq!(
-            first_frame_decision(Some(b"old".to_vec()), true, b"ring"),
+            first_frame_decision(Some(b"old".to_vec()), true, b"ring", false),
             Some(b"old".to_vec())
         );
     }
@@ -2356,14 +2384,44 @@ mod tests {
     #[test]
     fn a_second_attach_without_tmux_gets_the_ring_alone() {
         assert_eq!(
-            first_frame_decision(None, false, b"ring"),
+            first_frame_decision(None, false, b"ring", false),
             Some(b"ring".to_vec())
         );
     }
 
     #[test]
     fn an_empty_ring_replays_nothing() {
-        assert_eq!(first_frame_decision(None, false, b""), None);
+        assert_eq!(first_frame_decision(None, false, b"", false), None);
+    }
+
+    #[test]
+    fn an_exited_session_with_nothing_to_replay_sends_the_notice() {
+        // Under tmux nothing is replayed and nothing will repaint: without the notice a
+        // pane mounted after the exit would be blank.
+        assert_eq!(
+            first_frame_decision(None, true, b"ring", true),
+            Some(EXIT_NOTICE.as_bytes().to_vec())
+        );
+        assert_eq!(
+            first_frame_decision(None, false, b"", true),
+            Some(EXIT_NOTICE.as_bytes().to_vec())
+        );
+    }
+
+    #[test]
+    fn an_exited_session_replays_the_ring_then_the_notice() {
+        let mut want = b"last words".to_vec();
+        want.extend_from_slice(EXIT_NOTICE.as_bytes());
+        assert_eq!(
+            first_frame_decision(None, false, b"last words", true),
+            Some(want)
+        );
+        let mut held = b"old".to_vec();
+        held.extend_from_slice(EXIT_NOTICE.as_bytes());
+        assert_eq!(
+            first_frame_decision(Some(b"old".to_vec()), true, b"ring", true),
+            Some(held)
+        );
     }
 
     #[test]
