@@ -1,0 +1,128 @@
+/*
+ * What the agent screens add to Conduit's Tailwind (src/tailwind.css imports this file).
+ *
+ * The screens are Conduit Rooms' (apps/desktop/src/styles/theme.css at 458078e). Rooms'
+ * theme is built on Conduit's own variable names, so most of its tokens are already in
+ * src/tailwind.css. This file holds only the ones that are not, with Rooms' values.
+ * Every utility they make carries the `tw:` prefix, like the rest.
+ */
+@import "./agents.css";
+
+@theme inline {
+  --color-accent-pressed: var(--accent-pressed);
+  --color-accent-edge: var(--accent-edge);
+  --color-accent-wash: var(--accent-wash);
+  --color-accent-hover: var(--accent-hover);
+  --color-soft: var(--ink-soft);
+}
+
+@theme {
+  --text-badge: 10.5px;
+  --text-body: 14px;
+  --text-composer: 15px;
+  /* The title of the one thing a dialog is about. */
+  --text-display: 21px;
+
+  --radius-panel: 10px;
+  --radius-composer: 18px;
+
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-send: 0 3px 10px -2px color-mix(in srgb, var(--accent) 30%, transparent);
+  --shadow-composer: 0 4px 24px -8px color-mix(in srgb, var(--accent) 20%, transparent);
+
+  /* Conduit's activity pulse (hq-pulse) and its slow spinner (todo-spin). */
+  --animate-pulse-soft: pulse-soft 1.2s ease-in-out infinite;
+  --animate-spin-slow: spin-slow 2.5s linear infinite;
+
+  @keyframes pulse-soft {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  @keyframes spin-slow {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* Things arriving in and leaving the composer. Short and settling: nothing bounces twice. */
+  --animate-pop-in: pop-in 220ms var(--ease-settle) both;
+  --animate-pop-out: pop-out 160ms ease-in both;
+  --animate-rise-in: rise-in 200ms var(--ease-settle) both;
+  --animate-nudge: nudge 320ms ease-out both;
+  --animate-bob: bob 1.4s ease-in-out infinite;
+  --animate-setting-flash: setting-flash 1.6s ease-out both;
+
+  @keyframes setting-flash {
+    0%,
+    25% {
+      background-color: var(--accent-soft);
+      box-shadow: 0 0 0 8px var(--accent-soft);
+    }
+    to {
+      background-color: transparent;
+      box-shadow: 0 0 0 8px transparent;
+    }
+  }
+
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: scale(0.6) translateY(6px);
+    }
+    60% {
+      opacity: 1;
+      transform: scale(1.05) translateY(0);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  @keyframes pop-out {
+    to {
+      opacity: 0;
+      transform: scale(0.5);
+      width: 0;
+      margin-right: -8px;
+    }
+  }
+
+  @keyframes rise-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+
+  @keyframes nudge {
+    20% {
+      transform: translateX(-4px);
+    }
+    45% {
+      transform: translateX(3px);
+    }
+    70% {
+      transform: translateX(-2px);
+    }
+  }
+
+  @keyframes bob {
+    50% {
+      transform: translateY(-3px);
+    }
+  }
+}
+
+/* The strip at the top of a view that drags the window, as Rooms draws it (30px there). */
+@utility drag-region {
+  height: 30px;
+  flex-shrink: 0;
+  -webkit-app-region: drag;
+}

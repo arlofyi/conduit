@@ -19,6 +19,14 @@ All notable changes to Conduit are documented here. This project uses
 - **Added — Vault search, tags and quick switcher.** Search every note, browse by tag, and
   jump to a note by name with ⌘O. A note changed in Obsidian or any other app shows up within
   a couple of seconds.
+- **Added — hire agents (macOS).** The Agents section is real: the "+" opens a dialog that
+  drafts an agent from a name and what you want it for, and each agent you hire gets its own
+  chat. From its row or its chat you can edit its persona and instructions, read its notes
+  and memory, and let it go. This is Conduit Rooms' agent system, running on Rooms' engine
+  inside Conduit. Not on Windows or Linux yet.
+- **Added — schedules for agents.** Give an agent work on a clock: every so many minutes, or
+  daily at a time on the days you pick, or run it now. Its report lands in its chat. A
+  scheduled agent uses your Claude plan each time it runs, and stops when Conduit quits.
 - **Changed — Settings has a new, wider look.** The Settings window is larger, with every
   section visible in the list at once, a bigger title and more room for each page. It
   follows the design of Conduit Rooms.
@@ -61,8 +69,7 @@ All notable changes to Conduit are documented here. This project uses
   product to move it and everything in it. A project's menu can also move it between
   products.
 - **Added — Services in the sidebar.** A section lists the MCP servers you have added;
-  clicking one, or the "+", opens the Settings page that manages them. An "Agents" section
-  sits above it as a placeholder for agents you will be able to hire.
+  clicking one, or the "+", opens the Settings page that manages them.
 - **Changed — a quieter project list.** The rules between projects are gone; one line now
   separates your products from the loose projects that are open, and the status control in
   the bottom bar is a square button like its neighbours.

@@ -1,0 +1,16 @@
+# Its own project, like sidecars/matrix-adapter: Conduit's root `pnpm install` does not
+# install this. Copied from conduit-rooms' workspace settings.
+#
+# pnpm blocks build scripts unless each is allowed or refused by name.
+# esbuild links its platform binary in one. The other two come in with pi-ai,
+# for providers this does not use, and do not need to run.
+allowBuilds:
+  '@google/genai': false
+  esbuild: true
+  protobufjs: false
+
+# pnpm holds back packages published in the last few days. The Agent SDK
+# ships daily and pins its own platform binaries, so it is exempt.
+minimumReleaseAgeExclude:
+  - '@anthropic-ai/claude-agent-sdk'
+  - '@anthropic-ai/claude-agent-sdk-*'

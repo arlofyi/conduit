@@ -31,6 +31,7 @@
     "build:e2e": "tauri build --debug --features wdio --config src-tauri/tauri.wdio.conf.json"
   },
   "dependencies": {
+    "@headlessui/react": "^2.1.0",
     "@tauri-apps/api": "^2.12.4",
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "@tauri-apps/plugin-process": "^2.4.0",
@@ -45,6 +46,7 @@
     "qrcode-generator": "1.4.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "swr": "^2.2.5",
     "zustand": "^5.0.2"
   },
   "devDependencies": {

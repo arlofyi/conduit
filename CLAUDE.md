@@ -444,6 +444,57 @@ editor (CodeMirror, stage 2) and the graph (stage 3) are specced, not built.
   (macOS only).
 - Design: `docs/superpowers/specs/2026-12-08-docs-obsidian-vault-design.md`.
 
+## Where the agents engine lives
+
+Hired agents (their own chats, with schedules) run on **Conduit Rooms' sidecar**, copied
+into `sidecars/agents/` and compiled to ONE binary with Bun. `agents_host.rs` starts and
+stops it; the window talks to it over loopback HTTP. Chosen over porting onto
+`root_chat.rs` because the founder wanted Rooms' chat itself.
+
+- **`sidecars/agents/README.md` lists every difference from Rooms' sidecar** (six small
+  ones, all behind `CONDUIT_EMBEDDED=1`). Keep it that way: add a difference to that
+  table, or do not make it. The copy must stay a readable diff from Rooms.
+- **Bun has no `node:sqlite`.** `build.ts` points that import at `runtime/sqlite.ts`, for
+  the sidecar's code and for `open-graph-memory`'s. The one behaviour relied on that
+  differs: a missing row is `undefined` in Node and `null` in Bun. Two test runs must both
+  be green: `pnpm test` (Node, real module) and
+  `bunx --bun vitest run --config vitest.bun.config.ts` (Bun, the stand-in).
+- **Embedded, nothing reaches a session, a terminal, a repo or the browser**: the tools
+  (`appTools.ts` `embedded`), the routes (`isBlockedWhenEmbedded`) and their timers. Rooms'
+  agents drive tmux on Conduit's own socket and have leads read repos; neither passes the
+  input gate or the private-session rules. To give an agent one of these back, route it
+  through Conduit's own doors (`write_machine`, `session_is_private`), not around them.
+- **The engine writes only under `<dataDir>/agents/`.** It reads `state.json` and must
+  never write there or beside it (the orphan-sweep rule).
+- **Started by the window, not by Rust at launch**: the Agents section's first read calls
+  `agents_endpoint`. The sidebar shows that section, so in practice the engine starts with
+  the first window on macOS when the binary exists; it has to be up for schedules to fire.
+  There is no switch to turn it off yet (the design calls for one). **Stopped by two
+  independent paths**: `AgentsHost::stop` (quit, `prepare_for_update`, `agents_stop`) and
+  the engine watching `CONDUIT_PARENT_PID`. A scheduled agent spends the user's Claude
+  plan; it must not keep running behind an app that is gone.
+- **`parse_runtime_file` believes a runtime file only for the pid we started** and a port
+  in `agents_host::PORTS` (8559..=8579, inside `CONDUIT_RESERVED`). `Endpoint` hand-writes
+  `Debug`; the token goes to the window and nowhere else.
+- **`connect-src` allows `http://127.0.0.1:*`** for this: the port is not known at build
+  time. The engine still demands its token and refuses a foreign `Origin`.
+- macOS only (`#[cfg(target_os = "macos")]`); elsewhere `agents_endpoint` says so. The
+  binary is built, never committed (`src-tauri/binaries/`), and a build without it must
+  still run: `find_binary` returning `None` is an ordinary answer.
+- `open-graph-memory` is a PRIVATE git dependency of the sidecar: installing it needs
+  access to that repository.
+- **The screens are `src/agents/`** (Rooms' components; `src/agents/README.md` lists what
+  differs). Import them as `./agents/index`: plain `./agents` is `src/agents.ts`, the agent
+  CLI list. `AgentsProvider` wraps everything inside `.app-root` and must stay mounted
+  unconditionally: it sits above the terminal workspace, and mounting it on a condition
+  would remount every terminal (keep-alive rule). An agent's chat is the `globalView`
+  `agent:<id>`.
+- **Agent classes are `tw:`-prefixed utilities; `prose`, `mention`, `task-ref`, `cell-*`,
+  `copy-code`, `is-*` are plain CSS from `src/agents/agents.css` and are NOT.** And
+  `src/agents/tokens.css` is imported LAST in `src/tailwind.css`: the `initial` resets
+  there clear any token defined before them, which then silently makes no CSS.
+- Design: `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
+
 ## Where the sidebar's order and products live
 
 `src/sidebarArrange.ts` (pure, tested) decides what the project list shows; `Sidebar.tsx`

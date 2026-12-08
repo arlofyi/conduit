@@ -1,0 +1,143 @@
+import type { DirectChat, Project } from "@rooms/shared";
+import { createContext, use, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { SWRConfig } from "swr";
+import { useDirectChats, useProjects } from "@agents/api/queries";
+import { conversationOpened } from "@agents/api/unread";
+import { useWorkspaceEvents } from "@agents/api/workspaceEvents";
+import { HireDialog } from "@agents/features/agent/HireDialog";
+import { WorkspaceContext, type Contact, type Workspace } from "./useWorkspace";
+import type { View } from "./view";
+
+/**
+ * Conduit's stand-in for Rooms' WorkspaceProvider (features/workspace/WorkspaceProvider.tsx
+ * there). Rooms' provider owns the whole app: every project, the last view, settings. Here
+ * the app is Conduit's, so this one answers only what the agent screens ask of
+ * `useWorkspace()`:
+ *
+ *   contacts   the agents you hired, read from the engine as Rooms reads them
+ *   view       the agent Conduit says is open, as the "room" view Rooms' rows compare with
+ *   open       a row asking to be opened: handed to Conduit. Any other view is not Conduit's
+ *              to show (rooms, work, docs), and asking for one does nothing.
+ *
+ * It never blocks what is under it. With no engine (not built in, not this system) the
+ * children still render, and `useAgentsStatus()` says why there is nothing to list.
+ */
+
+interface AgentsStatus {
+  /** The first read has not come back yet. */
+  loading: boolean;
+  /** Why there are no agents to show, in words meant to be read. Null when all is well. */
+  error: string | null;
+  retry: () => void;
+  /** Opens the Hire dialog. */
+  hire: () => void;
+}
+
+const StatusContext = createContext<AgentsStatus | null>(null);
+
+export function useAgentsStatus(): AgentsStatus {
+  const status = use(StatusContext);
+  if (!status) throw new Error("useAgentsStatus must be used inside <AgentsProvider>.");
+  return status;
+}
+
+/** A function that opens the Hire dialog, for a "+" drawn by the host. */
+export function useHireAgent(): () => void {
+  return useAgentsStatus().hire;
+}
+
+interface AgentsProviderProps {
+  /** The agent whose chat Conduit is showing, or null. */
+  selectedAgentId: string | null;
+  /** A row was clicked, or an agent was just hired. */
+  onOpenAgent: (agentId: string) => void;
+  children: ReactNode;
+}
+
+/** Mount once, near the root. One cache and one live connection for everything agents. */
+export function AgentsProvider(props: AgentsProviderProps) {
+  return (
+    // As Rooms sets it: a failed read is shown, not retried in a loop behind the user's back.
+    <SWRConfig value={{ shouldRetryOnError: false }}>
+      <Loaded {...props} />
+    </SWRConfig>
+  );
+}
+
+function Loaded({ selectedAgentId, onOpenAgent, children }: AgentsProviderProps) {
+  const projects = useProjects();
+  const directChats = useDirectChats();
+  const connection = useWorkspaceEvents();
+  const [hiring, setHiring] = useState(false);
+
+  const contacts = useMemo(
+    () => joinHired(projects.data?.projects, directChats.data?.directChats),
+    [projects.data, directChats.data],
+  );
+
+  const openChat = contacts.find((contact) => contact.project.id === selectedAgentId)?.chat.id ?? null;
+  const view = useMemo<View | null>(
+    () => (openChat ? { kind: "room", conversationId: openChat } : null),
+    [openChat],
+  );
+
+  const open = useCallback(
+    (next: View) => {
+      if (next.kind !== "room") return;
+      const agent = contacts.find((contact) => contact.chat.id === next.conversationId);
+      if (agent) onOpenAgent(agent.project.id);
+    },
+    [contacts, onOpenAgent],
+  );
+
+  // The conversation on screen is read, and stays read while replies land in it (api/unread.ts).
+  useEffect(() => {
+    conversationOpened(openChat);
+    return () => conversationOpened(null);
+  }, [openChat]);
+
+  const workspace = useMemo<Workspace>(() => ({ contacts, view, open, connection }), [contacts, view, open, connection]);
+
+  const failure = projects.error ?? directChats.error ?? null;
+  const loaded = projects.data !== undefined && directChats.data !== undefined;
+  const { mutate: reloadProjects } = projects;
+  const { mutate: reloadChats } = directChats;
+  const status = useMemo<AgentsStatus>(
+    () => ({
+      loading: !loaded && !failure,
+      error: !loaded && failure ? failure.message : null,
+      retry: () => {
+        void reloadProjects();
+        void reloadChats();
+      },
+      hire: () => setHiring(true),
+    }),
+    [loaded, failure, reloadProjects, reloadChats],
+  );
+
+  return (
+    <WorkspaceContext value={workspace}>
+      <StatusContext value={status}>
+        {children}
+        <HireDialog
+          open={hiring}
+          onClose={() => setHiring(false)}
+          onHired={(agent) => {
+            setHiring(false);
+            onOpenAgent(agent.id);
+          }}
+        />
+      </StatusContext>
+    </WorkspaceContext>
+  );
+}
+
+/** The agents you hired, each with its chat. Projects, products and services are not Conduit's to list here. */
+function joinHired(projects: Project[] = [], chats: DirectChat[] = []): Contact[] {
+  const chatByProject = new Map(chats.map((chat) => [chat.projectId, chat]));
+
+  return projects.flatMap((project) => {
+    const chat = chatByProject.get(project.id);
+    return project.kind === "hired" && chat ? [{ project, chat }] : [];
+  });
+}

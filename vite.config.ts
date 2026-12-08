@@ -14,6 +14,13 @@ const port = Number(process.env.CONDUIT_DEV_PORT) || 1420;
 export default defineConfig(async () => ({
   plugins: [react(), tailwindcss()],
 
+  resolve: {
+    alias: {
+      "@agents": "/src/agents",
+      "@rooms/shared": "/sidecars/agents/shared/src/index.ts",
+    },
+  },
+
   // Monaco is a large ESM tree with CJS interop; pre-bundle it so dev cold-start and
   // the packaged `tauri build` resolve its entrypoints deterministically. (Phase 0 spike;
   // validated to be required for the offline packaged worker load.)

@@ -411,7 +411,8 @@ export type { ContinuityFeed, FeedDecision, FeedMessage } from "./continuityFeed
  *  still-mounted terminals — none of them may unmount or reparent a TerminalView. */
 export type { CenterMode } from "./centerViews";
 
-export type GlobalView = "now" | "work" | "docs";
+/** Now, Work, Docs, or one hired agent's chat (`agent:<id>`; see src/agents). */
+export type GlobalView = "now" | "work" | "docs" | `agent:${string}`;
 export type PaletteKind = "quickopen" | "search" | "commands";
 export type SessionStatus = "idle" | "running" | "needsInput" | "done";
 export type TodoStatus = "pending" | "in_progress" | "completed";
