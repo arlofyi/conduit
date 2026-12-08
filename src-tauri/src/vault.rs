@@ -46,10 +46,7 @@ pub fn registry_candidates() -> Vec<PathBuf> {
         }
         if let Some(h) = home() {
             out.push(h.join(".config").join(&tail));
-            out.push(
-                h.join(".var/app/md.obsidian.Obsidian/config")
-                    .join(&tail),
-            );
+            out.push(h.join(".var/app/md.obsidian.Obsidian/config").join(&tail));
             out.push(h.join("snap/obsidian/current/.config").join(&tail));
         }
     }
@@ -412,8 +409,9 @@ mod tests {
     fn registry_candidates_are_named_obsidian_json() {
         let c = registry_candidates();
         assert!(!c.is_empty());
-        assert!(c.iter().all(|p| p.ends_with("obsidian/obsidian.json")
-            || p.ends_with("obsidian\\obsidian.json")));
+        assert!(c.iter().all(
+            |p| p.ends_with("obsidian/obsidian.json") || p.ends_with("obsidian\\obsidian.json")
+        ));
     }
 
     fn reg(path: &Path, ts: f64) -> RegisteredVault {
@@ -431,7 +429,9 @@ mod tests {
         // read_registry already dropped the vault whose folder is gone; one is left.
         let v = temp_vault("one");
         let (status, save) = decide(None, &[reg(&v, 1.0)], Path::new("/docs"));
-        assert!(matches!(status, VaultStatus::Attached { ref path, .. } if *path == v.to_string_lossy()));
+        assert!(
+            matches!(status, VaultStatus::Attached { ref path, .. } if *path == v.to_string_lossy())
+        );
         assert_eq!(save, Some(v.to_string_lossy().to_string()));
     }
 
@@ -466,7 +466,9 @@ mod tests {
             &[reg(&other, 9.0)],
             Path::new("/docs"),
         );
-        assert!(matches!(status, VaultStatus::Attached { ref path, .. } if *path == saved.to_string_lossy()));
+        assert!(
+            matches!(status, VaultStatus::Attached { ref path, .. } if *path == saved.to_string_lossy())
+        );
         assert_eq!(save, None);
     }
 
@@ -474,7 +476,9 @@ mod tests {
     fn decide_saved_path_gone_falls_back_to_registry() {
         let other = temp_vault("fallback");
         let (status, save) = decide(Some("/nope/gone"), &[reg(&other, 9.0)], Path::new("/docs"));
-        assert!(matches!(status, VaultStatus::Attached { ref path, .. } if *path == other.to_string_lossy()));
+        assert!(
+            matches!(status, VaultStatus::Attached { ref path, .. } if *path == other.to_string_lossy())
+        );
         assert_eq!(save, Some(other.to_string_lossy().to_string()));
     }
 
@@ -489,7 +493,10 @@ mod tests {
         let (status, save) = decide(Some(&v.to_string_lossy()), &[], Path::new("/docs"));
         fs::set_permissions(&v, fs::Permissions::from_mode(0o755)).unwrap();
         if !readable_anyway {
-            assert!(matches!(status, VaultStatus::Unreadable { .. }), "{status:?}");
+            assert!(
+                matches!(status, VaultStatus::Unreadable { .. }),
+                "{status:?}"
+            );
             assert_eq!(save, None);
         }
     }

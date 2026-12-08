@@ -45,9 +45,6 @@ mod fleet_news;
 mod fleet_wait;
 mod format;
 mod fsops;
-mod vault;
-mod vault_paths;
-mod vault_scan;
 mod git;
 mod git_mut;
 mod hermes;
@@ -84,6 +81,10 @@ mod root_chat_agy;
 mod root_chat_options;
 mod root_mcp;
 mod routing;
+mod vault;
+mod vault_index;
+mod vault_paths;
+mod vault_scan;
 // tmux is the only source of a rendered screen, and tmux is not a Windows thing.
 #[cfg(not(windows))]
 mod screen_rules;

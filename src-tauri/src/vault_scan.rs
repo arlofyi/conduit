@@ -234,9 +234,17 @@ fn split_fragment(s: &str) -> (String, Option<String>, Option<String>) {
             let frag = frag.trim();
             let target = target.trim().to_string();
             if let Some(block) = frag.strip_prefix('^') {
-                (target, None, Some(block.to_string()).filter(|b| !b.is_empty()))
+                (
+                    target,
+                    None,
+                    Some(block.to_string()).filter(|b| !b.is_empty()),
+                )
             } else {
-                (target, Some(frag.to_string()).filter(|h| !h.is_empty()), None)
+                (
+                    target,
+                    Some(frag.to_string()).filter(|h| !h.is_empty()),
+                    None,
+                )
             }
         }
     }
@@ -261,7 +269,9 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
+            let hex = bytes
+                .get(i + 1..i + 3)
+                .and_then(|h| std::str::from_utf8(h).ok());
             match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 Some(b) => {
                     out.push(b);

@@ -172,7 +172,9 @@ mod tests {
 
     #[test]
     fn refuses_traversal_and_absolute() {
-        for bad in ["..", "a/../b", "/etc", "a//b", "a/./b", "a\0b", "a/", "a\\b"] {
+        for bad in [
+            "..", "a/../b", "/etc", "a//b", "a/./b", "a\0b", "a/", "a\\b",
+        ] {
             assert!(matches!(check_rel(bad), Err(PathError::Invalid)), "{bad}");
         }
     }
@@ -186,7 +188,13 @@ mod tests {
 
     #[test]
     fn accepts_ordinary_and_odd_existing_names() {
-        for ok in ["a.md", "Folder/Sub/Note 1.md", "100% done 🙂.md", "a#b.md", "x [1].md"] {
+        for ok in [
+            "a.md",
+            "Folder/Sub/Note 1.md",
+            "100% done 🙂.md",
+            "a#b.md",
+            "x [1].md",
+        ] {
             assert!(check_rel(ok).is_ok(), "{ok}");
         }
     }
@@ -241,7 +249,10 @@ mod tests {
         let root = temp_vault("exist");
         fs::create_dir_all(root.join("a")).unwrap();
         fs::write(root.join("a/n.md"), "n").unwrap();
-        assert_eq!(resolve_existing(&root, "a/n.md").unwrap(), root.join("a/n.md"));
+        assert_eq!(
+            resolve_existing(&root, "a/n.md").unwrap(),
+            root.join("a/n.md")
+        );
         assert_eq!(resolve_existing(&root, "").unwrap(), root);
         assert_eq!(resolve_existing(&root, "a/zz.md"), Err(PathError::NotFound));
         fs::remove_dir_all(&root).ok();
@@ -252,7 +263,10 @@ mod tests {
         let root = temp_vault("new");
         fs::create_dir_all(root.join("a")).unwrap();
         fs::write(root.join("file.md"), "f").unwrap();
-        assert_eq!(resolve_new(&root, "a/new.md").unwrap(), root.join("a/new.md"));
+        assert_eq!(
+            resolve_new(&root, "a/new.md").unwrap(),
+            root.join("a/new.md")
+        );
         assert_eq!(resolve_new(&root, "nope/new.md"), Err(PathError::NotFound));
         assert_eq!(resolve_new(&root, "a/b#c.md"), Err(PathError::Invalid));
         assert_eq!(resolve_new(&root, "file.md/x.md"), Err(PathError::Invalid));
