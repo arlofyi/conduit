@@ -1061,6 +1061,10 @@ fn tmux_available(pty: State<Arc<PtyManager>>) -> TmuxInfo {
 /// A Claude session with a subagent still working is busy too. Background subagents run
 /// inside the `claude` process, never in a shell, so the process tree cannot show them --
 /// their own `meta.json` (`subagents::has_running_subagent`) can.
+///
+/// So is a session one of whose shells is running a command. Stopping a session retires
+/// every shell with it, so a dev server in a shell would otherwise die minutes after the
+/// agent's turn ended. A shell at its prompt does not count (`has_running_command`).
 #[tauri::command(async)]
 fn busy_sessions(
     session_ids: Vec<String>,
@@ -1075,10 +1079,14 @@ fn busy_sessions(
     // A job started with `conduit run` is a child of Conduit, not of the agent, so the
     // process-tree check below cannot see it. It is the agent's work all the same.
     let with_jobs = jobs.busy_owners();
+    let shell_roots = pty.shell_root_pids(&session_ids);
     session_ids
         .into_iter()
         .filter(|id| {
             with_jobs.contains(id)
+                || shell_roots
+                    .get(id)
+                    .is_some_and(|roots| crate::agent_activity::any_shell_running(&procs, roots))
                 || pty
                     .session_root_pid(id)
                     .is_some_and(|root| crate::agent_activity::has_background_work(&procs, root))

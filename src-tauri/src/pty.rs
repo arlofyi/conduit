@@ -13,7 +13,7 @@
 //! at the new Channel and nudges the winsize to force a full repaint — so reloading
 //! the window reconnects to the running `claude` instead of orphaning it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -1103,9 +1103,7 @@ impl PtyManager {
                 return Some(pid);
             }
         }
-        let entry = self.sessions.get(session_id)?;
-        let session = entry.lock().ok()?;
-        session.child.process_id()
+        self.registry_root_pid(session_id)
     }
 
     /// Ids of all currently-running sessions (for the bridge `list` message).
@@ -1187,30 +1185,66 @@ impl PtyManager {
     /// Every shell id of `session`: the first one always, registered ones, and (with tmux)
     /// ones that only survive in a tmux server from a previous run. Deduplicated.
     pub fn shell_ids(&self, session: &str) -> Vec<String> {
-        let mut ids = vec![crate::shell_ids::first(session)];
-        for id in self.session_ids() {
-            if crate::shell_ids::owner(&id) == Some(session) {
-                ids.push(id);
-            }
-        }
         #[cfg(not(windows))]
-        if let Some(tmux) = self.tmux_path() {
-            let own = crate::tmux::session_name(session);
-            let own = own.strip_prefix(crate::tmux::PREFIX).unwrap_or(&own);
-            for name in crate::tmux::list_sessions(tmux) {
-                let found = name
-                    .strip_prefix(crate::tmux::PREFIX)
-                    .and_then(crate::shell_ids::owner_of_tmux_rest);
-                if let Some((s, id)) = found {
-                    if s == own {
-                        ids.push(id);
-                    }
-                }
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        ids.retain(|id| seen.insert(id.clone()));
-        ids
+        let tmux_names = self
+            .tmux_path()
+            .map(|t| crate::tmux::list_sessions(t))
+            .unwrap_or_default();
+        #[cfg(windows)]
+        let tmux_names: Vec<String> = Vec::new();
+        Self::shells_among(session, &self.session_ids(), &tmux_names)
+    }
+
+    /// `shell_ids` against an already-read registry and list of tmux session names.
+    fn shells_among(session: &str, registry: &[String], tmux_names: &[String]) -> Vec<String> {
+        let own = crate::tmux::session_name(session);
+        let own = own.strip_prefix(crate::tmux::PREFIX).unwrap_or(&own);
+        crate::shell_ids::collect(
+            session,
+            own,
+            registry.iter().map(String::as_str),
+            tmux_names
+                .iter()
+                .filter_map(|n| n.strip_prefix(crate::tmux::PREFIX)),
+        )
+    }
+
+    /// The root pid of every live shell of each of `sessions`, for `busy_sessions`. A shell
+    /// alive only in tmux (from a previous run, never re-attached) is found through its
+    /// pane, the same way `session_root_pid` finds an agent; a shell that is running nowhere
+    /// has no entry. One tmux call answers the whole batch: this runs on the auto-stop timer.
+    pub fn shell_root_pids(&self, sessions: &[String]) -> HashMap<String, Vec<u32>> {
+        #[cfg(not(windows))]
+        let panes = self
+            .tmux_path()
+            .map(|t| crate::tmux::pane_pids(t))
+            .unwrap_or_default();
+        #[cfg(windows)]
+        let panes: HashMap<String, u32> = HashMap::new();
+        let tmux_names: Vec<String> = panes.keys().cloned().collect();
+        let registry = self.session_ids();
+        sessions
+            .iter()
+            .map(|session| {
+                let roots = Self::shells_among(session, &registry, &tmux_names)
+                    .iter()
+                    .filter_map(|id| {
+                        panes
+                            .get(&crate::tmux::session_name(id))
+                            .copied()
+                            .or_else(|| self.registry_root_pid(id))
+                    })
+                    .collect();
+                (session.clone(), roots)
+            })
+            .collect()
+    }
+
+    /// The PTY child's pid for a session registered in this run, ignoring tmux.
+    fn registry_root_pid(&self, session_id: &str) -> Option<u32> {
+        let entry = self.sessions.get(session_id)?;
+        let session = entry.lock().ok()?;
+        session.child.process_id()
     }
 
     /// DESTROY every shell of `session` (snapshots deleted, as `kill`).

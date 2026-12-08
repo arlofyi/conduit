@@ -70,6 +70,54 @@ pub fn has_background_work(procs: &[ProcRow], root: u32) -> bool {
     false
 }
 
+/// Long-lived helpers a shell starts for itself, not for the person: powerlevel10k's
+/// `gitstatusd-<os>-<arch>` lives as long as the shell, and Windows' console host can sit
+/// under a console process. Neither is a command anyone is waiting on.
+fn is_shell_helper(name: &str) -> bool {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let base = base.to_ascii_lowercase();
+    base.starts_with("gitstatusd") || base == "conhost.exe" || base == "conhost"
+}
+
+/// Whether a companion shell rooted at `root` is running a command.
+///
+/// Depth means something different here than in `has_background_work`. A shell's root IS
+/// the interactive shell (the tmux pane's process, the login shell of a direct POSIX spawn,
+/// cmd.exe on Windows), so at its prompt it has no children at all, and any process below it
+/// is something the person started: a dev server, a watcher, a build. So every descendant
+/// counts except the shell's own helpers (`is_shell_helper`).
+pub fn has_running_command(procs: &[ProcRow], root: u32) -> bool {
+    let mut children: HashMap<u32, Vec<&ProcRow>> = HashMap::new();
+    for p in procs {
+        if p.0 != p.1 {
+            children.entry(p.1).or_default().push(p);
+        }
+    }
+    let mut pending = vec![root];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(pid) = pending.pop() {
+        if !seen.insert(pid) {
+            continue;
+        }
+        for child in children.get(&pid).into_iter().flatten() {
+            if !is_shell_helper(&child.2) {
+                return true;
+            }
+            pending.push(child.0);
+        }
+    }
+    false
+}
+
+/// Whether any of a session's shells (their root pids) is running a command. A session
+/// whose shell runs a dev server is not idle, whatever its agent is doing: idle auto-stop
+/// retires every shell of the session along with the agent.
+pub fn any_shell_running(procs: &[ProcRow], shell_roots: &[u32]) -> bool {
+    shell_roots
+        .iter()
+        .any(|&root| has_running_command(procs, root))
+}
+
 /// A snapshot of every process on the machine, or empty if it cannot be read (which makes
 /// every session look idle -- the same answer as before this check existed).
 pub fn process_table() -> Vec<ProcRow> {
@@ -211,5 +259,50 @@ mod tests {
     fn a_cycle_from_pid_reuse_cannot_hang_the_walk() {
         let procs = vec![row(1, 2, "a"), row(2, 1, "b")];
         assert!(!has_background_work(&procs, 1));
+        // Terminates, and "b" under "a" is a command.
+        assert!(has_running_command(&procs, 1));
+    }
+
+    /// A companion shell's root IS the interactive shell (depth 0). At its prompt it has
+    /// no children; anything it started is a command, whatever it is called.
+    #[test]
+    fn a_shell_at_its_prompt_is_idle_and_any_command_under_it_is_busy() {
+        let idle = vec![row(30, 1, "-zsh")];
+        assert!(!has_running_command(&idle, 30));
+        let dev_server = vec![
+            row(30, 1, "-zsh"),
+            row(31, 30, "node"),
+            row(32, 31, "esbuild"),
+        ];
+        assert!(has_running_command(&dev_server, 30));
+        let windows = vec![row(40, 1, "cmd.exe"), row(41, 40, "python.exe")];
+        assert!(has_running_command(&windows, 40));
+    }
+
+    /// Prompt helpers that live for the whole life of a shell (powerlevel10k's gitstatusd)
+    /// and the console host are not commands: counting them would make every session whose
+    /// shell uses such a prompt impossible to auto-stop.
+    #[test]
+    fn prompt_daemons_and_the_console_host_are_not_commands() {
+        let procs = vec![
+            row(30, 1, "-zsh"),
+            row(31, 30, "/Users/me/.cache/gitstatus/gitstatusd-darwin-arm64"),
+            row(32, 30, "conhost.exe"),
+        ];
+        assert!(!has_running_command(&procs, 30));
+    }
+
+    #[test]
+    fn a_session_is_busy_when_any_of_its_shells_runs_something() {
+        let procs = vec![
+            row(30, 1, "-zsh"),
+            row(50, 1, "-bash"),
+            row(51, 50, "cargo"),
+        ];
+        assert!(!any_shell_running(&procs, &[]));
+        assert!(!any_shell_running(&procs, &[30]));
+        assert!(any_shell_running(&procs, &[30, 50]));
+        // A root that is not in the table (the shell is gone) is not busy.
+        assert!(!any_shell_running(&procs, &[99]));
     }
 }
