@@ -41,6 +41,7 @@ mod continuity_watch;
 mod conversation_repair;
 mod diag;
 mod fleet;
+mod fleet_caller;
 mod fleet_mcp;
 mod fleet_news;
 mod fleet_wait;
