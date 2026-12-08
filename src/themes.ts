@@ -1,11 +1,17 @@
 import type { Terminal as Xterm, ITheme } from "@xterm/xterm";
 import type { CSSProperties } from "react";
+import type { ThemeEntry } from "./extensions/points";
 
 export type ThemeId = "warm-near-black" | "warm-dim" | "warm-light";
-export type ThemePref = ThemeId | "auto";
+/** A theme a plugin registered: `plugin:<registry id>` (the registry id is `<pluginId>:<localId>`). */
+export type PluginThemeId = `plugin:${string}`;
+export type AnyThemeId = ThemeId | PluginThemeId;
+export type ThemePref = ThemeId | "auto" | PluginThemeId;
 
 export interface Theme {
-  id: ThemeId;
+  id: AnyThemeId;
+  /** The built-in theme a plugin theme was composed over. Absent on a built-in (its own id). */
+  base?: ThemeId;
   label: string;
   appearance: "dark" | "light";
   /** CSS custom properties written onto :root. Keys include the leading "--". */
@@ -208,16 +214,98 @@ export function watchSystemTheme(cb: (dark: boolean) => void): () => void {
   return () => mq.removeEventListener("change", handler);
 }
 
-export function resolveThemeId(pref: ThemePref, systemDark: boolean): ThemeId {
+export function resolveThemeId(pref: ThemeId | "auto", systemDark: boolean): ThemeId {
   if (pref === "auto") return systemDark ? "warm-near-black" : "warm-light";
   return pref;
+}
+
+// ---- plugin themes (pure) ----
+const PLUGIN_PREFIX = "plugin:";
+
+export function isPluginThemeId(id: string): id is PluginThemeId {
+  return id.startsWith(PLUGIN_PREFIX) && id.length > PLUGIN_PREFIX.length;
+}
+
+function isBuiltinId(id: string): id is ThemeId {
+  return Object.prototype.hasOwnProperty.call(THEMES, id);
+}
+
+/** The built-in id a theme stands on: its base for a plugin theme, else itself. */
+export function baseThemeId(theme: Theme): ThemeId {
+  return theme.base ?? (theme.id as ThemeId);
+}
+
+/**
+ * A plugin theme over its base built-in (an unknown base is the default theme). Only the
+ * cssVars the base defines are taken, so applying another theme afterwards resets every
+ * variable this one set and nothing stray is left on :root. Terminal, Prism and git lanes
+ * are the base's, except that an overridden `--term-bg`/`--term-fg` also reaches the
+ * terminal, so the xterm canvas matches the pane around it.
+ */
+export function composeTheme(entry: ThemeEntry): Theme {
+  const baseId: ThemeId = isBuiltinId(entry.base) ? entry.base : DEFAULT_THEME_ID;
+  const base = THEMES[baseId];
+  const cssVars: Record<string, string> = { ...base.cssVars };
+  for (const [k, v] of Object.entries(entry.cssVars)) {
+    if (Object.prototype.hasOwnProperty.call(base.cssVars, k) && typeof v === "string") cssVars[k] = v;
+  }
+  const terminal: ITheme = { ...base.terminal };
+  if (cssVars["--term-bg"] !== base.cssVars["--term-bg"]) {
+    terminal.background = cssVars["--term-bg"];
+    terminal.cursorAccent = cssVars["--term-bg"];
+  }
+  if (cssVars["--term-fg"] !== base.cssVars["--term-fg"]) terminal.foreground = cssVars["--term-fg"];
+  return {
+    id: `${PLUGIN_PREFIX}${entry.id}`,
+    base: baseId,
+    label: entry.label,
+    appearance: entry.appearance,
+    cssVars,
+    terminal,
+    prism: base.prism,
+    gitLanes: base.gitLanes,
+  };
+}
+
+/** A built-in theme, or the composed plugin theme for `plugin:<registry id>`, else null. */
+export function themeById(id: string, plugin: readonly ThemeEntry[]): Theme | null {
+  if (isBuiltinId(id)) return THEMES[id];
+  if (!isPluginThemeId(id)) return null;
+  const regId = id.slice(PLUGIN_PREFIX.length);
+  const e = plugin.find((x) => x.id === regId);
+  return e ? composeTheme(e) : null;
+}
+
+/**
+ * What a pref shows. Built-ins and "auto" resolve exactly as `resolveThemeId`; a plugin
+ * theme that is not registered (its plugin not loaded yet, or turned off) and any
+ * unrecognised value resolve to the default built-in. Never rewrites the stored pref.
+ */
+export function resolveActiveTheme(
+  pref: string,
+  systemDark: boolean,
+  plugin: readonly ThemeEntry[],
+): { id: AnyThemeId; theme: Theme } {
+  if (pref === "auto" || isBuiltinId(pref)) {
+    const id = resolveThemeId(pref, systemDark);
+    return { id, theme: THEMES[id] };
+  }
+  const t = isPluginThemeId(pref) ? themeById(pref, plugin) : null;
+  if (t) return { id: pref as PluginThemeId, theme: t };
+  return { id: DEFAULT_THEME_ID, theme: THEMES[DEFAULT_THEME_ID] };
+}
+
+/** Cheap identity of what applying `theme` would paint, to skip a no-op re-apply. */
+export function themeSignature(theme: Theme): string {
+  return `${theme.id}|${JSON.stringify(theme.cssVars)}|${theme.terminal.background}|${theme.terminal.foreground}`;
 }
 
 // ---- persistence ----
 export function readStoredPref(): ThemePref {
   try {
-    const v = localStorage.getItem(STORAGE_KEY) as ThemePref | null;
-    return v && VALID_PREFS.includes(v) ? v : DEFAULT_THEME_ID;
+    const v = localStorage.getItem(STORAGE_KEY);
+    if (v && isPluginThemeId(v)) return v;
+    return v && (VALID_PREFS as string[]).includes(v) ? (v as ThemePref) : DEFAULT_THEME_ID;
   } catch {
     return DEFAULT_THEME_ID;
   }
@@ -233,19 +321,19 @@ export function writeStoredPref(pref: ThemePref): void {
 
 // ---- live terminal registry ----
 const liveTerminals = new Set<Xterm>();
-let currentId: ThemeId = DEFAULT_THEME_ID;
+let current: Theme = THEMES[DEFAULT_THEME_ID];
 
 /** Register a terminal so applyTheme can recolor it live. Returns an unregister fn. */
 export function registerTerminal(term: Xterm): () => void {
   liveTerminals.add(term);
-  term.options.theme = THEMES[currentId].terminal;
+  term.options.theme = current.terminal;
   return () => {
     liveTerminals.delete(term);
   };
 }
 
 export function currentTerminalTheme(): ITheme {
-  return THEMES[currentId].terminal;
+  return current.terminal;
 }
 
 // ---- Monaco theme bridge ----
@@ -257,20 +345,32 @@ export function registerMonacoThemeSetter(fn: (id: ThemeId) => void): void {
   monacoThemeSetter = fn;
 }
 
-/** The currently-applied theme id (used by initMonaco to set Monaco's theme at boot). */
+/** The BUILT-IN id of the applied theme (a plugin theme's base): Monaco has one theme per
+ *  built-in, and initMonaco uses this to set it at boot. */
 export function currentThemeId(): ThemeId {
-  return currentId;
+  return baseThemeId(current);
+}
+
+/** `themeSignature` of the applied theme. */
+export function currentThemeSignature(): string {
+  return themeSignature(current);
 }
 
 // ---- the one mutation that recolors the whole app ----
-export function applyTheme(id: ThemeId): void {
-  const theme = THEMES[id];
-  currentId = id;
+/** Built-in ids are still accepted; a plugin theme is passed as its composed `Theme`. */
+export function applyTheme(idOrTheme: ThemeId | Theme): void {
+  const theme = typeof idOrTheme === "string" ? THEMES[idOrTheme] : idOrTheme;
+  const id = baseThemeId(theme);
+  current = theme;
   const root = document.documentElement;
   for (const [name, value] of Object.entries(theme.cssVars)) {
     root.style.setProperty(name, value);
   }
+  // data-theme stays a BUILT-IN id so CSS keyed on it (theme.css's warm-light rule) keeps
+  // working under a plugin theme; the plugin theme's own id rides a second attribute.
   root.dataset.theme = id;
+  if (theme.id !== id) root.dataset.pluginTheme = theme.id;
+  else delete root.dataset.pluginTheme;
   for (const term of liveTerminals) {
     term.options.theme = theme.terminal;
     term.refresh(0, term.rows - 1);

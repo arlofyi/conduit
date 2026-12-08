@@ -103,7 +103,8 @@ export function LookStep({ onBack, onNext }: LookStepProps) {
 }
 
 interface ThemeCardProps {
-  pref: ThemePref;
+  /** Welcome offers the built-ins only; a plugin theme is picked from the theme switcher. */
+  pref: ThemeId | "auto";
   label: string;
   chosen: boolean;
   onPick: (pref: ThemePref) => void;

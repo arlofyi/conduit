@@ -7,12 +7,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { homeDir as getHomeDir } from "@tauri-apps/api/path";
 import { emit as emitTauriEvent } from "@tauri-apps/api/event";
 import {
-  type ThemeId,
+  type AnyThemeId,
   type ThemePref,
   applyTheme,
+  currentThemeSignature,
+  isPluginThemeId,
+  resolveActiveTheme,
   resolveThemeId,
   systemPrefersDark,
   readStoredPref,
+  themeSignature,
   writeStoredPref,
 } from "./themes";
 import type { TerminalRenderer } from "./terminalRenderer";
@@ -68,7 +72,7 @@ import {
   readWelcomeState,
 } from "./welcome/welcomeState";
 import * as registry from "./monaco/registry";
-import { list as listExtensions } from "./extensions/registry";
+import { list as listExtensions, subscribe as subscribeExtensions } from "./extensions/registry";
 import {
   cycleTabRef,
   moveTab as reduceMoveTab,
@@ -1578,7 +1582,7 @@ interface AppState {
   topTab: TopTab | PluginTabId;
   bottomTab: BottomTab | PluginTabId;
   themePref: ThemePref;
-  activeThemeId: ThemeId;
+  activeThemeId: AnyThemeId;
 
   claudeStatus: ClaudeStatus | null;
   /** Claude usage per account (env default + every registered Claude account). */
@@ -2640,7 +2644,7 @@ export const useStore = create<AppState>((set, get) => {
     topTab: "files",
     bottomTab: "terminals",
     themePref: readStoredPref(),
-    activeThemeId: resolveThemeId(readStoredPref(), systemPrefersDark()),
+    activeThemeId: resolveActiveTheme(readStoredPref(), systemPrefersDark(), listExtensions("themes")).id,
     closedTabs: [],
     maximized: {},
     wordWrap: readWordWrap(),
@@ -5021,8 +5025,8 @@ export const useStore = create<AppState>((set, get) => {
 
     setThemePref: (pref) => {
       writeStoredPref(pref);
-      const id = resolveThemeId(pref, systemPrefersDark());
-      applyTheme(id);
+      const { id, theme } = resolveActiveTheme(pref, systemPrefersDark(), listExtensions("themes"));
+      applyTheme(theme);
       set({ themePref: pref, activeThemeId: id });
     },
 
@@ -5649,6 +5653,19 @@ router.setAlive((r) => {
 useStore.subscribe((s, prev) => {
   if (s.projects !== prev.projects)
     chatDrafts.prune(s.projects.flatMap((p) => p.sessions.map((x) => x.id)));
+});
+
+// A stored plugin theme cannot apply at boot (no plugin is loaded yet), so it shows the
+// default until its plugin registers it, and falls back when the plugin is turned off. The
+// stored pref is never rewritten here. A registration that changes nothing on screen (another
+// plugin's theme) is skipped, so it does not recolour every terminal.
+subscribeExtensions("themes", () => {
+  const pref = useStore.getState().themePref;
+  if (!isPluginThemeId(pref)) return;
+  const { id, theme } = resolveActiveTheme(pref, systemPrefersDark(), listExtensions("themes"));
+  if (themeSignature(theme) === currentThemeSignature()) return;
+  applyTheme(theme);
+  useStore.setState({ activeThemeId: id });
 });
 
 // ---- selectors / helpers ----
