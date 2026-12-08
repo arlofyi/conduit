@@ -1334,7 +1334,7 @@ fn remove_cli_shim() -> Result<cli_shim::ShimStatus, String> {
     cli_shim::remove()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn remove_project(id: String, store: State<Arc<Store>>, pty: State<Arc<PtyManager>>) {
     if let Some(p) = store.list().into_iter().find(|p| p.id == id) {
         for s in p.sessions {
@@ -2845,7 +2845,7 @@ fn idle_stop_targets(
 /// restore-on-open path leaves it alone. The transcript, worktree and session record are
 /// untouched -- the next spawn resumes the conversation (`claude --resume <id>`, agy
 /// `--conversation=<id>`). Idempotent: stopping an already-stopped session is a no-op.
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_session(
     session_id: String,
     store: State<Arc<Store>>,
@@ -2904,7 +2904,7 @@ fn toggle_session_auto_approve(session_id: String, store: State<Arc<Store>>) -> 
 
 /// Stop every idle session in one project. Returns the ids actually stopped, so the UI can
 /// report a count instead of guessing.
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_idle_sessions(
     project_id: String,
     store: State<Arc<Store>>,

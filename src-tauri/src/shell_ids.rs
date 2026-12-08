@@ -3,7 +3,6 @@
 //! A session used to have exactly one shell, `<session>::term`. It can now have several,
 //! `<session>::term-<k>`, so every place that tears down, sweeps or budgets "the shell of a
 //! session" works from these rules instead of a hard-coded suffix.
-#![cfg_attr(windows, allow(dead_code))]
 
 /// The first (original) shell's suffix.
 pub const FIRST: &str = "::term";
