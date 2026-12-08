@@ -1823,6 +1823,8 @@ interface AppState {
   pendingPrompts: Record<string, string>;
   /** Read + clear a session's pending first prompt (consumed once, at PTY spawn). */
   takePendingPrompt: (sessionId: string) => string | undefined;
+  /** Put a consumed first prompt back (a spawn that failed), unless a newer one exists. */
+  restorePendingPrompt: (sessionId: string, prompt: string) => void;
 
   selectProject: (projectId: string) => void;
   selectSession: (projectId: string, sessionId: string) => void;
@@ -3048,6 +3050,14 @@ export const useStore = create<AppState>((set, get) => {
           : s.pendingPrompts,
       }));
       applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: session.id }));
+    },
+
+    restorePendingPrompt: (sessionId, prompt) => {
+      set((s) =>
+        s.pendingPrompts[sessionId] !== undefined
+          ? s
+          : { pendingPrompts: { ...s.pendingPrompts, [sessionId]: prompt } },
+      );
     },
 
     takePendingPrompt: (sessionId) => {

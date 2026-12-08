@@ -75,7 +75,11 @@ export async function ensureSpawned(sessionId: string, opts: SpawnOpts): Promise
       attachment: opts.attachment ?? null,
     });
   } catch (e) {
-    if (!already) markEnded(sessionId, null);
+    if (!already) {
+      markEnded(sessionId, null);
+      // The retry must carry the brief the failed attempt consumed.
+      if (initialPrompt) useStore.getState().restorePendingPrompt(sessionId, initialPrompt);
+    }
     throw e;
   }
 }

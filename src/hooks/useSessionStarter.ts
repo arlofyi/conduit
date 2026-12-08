@@ -4,6 +4,7 @@ import { mountedInWindow } from "../profiles";
 import { forget, markEnded, runtimeOf } from "../sessionRuntime";
 import { idsToStart, newlyStopped, removedIds } from "../sessionStart";
 import { ensureSpawned } from "../sessionSpawn";
+import { reportError } from "../reportError";
 
 /**
  * Starts sessions that should run without waiting for a terminal to mount.
@@ -60,7 +61,13 @@ export function useSessionStarter(): void {
       if (key === lastKey) return;
       lastKey = key;
       for (const id of ids) {
-        ensureSpawned(id, { cols: 80, rows: 24 }).catch(() => {});
+        ensureSpawned(id, { cols: 80, rows: 24 }).catch((e) => {
+          // ensureSpawned un-marked the session, so it is a candidate again. Forget the
+          // key so the NEXT store change re-evaluates the list: one retry per store
+          // change, no timer, no hot loop. Only session id and error text are logged.
+          lastKey = null;
+          reportError("error", e, `session-start:${id}`);
+        });
       }
     };
     run();

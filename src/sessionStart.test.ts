@@ -32,8 +32,12 @@ describe("shouldStartHeadless", () => {
   it("a session created this run in the current project starts with no terminal mounted", () => {
     expect(f({ createdThisRun: true, inCurrentProject: true })).toBe(true);
   });
-  it("a session created this run elsewhere does not start", () => {
-    expect(f({ createdThisRun: true, inCurrentProject: false })).toBe(false);
+  it("a session created this run in a project that is NOT the selected one starts", () => {
+    expect(f({ createdThisRun: true, inCurrentProject: false })).toBe(true);
+  });
+  it("a parked or stopped created-this-run session does not start", () => {
+    expect(f({ createdThisRun: true, parked: true })).toBe(false);
+    expect(f({ createdThisRun: true, stopped: true })).toBe(false);
   });
   it("project mode starts the current project's sessions only", () => {
     expect(f({ launchMode: "project", inCurrentProject: true })).toBe(true);
