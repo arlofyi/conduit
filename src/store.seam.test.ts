@@ -117,7 +117,9 @@ describe("root-chat approval seam", () => {
       "approveDecision must apply `approvalFocus` (rootProposals.ts) so the work it just " +
         "created actually starts — see the root-chat orchestration section of CLAUDE.md.",
     ).toBe(true);
-    expect(body).toContain("selectedProjectId");
+    // The selection is the route's now: approving navigates to the card's project, and
+    // the route mirror sets `selectedProjectId` from it (store.routeSeam.test.ts).
+    expect(body).toContain("routeToProject(focus.projectId)");
   });
 
   it("routes decision cards per project, not off the shared `routes` slot", () => {

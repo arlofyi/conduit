@@ -12,8 +12,20 @@ const { invokeMock } = vi.hoisted(() => {
     clear: () => mem.clear(),
   };
   // themes.ts asks the window for the system colour scheme while the store is created.
+  // The store also subscribes to the hash router at module scope, so the window carries a
+  // location and a history the router can drive.
+  const loc = { hash: "" };
   (globalThis as { window?: unknown }).window = {
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    addEventListener() {},
+    removeEventListener() {},
+    location: loc,
+    history: {
+      pushState: (_s: unknown, _t: string, url: string) => void (loc.hash = url),
+      replaceState: (_s: unknown, _t: string, url: string) => void (loc.hash = url),
+      back() {},
+      forward() {},
+    },
   };
   return { invokeMock: vi.fn() };
 });

@@ -1,0 +1,223 @@
+import { describe, expect, it } from "vitest";
+import {
+  coverExitRoute,
+  followActiveTab,
+  mirrorOf,
+  projectRoute,
+  sameMirror,
+  type Mirror,
+} from "./routeMirror";
+
+const PREFS = { boardEnabled: true, continuityViewEnabled: true };
+
+const base = (over: Partial<Mirror> = {}): Mirror => ({
+  selectedProjectId: "p1",
+  selectedRootChatId: null,
+  globalView: null,
+  canvasOpen: false,
+  centerMode: {},
+  ...over,
+});
+
+describe("mirrorOf", () => {
+  it("home clears the project and every cover, and keeps the remembered modes", () => {
+    const prev = base({ selectedRootChatId: "c1", centerMode: { p1: "board" } });
+    expect(mirrorOf({ name: "home" }, prev)).toEqual({
+      selectedProjectId: null,
+      selectedRootChatId: null,
+      globalView: null,
+      canvasOpen: false,
+      centerMode: { p1: "board" },
+    });
+  });
+
+  it("a project route selects it and sets ONLY its own mode", () => {
+    const prev = base({ selectedProjectId: "p1", centerMode: { p1: "board", p2: "continuity" } });
+    const m = mirrorOf({ name: "project", projectId: "p2", mode: "panes" }, prev);
+    expect(m.selectedProjectId).toBe("p2");
+    expect(m.centerMode).toEqual({ p1: "board", p2: "terminals" });
+  });
+
+  it("maps board and continuity modes onto centerMode", () => {
+    expect(mirrorOf({ name: "project", projectId: "p1", mode: "board" }, base()).centerMode).toEqual({
+      p1: "board",
+    });
+    expect(
+      mirrorOf({ name: "project", projectId: "p1", mode: "continuity" }, base()).centerMode,
+    ).toEqual({ p1: "continuity" });
+  });
+
+  it("a project route carrying a session still only selects the project", () => {
+    const m = mirrorOf({ name: "project", projectId: "p1", mode: "panes", sessionId: "s9" }, base());
+    expect(m.selectedProjectId).toBe("p1");
+    expect(m.centerMode).toEqual({ p1: "terminals" });
+  });
+
+  it("leaving a room for a project clears selectedRootChatId", () => {
+    const prev = base({ selectedRootChatId: "c1" });
+    const m = mirrorOf({ name: "project", projectId: "p1", mode: "panes" }, prev);
+    expect(m.selectedRootChatId).toBeNull();
+    expect(m.globalView).toBeNull();
+    expect(m.canvasOpen).toBe(false);
+  });
+
+  it("a project route closes the canvas and a global view", () => {
+    const m = mirrorOf(
+      { name: "project", projectId: "p1", mode: "panes" },
+      base({ canvasOpen: true, globalView: "now" }),
+    );
+    expect(m.canvasOpen).toBe(false);
+    expect(m.globalView).toBeNull();
+  });
+
+  it("canvas keeps the last project and its mode, and clears the other covers", () => {
+    const prev = base({ selectedRootChatId: "c1", globalView: null, centerMode: { p1: "board" } });
+    expect(mirrorOf({ name: "canvas" }, prev)).toEqual({
+      selectedProjectId: "p1",
+      selectedRootChatId: null,
+      globalView: null,
+      canvasOpen: true,
+      centerMode: { p1: "board" },
+    });
+  });
+
+  it("a room keeps the last project and clears canvas and global view", () => {
+    const prev = base({ canvasOpen: true, globalView: "docs" });
+    expect(mirrorOf({ name: "room", chatId: "c7" }, prev)).toEqual({
+      selectedProjectId: "p1",
+      selectedRootChatId: "c7",
+      globalView: null,
+      canvasOpen: false,
+      centerMode: {},
+    });
+  });
+
+  it.each(["now", "work", "docs"] as const)("%s keeps the last project and clears the room", (v) => {
+    const prev = base({ selectedRootChatId: "c1", canvasOpen: true });
+    expect(mirrorOf({ name: v }, prev)).toEqual({
+      selectedProjectId: "p1",
+      selectedRootChatId: null,
+      globalView: v,
+      canvasOpen: false,
+      centerMode: {},
+    });
+  });
+
+  it("a cover moves a kept project that is gone to the first one left", () => {
+    // removeProject used to pick projects[0] when the selected one went; under a cover
+    // the mirror is the only writer, so the rule lives here.
+    const prev = base({ selectedProjectId: "gone", selectedRootChatId: "c1" });
+    expect(mirrorOf({ name: "room", chatId: "c1" }, prev, ["p2", "p3"]).selectedProjectId).toBe("p2");
+    expect(mirrorOf({ name: "now" }, prev, []).selectedProjectId).toBeNull();
+    // No list means nothing to check against: kept as is.
+    expect(mirrorOf({ name: "now" }, prev).selectedProjectId).toBe("gone");
+    // A kept project that still exists is never moved.
+    expect(mirrorOf({ name: "canvas" }, base(), ["p2", "p1"]).selectedProjectId).toBe("p1");
+  });
+
+  it("returns the same centerMode object when the mode did not change", () => {
+    const prev = base({ centerMode: { p1: "terminals" } });
+    expect(mirrorOf({ name: "project", projectId: "p1", mode: "panes" }, prev).centerMode).toBe(
+      prev.centerMode,
+    );
+  });
+});
+
+describe("sameMirror", () => {
+  it("compares field by field", () => {
+    expect(sameMirror(base(), base())).toBe(true);
+    expect(sameMirror(base(), base({ canvasOpen: true }))).toBe(false);
+    expect(sameMirror(base({ centerMode: { p1: "board" } }), base({ centerMode: { p1: "board" } }))).toBe(
+      true,
+    );
+    expect(sameMirror(base({ centerMode: { p1: "board" } }), base({ centerMode: {} }))).toBe(false);
+  });
+});
+
+describe("projectRoute", () => {
+  it("comes back to the mode the project was left in", () => {
+    expect(projectRoute("p1", { stored: "board", prefs: PREFS })).toEqual({
+      name: "project",
+      projectId: "p1",
+      mode: "board",
+    });
+  });
+
+  it("drops a remembered mode whose view is switched off", () => {
+    expect(
+      projectRoute("p1", { stored: "board", prefs: { ...PREFS, boardEnabled: false } }),
+    ).toEqual({ name: "project", projectId: "p1", mode: "panes" });
+    expect(
+      projectRoute("p1", { stored: "continuity", prefs: { ...PREFS, continuityViewEnabled: false } }),
+    ).toEqual({ name: "project", projectId: "p1", mode: "panes" });
+  });
+
+  it("panes carries the active session, other modes never do", () => {
+    expect(projectRoute("p1", { prefs: PREFS, activeSessionId: "s1" })).toEqual({
+      name: "project",
+      projectId: "p1",
+      mode: "panes",
+      sessionId: "s1",
+    });
+    expect(projectRoute("p1", { stored: "board", prefs: PREFS, activeSessionId: "s1" })).toEqual({
+      name: "project",
+      projectId: "p1",
+      mode: "board",
+    });
+  });
+
+  it("an explicit mode wins over the remembered one", () => {
+    expect(projectRoute("p1", { stored: "board", prefs: PREFS, mode: "panes" })).toEqual({
+      name: "project",
+      projectId: "p1",
+      mode: "panes",
+    });
+  });
+});
+
+describe("coverExitRoute", () => {
+  it("goes back to the last project, in the mode it was left in", () => {
+    expect(
+      coverExitRoute({ projectId: "p1", stored: "continuity", activeSessionId: "s1" }, PREFS),
+    ).toEqual({ name: "project", projectId: "p1", mode: "continuity" });
+    expect(coverExitRoute({ projectId: "p1", stored: undefined, activeSessionId: "s1" }, PREFS)).toEqual({
+      name: "project",
+      projectId: "p1",
+      mode: "panes",
+      sessionId: "s1",
+    });
+  });
+
+  it("goes home when there is no last project", () => {
+    expect(coverExitRoute(null, PREFS)).toEqual({ name: "home" });
+  });
+});
+
+describe("followActiveTab", () => {
+  const on = { name: "project", projectId: "p1", mode: "panes", sessionId: "s1" } as const;
+
+  it("follows the active session of the project on screen", () => {
+    expect(followActiveTab(on, "p1", "s2")).toEqual({ ...on, sessionId: "s2" });
+  });
+
+  it("a file tab means no session in the URL", () => {
+    expect(followActiveTab(on, "p1", null)).toEqual({
+      name: "project",
+      projectId: "p1",
+      mode: "panes",
+    });
+  });
+
+  it("does nothing when the URL already agrees", () => {
+    expect(followActiveTab(on, "p1", "s1")).toBeNull();
+    expect(followActiveTab({ name: "project", projectId: "p1", mode: "panes" }, "p1", null)).toBeNull();
+  });
+
+  it("ignores another project's layout, a non-pane mode and every cover", () => {
+    expect(followActiveTab(on, "p2", "s9")).toBeNull();
+    expect(followActiveTab({ name: "project", projectId: "p1", mode: "board" }, "p1", "s2")).toBeNull();
+    expect(followActiveTab({ name: "room", chatId: "c1" }, "p1", "s2")).toBeNull();
+    expect(followActiveTab({ name: "canvas" }, "p1", "s2")).toBeNull();
+    expect(followActiveTab({ name: "home" }, "p1", "s2")).toBeNull();
+  });
+});
