@@ -3,13 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
   useStore,
-  liveState,
   findSession,
   effectiveDirOf,
   activeSessionIdOf,
   activeGroup,
   type Project,
-  type TodoStatus,
 } from "../store";
 import { joinPath } from "../paths";
 import { GitGraph, type GraphCommit } from "./GitGraph";
@@ -31,9 +29,6 @@ import { jobsForProject, jobsTabLabel } from "../jobs";
 import { useContinuityFeed } from "../hooks/useContinuityFeed";
 import {
   RefreshIcon,
-  CircleIcon,
-  CircleDashedIcon,
-  CircleFilledIcon,
 } from "./Icons";
 
 interface Change {
@@ -275,7 +270,6 @@ export function RightColumn({
             active={topTab === "changes"}
             onClick={() => setTopTab("changes")}
           />
-          <PanelTab label="To-dos" active={topTab === "todos"} onClick={() => setTopTab("todos")} />
           <PanelTab
             label="Agents"
             active={topTab === "subagents"}
@@ -307,10 +301,8 @@ export function RightColumn({
             />
           ) : !activeSessionId ? (
             <p className="placeholder">No session in this group.</p>
-          ) : topTab === "subagents" ? (
-            <SubagentsView sessionId={activeSessionId} />
           ) : (
-            <TodosView sessionId={activeSessionId} />
+            <SubagentsView sessionId={activeSessionId} />
           )}
         </div>
       </div>
@@ -506,36 +498,4 @@ function ChangesView({
       ))}
     </div>
   );
-}
-
-function TodosView({ sessionId }: { sessionId: string }) {
-  const todos = useStore((s) => liveState(s.live, sessionId).todos);
-  if (todos.length === 0)
-    return (
-      <p className="placeholder">No to-dos yet. They appear as claude plans its work.</p>
-    );
-  return (
-    <div className="panel-scroll">
-      {todos.map((t, i) => (
-        <div className={`todo ${t.status}`} key={i}>
-          <TodoIcon status={t.status} />
-          <span className={`content ${t.status}`}>
-            {t.status === "in_progress" && t.activeForm ? t.activeForm : t.content}
-          </span>
-        </div>
-      ))}
-      <div className="live-note">
-        <span className="dot" />
-        <span>live · via TodoWrite hook</span>
-      </div>
-    </div>
-  );
-}
-
-function TodoIcon({ status }: { status: TodoStatus }) {
-  if (status === "completed")
-    return <CircleFilledIcon size={13} className="ic completed" />;
-  if (status === "in_progress")
-    return <CircleDashedIcon size={13} className="ic in_progress" />;
-  return <CircleIcon size={13} className="ic pending" />;
 }

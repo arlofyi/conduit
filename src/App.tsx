@@ -13,8 +13,6 @@ import {
   baseName,
   WINDOWED,
   type Session,
-  type TodoItem,
-  type TodoStatus,
   type AgyUsage,
 } from "./store";
 import { type AgentId } from "./agents";
@@ -370,15 +368,9 @@ export default function App() {
           st.setActivity(session, undefined);
           void maybeAutoName(session, body?.prompt);
           break;
-        case "todos":
-          applyTodos(body?.tool_input, session);
-          break;
-        case "tooluse":
-          if (body?.tool_name === "TodoWrite") applyTodos(body?.tool_input, session);
-          break;
         case "pretool": {
           // Fires before each tool runs: a more responsive "running" plus a
-          // live label of what it's doing. TodoWrite is shown in the To-dos panel.
+          // live label of what it's doing.
           //
           // Held off briefly after a turn ends: Claude runs hooks in parallel, so this can
           // arrive behind that turn's `stop` and would otherwise leave a finished session
@@ -1434,7 +1426,7 @@ function toolActivity(agent: AgentId, toolName?: string, toolInput?: any): strin
       case "web_fetch":
         return "Browsing the web";
       case "write_todos":
-        return undefined; // surfaced in the To-dos panel instead
+        return undefined; // planning bookkeeping, not an activity
       default:
         return toolName;
     }
@@ -1461,7 +1453,7 @@ function toolActivity(agent: AgentId, toolName?: string, toolInput?: any): strin
         return "Browsing the web";
       case "todowrite":
       case "todoread":
-        return undefined; // surfaced in the To-dos panel instead (when present)
+        return undefined; // planning bookkeeping, not an activity (when present)
       case "task":
         return "Running a subagent";
       default:
@@ -1497,28 +1489,10 @@ function toolActivity(agent: AgentId, toolName?: string, toolInput?: any): strin
     case "WebSearch":
       return "Browsing the web";
     case "TodoWrite":
-      return undefined; // surfaced in the To-dos panel instead
+      return undefined; // planning bookkeeping, not an activity
     default:
       return toolName;
   }
-}
-
-function applyTodos(toolInput: any, sessionId: string) {
-  // Claude sends { todos: [...] }; Gemini may send { todo_list: [...] } or a bare array.
-  const raw =
-    toolInput?.todos ?? toolInput?.todo_list ?? (Array.isArray(toolInput) ? toolInput : undefined);
-  if (!Array.isArray(raw)) return;
-  const todos: TodoItem[] = raw
-    .filter((it) => typeof it?.content === "string")
-    .map((it) => ({
-      content: it.content as string,
-      status: (it.status as TodoStatus) ?? "pending",
-      activeForm: typeof it.activeForm === "string" ? (it.activeForm as string) : undefined,
-    }));
-  const st = useStore.getState();
-  st.setTodos(sessionId, todos);
-  if (todos.some((t) => t.status === "in_progress"))
-    st.setStatus(sessionId, "running");
 }
 
 function sessionName(sessionId: string): string {

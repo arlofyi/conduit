@@ -1529,88 +1529,12 @@ button {
   padding: 6px 0;
 }
 
-/* todos */
-.todo {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 6px 8px;
-  margin: 0 -8px;
-  border-radius: 7px;
-  font-size: 12px;
-  transition: background 140ms ease;
-}
-
-.todo .ic {
-  margin-top: 2px; /* optically center the marker on the first text line */
-}
-
-.todo .content {
-  line-height: 1.45;
-}
-
-.todo .content.completed {
-  color: var(--text-dim);
-  text-decoration: line-through;
-  text-decoration-color: var(--text-dim);
-}
-
-.todo .content.in_progress {
-  color: var(--text-bright);
-  font-weight: 500;
-}
-
-.todo .content.pending {
-  color: var(--text-mid);
-}
-
-/* the active row gets a faint accent wash so the eye lands on it */
-.todo.in_progress {
-  background: color-mix(in srgb, var(--accent) 8%, transparent); /* var(--accent) @ 8% */
-}
-
-.todo .ic.completed {
-  color: var(--green);
-}
-.todo .ic.in_progress {
-  color: var(--accent);
-  transform-origin: 50% 50%;
-  animation: todo-spin 2.5s linear infinite;
-}
-.todo .ic.pending {
-  color: var(--text-dim);
-}
-
-@keyframes todo-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .todo .ic.in_progress {
-    animation: none;
-  }
   .project-chevron,
   .session-row,
   .new-session {
     transition: none;
   }
-}
-
-.live-note {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--text-dim);
-  padding-top: 8px;
-}
-
-.live-note .dot {
-  background: var(--green);
-  width: 5px;
-  height: 5px;
 }
 
 /* changes + git rows */

@@ -404,14 +404,6 @@ export type { CenterMode } from "./centerViews";
 export type GlobalView = "now" | "work" | "docs";
 export type PaletteKind = "quickopen" | "search" | "commands";
 export type SessionStatus = "idle" | "running" | "needsInput" | "done";
-export type TodoStatus = "pending" | "in_progress" | "completed";
-
-export interface TodoItem {
-  content: string;
-  status: TodoStatus;
-  /** Present-continuous label from TodoWrite, shown only while in_progress. */
-  activeForm?: string;
-}
 
 /** A one-shot install command for tmux plus its button caption (mirrors Rust
  *  `tmux::InstallHint`). */
@@ -436,7 +428,6 @@ export interface ContextUsage {
 
 export interface LiveState {
   status: SessionStatus;
-  todos: TodoItem[];
   /** Short "what it's doing now" label while running (from PreToolUse). */
   activity?: string;
   /**
@@ -457,7 +448,7 @@ export interface LiveState {
   needsKind?: import("./statusRules").NeedsKind;
 }
 
-const EMPTY_LIVE: LiveState = { status: "idle", todos: [] };
+const EMPTY_LIVE: LiveState = { status: "idle" };
 
 export interface ContextMenuState {
   x: number;
@@ -471,7 +462,7 @@ export interface ContextMenuState {
   productId?: string;
 }
 
-export type TopTab = "files" | "changes" | "todos" | "subagents";
+export type TopTab = "files" | "changes" | "subagents";
 export type BottomTab = "terminal" | "git" | "model" | "agent" | "decisions" | "messages" | "jobs";
 
 // ---- Claude ambient (status + usage) — mirror Rust serde camelCase ----
@@ -1974,7 +1965,6 @@ interface AppState {
   markSeen: (id: string) => void;
   /** Apply the Rust stale-working sweep's verdict to the frontend's own `live` map. */
   markStale: (ids: string[]) => void;
-  setTodos: (id: string, todos: TodoItem[]) => void;
   setActivity: (id: string, activity: string | undefined) => void;
   setPermissionMode: (id: string, permissionMode: string | undefined) => void;
   setCompacting: (id: string, compacting: boolean) => void;
@@ -4355,10 +4345,6 @@ export const useStore = create<AppState>((set, get) => {
         }
         return changed ? { live } : {};
       }),
-    setTodos: (id, todos) =>
-      set((s) => ({
-        live: { ...s.live, [id]: { ...(s.live[id] ?? EMPTY_LIVE), todos } },
-      })),
     setActivity: (id, activity) =>
       set((s) => ({
         live: { ...s.live, [id]: { ...(s.live[id] ?? EMPTY_LIVE), activity } },

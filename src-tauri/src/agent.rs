@@ -503,10 +503,6 @@ impl ProviderAdapter for ClaudeAdapter {
     fn supports_model_flags(&self) -> bool {
         true
     }
-    fn env_overrides(&self) -> Vec<(&'static str, &'static str)> {
-        // Disables the Task-tool migration that breaks the TodoWrite hook (see CLAUDE.md).
-        vec![("CLAUDE_CODE_ENABLE_TASKS", "0")]
-    }
     fn account_env(&self, config_dir: &str) -> Vec<(String, String)> {
         claude_profile_env(config_dir)
     }
@@ -2933,10 +2929,7 @@ mod tests {
         assert_eq!(ClaudeAdapter.id(), AgentId::Claude);
         assert_eq!(ClaudeAdapter.binary(), "claude");
         assert!(ClaudeAdapter.supports_worktree());
-        assert_eq!(
-            ClaudeAdapter.env_overrides(),
-            vec![("CLAUDE_CODE_ENABLE_TASKS", "0")]
-        );
+        assert!(ClaudeAdapter.env_overrides().is_empty());
     }
 
     #[test]
