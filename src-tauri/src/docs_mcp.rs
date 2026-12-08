@@ -739,6 +739,12 @@ pub fn dispatch(
             wrote: Some(path),
         })
     };
+    // One change at a time. Each write checks that the note is the one that was read and
+    // then replaces it; two at once could both pass the check, and the second would
+    // replace the first's text with no copy of it kept.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time =
+        (level == Level::Write).then(|| WRITING.lock().unwrap_or_else(|e| e.into_inner()));
     match tool {
         "vault_create" => changed(create(&root, journal, caller, args)),
         "vault_write" => changed(write(&root, journal, caller, args)),

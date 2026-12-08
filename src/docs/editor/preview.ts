@@ -326,6 +326,11 @@ export interface TableBlock {
  * viewport. It costs one walk of the syntax tree, and nothing when the note has no `|`.
  */
 export function tableBlocks(doc: string, tree: Tree, selection: { from: number; to: number }[]): TableBlock[] {
+  return tablesToDraw(allTables(doc, tree), selection);
+}
+
+/** Every table in the note, drawn or not. */
+export function allTables(doc: string, tree: Tree): TableBlock[] {
   if (!doc.includes("|")) return [];
   const fmEnd = frontmatterEnd(doc);
   const out: TableBlock[] = [];
@@ -335,13 +340,16 @@ export function tableBlocks(doc: string, tree: Tree, selection: { from: number; 
       const from = doc.lastIndexOf("\n", ref.from - 1) + 1;
       const end = doc.indexOf("\n", Math.max(ref.to - 1, ref.from));
       const to = end < 0 ? doc.length : end;
-      if (from >= fmEnd && !selection.some((s) => s.from <= to && s.to >= from)) {
-        out.push({ from, to, source: doc.slice(from, to) });
-      }
+      if (from >= fmEnd) out.push({ from, to, source: doc.slice(from, to) });
       return false;
     },
   });
   return out;
+}
+
+/** Of those, the ones the selection does not touch. */
+export function tablesToDraw(tables: TableBlock[], selection: { from: number; to: number }[]): TableBlock[] {
+  return tables.filter((t) => !selection.some((s) => s.from <= t.to && s.to >= t.from));
 }
 
 /** The line of a table's source that row `row` of the drawn table came from (0 is the header). */

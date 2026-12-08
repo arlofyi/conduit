@@ -1,6 +1,6 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import { describe, expect, it } from "vitest";
-import { previewMarks, tableBlocks, tableRowLine, type Mark } from "./preview";
+import { allTables, previewMarks, tableBlocks, tableRowLine, tablesToDraw, type Mark } from "./preview";
 
 const FILES = ["Roadmap.md", "Notes/Other.md", "img/pic.png", "doc.pdf"];
 const resolve = (t: string): string | null => {
@@ -260,6 +260,16 @@ describe("tables", () => {
     expect(blocks("```\n" + TABLE + "\n```")).toEqual([]);
     expect(blocks("no pipes here")).toEqual([]);
     expect(blocks(`---\ntitle: x\n---\n${TABLE}`)).toHaveLength(1);
+  });
+
+  it("re-checks the cursor against tables already found, without reading the note again", () => {
+    const doc = `${TABLE}\n\ntext\n\n${TABLE}`;
+    const all = allTables(doc, markdownLanguage.parser.parse(doc));
+    expect(all).toHaveLength(2);
+    expect(tablesToDraw(all, [])).toHaveLength(2);
+    expect(tablesToDraw(all, [{ from: 5, to: 5 }]).map((t) => t.from)).toEqual([all[1].from]);
+    // A selection across both hides neither's source from being edited.
+    expect(tablesToDraw(all, [{ from: 0, to: doc.length }])).toEqual([]);
   });
 
   it("knows which source line a drawn row is", () => {

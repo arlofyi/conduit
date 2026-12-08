@@ -313,6 +313,13 @@ pub fn send_turn(
             })
             .map(|c| c.level);
         let mut user = user;
+        // A server the user themselves named `conduit-docs` gives way to Conduit's, and
+        // must not stay on the allow-the-whole-server list: that would allow the vault's
+        // write tools to a chat set to read. (The server would still refuse them.)
+        let user_mcps: Vec<String> = user_mcps
+            .into_iter()
+            .filter(|n| docs_level.is_none() || n != crate::docs_mcp::SERVER_NAME)
+            .collect();
         let docs_tools: Vec<String> = match docs_level.zip(crate::docs_mcp::chat_entry(&chat_id)) {
             Some((level, entry)) => {
                 user.insert(crate::docs_mcp::SERVER_NAME.to_string(), entry);

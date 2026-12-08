@@ -5,7 +5,7 @@ import { syntaxTree } from "@codemirror/language";
 import { StateField, type EditorState, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { toggleTask } from "./commands";
-import { previewMarks, tableBlocks, tableRowLine, type Mark } from "./preview";
+import { allTables, previewMarks, tableRowLine, tablesToDraw, type Mark, type TableBlock } from "./preview";
 
 /** What the preview needs from the note it is drawing. Read fresh on every use. */
 export interface PreviewContext {
@@ -304,26 +304,45 @@ class TableWidget extends WidgetType {
 }
 
 /**
- * Tables. A block that replaces lines must come from a state field, so this looks at the
- * whole note: on an edit, and when the selection moves into or out of a table.
+ * Tables. A block that replaces lines must come from a state field, which has no
+ * viewport, so finding the tables means walking the whole note. That is done only when
+ * it can matter: on an edit that touches a `|` (or when the note already has tables),
+ * and when the parser gets further. Moving the cursor only re-checks which of the tables
+ * already found it is in, so it costs the number of tables, not the length of the note.
  */
 function tableField(ctx: () => PreviewContext) {
-  const compute = (state: EditorState): DecorationSet => {
+  interface Value {
+    tables: TableBlock[];
+    deco: DecorationSet;
+  }
+  const draw = (state: EditorState, tables: TableBlock[]): Value => {
     const selection = state.selection.ranges.map((r) => ({ from: r.from, to: r.to }));
-    const blocks = tableBlocks(state.doc.toString(), syntaxTree(state), selection);
-    return Decoration.set(
-      blocks.map((b) => Decoration.replace({ widget: new TableWidget(b.source, b.from, ctx), block: true }).range(b.from, b.to)),
+    const deco = Decoration.set(
+      tablesToDraw(tables, selection).map((b) =>
+        Decoration.replace({ widget: new TableWidget(b.source, b.from, ctx), block: true }).range(b.from, b.to),
+      ),
       true,
     );
+    return { tables, deco };
   };
-  return StateField.define<DecorationSet>({
-    create: compute,
+  const find = (state: EditorState): Value => draw(state, allTables(state.doc.toString(), syntaxTree(state)));
+  return StateField.define<Value>({
+    create: find,
     update(value, tr) {
-      // A note with no `|` has no table and none is being typed.
-      if (tr.docChanged) return tr.state.doc.length < 3 ? Decoration.none : compute(tr.state);
-      return tr.selection || syntaxTree(tr.state) !== syntaxTree(tr.startState) ? compute(tr.state) : value;
+      if (tr.docChanged) {
+        let pipes = value.tables.length > 0;
+        if (!pipes) {
+          tr.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+            const doc = tr.state.doc;
+            if (doc.sliceString(doc.lineAt(fromB).from, doc.lineAt(toB).to).includes("|")) pipes = true;
+          });
+        }
+        return pipes ? find(tr.state) : value;
+      }
+      if (syntaxTree(tr.state) !== syntaxTree(tr.startState)) return find(tr.state);
+      return tr.selection ? draw(tr.state, value.tables) : value;
     },
-    provide: (f) => EditorView.decorations.from(f),
+    provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
   });
 }
 
