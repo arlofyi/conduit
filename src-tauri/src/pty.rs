@@ -28,7 +28,47 @@ use dashmap::DashMap;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use tauri::ipc::Channel;
 
-type Sink = Arc<Mutex<Option<Channel<String>>>>;
+/// The desktop consumer of a session's output: the channel AND the id of the attachment that
+/// installed it, under ONE lock so a guarded detach is an atomic compare-and-clear.
+#[derive(Default)]
+struct SinkState {
+    channel: Option<Channel<String>>,
+    attachment: Option<String>,
+}
+
+impl SinkState {
+    fn attached(channel: Channel<String>, attachment: Option<String>) -> Self {
+        Self {
+            channel: Some(channel),
+            attachment,
+        }
+    }
+
+    /// Replace the consumer (spawn / re-attach). `None` stores no attachment.
+    fn attach(&mut self, channel: Channel<String>, attachment: Option<String>) {
+        self.channel = Some(channel);
+        self.attachment = attachment;
+    }
+
+    /// Unconditional detach.
+    fn detach(&mut self) {
+        self.channel = None;
+        self.attachment = None;
+    }
+
+    /// Detach only if `attachment` is the one currently stored. A sink with no stored
+    /// attachment never matches. True when it cleared the channel.
+    fn detach_if(&mut self, attachment: &str) -> bool {
+        if self.channel.is_some() && self.attachment.as_deref() == Some(attachment) {
+            self.detach();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+type Sink = Arc<Mutex<SinkState>>;
 type Subscribers = Arc<Mutex<Vec<(u64, SyncSender<String>)>>>;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,7 +81,7 @@ enum SinkSend {
 /// One reader-loop send. Detached is NOT a failure — it's the window being closed.
 fn send_to_sink(sink: &Sink, encoded: String) -> SinkSend {
     match sink.lock() {
-        Ok(guard) => match guard.as_ref() {
+        Ok(guard) => match guard.channel.as_ref() {
             Some(ch) => {
                 if ch.send(encoded).is_ok() {
                     SinkSend::Ok
@@ -419,6 +459,7 @@ impl PtyManager {
         // cmd.env (no tmux there).
         ide_port: Option<u16>,
         on_event: Channel<String>,
+        attachment: Option<String>,
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         // Already running → re-attach the live reader to the new channel and force
@@ -427,7 +468,7 @@ impl PtyManager {
         if let Some(existing) = self.sessions.get(&session_id) {
             if let Ok(s) = existing.lock() {
                 if let Ok(mut sink) = s.sink.lock() {
-                    *sink = Some(on_event);
+                    sink.attach(on_event, attachment);
                 }
             }
             drop(existing); // release the shard guard before resize re-locks it
@@ -729,7 +770,7 @@ impl PtyManager {
 
         let subscribers: Subscribers = Arc::new(Mutex::new(Vec::new()));
         let subs_for_reader = subscribers.clone();
-        let sink: Sink = Arc::new(Mutex::new(Some(on_event)));
+        let sink: Sink = Arc::new(Mutex::new(SinkState::attached(on_event, attachment)));
         let output = Arc::new(RingBuffer::new(OUTPUT_RING_BYTES));
         let output_for_reader = output.clone();
         let suppress_flag = Arc::new(AtomicBool::new(suppress_remote));
@@ -761,7 +802,7 @@ impl PtyManager {
         if let Some(snapshot) = self.take_cold_scrollback(&session_id) {
             let encoded = base64::engine::general_purpose::STANDARD.encode(&snapshot);
             let _ = sink.lock().map(|s| {
-                if let Some(ch) = s.as_ref() {
+                if let Some(ch) = s.channel.as_ref() {
                     let _ = ch.send(encoded);
                 }
             });
@@ -811,7 +852,7 @@ impl PtyManager {
                             // old `break` that left a zombie entry whose next spawn re-attached
                             // to silence.
                             if let Ok(mut s) = sink.lock() {
-                                *s = None;
+                                s.detach();
                             }
                             consecutive_fails = 0;
                         }
@@ -826,7 +867,7 @@ impl PtyManager {
                 }
             }
             if let Ok(s) = sink.lock() {
-                if let Some(ch) = s.as_ref() {
+                if let Some(ch) = s.channel.as_ref() {
                     let _ = ch.send(enc_notice);
                 }
             }
@@ -999,7 +1040,7 @@ impl PtyManager {
                 writer,
                 master: pair.master,
                 child,
-                sink: Arc::new(Mutex::new(None)),
+                sink: Arc::new(Mutex::new(SinkState::default())),
                 subscribers: Arc::new(Mutex::new(Vec::new())),
                 next_sub_id: Arc::new(AtomicU64::new(0)),
                 size: Arc::new((AtomicU16::new(80), AtomicU16::new(24))),
@@ -1161,10 +1202,27 @@ impl PtyManager {
         if let Some(entry) = self.sessions.get(session_id) {
             if let Ok(s) = entry.lock() {
                 if let Ok(mut sink) = s.sink.lock() {
-                    *sink = None;
+                    sink.detach();
                 }
             }
         }
+    }
+
+    /// Detach only if `attachment` is still the one that installed the current sink. A
+    /// terminal that unmounts and remounts quickly sends its detach AFTER the new
+    /// terminal's spawn re-attached; an unconditional detach would silence the new one.
+    /// True when it cleared the sink.
+    pub fn detach_attachment(&self, session_id: &str, attachment: &str) -> bool {
+        let Some(entry) = self.sessions.get(session_id) else {
+            return false;
+        };
+        let Ok(s) = entry.lock() else {
+            return false;
+        };
+        let Ok(mut sink) = s.sink.lock() else {
+            return false;
+        };
+        sink.detach_if(attachment)
     }
 
     pub fn kill(&self, session_id: &str) {
@@ -2105,18 +2163,70 @@ mod tests {
     #[test]
     fn detached_sink_send_never_counts_a_failure() {
         // Pure helper the reader loop uses; None = detached, must not tick the fail counter.
-        let sink: Sink = Arc::new(Mutex::new(None));
+        let sink: Sink = Arc::new(Mutex::new(SinkState::default()));
         assert_eq!(send_to_sink(&sink, "x".into()), SinkSend::Detached);
-        let live: Sink = Arc::new(Mutex::new(Some(tauri::ipc::Channel::new(|_| Ok(())))));
+        let live: Sink = Arc::new(Mutex::new(SinkState::attached(
+            tauri::ipc::Channel::new(|_| Ok(())),
+            None,
+        )));
         assert_eq!(send_to_sink(&live, "x".into()), SinkSend::Ok);
+    }
+
+    fn live_channel() -> Channel<String> {
+        tauri::ipc::Channel::new(|_| Ok(()))
+    }
+
+    #[test]
+    fn detach_with_a_stale_attachment_leaves_the_newer_sink() {
+        let sink: Sink = Arc::new(Mutex::new(SinkState::attached(
+            live_channel(),
+            Some("a".into()),
+        )));
+        // Re-attach by a newer terminal.
+        sink.lock()
+            .unwrap()
+            .attach(live_channel(), Some("b".into()));
+        assert!(!sink.lock().unwrap().detach_if("a"));
+        assert!(sink.lock().unwrap().channel.is_some());
+        assert_eq!(send_to_sink(&sink, "x".into()), SinkSend::Ok);
+    }
+
+    #[test]
+    fn detach_with_the_current_attachment_clears_the_sink() {
+        let sink: Sink = Arc::new(Mutex::new(SinkState::attached(
+            live_channel(),
+            Some("a".into()),
+        )));
+        assert!(sink.lock().unwrap().detach_if("a"));
+        assert!(sink.lock().unwrap().channel.is_none());
+        assert_eq!(send_to_sink(&sink, "x".into()), SinkSend::Detached);
+    }
+
+    #[test]
+    fn detach_never_matches_a_sink_with_no_attachment() {
+        let sink: Sink = Arc::new(Mutex::new(SinkState::attached(live_channel(), None)));
+        assert!(!sink.lock().unwrap().detach_if("a"));
+        assert!(!sink.lock().unwrap().detach_if(""));
+        assert!(sink.lock().unwrap().channel.is_some());
+    }
+
+    #[test]
+    fn detach_of_an_unknown_session_is_false() {
+        let pty = PtyManager::new();
+        assert!(!pty.detach_attachment("no-such-session", "a"));
     }
 
     #[test]
     fn detach_flips_sink_and_reattach_restores() {
-        let sink: Sink = Arc::new(Mutex::new(Some(tauri::ipc::Channel::new(|_| Ok(())))));
-        *sink.lock().unwrap() = None; // what detach() does
+        let sink: Sink = Arc::new(Mutex::new(SinkState::attached(
+            tauri::ipc::Channel::new(|_| Ok(())),
+            None,
+        )));
+        sink.lock().unwrap().detach(); // what detach() does
         assert_eq!(send_to_sink(&sink, "x".into()), SinkSend::Detached);
-        *sink.lock().unwrap() = Some(tauri::ipc::Channel::new(|_| Ok(())));
+        sink.lock()
+            .unwrap()
+            .attach(tauri::ipc::Channel::new(|_| Ok(())), None);
         assert_eq!(send_to_sink(&sink, "x".into()), SinkSend::Ok);
     }
 

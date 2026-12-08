@@ -211,6 +211,7 @@ fn pty_spawn(
     // frontends keep announcing without resending the arg.
     announce_ide: Option<bool>,
     on_event: Channel<String>,
+    attachment: Option<String>,
     pty: State<Arc<PtyManager>>,
     hook_state: State<Arc<HookState>>,
     fleet: State<Arc<crate::fleet::FleetState>>,
@@ -817,6 +818,7 @@ fn pty_spawn(
         strict_mcp,
         ide_port,
         on_event,
+        attachment,
     );
     match &res {
         Ok(()) if !shell_only => diag::bump(diag::Counter::SessionsSpawned),
@@ -980,6 +982,13 @@ fn pty_resize(
 #[tauri::command(async)]
 fn pty_kill(session_id: String, pty: State<Arc<PtyManager>>) {
     pty.kill(&session_id);
+}
+
+/// Sync on purpose: one mutex write, and it must not queue behind spawns. Clears the output
+/// sink only if `attachment` is still the one that installed it (see `detach_attachment`).
+#[tauri::command]
+fn pty_detach(session_id: String, attachment: String, pty: State<Arc<PtyManager>>) -> bool {
+    pty.detach_attachment(&session_id, &attachment)
 }
 
 #[tauri::command]
@@ -4145,6 +4154,7 @@ pub fn run() {
             pty_write,
             pty_resize,
             pty_kill,
+            pty_detach,
             stop_session,
             start_session,
             set_session_keep_running,
