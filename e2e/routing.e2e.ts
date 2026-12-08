@@ -20,7 +20,7 @@ import { E2E_DATA_DIR } from "../wdio.conf";
  * The shell's text is read with `tmux capture-pane` on the app's private socket
  * (`conduit-<data dir name>`, `cdt-<session id>__term`), because xterm paints to a canvas
  * and has no text in the DOM. Typing goes through the same `pty_write` command the terminal
- * uses. There is no tmux on Windows, so this spec skips itself there.
+ * uses. Without tmux (always on Windows) the spec skips itself.
  */
 
 type Session = { id: string; name: string };
@@ -73,7 +73,10 @@ describe("pages are real pages", () => {
   let session: Session;
 
   before(async function () {
-    if (process.platform === "win32") this.skip();
+    if (process.platform === "win32" || spawnSync("tmux", ["-V"]).status !== 0) {
+      console.warn("[e2e] skipping the routing spec: it reads the companion shell through tmux, which is not available");
+      this.skip();
+    }
     const status = (await invoke<{ path: string | null }>("install_cli_shim")) ?? { path: null };
     if (!status.path) throw new Error("install_cli_shim did not report a path");
     // realpath: macOS's tmpdir is a symlink and the app reports the resolved directory.
@@ -144,11 +147,27 @@ describe("pages are real pages", () => {
   it("goes back to Now with the back shortcut", async () => {
     // Move focus off the terminal and any field: Alt+Left is not claimed inside a terminal,
     // and a text field keeps its own keys. Cmd+[ works anywhere but a field or an editor.
-    await browser.execute(() => (document.activeElement as HTMLElement | null)?.blur());
+    // The remounted shell may take focus back after a blur, so re-check right before the keys.
+    await browser.waitUntil(
+      async () =>
+        (await browser.execute(() => {
+          (document.activeElement as HTMLElement | null)?.blur();
+          return !document.activeElement?.closest(".xterm");
+        })) as boolean,
+      { timeout: 5_000, timeoutMsg: "focus stayed inside the terminal" },
+    );
     await browser.keys(MAC ? ["Meta", "["] : ["Alt", "ArrowLeft"]);
     await browser.waitUntil(async () => (await hash()) === "#/now", {
       timeout: 5_000,
       timeoutMsg: "the back shortcut did not return to #/now",
     });
+  });
+
+  after(() => {
+    // Only this spec's own tmux sessions, by name, on the e2e data dir's private socket.
+    if (!session) return;
+    for (const name of [`cdt-${session.id}`, `cdt-${session.id}__term`]) {
+      spawnSync("tmux", ["-L", SOCKET, "kill-session", "-t", name]);
+    }
   });
 });
