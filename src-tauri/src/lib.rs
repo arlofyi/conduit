@@ -45,6 +45,7 @@ mod fleet_news;
 mod fleet_wait;
 mod format;
 mod fsops;
+mod vault;
 mod vault_paths;
 mod git;
 mod git_mut;
