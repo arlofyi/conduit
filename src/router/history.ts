@@ -2,7 +2,10 @@
 // the exported `router` binds to the real window on first use.
 import { formatRoute, parseRoute, sameRoute, type Route } from "./routes";
 
-export type Env = Pick<Window, "addEventListener" | "removeEventListener"> & {
+/** How long a traversal the router started may stay unanswered before it stops blocking. */
+export const PENDING_MS = 500;
+
+export type Env = Pick<Window, "addEventListener" | "removeEventListener" | "setTimeout" | "clearTimeout"> & {
   location: { hash: string };
   history: Pick<History, "pushState" | "replaceState" | "back" | "forward" | "go" | "state">;
 };
@@ -36,6 +39,16 @@ export function createRouter(env: Env, opts?: { alive?: (r: Route) => boolean })
   let entries: Route[] = [cur];
   let idx = 0;
   const subs = new Set<() => void>();
+  // A `go(delta)` we issued that has not landed yet. It is applied relative to wherever the
+  // browser is WHEN IT RUNS, so a second press computed from the stale `idx` could overshoot
+  // onto a dead entry: further back/forward are dropped until the popstate (or a timeout).
+  let pending = false;
+  let timer: number | null = null;
+  const clearPending = () => {
+    pending = false;
+    if (timer !== null) env.clearTimeout(timer);
+    timer = null;
+  };
   const notify = () => subs.forEach((f) => f());
 
   // Mark the entry we start on (keeps its URL), so going back to it later has an index.
@@ -43,6 +56,7 @@ export function createRouter(env: Env, opts?: { alive?: (r: Route) => boolean })
 
   // popstate and hashchange both report one move; only a real change notifies.
   const sync = () => {
+    clearPending();
     const next = read(env);
     const i = indexOf(env.history.state);
     if (i !== null && i < entries.length && sameRoute(entries[i], next)) {
@@ -64,18 +78,25 @@ export function createRouter(env: Env, opts?: { alive?: (r: Route) => boolean })
   env.addEventListener("hashchange", sync);
 
   const find = (dir: -1 | 1): number | null => {
-    for (let j = idx + dir; j >= 0 && j < entries.length; j += dir) if (alive(entries[j])) return j;
+    // An entry equal to where we already are would be a visible no-op: skip it too.
+    for (let j = idx + dir; j >= 0 && j < entries.length; j += dir)
+      if (alive(entries[j]) && !sameRoute(entries[j], cur)) return j;
     return null;
   };
   const step = (dir: -1 | 1) => {
+    if (pending) return;
     const j = find(dir);
-    if (j !== null) env.history.go(j - idx);
+    if (j === null) return;
+    pending = true;
+    timer = env.setTimeout(() => { pending = false; timer = null; }, PENDING_MS);
+    env.history.go(j - idx);
   };
 
   return {
     current: () => cur,
     navigate(r, o) {
       if (sameRoute(r, cur)) return;
+      clearPending();
       const url = "#" + formatRoute(r);
       if (o?.replace) {
         entries[idx] = r;

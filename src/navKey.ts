@@ -7,6 +7,8 @@ export type NavKeyEvent = {
   altKey: boolean;
   ctrlKey: boolean;
   shiftKey: boolean;
+  /** A held key's auto-repeat: never a stream of traversals. */
+  repeat?: boolean;
 };
 
 export type NavKeyContext = {
@@ -27,13 +29,15 @@ export type NavKeyContext = {
  * Any extra modifier means it is some other shortcut.
  */
 export function navKey(e: NavKeyEvent, ctx: NavKeyContext): "back" | "forward" | null {
-  if (ctx.inEditor) return null;
+  if (ctx.inEditor || e.repeat) return null;
   if (ctx.mac) {
-    if (!e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return null;
+    if (!e.metaKey || e.ctrlKey || e.shiftKey) return null;
     if (ctx.inTextField && !ctx.inTerminal) return null;
-    // Physical key, so a layout that moves the brackets still has them where the Mac does.
-    if (e.code === "BracketLeft") return "back";
-    if (e.code === "BracketRight") return "forward";
+    // The physical bracket key (US-style layouts), without Option; or the character itself,
+    // which German, French and Nordic layouts type WITH Option. On a US layout Option+[ types
+    // a different character, so Cmd+Option+[ stays rejected.
+    if ((e.code === "BracketLeft" && !e.altKey) || e.key === "[") return "back";
+    if ((e.code === "BracketRight" && !e.altKey) || e.key === "]") return "forward";
     return null;
   }
   if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return null;

@@ -29,7 +29,17 @@ describe("navKey on macOS", () => {
   it("extra modifiers make it null", () => {
     expect(navKey({ ...cmdL, shiftKey: true }, ctx())).toBeNull();
     expect(navKey({ ...cmdL, ctrlKey: true }, ctx())).toBeNull();
-    expect(navKey({ ...cmdL, altKey: true }, ctx())).toBeNull();
+    // US layout: Option+[ types a curly quote, so this is not "back".
+    expect(navKey(k({ metaKey: true, altKey: true, key: "\u201c", code: "BracketLeft" }), ctx())).toBeNull();
+  });
+  it("German-style layout: Cmd+Option+5 types [ and navigates", () => {
+    expect(navKey(k({ metaKey: true, altKey: true, key: "[", code: "Digit5" }), ctx())).toBe("back");
+    expect(navKey(k({ metaKey: true, altKey: true, key: "]", code: "Digit6" }), ctx())).toBe("forward");
+    expect(navKey(k({ metaKey: true, altKey: true, ctrlKey: true, key: "[", code: "Digit5" }), ctx())).toBeNull();
+  });
+  it("ignores auto-repeat", () => {
+    expect(navKey({ ...cmdL, repeat: true }, ctx())).toBeNull();
+    expect(navKey({ ...altL, repeat: true }, ctx({ mac: false }))).toBeNull();
   });
   it("Alt+Arrow does not navigate on macOS", () => {
     expect(navKey(altL, ctx())).toBeNull();

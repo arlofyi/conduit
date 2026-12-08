@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRouter, type Env } from "./history";
+import { createRouter, PENDING_MS, type Env } from "./history";
 import type { Route } from "./routes";
 
-function fakeEnv(initialHash = "", initialState: unknown = null) {
+function fakeEnv(initialHash = "", initialState: unknown = null, opts: { deferred?: boolean } = {}) {
   const stack: string[] = [initialHash];
   const states: unknown[] = [initialState];
   let i = 0;
@@ -10,6 +10,17 @@ function fakeEnv(initialHash = "", initialState: unknown = null) {
   const location = { hash: initialHash };
   const fire = (t: string) => (l[t] ?? []).slice().forEach((f) => f());
   const land = (n: number) => { i = n; location.hash = stack[i]; history.state = states[i]; fire("popstate"); };
+  // Fake clock for setTimeout/clearTimeout.
+  let now = 0;
+  let tid = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  const advance = (ms: number) => {
+    now += ms;
+    for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.fn(); }
+  };
+  // Deferred mode: go() only records; flush() applies each relative to the index THEN.
+  const queue: number[] = [];
+  const flush = () => { while (queue.length) { const n = i + queue.shift()!; if (n >= 0 && n < stack.length) land(n); } };
   const history = {
     state: initialState as unknown,
     pushState: (s: unknown, _t: string, url: string) => {
@@ -20,6 +31,7 @@ function fakeEnv(initialHash = "", initialState: unknown = null) {
       stack[i] = url; states[i] = s; location.hash = url; history.state = s;
     },
     go: vi.fn((d: number) => {
+      if (opts.deferred) { queue.push(d); return; }
       const n = i + d;
       if (n >= 0 && n < stack.length) land(n);
     }),
@@ -31,8 +43,10 @@ function fakeEnv(initialHash = "", initialState: unknown = null) {
     addEventListener: (t: string, f: () => void) => { (l[t] ??= []).push(f); },
     removeEventListener: (t: string, f: () => void) => { l[t] = (l[t] ?? []).filter((x) => x !== f); },
     history,
+    setTimeout: (fn: () => void, ms: number) => { const id = ++tid; timers.set(id, { at: now + ms, fn }); return id; },
+    clearTimeout: (id: number) => { timers.delete(id); },
   };
-  return { env: env as unknown as Env, stack, states, idx: () => i, fire, location, history };
+  return { env: env as unknown as Env, stack, states, idx: () => i, fire, location, history, advance, flush, timers };
 }
 
 const proj = (id: string): Route => ({ name: "project", projectId: id, mode: "panes" });
@@ -143,7 +157,7 @@ describe("back and forward with dead entries", () => {
     r.navigate(proj("a")); r.navigate(proj("b")); r.navigate(dead("dead"));
     r.back(); r.back();
     expect(r.current()).toEqual(proj("a"));
-    // dead entry is now ahead, behind b? list: home,a,b,dead; at a. forward -> b (alive).
+    // Entries are home, a, b, dead and we are on a: forward goes to b, then only dead is left.
     r.forward();
     expect(r.current()).toEqual(proj("b"));
     f.history.go.mockClear();
@@ -220,6 +234,38 @@ describe("back and forward with dead entries", () => {
     expect(r.canGoBack()).toBe(false);
     expect(r.canGoForward()).toBe(false);
   });
+  it("skips an alive entry equal to the current route", () => {
+    const f = fakeEnv();
+    const r = createRouter(f.env, { alive: (x) => !(x.name === "project" && x.projectId === "dead") });
+    r.navigate(proj("a")); r.navigate(proj("dead")); r.navigate(proj("a"));
+    f.history.go.mockClear();
+    r.back(); // [home, a, dead, a] at a: the earlier a is a no-op, so land on home
+    expect(f.history.go).toHaveBeenCalledWith(-3);
+    expect(r.current()).toEqual({ name: "home" });
+  });
+  it("resets on a stored index out of range or negative, without throwing", () => {
+    for (const bad of [{ i: 99 }, { i: -1 }, { i: 1.5 }]) {
+      const f = fakeEnv();
+      const r = createRouter(f.env);
+      r.navigate(proj("a"));
+      f.location.hash = "#/docs";
+      f.history.state = bad;
+      expect(() => f.fire("popstate")).not.toThrow();
+      expect(r.current()).toEqual({ name: "docs" });
+      expect(r.canGoBack()).toBe(false);
+      expect(f.history.state).toEqual({ i: 0 });
+    }
+  });
+  it("marks the first entry at creation and keeps the hash exactly", () => {
+    const e = fakeEnv("");
+    createRouter(e.env);
+    expect(e.stack).toEqual([""]);
+    expect(e.states).toEqual([{ i: 0 }]);
+    const n = fakeEnv("#/project/a/board");
+    createRouter(n.env);
+    expect(n.stack).toEqual(["#/project/a/board"]);
+    expect(n.states).toEqual([{ i: 0 }]);
+  });
   it("notifies once per real change on a skipping back", () => {
     const f = fakeEnv();
     const r = createRouter(f.env, { alive: (x) => !(x.name === "project" && x.projectId === "dead") });
@@ -228,6 +274,53 @@ describe("back and forward with dead entries", () => {
     r.subscribe(fn);
     r.back();
     expect(fn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a traversal in flight", () => {
+  const deadD = (x: Route) => !(x.name === "project" && x.projectId === "dead");
+  const setup = () => {
+    const f = fakeEnv("", null, { deferred: true });
+    const r = createRouter(f.env, { alive: deadD });
+    r.navigate(proj("a")); r.navigate(proj("dead")); r.navigate(proj("c")); r.navigate(proj("d"));
+    f.history.go.mockClear();
+    return { f, r };
+  };
+  it("drops a second back before the first lands, then works after", () => {
+    const { f, r } = setup();
+    r.back(); r.back();
+    expect(f.history.go).toHaveBeenCalledTimes(1);
+    expect(f.history.go).toHaveBeenCalledWith(-1);
+    f.flush();
+    expect(r.current()).toEqual(proj("c"));
+    r.back();
+    expect(f.history.go).toHaveBeenLastCalledWith(-2);
+    f.flush();
+    expect(r.current()).toEqual(proj("a"));
+  });
+  it("clears after the timeout when no popstate comes", () => {
+    const { f, r } = setup();
+    r.back();
+    f.advance(PENDING_MS - 1);
+    r.back();
+    expect(f.history.go).toHaveBeenCalledTimes(1);
+    f.advance(1);
+    r.back();
+    expect(f.history.go).toHaveBeenCalledTimes(2);
+  });
+  it("a navigate while pending clears it and its timer", () => {
+    const { f, r } = setup();
+    r.back();
+    expect(f.timers.size).toBe(1);
+    r.navigate(proj("e"));
+    expect(f.timers.size).toBe(0);
+    r.back();
+    expect(f.history.go).toHaveBeenCalledTimes(2);
+  });
+  it("canGoBack keeps answering from the list while pending", () => {
+    const { r } = setup();
+    r.back();
+    expect(r.canGoBack()).toBe(true);
   });
 });
 
