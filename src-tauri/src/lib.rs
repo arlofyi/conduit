@@ -76,6 +76,7 @@ mod phone_accounts;
 mod phone_fs;
 mod phone_usage;
 mod plugin_app;
+mod plugin_native;
 mod plugins;
 mod port_tunnel;
 mod project_new;
@@ -4664,6 +4665,15 @@ pub fn run() {
             plugin_app::plugin_loading_mark,
             plugin_app::plugin_loading_clear,
             plugin_app::plugin_safe_restart,
+            plugin_native::plugin_paths,
+            plugin_native::plugin_fs_read_text,
+            plugin_native::plugin_fs_read_bytes,
+            plugin_native::plugin_fs_write_text,
+            plugin_native::plugin_fs_write_bytes,
+            plugin_native::plugin_fs_list,
+            plugin_native::plugin_fs_stat,
+            plugin_native::plugin_fs_mkdir,
+            plugin_native::plugin_fs_remove,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Conduit")

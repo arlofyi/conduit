@@ -209,7 +209,10 @@ pub fn write_data_file(dir: &Path, json: &str) -> Result<(), String> {
 }
 
 /// Data commands serve only a plugin that may run as it stands on disk.
-fn require_runnable(id: &str, store: &crate::store::Store) -> Result<std::path::PathBuf, String> {
+pub(crate) fn require_runnable(
+    id: &str,
+    store: &crate::store::Store,
+) -> Result<std::path::PathBuf, String> {
     let dir = checked_dir(id)?;
     let bundle = read_bundle(&dir)?;
     let text = std::str::from_utf8(&bundle.manifest_raw).map_err(|e| e.to_string())?;
@@ -240,6 +243,8 @@ pub fn plugin_save_data(
 }
 
 static BOOT: OnceLock<BootState> = OnceLock::new();
+/// Set while `plugin_boot_state` consumes `.safe-once`, before `BOOT` is filled.
+static SAFE_ONCE_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn env_safe_mode() -> bool {
     match std::env::var("CONDUIT_SAFE_MODE") {
@@ -257,6 +262,8 @@ pub fn plugin_boot_state(store: State<'_, Arc<crate::store::Store>>) -> BootStat
         let once = dir.join(".safe-once");
         let safe_once = once.exists();
         if safe_once {
+            // Before the file goes, so `safe_mode` never sees neither.
+            SAFE_ONCE_TAKEN.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = std::fs::remove_file(&once);
         }
         let marker = dir.join(".loading");
@@ -272,6 +279,22 @@ pub fn plugin_boot_state(store: State<'_, Arc<crate::store::Store>>) -> BootStat
         state
     })
     .clone()
+}
+
+/// Whether this launch runs with plugins off. Once the window has asked
+/// (`plugin_boot_state`), that answer; before then, the same two inputs read
+/// without consuming `.safe-once`, so the window's own call still sees it and
+/// the answer does not change when it does.
+pub(crate) fn safe_mode() -> bool {
+    match BOOT.get() {
+        Some(state) => state.safe_mode,
+        // The file is read before the flag: the flag is set before the file is removed.
+        None => {
+            env_safe_mode()
+                || plugins_dir().join(".safe-once").exists()
+                || SAFE_ONCE_TAKEN.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
 }
 
 /// Note which plugin is about to load, so a crash can be blamed on it.
