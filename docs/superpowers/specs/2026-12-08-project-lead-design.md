@@ -145,7 +145,12 @@ is one `query()` that should end. So:
 
 - `fleet_news.rs` keeps its queue and its `News` type. The queue key becomes the
   orchestrator (a Conductor session id, or `lead:<project id>`). `on_hook_event` picks the
-  project's Conductor session if there is one, else its Lead.
+  project's Conductor session if there is one. With no Conductor, the Lead hears only
+  about sessions it is DRIVING: ones it started with `fleet_spawn` or messaged with
+  `fleet_send`, from that call until the session is removed (`lead_news.rs`, in memory).
+  (Corrected while planning. As first written, news went to the Lead for every session of
+  a project with no Conductor, so every turn a person finished in any session there would
+  have woken the Lead and cost a model call.)
 - Delivery for a Lead is not typing. The sidecar asks for it: a long-poll route on the
   fleet server (`GET /lead-news?lead=<project>&key=…&after=<n>`, plain text or JSON, held
   up to ~25 s on `FleetState`'s change counter). It is served by the fleet server's own
@@ -156,7 +161,7 @@ is one `query()` that should end. So:
   and a sidecar that dies mid-poll loses nothing. (Builder's call; a Conductor's queue
   keeps today's take/put-back, so the queue is one map with two delivery styles.)
 - The sidecar turns a batch into one wake of that project's Lead in its conversation, with
-  a new `WakeReason` (`workerNews`). It holds a batch while a turn is running in that
+  a new `WakeReason` (`worker_news`). It holds a batch while a turn is running in that
   conversation and coalesces what arrives meanwhile (the existing gap rule, moved).
 - News text is wrapped and cleaned as today (`<conduit-fleet>…</conduit-fleet>`, names
   stripped of control bytes and angle brackets) and the Lead's prompt says it is data from
@@ -199,6 +204,15 @@ is one `query()` that should end. So:
   "Lead"). Tabs: Chat, Notes. No Instructions, Persona or Schedules in the first version.
 - The started-session card the hired-agents work cut at the import comes back for this
   view. Clicking it runs the store's own `selectSession`.
+- **As built (2026-12-08), three things here were not done, each for a reason.** There is
+  no Notes tab: the Lead is given no Rooms tools (notes, tracker, docs), only file reads
+  and the fleet tools, so a Notes tab would have nothing behind it. There is no
+  started-session card: a step carries the session's name and not its id (the id is in
+  the tool's result, which the step stream does not see), and opening a session by a name
+  that need not be unique is worse than the plain step line plus the session's own row in
+  the sidebar. The header carries the project's name and a "Lead" badge without the
+  colour, because the copied header takes a title only and the sidebar row beside it
+  already carries the colour.
 - When the project has a terminal Conductor: a line above the composer says the Lead can
   answer about the project but the Conductor is running it, with one button, "Let the Lead
   run this project", that removes the Conductor session after the usual confirm.
