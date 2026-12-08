@@ -553,10 +553,35 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   `Debug`; the token goes to the window and nowhere else.
 - **`connect-src` allows `http://127.0.0.1:*`** for this: the port is not known at build
   time. The engine still demands its token and refuses a foreign `Origin`.
-- macOS only (`#[cfg(target_os = "macos")]`); elsewhere `agents_endpoint` says so. The
-  binary is built, never committed (`src-tauri/binaries/`), and a build without it must
-  still run: `find_binary` returning `None` is an ordinary answer.
-- **It ships through `tauri.release-macos.conf.json`, never `tauri.conf.json`.** An
+- **macOS, Linux and Windows**, one engine binary per system (`agents_host::target_triple`,
+  `binary_names`; `.exe` after the triple on Windows). The binary is built, never committed
+  (`src-tauri/binaries/`), and a build without it must still run: `find_binary` returning
+  `None` is an ordinary answer. Verified by running it: macOS (here), Windows 11 on ARM
+  under x64 emulation (a VM, 2026-12-09, twelve checks), Ubuntu 26.04 ARM64 under
+  Wayland (a VM, same day, fourteen checks, incl. 0600 secrets and a clean stop on SIGTERM).
+  The x86_64 Linux binary, the one the `.deb` ships, has only been compiled;
+  `.github/workflows/agents-engine.yml` builds and BOOTS it on all three (`smoke.ts`).
+- **The binary must run where it was not built, and the build refuses one that would not.**
+  `playwright-core` finds its files through `__dirname`, which Bun fixes to the BUILD
+  machine's folder; the engine then stopped at start on every other machine, and every
+  test passed because every test ran where it was built (CI too: it runs what it just
+  built). `build.ts` now leaves the library out (`runtime/noBrowser.ts`) and
+  `assertStandsAlone` fails the build if the output contains the build folder's path.
+  Never "fix" that check by excluding a path: leave the offending library out instead.
+- **Windows blocks an unsigned engine.** Smart App Control refused the `.exe` ("An
+  Application Control policy has blocked this file") until it was turned off in the VM.
+  The Windows installer is unsigned today, so agents on Windows work only where that
+  protection is off, until the release is Authenticode-signed. Conduit's own `.exe` has
+  the same exposure.
+- **Windows details:** the engine is a console program, so it is spawned with
+  `CREATE_NO_WINDOW`; there is no signal to ask it to stop, so it is ended outright and
+  its runtime file stays (harmless: believed only for the pid we started, deleted before
+  the next start); the built app's origin is `http://tauri.localhost`, which
+  `allowed_origins` names beside macOS and Linux's `tauri://localhost`; a browser is opened
+  through `rundll32 url.dll,FileProtocolHandler`, never `cmd /c start` (a sign-in address
+  carries `&`).
+- **It ships through the release configs (`tauri.release-{macos,linux,windows}.conf.json`),
+  never `tauri.conf.json`.** An
   `externalBin` in the shared config must exist for EVERY build (dev, CI, Windows, Linux).
   The release workflow's macOS leg builds `conduit-agents-universal-apple-darwin`
   (`bun run build.ts --universal`, two halves joined with lipo) and passes that config,
@@ -3085,7 +3110,9 @@ the agents engine (the Claude Agent SDK) and is shown as a chat, not a terminal.
   talks about. It is no longer what starts a session the Lead spawns: `useSessionStarter`
   starts a session created this run in any project, with no terminal mounted, and its
   terminal attaches when the person opens it.
-- **The Conductor is not gone.** It is the orchestrator on Windows and Linux, in a build
+- **The Lead now follows the engine onto Windows and Linux**, because the name's click asks
+  only whether the engine answered. Nobody has opened a Lead there yet.
+- **The Conductor is not gone.** It is the orchestrator in a build
   without the engine binary, and in any project that already has one. The New Session
   dialog stops offering it only where a Lead can be opened (`offersConductor`).
 - **A reply's session cards open by Conduit's id, never by name.** Rooms finds a started
