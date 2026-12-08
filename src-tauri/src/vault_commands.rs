@@ -98,11 +98,36 @@ pub fn vault_create_folder(path: String, vault: Vault, app: AppHandle) -> Result
     Ok(())
 }
 
+/// Rename or move a note or folder. With `updateLinks`, the links that pointed at it are
+/// rewritten to follow; the report says how many, and which notes were left alone
+/// because they changed underneath.
 #[tauri::command(async)]
-pub fn vault_rename(from: String, to: String, vault: Vault, app: AppHandle) -> Result<(), String> {
-    vault_ops::rename(&vault.root()?, &from, &to).map_err(|e| e.message())?;
+pub fn vault_rename(
+    from: String,
+    to: String,
+    update_links: Option<bool>,
+    vault: Vault,
+    app: AppHandle,
+) -> Result<crate::vault_links::RenameReport, String> {
+    let root = vault.root()?;
+    // The index from BEFORE the move is what says which links pointed at the note.
+    vault.refresh();
+    let before = vault.index();
+    vault_ops::rename(&root, &from, &to).map_err(|e| e.message())?;
+    let mut report = crate::vault_links::RenameReport::default();
+    if update_links.unwrap_or(false) {
+        vault.refresh();
+        let after = vault.index();
+        let files: Vec<String> = after
+            .notes
+            .iter()
+            .map(|n| n.path.clone())
+            .chain(after.files.iter().map(|f| f.path.clone()))
+            .collect();
+        report = crate::vault_links::update_links(&root, &before, &files, &from, &to);
+    }
     changed(&app, &vault);
-    Ok(())
+    Ok(report)
 }
 
 #[tauri::command(async)]
@@ -123,6 +148,75 @@ pub fn vault_search(query: String, vault: Vault) -> Result<Vec<SearchHit>, Strin
         .map(|n| n.path.clone())
         .collect();
     Ok(vault_ops::search(&root, &notes, &query))
+}
+
+/// Save a note. `expectMtimeMs` + `expectSize` are the stat the text was read at; leave
+/// both out only for the user's own "keep mine".
+#[tauri::command(async)]
+pub fn vault_write(
+    path: String,
+    content: String,
+    expect_mtime_ms: Option<f64>,
+    expect_size: Option<u64>,
+    vault: Vault,
+    app: AppHandle,
+) -> Result<vault_ops::WriteOutcome, String> {
+    let expect = match (expect_mtime_ms, expect_size) {
+        (Some(mtime_ms), Some(size)) => Some(vault_ops::Expect { mtime_ms, size }),
+        (None, None) => None,
+        _ => return Err("A save needs both halves of the stat it was read at.".into()),
+    };
+    let outcome = vault_ops::write_note(&vault.root()?, &path, &content, expect.as_ref())
+        .map_err(|e| e.message())?;
+    if matches!(outcome, vault_ops::WriteOutcome::Saved { .. }) {
+        changed(&app, &vault);
+    }
+    Ok(outcome)
+}
+
+#[tauri::command(async)]
+pub fn vault_create_named(
+    name: String,
+    active_note: Option<String>,
+    vault: Vault,
+    app: AppHandle,
+) -> Result<String, String> {
+    let created = vault_ops::create_named_note(
+        &vault.root()?,
+        &name,
+        &vault.settings(),
+        active_note.as_deref(),
+    )
+    .map_err(|e| e.message())?;
+    changed(&app, &vault);
+    Ok(created)
+}
+
+/// Save a pasted image beside the vault's other attachments. `stamp` is the paste time
+/// as 14 digits (the view has the local clock; Rust checks the shape).
+#[tauri::command(async)]
+pub fn vault_save_attachment(
+    for_note: String,
+    ext: String,
+    base64: String,
+    stamp: String,
+    vault: Vault,
+    app: AppHandle,
+) -> Result<String, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64.as_bytes())
+        .map_err(|_| "That image could not be read.".to_string())?;
+    let saved = vault_ops::save_attachment(
+        &vault.root()?,
+        &vault.settings(),
+        &for_note,
+        &ext,
+        &bytes,
+        &stamp,
+    )
+    .map_err(|e| e.message())?;
+    changed(&app, &vault);
+    Ok(saved)
 }
 
 #[derive(Serialize)]

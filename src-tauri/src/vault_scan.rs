@@ -468,6 +468,32 @@ fn tags(masked: &[char], out: &mut Vec<String>) {
     }
 }
 
+/// The links written on ONE line, each with the byte range of its `raw` in that line.
+/// For rewriting a link in place: the caller already knows the line holds links (the
+/// index said so), so no fence, frontmatter or multi-line comment state is carried in.
+pub fn line_links(line: &str) -> Vec<(usize, usize, Link)> {
+    let original: Vec<char> = line.chars().collect();
+    let mut masked = mask(line, &mut false);
+    let mut found = Vec::new();
+    wikilinks(&mut masked, &original, 0, &mut found);
+    markdown_links(&mut masked, &original, 0, &mut found);
+    found.sort_by_key(|f| f.start);
+    // Character index -> byte offset, with one past the end.
+    let mut offsets: Vec<usize> = line.char_indices().map(|(b, _)| b).collect();
+    offsets.push(line.len());
+    found
+        .into_iter()
+        .map(|f| {
+            let end = f.start + f.link.raw.chars().count();
+            (
+                offsets[f.start],
+                offsets[end.min(offsets.len() - 1)],
+                f.link,
+            )
+        })
+        .collect()
+}
+
 /// Read one note's text.
 pub fn scan(text: &str) -> Scan {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);

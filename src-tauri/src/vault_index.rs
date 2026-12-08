@@ -33,6 +33,9 @@ pub struct NoteMeta {
     pub path: String,
     pub name: String,
     pub mtime_ms: f64,
+    /// When the file was made, for the graph's replay. Where the filesystem does not
+    /// keep one (some Linux mounts) this is the modified time.
+    pub created_ms: f64,
     pub size: u64,
     /// False for an iCloud placeholder: the note exists but its text is not on this computer.
     pub downloaded: bool,
@@ -66,9 +69,21 @@ pub struct VaultIndex {
 pub struct Stat {
     pub path: String,
     pub mtime_ms: f64,
+    pub created_ms: f64,
     pub size: u64,
     pub is_note: bool,
     pub downloaded: bool,
+}
+
+fn created_ms_of(meta: &fs::Metadata) -> f64 {
+    match meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+    {
+        Some(d) => d.as_secs() as f64 * 1000.0 + d.subsec_nanos() as f64 / 1_000_000.0,
+        None => mtime_ms_of(meta),
+    }
 }
 
 fn is_note_name(name: &str) -> bool {
@@ -180,6 +195,7 @@ fn walk_dir(
             is_note: is_note_name(name),
             downloaded: placeholder.is_none(),
             mtime_ms: mtime_ms_of(&meta),
+            created_ms: created_ms_of(&meta),
             size: meta.len(),
             path,
         });
@@ -252,14 +268,14 @@ fn normalize(path: &str) -> Option<String> {
 }
 
 /// Link resolution over one set of files. Built once per index, asked once per link.
-struct Resolver<'a> {
+pub(crate) struct Resolver<'a> {
     by_path: HashMap<String, &'a str>,
     by_name: HashMap<String, Vec<&'a str>>,
     by_alias: HashMap<String, Vec<&'a str>>,
 }
 
 impl<'a> Resolver<'a> {
-    fn new(files: &'a [String], aliases: &'a HashMap<String, Vec<String>>) -> Self {
+    pub(crate) fn new(files: &'a [String], aliases: &'a HashMap<String, Vec<String>>) -> Self {
         let mut by_path = HashMap::new();
         let mut by_name: HashMap<String, Vec<&str>> = HashMap::new();
         let mut by_alias: HashMap<String, Vec<&str>> = HashMap::new();
@@ -290,7 +306,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn resolve(&self, target: &str, from: &str) -> Option<String> {
+    pub(crate) fn resolve(&self, target: &str, from: &str) -> Option<String> {
         let target = target.trim().replace('\\', "/");
         if target.is_empty() {
             return Some(from.to_string());
@@ -370,6 +386,7 @@ fn read_note(root: &Path, stat: &Stat) -> NoteMeta {
         path: stat.path.clone(),
         name: note_name(&stat.path),
         mtime_ms: stat.mtime_ms,
+        created_ms: stat.created_ms,
         size: stat.size,
         downloaded: stat.downloaded,
         scanned: false,
@@ -432,6 +449,7 @@ pub fn build(
             Some(prev) if !changed.contains(&stat.path) => {
                 let mut kept = (*prev).clone();
                 kept.mtime_ms = stat.mtime_ms;
+                kept.created_ms = stat.created_ms;
                 kept.size = stat.size;
                 kept.downloaded = stat.downloaded;
                 notes.push(kept);
@@ -712,6 +730,7 @@ mod tests {
         Stat {
             path: path.into(),
             mtime_ms: mtime,
+            created_ms: mtime,
             size,
             is_note: true,
             downloaded: true,

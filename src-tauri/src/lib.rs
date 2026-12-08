@@ -87,6 +87,7 @@ mod routing;
 mod vault;
 mod vault_commands;
 mod vault_index;
+mod vault_links;
 mod vault_ops;
 mod vault_paths;
 mod vault_scan;
@@ -4468,6 +4469,9 @@ pub fn run() {
             vault_commands::vault_asset,
             vault_commands::vault_download,
             vault_commands::vault_absolute_path,
+            vault_commands::vault_write,
+            vault_commands::vault_create_named,
+            vault_commands::vault_save_attachment,
             vault_commands::vault_open_in_obsidian,
             vault_commands::vault_open_privacy_settings,
             notify_user,

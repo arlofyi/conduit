@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useDocsStore } from "./docsStore";
-import { NoteReader } from "./NoteReader";
+import { NotePane } from "./NotePane";
 import { QuickSwitcher } from "./QuickSwitcher";
 import type { VaultDiff } from "./types";
 import { VaultGate } from "./VaultGate";
@@ -20,7 +20,6 @@ import "./docs.css";
 export function DocsView() {
   const status = useDocsStore((s) => s.status);
   const error = useDocsStore((s) => s.error);
-  const openPath = useDocsStore((s) => s.openPath);
   const [switcher, setSwitcher] = useState(false);
 
   useEffect(() => {
@@ -38,6 +37,8 @@ export function DocsView() {
     const onFocus = () => void invoke("vault_refresh");
     window.addEventListener("focus", onFocus);
     return () => {
+      // Leaving Docs unmounts the editors, which save on the way out; this is the belt.
+      void useDocsStore.getState().flushAll();
       void invoke("vault_set_visible", { visible: false });
       window.removeEventListener("focus", onFocus);
       void unlisten.then((off) => off());
@@ -72,13 +73,7 @@ export function DocsView() {
   return (
     <div className="docs-view">
       <VaultSidebar vaultName={status.name} />
-      {openPath ? (
-        <NoteReader path={openPath} />
-      ) : (
-        <section className="docs-reader docs-reader-empty">
-          <p>Pick a note on the left, or press {navigator.userAgent.includes("Mac") ? "⌘O" : "Ctrl+O"} to open one by name.</p>
-        </section>
-      )}
+      <NotePane />
       {switcher && <QuickSwitcher onClose={() => setSwitcher(false)} />}
     </div>
   );

@@ -378,9 +378,9 @@ dragged in from the sidebar.
 
 The Docs view is a window onto the user's Obsidian vault: a folder of markdown files. Rust
 owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan.rs`,
-`vault_index.rs`, `vault_ops.rs`, `vault_watch.rs` state + poller, `vault_commands.rs`);
-the frontend under `src/docs/` mirrors the index and draws it. Stage 1 is a reader; the
-editor (CodeMirror, stage 2) and the graph (stage 3) are specced, not built.
+`vault_index.rs`, `vault_ops.rs`, `vault_links.rs`, `vault_watch.rs` state + poller,
+`vault_commands.rs`); the frontend under `src/docs/` mirrors the index and draws it, and
+`src/docs/editor/` is the CodeMirror 6 editor. The graph (stage 3) is specced, not built.
 
 - **Conduit never writes inside `.obsidian/` and never writes Obsidian's `obsidian.json`.**
   Both are read (the registry finds the vault; `app.json` says where a new note goes and
@@ -435,13 +435,59 @@ editor (CodeMirror, stage 2) and the graph (stage 3) are specced, not built.
 - **`src/docs/docsStore.ts` is its own zustand store, not a slice of `store.ts`**, so the
   pure modules beside it stay importable under the node-env vitest. The tree component is
   `VaultFiles.tsx`, because `VaultTree.tsx` would differ from `vaultTree.ts` only by case.
-- **Stage 1 limits, stated in the UI and the changelog:** notes are read-only, and a rename
-  does not rewrite links (`vault_ops::rename` is a plain move). Both arrive with stage 2.
+- **A save is stat-checked and never forced by the machine** (`vault_ops::write_note`).
+  The editor sends the stat it read; a file that is no longer that one is `Conflict` and is
+  left alone, a missing one is `Missing` and is NOT re-created. Only the user's "Keep mine"
+  writes without an expectation. Autosave (`AUTOSAVE_MS` 2 s), tab switch, window blur,
+  leaving Docs and ⌘S all go through it.
+- **An unedited note is never written, and line endings are the file's** (`editor/buffer.ts`,
+  `editor/textCodec.ts`). CodeMirror holds LF and no BOM; the shape is taken off on load
+  and put back on save, and `isDirty` is plain text inequality with what was loaded. Do
+  not add a "normalise on open": opening a note must not change it.
+- **The editor's own save comes back as `vault-changed`** and must be ignored
+  (`onDiskChange` -> `"ours"`, by stat). Without that every autosave reloaded the buffer.
+  A clean buffer reloads on an outside change; a dirty one raises the conflict bar.
+- **What Live Preview draws is decided in `editor/preview.ts` (pure, tested in node against
+  CodeMirror's own markdown tree)**; `previewPlugin.ts` only turns marks into decorations.
+  Two rules: a construct shows its SOURCE while the selection touches it, and only the
+  visible range is scanned. Vault links, embeds and tags come from `syntax.ts`
+  (`findInline`), the index's own scanner, never from the markdown parser, so screen and
+  index cannot disagree. Block widgets (images) must come from a `StateField`, which has no
+  viewport; it recomputes only when an edit touches a line containing `![`.
+- **One editor per TAB, kept mounted and hidden by CSS** (`NotePane.tsx`), and one tab per
+  note (`tabs.ts openInTab` focuses a tab already showing it). Two editors on one file
+  would each read the other's save as an outside change.
+- **Rename rewrites links in Rust** (`vault_links::update_links`), from the index taken
+  BEFORE the move. A link is rewritten only if it pointed at what moved AND no longer
+  resolves there as written, so alias links and still-unique names are left alone. Each
+  note is saved against the stat the index read; one that changed is `skipped`, never
+  overwritten. The view saves every open buffer first (`flushAll`) and holds its tabs on
+  the moving path (`protect`), because the vault reports the old path gone before the
+  view can follow.
+- Live Preview leaves tables, embedded notes and the properties table as source (they are
+  drawn in Reading mode). Widget editing for those is not built.
 - **Deleting moves into the vault's `.trash/`**, whatever Obsidian's own trash setting
   says: the system trash would need a new dependency on three platforms.
 - iCloud: a note not on this computer is `.Name.md.icloud` on disk; the walk lists it
   under its real name with `downloaded: false`, and `vault_download` asks `brctl` for it
   (macOS only).
+- **The graph (`src/docs/graph/`) is a pure function of the index plus a layout in a
+  worker.** `build.ts` makes nodes and edges; `sim.ts` (d3-force, stepped by hand) runs
+  only inside `sim.worker.ts`, never on the main thread, which carries terminal
+  keystrokes. Positions are kept BY NODE ID, so a vault change, a filter or a replay step
+  is a `set` that moves nothing already placed. `GraphView` applies a new graph to the
+  canvas only when positions in ITS order arrive (`rev`), or one frame would draw the new
+  nodes at the old ones' places.
+- **A graph tab is a tab whose path is `conduit:graph` (or `conduit:graph:<note>`)**
+  (`tabs.ts graphOf`). Anything that takes a tab's path as a vault file must ask `graphOf`
+  first: it is not a recent note, not in the tree, and must never reach a `vault_*`
+  command. `tabPathExists` is what keeps it through `dropMissing`.
+- **`.obsidian/graph.json` is read (`ObsidianSettings.graph`, `settings.ts fromObsidian`)
+  and never written.** Graph settings changed in Conduit live in `conduit.docs`; `null`
+  there means "the vault's own". The slider-to-force constants in `forceParams` are
+  Conduit's, chosen for feel, not Obsidian's numbers.
+- `NoteMeta.created_ms` exists for the graph's replay; where the filesystem keeps no
+  creation time it is the modified time.
 - Design: `docs/superpowers/specs/2026-12-08-docs-obsidian-vault-design.md`.
 
 ## Where the agents engine lives
