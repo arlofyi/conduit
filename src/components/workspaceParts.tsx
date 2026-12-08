@@ -819,27 +819,27 @@ export function GroupTabStrip({
               </span>
             </>
           )}
-          {/* Where the session is working. On the left with the rest of "what is this",
-              cut from the front when the pane is narrow; a click copies the whole path. */}
-          {wd && (
-            <button
-              type="button"
-              className={`crumb-path ${copiedPath ? "copied" : ""}`}
-              title={`${wd}\nClick to copy`}
-              onClick={() => {
-                void invoke("clipboard_write_text", { text: wd })
-                  .then(() => {
-                    setCopiedPath(true);
-                    window.setTimeout(() => setCopiedPath(false), 1200);
-                  })
-                  .catch(() => {});
-              }}
-            >
-              {copiedPath ? "Copied" : <bdo dir="ltr">{prettyPath(wd, home)}</bdo>}
-            </button>
-          )}
         </div>
         <div className="pane-session-fill" data-tauri-drag-region />
+        {/* Where the session is working: on the right, before the buttons. Cut from the
+            front when the pane is narrow; a click copies the whole path. */}
+        {wd && (
+          <button
+            type="button"
+            className={`crumb-path ${copiedPath ? "copied" : ""}`}
+            title={`${wd}\nClick to copy`}
+            onClick={() => {
+              void invoke("clipboard_write_text", { text: wd })
+                .then(() => {
+                  setCopiedPath(true);
+                  window.setTimeout(() => setCopiedPath(false), 1200);
+                })
+                .catch(() => {});
+            }}
+          >
+            {copiedPath ? "Copied" : <bdo dir="ltr">{prettyPath(wd, home)}</bdo>}
+          </button>
+        )}
         {/* The terminal is the pane's view and needs no button. Chat is the one other face:
             it covers the terminal, which never stops running under it (see SessionChat). */}
         {richSessionView && activeFound && activeTab && (

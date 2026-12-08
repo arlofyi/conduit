@@ -1805,7 +1805,7 @@ button {
 .crumb-path {
   flex: 0 10 auto;
   min-width: 0;
-  max-width: 360px;
+  max-width: 42%;
   overflow: hidden;
   text-overflow: ellipsis;
   /* Cut at the FRONT, keeping the deep end of the path: the box runs right to left, so

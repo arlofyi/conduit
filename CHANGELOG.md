@@ -39,7 +39,7 @@ All notable changes to Conduit are documented here. This project uses
 - **Changed — a pane's header is two rows.** The top row holds only the tabs and scrolls
   sideways when there are many (a wheel or trackpad moves it, and it follows the tab you
   switch to). The row under it says which session the pane is showing: project, name,
-  status, agent and working folder, with the context reading and model and the Chat,
+  status and agent, with the context reading and model, the working folder and the Chat,
   Continuity, Board, Canvas and VS Code buttons on the right. Clicking the folder copies its path.
 - **Changed — a session you turn off leaves the tab row.** Its tab comes back when the
   session is turned on again, and the pane moves to the nearest tab that is still on.
