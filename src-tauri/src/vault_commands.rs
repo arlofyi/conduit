@@ -57,6 +57,20 @@ pub fn vault_settings(vault: Vault) -> ObsidianSettings {
     vault.settings()
 }
 
+/// Which agents may use the vault (Settings → Docs → Agents).
+#[tauri::command(async)]
+pub fn vault_agent_access(vault: Vault) -> crate::docs_access::AgentAccess {
+    vault.agent_access()
+}
+
+#[tauri::command(async)]
+pub fn vault_set_agent_access(
+    access: crate::docs_access::AgentAccess,
+    vault: Vault,
+) -> Result<(), String> {
+    vault.set_agent_access(access)
+}
+
 #[tauri::command(async)]
 pub fn vault_set_visible(visible: bool, vault: Vault) {
     vault.set_visible(visible);

@@ -131,6 +131,8 @@ pub fn documents_dir() -> PathBuf {
 pub struct DocsConfig {
     pub vault_path: Option<String>,
     pub created: bool,
+    /// Which agents may use the vault (`docs_access.rs`). Everything off until switched on.
+    pub agents: crate::docs_access::AgentAccess,
 }
 
 fn now_secs() -> u64 {
@@ -565,7 +567,7 @@ mod tests {
         // Having set the bad file aside, writing is allowed again.
         f.set(DocsConfig {
             vault_path: Some("/v".into()),
-            created: false,
+            ..DocsConfig::default()
         })
         .unwrap();
     }
@@ -579,6 +581,7 @@ mod tests {
         f.set(DocsConfig {
             vault_path: Some("/my/vault".into()),
             created: true,
+            ..DocsConfig::default()
         })
         .unwrap();
         let again = DocsFile::load(p.clone());

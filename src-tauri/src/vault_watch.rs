@@ -141,11 +141,11 @@ impl VaultState {
         let saved = inner.docs.config().vault_path.clone();
         let (status, save) = decide(saved.as_deref(), &registered, &self.documents);
         if let Some(path) = save {
-            let created = inner.docs.config().created;
-            if let Err(e) = inner.docs.set(DocsConfig {
+            let next = DocsConfig {
                 vault_path: Some(path),
-                created,
-            }) {
+                ..inner.docs.config().clone()
+            };
+            if let Err(e) = inner.docs.set(next) {
                 crate::diag::warn_once("vault-docs-save", "vault", e);
             }
         }
@@ -173,10 +173,12 @@ impl VaultState {
             let mut inner = self.lock();
             let created = inner.docs.config().created
                 && inner.docs.config().vault_path.as_deref() == Some(path);
-            inner.docs.set(DocsConfig {
+            let next = DocsConfig {
                 vault_path: Some(path.to_string()),
                 created,
-            })?;
+                ..inner.docs.config().clone()
+            };
+            inner.docs.set(next)?;
             Self::set_root(&mut inner, Some(p.to_path_buf()));
         }
         self.wake();
@@ -191,14 +193,40 @@ impl VaultState {
         create_vault(Path::new(path))?;
         {
             let mut inner = self.lock();
-            inner.docs.set(DocsConfig {
+            let next = DocsConfig {
                 vault_path: Some(path.to_string()),
                 created: true,
-            })?;
+                ..inner.docs.config().clone()
+            };
+            inner.docs.set(next)?;
             Self::set_root(&mut inner, Some(PathBuf::from(path)));
         }
         self.wake();
         Ok(self.status())
+    }
+
+    /// Which agents may use the vault.
+    pub fn agent_access(&self) -> crate::docs_access::AgentAccess {
+        self.lock().docs.config().agents.clone()
+    }
+
+    pub fn set_agent_access(&self, agents: crate::docs_access::AgentAccess) -> Result<(), String> {
+        let mut inner = self.lock();
+        let next = DocsConfig {
+            agents,
+            ..inner.docs.config().clone()
+        };
+        inner.docs.set(next)
+    }
+
+    /// The vault's folder, loading the saved vault first if nothing has asked for it in
+    /// this run (an agent may use the vault before Docs is ever opened).
+    pub fn root_or_load(&self) -> Result<PathBuf, String> {
+        if let Ok(root) = self.root() {
+            return Ok(root);
+        }
+        self.status();
+        self.root()
     }
 
     pub fn root(&self) -> Result<PathBuf, String> {

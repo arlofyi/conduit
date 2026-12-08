@@ -40,6 +40,8 @@ mod continuity_tables;
 mod continuity_watch;
 mod conversation_repair;
 mod diag;
+mod docs_access;
+mod docs_mcp;
 mod fleet;
 mod fleet_caller;
 mod fleet_mcp;
@@ -538,6 +540,37 @@ fn pty_spawn(
         }
         _ => mcp_config_path,
     };
+    // Docs: a real, non-private session whose project the user switched on gets the vault's
+    // tool server (`docs_mcp`). Delivery only, as above: every call is checked again.
+    let docs_block = (!shell_only)
+        .then(|| {
+            let vault = app.try_state::<Arc<vault_watch::VaultState>>()?;
+            docs_access::session_caller(&store.list(), &vault.agent_access(), &session_id)?;
+            docs_mcp::session_config_json(&session_id)
+        })
+        .flatten();
+    let mcp_config_path = match (&docs_block, is_claude_session) {
+        (Some(block), true) => {
+            let existing = mcp_config_path
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            let path = crate::store::data_dir().join(format!("session-mcp-{session_id}.json"));
+            match write_owner_only(
+                &path,
+                &crate::agent::add_mcp_block(existing.as_deref(), block),
+            ) {
+                Ok(()) => Some(path.to_string_lossy().to_string()),
+                Err(e) => {
+                    crate::diag::warn(
+                        "spawn",
+                        format!("docs mcp-config write failed ({e}); starting without the vault"),
+                    );
+                    mcp_config_path
+                }
+            }
+        }
+        _ => mcp_config_path,
+    };
     // Conduit's own skills, as bundled plugins: `conduit` for every real Claude session,
     // `machines` only beside the machines server.
     let mut extra_plugin_dirs: Vec<String> = Vec::new();
@@ -712,7 +745,11 @@ fn pty_spawn(
                 crate::fleet::write_project_mcp_config(&wt_path, rel, mcp_port, &session_id);
                 // The machines server rides the same file, and only here: this worktree
                 // is one session's own directory.
-                for block in machines_block.iter().chain(app_block.iter()) {
+                for block in machines_block
+                    .iter()
+                    .chain(app_block.iter())
+                    .chain(docs_block.iter())
+                {
                     let file = std::path::Path::new(&wt_path).join(rel);
                     let existing = std::fs::read_to_string(&file).ok();
                     let _ = write_owner_only(
@@ -4246,6 +4283,11 @@ pub fn run() {
                 machines_mcp::start(store.clone(), machines);
             }
 
+            // Docs: agents the user let in reach the vault through its own server.
+            docs_mcp::start(
+                store.clone(),
+                app.state::<Arc<vault_watch::VaultState>>().inner().clone(),
+            );
             {
                 // App control: every real session can operate Conduit itself.
                 let app_for_control = app.handle().clone();
@@ -4459,6 +4501,8 @@ pub fn run() {
             vault_commands::vault_index,
             vault_commands::vault_settings,
             vault_commands::vault_set_visible,
+            vault_commands::vault_agent_access,
+            vault_commands::vault_set_agent_access,
             vault_commands::vault_refresh,
             vault_commands::vault_read,
             vault_commands::vault_create_note,
