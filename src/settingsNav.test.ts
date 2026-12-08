@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SECTIONS, groupSections, matchSections, sectionLabel } from "./settingsNav";
+import { SECTIONS, groupSections, matchSections, sectionLabel, withPluginSections } from "./settingsNav";
 
 const ids = (typed: string) => matchSections(typed).map((s) => s.id);
 
@@ -51,5 +51,25 @@ describe("settings nav", () => {
   it("names a section, and falls back for an unknown id", () => {
     expect(sectionLabel("mcp")).toBe("MCP servers");
     expect(sectionLabel("nope" as never)).toBe("Settings");
+  });
+
+  it("plugin pages sit in Extensions, right after Plugins, and the group order is unchanged", () => {
+    const out = withPluginSections([{ id: "a:g", label: "Linear", keywords: "issues" }]);
+    const i = out.findIndex((s) => s.id === "plugins");
+    expect(out[i + 1]).toMatchObject({ id: "plugin:a:g", label: "Linear", group: "Extensions", keywords: "issues" });
+    expect(groupSections(out).map((g) => g.title)).toEqual(groupSections(SECTIONS).map((g) => g.title));
+  });
+
+  it("search finds a plugin page by keyword", () => {
+    const out = withPluginSections([{ id: "a:g", label: "Linear", keywords: "issues" }]);
+    expect(matchSections("issues", out).map((s) => s.id)).toContain("plugin:a:g");
+  });
+
+  it("no pages means the list is SECTIONS", () => {
+    expect(withPluginSections([])).toEqual([...SECTIONS]);
+  });
+
+  it("an empty label falls back to the registry id", () => {
+    expect(withPluginSections([{ id: "a:g", label: " ", keywords: "" }]).find((s) => s.id === "plugin:a:g")?.label).toBe("a:g");
   });
 });

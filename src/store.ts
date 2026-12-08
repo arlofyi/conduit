@@ -100,7 +100,7 @@ import {
   type ViewPrefs,
 } from "./centerViews";
 import type * as Monaco from "monaco-editor";
-import type { SettingsTab } from "./components/Settings";
+import type { AnySettingsTab } from "./settingsNav";
 import { runtimeOf, type PluginDescriptor, type PluginPermission } from "./plugins/types";
 import { pluginHost } from "./plugins/host";
 import { appPluginHost } from "./plugins/app/host";
@@ -1829,8 +1829,8 @@ interface AppState {
    *  opens when the sidebar is collapsed. */
   showSettings: boolean;
   setShowSettings: (v: boolean) => void;
-  settingsTab: SettingsTab;
-  setSettingsTab: (t: SettingsTab) => void;
+  settingsTab: AnySettingsTab;
+  setSettingsTab: (t: AnySettingsTab) => void;
   /** New Project / Clone Repository dialog — in the store (not App state) because the
    *  native menu, the command palette and the dialog itself all reach for it. */
   newProjectDialog: "create" | "clone" | null;
