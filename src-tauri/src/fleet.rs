@@ -486,6 +486,8 @@ pub struct FleetState {
     spawn_timestamps: Mutex<HashMap<String, VecDeque<Instant>>>,
     /// Worker news waiting to be typed into each Conductor. See `fleet_news`.
     pub news: crate::fleet_news::NewsQueue,
+    /// News for a project's Lead, which asks for it instead of being typed at.
+    pub lead_news: crate::lead_news::LeadNews,
     /// Counts every status change and every posted result, so `fleet_wait` can sleep on
     /// the pair instead of polling. The number only ever goes up.
     changes: (Mutex<u64>, std::sync::Condvar),
