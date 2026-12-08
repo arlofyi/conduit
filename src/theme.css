@@ -30,7 +30,12 @@
   --mono-font: "SF Mono", SFMono-Regular, Menlo, monospace;
 
   --titlebar-h: 30px;
-  --tabstrip-h: 34px;
+  /* The pane header: a tab row and, under it, a row for the session the pane shows. Every
+     layer that sits below the header (terminals, board, overlays) reads this one variable,
+     so the two row heights below must add up to it. */
+  --tabrow-h: 34px;
+  --sessionrow-h: 32px;
+  --tabstrip-h: calc(var(--tabrow-h) + var(--sessionrow-h));
 }
 
 * {
@@ -1697,6 +1702,173 @@ button {
   background: var(--sidebar-bg);
   border-bottom: 1px solid var(--border);
   box-shadow: inset 2px 0 0 -1px var(--border);
+}
+
+/* ---- Two-row pane header ----
+   Row 1 holds the tabs and nothing else, so a long list scrolls instead of being squeezed
+   by the buttons that used to share its line. Row 2 says which session the pane shows and
+   carries every control that acts on it. */
+.tab-strip.two-row {
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+}
+.tab-row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  flex: 0 0 var(--tabrow-h);
+  min-width: 0;
+  padding: 0 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* It scrolls by wheel, trackpad and by following the active tab; a bar in a 34px row
+     would cover the tabs' own underline. */
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border);
+}
+.tab-row::-webkit-scrollbar {
+  display: none;
+}
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 10px 0 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  background: var(--panel-bg);
+}
+.session-row::-webkit-scrollbar {
+  display: none;
+}
+.session-row-fill {
+  flex: 1 1 0;
+  align-self: stretch;
+  min-width: 8px;
+}
+.crumbs {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.crumb-project {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-mid);
+}
+.crumb-sep {
+  flex: none;
+  color: var(--text-dim);
+}
+.crumb-name {
+  flex: 0 1 auto;
+  min-width: 40px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+.crumb-status {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.crumb-status.working {
+  color: var(--accent);
+}
+.crumb-status.needs {
+  color: var(--amber);
+}
+.crumb-status.done {
+  color: var(--green);
+}
+.crumb-pill {
+  flex: none;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  color: var(--text-mid);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.crumb-path {
+  flex: 0 10 auto;
+  min-width: 0;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* Cut at the FRONT, keeping the deep end of the path: the box runs right to left, so
+     the overflow and its ellipsis fall on the left, and the path itself sits in a `bdo`
+     that keeps its characters in order. */
+  direction: rtl;
+  text-align: left;
+  white-space: nowrap;
+  font-family: var(--mono-font);
+  font-size: 11px;
+  color: var(--text-dim);
+  cursor: copy;
+}
+.crumb-path:hover {
+  color: var(--text-mid);
+}
+.crumb-path.copied {
+  color: var(--green);
+  direction: ltr;
+}
+
+/* The view switch. Chat and Terminal are the two faces of the pane; Changes opens the side
+   panel on what the session changed, so it can be lit together with either. */
+.seg {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.seg button {
+  padding: 2px 9px;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--text-mid);
+  border: 1px solid transparent;
+  border-radius: 5px;
+}
+.seg button:hover {
+  color: var(--text-bright);
+}
+.seg button.active {
+  color: var(--text-bright);
+  background: var(--selection-bg);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.session-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 11px;
+  color: var(--text-mid);
+  white-space: nowrap;
+}
+/* The ring alone here: the number sits beside it, where it can be read. */
+.session-meter .context-ring {
+  width: 14px;
+  height: 14px;
+}
+.session-meter .context-ring-label {
+  display: none;
 }
 
 .tab {

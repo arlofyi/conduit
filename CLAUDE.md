@@ -2034,6 +2034,32 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   fleet's todo counters stay (other agents emit them; `fleet_list` reports them).
 - Design: `docs/superpowers/specs/2026-12-08-right-column-design.md`.
 
+## Where the pane header lives
+
+`GroupTabStrip` (`workspaceParts.tsx`) draws two rows; the rules are `src/sessionHeader.ts`
+(pure, tested).
+
+- **`--tabstrip-h` is the sum of `--tabrow-h` and `--sessionrow-h`**, and every layer under
+  the header (`.term-stack`, the board, the overlays) reads it. Change a row's height
+  through its own variable, never `--tabstrip-h`.
+- **Row 1 is tabs only, and it scrolls.** Nothing else may share that row: the buttons that
+  used to are what squeezed the tabs. An effect keeps the active tab in view by setting
+  `scrollLeft` by hand (`scrollIntoView` may move an ancestor).
+- **A stopped session's tab is hidden, not removed** (`tabShown`). The map still walks
+  `group.tabs` with the LAYOUT's index, because the drop caret and `moveTab` count in it.
+  The active tab is always shown: opening a stopped session makes it active before
+  `startSession` clears `stopped` (it awaits Rust first), and hiding it in between would
+  leave the pane with no tab.
+- **Focus leaves a session when it is stopped, in the store** (`refocusAwayFromStopped`,
+  after `stopSession` and `stopIdleSessions`, across every layout). Not an effect in the
+  strip: that would also fire in the gap above and pull focus off a session being opened.
+  It writes the layout only, so it never unparks or starts the tab it lands on.
+- **Chat and Terminal are exclusive; Changes is not.** Changes opens the right column's
+  Changes tab and is lit while that shows, beside either of the other two. Chat exists only
+  with the rich session view switched on.
+- The pill beside the status is the session's agent. Rooms shows "in Conduit" there, which
+  says nothing inside Conduit.
+
 ## Where the continuity panels live
 
 Two READ-ONLY Activity segments (Decisions, Messages) mirror continuity's running memory

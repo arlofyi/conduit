@@ -33,6 +33,14 @@ All notable changes to Conduit are documented here. This project uses
   Docs (and undo from Settings → Docs → Agents). Settings → Docs → Agents → Hired agents
   is Off, Read, or Read and write; while it is off they have no document tools.
 
+- **Changed — a pane's header is two rows.** The top row holds only the tabs and scrolls
+  sideways when there are many (a wheel or trackpad moves it, and it follows the tab you
+  switch to). The row under it says which session the pane is showing: project, name,
+  status, agent and working folder, with the view switch (Chat, Terminal, Changes), the
+  context reading and model, and the Continuity, Board, Canvas and VS Code buttons on the
+  right. Clicking the folder copies its path.
+- **Changed — a session you turn off leaves the tab row.** Its tab comes back when the
+  session is turned on again, and the pane moves to the nearest tab that is still on.
 - **Added — agents and services on Windows and Linux.** Hired agents, their schedules and
   connected services now come with Conduit on all three systems. On Windows, an unsigned
   build is stopped by Smart App Control where that is switched on.
