@@ -2,7 +2,14 @@ import { useEffect } from "react";
 import { useStore, WINDOWED } from "../store";
 import { mountedInWindow } from "../profiles";
 import { forget, markEnded, runtimeOf } from "../sessionRuntime";
-import { idsToStart, newlyStopped, removedIds } from "../sessionStart";
+import {
+  idsToStart,
+  mayAttempt,
+  newlyStopped,
+  removedIds,
+  MAX_START_ATTEMPTS,
+  START_RETRY_MS,
+} from "../sessionStart";
 import { ensureSpawned } from "../sessionSpawn";
 import { reportError } from "../reportError";
 
@@ -18,11 +25,17 @@ export function useSessionStarter(): void {
   useEffect(() => {
     let lastKey: string | null = null;
     let known = new Set<string>();
+    // Headless start attempts per id: at most MAX_START_ATTEMPTS, START_RETRY_MS apart.
+    const attempts = new Map<string, { attempts: number; lastAt: number }>();
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const run = () => {
       const s = useStore.getState();
       const present = new Set<string>();
       for (const p of s.projects) for (const x of p.sessions) present.add(x.id);
-      for (const id of removedIds(known, present)) forget(id);
+      for (const id of removedIds(known, present)) {
+        forget(id);
+        attempts.delete(id);
+      }
       known = present;
 
       // A stopped record whose runtime still says spawned: the process is gone, so it
@@ -38,6 +51,9 @@ export function useSessionStarter(): void {
       )) {
         markEnded(id, "stopped");
       }
+
+      // A deliberate stop gives the next start a fresh set of tries.
+      for (const p of s.projects) for (const x of p.sessions) if (x.stopped) attempts.delete(x.id);
 
       const known2 = new Set(s.profiles.map((p) => p.id));
       const ids = idsToStart(
@@ -57,20 +73,49 @@ export function useSessionStarter(): void {
             })),
           ),
       );
-      const key = ids.join("\n");
+      const now = Date.now();
+      const allowed = ids.filter((id) => mayAttempt(attempts.get(id), now));
+
+      // ONE timer for the earliest id that is only waiting out its interval, since a
+      // quiet store would never look at it again.
+      if (timer) clearTimeout(timer);
+      timer = null;
+      let next = Infinity;
+      for (const id of ids) {
+        const a = attempts.get(id);
+        if (a && a.attempts < MAX_START_ATTEMPTS && !allowed.includes(id)) {
+          next = Math.min(next, a.lastAt + START_RETRY_MS);
+        }
+      }
+      if (next !== Infinity) timer = setTimeout(run, Math.max(0, next - now));
+
+      const key = allowed.join("\n");
       if (key === lastKey) return;
       lastKey = key;
-      for (const id of ids) {
-        ensureSpawned(id, { cols: 80, rows: 24 }).catch((e) => {
-          // ensureSpawned un-marked the session, so it is a candidate again. Forget the
-          // key so the NEXT store change re-evaluates the list: one retry per store
-          // change, no timer, no hot loop. Only session id and error text are logged.
-          lastKey = null;
-          reportError("error", e, `session-start:${id}`);
-        });
+      for (const id of allowed) {
+        const n = (attempts.get(id)?.attempts ?? 0) + 1;
+        attempts.set(id, { attempts: n, lastAt: now });
+        ensureSpawned(id, { cols: 80, rows: 24 })
+          .then(() => attempts.delete(id))
+          .catch((e) => {
+            // Only session id and error text are logged: the first failure and the give-up.
+            if (n === 1) reportError("error", e, `session-start:${id}`);
+            if (n >= MAX_START_ATTEMPTS) {
+              reportError(
+                "error",
+                new Error(`starter stopped trying after ${MAX_START_ATTEMPTS} attempts: ${e}`),
+                `session-start:${id}`,
+              );
+            }
+            run(); // reschedules the retry timer; mayAttempt bounds it
+          });
       }
     };
     run();
-    return useStore.subscribe(run);
+    const unsub = useStore.subscribe(run);
+    return () => {
+      unsub();
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 }

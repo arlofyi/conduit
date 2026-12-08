@@ -47,3 +47,16 @@ export function newlyStopped(
 export function removedIds(known: ReadonlySet<string>, present: ReadonlySet<string>): string[] {
   return [...known].filter((id) => !present.has(id));
 }
+
+export const MAX_START_ATTEMPTS = 3;
+export const START_RETRY_MS = 10_000;
+
+/** Whether a headless start of one id may be tried now, given its previous attempts. */
+export function mayAttempt(
+  prev: { attempts: number; lastAt: number } | undefined,
+  now: number,
+): boolean {
+  if (!prev) return true;
+  if (prev.attempts >= MAX_START_ATTEMPTS) return false;
+  return now - prev.lastAt >= START_RETRY_MS;
+}
