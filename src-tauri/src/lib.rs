@@ -96,6 +96,7 @@ mod vault_paths;
 mod vault_scan;
 mod vault_watch;
 // tmux is the only source of a rendered screen, and tmux is not a Windows thing.
+mod lsp_host;
 #[cfg(not(windows))]
 mod screen_rules;
 #[cfg(not(windows))]
@@ -3329,6 +3330,45 @@ fn git_diff_hunks(dir: String, path: String) -> Result<Vec<git::Hunk>, String> {
     git::diff_hunks(&dir, &path)
 }
 
+/// The editor opened a file of a language a server exists for. `(async)`: a cold server
+/// takes seconds to start. Called only after the person allowed language servers for the
+/// project: a server runs code the repository names.
+#[tauri::command(async)]
+fn lsp_open(
+    project: String,
+    path: String,
+    language: String,
+    text: String,
+    host: State<Arc<lsp_host::LspHost>>,
+) -> lsp_host::Status {
+    host.inner().open(&project, &path, &language, &text)
+}
+
+#[tauri::command(async)]
+fn lsp_change(
+    path: String,
+    version: i64,
+    text: String,
+    host: State<Arc<lsp_host::LspHost>>,
+) -> Result<(), String> {
+    host.change(&path, version, &text)
+}
+
+#[tauri::command(async)]
+fn lsp_close(path: String, host: State<Arc<lsp_host::LspHost>>) {
+    host.close(&path)
+}
+
+#[tauri::command(async)]
+fn lsp_request(
+    path: String,
+    method: String,
+    params: serde_json::Value,
+    host: State<Arc<lsp_host::LspHost>>,
+) -> Result<serde_json::Value, String> {
+    host.request(&path, &method, params)
+}
+
 /// Who last changed one line. Asked for by the person, never polled.
 #[tauri::command(async)]
 fn git_blame_line(dir: String, path: String, line: u32) -> Result<git::Blame, String> {
@@ -3585,6 +3625,7 @@ fn set_dirty_count(window: tauri::Window, count: usize, dirty: State<DirtyGuard>
 fn quit_app(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     pty.kill_all();
     app.state::<Arc<jobs::Jobs>>().kill_all();
+    app.state::<Arc<lsp_host::LspHost>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.exit(0);
 }
@@ -3600,6 +3641,7 @@ fn prepare_for_update(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     diag::log_stats("before update");
     pty.kill_all();
     app.state::<Arc<jobs::Jobs>>().kill_all();
+    app.state::<Arc<lsp_host::LspHost>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.state::<Arc<machines::Machines>>().shut_down();
     app.state::<Arc<agents_host::AgentsHost>>().stop();
@@ -4041,6 +4083,7 @@ pub fn run() {
         .manage(Arc::new(HookState::default()))
         .manage(Arc::new(crate::fleet::FleetState::default()))
         .manage(Arc::new(crate::jobs::Jobs::default()))
+        .manage(Arc::new(crate::lsp_host::LspHost::default()))
         .manage(Arc::new(
             machines::Machines::load(&crate::store::data_dir()),
         ))
@@ -4120,6 +4163,14 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            {
+                // A language server's news (diagnostics, "it stopped") goes to every window.
+                let handle = app.handle().clone();
+                app.state::<Arc<lsp_host::LspHost>>()
+                    .set_sink(Arc::new(move |name, payload| {
+                        let _ = handle.emit(name, payload);
+                    }));
+            }
             let fleet = app.state::<Arc<crate::fleet::FleetState>>().inner().clone();
             let board = app.state::<Arc<crate::board::BoardState>>().inner().clone();
             let hook_state = app.state::<Arc<HookState>>().inner().clone();
@@ -4585,6 +4636,10 @@ pub fn run() {
             git_show_head,
             git_diff_hunks,
             git_blame_line,
+            lsp_open,
+            lsp_change,
+            lsp_close,
+            lsp_request,
             git_discard_file,
             create_project_dir,
             clone_project_repo,
@@ -4712,6 +4767,7 @@ pub fn run() {
             tauri::RunEvent::ExitRequested { .. } => {
                 app_handle.state::<Arc<PtyManager>>().kill_all();
                 app_handle.state::<Arc<jobs::Jobs>>().kill_all();
+                app_handle.state::<Arc<lsp_host::LspHost>>().kill_all();
                 app_handle.state::<Arc<machines::Machines>>().shut_down();
                 app_handle.state::<Arc<agents_host::AgentsHost>>().stop();
                 app_handle
