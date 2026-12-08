@@ -128,3 +128,89 @@ describe("the guard for a connector", () => {
     expect(guard.check(names[0]!, {})).toMatchObject({ allow: false });
   });
 });
+
+describe("folders inside the repo a lead may not read", () => {
+  let root: string;
+  let guard: ReturnType<typeof createRepoGuard>;
+  const allowed = (tool: string, input: unknown) => guard.check(tool, input).allow;
+
+  beforeAll(() => {
+    root = join(mkdtempSync(join(tmpdir(), "rooms-guard-denied-")), "repo");
+    mkdirSync(join(root, "src"), { recursive: true });
+    mkdirSync(join(root, "privateer"));
+    mkdirSync(join(root, ".claude", "worktrees", "secret"), { recursive: true });
+    mkdirSync(join(root, ".conduit-uploads"));
+    symlinkSync(join(root, ".claude", "worktrees", "secret"), join(root, "link"));
+  });
+
+  const fresh = () => createRepoGuard([root], 100, [join(root, ".claude", "worktrees", "secret")]);
+
+  it("refuses a read inside one, however the path is written", () => {
+    guard = fresh();
+
+    expect(allowed("Read", { file_path: ".claude/worktrees/secret/x.ts" })).toBe(false);
+    expect(allowed("Read", { file_path: join(root, ".claude/worktrees/secret/x.ts") })).toBe(false);
+    expect(allowed("Read", { file_path: "./src/../.claude/worktrees/secret/x.ts" })).toBe(false);
+    expect(allowed("Read", { file_path: "link/x.ts" })).toBe(false);
+  });
+
+  it("still reads the rest of the repo, including a name that only starts the same", () => {
+    guard = fresh();
+
+    expect(allowed("Read", { file_path: "src/x.ts" })).toBe(true);
+    expect(allowed("Read", { file_path: "privateer/x.ts" })).toBe(true);
+    expect(allowed("Read", { file_path: ".claude/worktrees/secretive/x.ts" })).toBe(true);
+  });
+
+  it("refuses a search that starts inside one", () => {
+    guard = fresh();
+
+    expect(allowed("Grep", { pattern: "x", path: ".claude/worktrees/secret" })).toBe(false);
+    expect(allowed("Glob", { pattern: ".claude/worktrees/secret/**/*.ts" })).toBe(false);
+    expect(allowed("Grep", { pattern: "x", path: "link" })).toBe(false);
+  });
+
+  it("refuses a search wide enough to cover one, and says to narrow it", () => {
+    guard = fresh();
+
+    for (const [tool, input] of [
+      ["Grep", { pattern: "x" }],
+      ["Grep", { pattern: "x", path: "." }],
+      ["Grep", { pattern: "x", path: ".claude" }],
+      ["Glob", { pattern: "**/*.ts" }],
+      ["Glob", { pattern: "*.ts", path: root }],
+    ] as const) {
+      const decision = guard.check(tool, input);
+      expect(decision.allow, JSON.stringify(input)).toBe(false);
+      expect(decision.allow === false && decision.reason).toMatch(/narrow|inside one folder/i);
+    }
+  });
+
+  it("lets a search run in a folder that holds none", () => {
+    guard = fresh();
+
+    expect(allowed("Grep", { pattern: "x", path: "src" })).toBe(true);
+    expect(allowed("Glob", { pattern: "src/**/*.ts" })).toBe(true);
+  });
+
+  it("searches the whole repo when nothing is denied", () => {
+    guard = createRepoGuard([root], 100);
+
+    expect(allowed("Grep", { pattern: "x" })).toBe(true);
+    expect(allowed("Glob", { pattern: "**/*.ts" })).toBe(true);
+  });
+
+  it("never reads what a phone attached to a session", () => {
+    guard = createRepoGuard([root], 100);
+
+    expect(allowed("Read", { file_path: ".conduit-uploads/photo.png" })).toBe(false);
+    expect(allowed("Grep", { pattern: "x", path: ".conduit-uploads" })).toBe(false);
+  });
+
+  it("does not spend a read on a call it refused", () => {
+    guard = createRepoGuard([root], 1, [join(root, ".claude", "worktrees", "secret")]);
+
+    expect(allowed("Read", { file_path: "link/x.ts" })).toBe(false);
+    expect(allowed("Read", { file_path: "src/x.ts" })).toBe(true);
+  });
+});

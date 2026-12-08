@@ -9,6 +9,7 @@ import type { Docs } from "../docs/docs";
 import type { Ledger } from "../ledger/ledger";
 import type { Personas } from "../leads/personas";
 import type { AgentMemory } from "../memory/agentMemory";
+import type { LeadLinks } from "../leads/conduitLead";
 import type { LeadRuntime } from "../leads/runtime";
 import type { Scheduler } from "../schedules/scheduler";
 import type { HostedSessions } from "../sessions/hosted";
@@ -49,6 +50,10 @@ export interface AppContext {
   hosted: HostedSessions;
   live: LiveTerminals;
   terminalStreams: TerminalStreams;
+  /** Inside Conduit: the addresses Conduit handed over for each project's Lead. Memory only. */
+  leadLinks: LeadLinks;
+  /** Inside Conduit: starts asking Conduit for news of the sessions a project's Lead is driving. */
+  watchLeadNews: (projectId: string) => void;
   /** The secret the desktop app must send with every request. */
   token: string;
   /** The secret a hosted session's tools send. It opens the session-tools route and nothing else. */

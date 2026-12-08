@@ -330,6 +330,19 @@ pub fn mcp_url(mcp_port: u16, conductor_id: &str) -> String {
     format!("http://127.0.0.1:{mcp_port}/mcp?conductor={conductor_id}&key={key}")
 }
 
+/// A project Lead's fleet address: its project id plus the key for the `lead` scope.
+/// The ONLY builder of a Lead address.
+pub fn lead_url(mcp_port: u16, project_id: &str) -> String {
+    let key = crate::url_key::key(crate::url_key::LEAD, project_id);
+    format!("http://127.0.0.1:{mcp_port}/mcp?lead={project_id}&key={key}")
+}
+
+/// Where a Lead's news is read from; same scope and key as `lead_url`. The ONLY builder.
+pub fn lead_news_url(mcp_port: u16, project_id: &str) -> String {
+    let key = crate::url_key::key(crate::url_key::LEAD, project_id);
+    format!("http://127.0.0.1:{mcp_port}/lead-news?lead={project_id}&key={key}")
+}
+
 /// Write the per-Conductor mcp-config into Conduit's data dir; return its path.
 pub fn write_mcp_config(mcp_port: u16, conductor_id: &str) -> Option<String> {
     let path = crate::store::data_dir().join(format!("conductor-mcp-{conductor_id}.json"));
@@ -473,6 +486,8 @@ pub struct FleetState {
     spawn_timestamps: Mutex<HashMap<String, VecDeque<Instant>>>,
     /// Worker news waiting to be typed into each Conductor. See `fleet_news`.
     pub news: crate::fleet_news::NewsQueue,
+    /// News for a project's Lead, which asks for it instead of being typed at.
+    pub lead_news: crate::lead_news::LeadNews,
     /// Counts every status change and every posted result, so `fleet_wait` can sleep on
     /// the pair instead of polling. The number only ever goes up.
     changes: (Mutex<u64>, std::sync::Condvar),
@@ -721,6 +736,19 @@ pub fn request_stop_confirmation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leads_addresses_carry_its_project_and_its_own_key() {
+        let k = crate::url_key::key(crate::url_key::LEAD, "p1");
+        assert_eq!(
+            lead_url(8475, "p1"),
+            format!("http://127.0.0.1:8475/mcp?lead=p1&key={k}")
+        );
+        assert_eq!(
+            lead_news_url(8475, "p1"),
+            format!("http://127.0.0.1:8475/lead-news?lead=p1&key={k}")
+        );
+    }
 
     #[test]
     fn apply_event_maps_lifecycle_to_status() {

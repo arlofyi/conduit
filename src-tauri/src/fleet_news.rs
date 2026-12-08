@@ -222,6 +222,14 @@ impl NewsQueue {
     }
 }
 
+/// Whether a session's news goes to its project's Lead: only one the Lead is driving, and
+/// never a private one. A Lead cannot see a private session (`fleet_caller::snapshot`), so
+/// it cannot have started or messaged one; the second test is for a session made private
+/// AFTER the Lead began driving it.
+pub fn for_lead(session: &crate::store::Session, driven: bool) -> bool {
+    driven && !crate::fleet_caller::is_private(session)
+}
+
 /// The hook server's entry point: one lifecycle event from `session`.
 ///
 /// A worker's wake-eligible event is queued for its project's Conductor and a delivery
@@ -255,7 +263,16 @@ pub fn on_hook_event(
         }
         // No Conductor other than this session: either the project has none, or this IS it.
         None if me.role == crate::store::SessionRole::Conductor => session.to_string(),
-        None => return None,
+        None => {
+            // No Conductor at all. The project's Lead hears of it if it is driving this
+            // session; nothing is typed anywhere, the agents engine asks for its news.
+            if for_lead(me, fleet.lead_news.drives(&snap.project_id, session)) {
+                let news = News::from_event(session, &me.name, event, body)?;
+                fleet.lead_news.push(&snap.project_id, news);
+                fleet.notify_changed();
+            }
+            return None;
+        }
     };
     kick(pty.clone(), fleet.clone(), conductor.clone());
     Some(conductor)
@@ -351,6 +368,32 @@ pub fn pass(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_driven_session_that_is_not_private_is_news_for_a_lead() {
+        let dir =
+            std::env::temp_dir().join(format!("conduit_fleet_news_lead_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::store::Store::for_test(&dir);
+        let project = store.add_project("/repo".into(), store.active_profile());
+        let mut s = store
+            .add_session(
+                &project.id,
+                "w".into(),
+                false,
+                crate::agent::AgentId::Claude,
+                crate::store::SessionRole::Worker,
+            )
+            .unwrap();
+        assert!(!for_lead(&s, false), "a person's own session wakes nobody");
+        assert!(for_lead(&s, true));
+        s.silo = true;
+        assert!(!for_lead(&s, true), "made private after the Lead drove it");
+        s.silo = false;
+        s.local_only = true;
+        assert!(!for_lead(&s, true));
+    }
 
     fn news(id: &str, what: What) -> News {
         News {

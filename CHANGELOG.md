@@ -20,6 +20,17 @@ All notable changes to Conduit are documented here. This project uses
   the note's menu: the notes within one to five links of it, with switches for incoming,
   outgoing and neighbour links.
 
+- **Added — project Lead.** Click a project's name to chat with its Lead. It reads the
+  repository, starts and briefs sessions in that project, and tells you in the chat when one
+  of them finishes or needs you. Private sessions stay out of its sight. macOS, with the
+  agents engine; a project that has a Conductor session keeps it, and its Lead then only
+  answers questions until you remove the Conductor from the Lead's chat.
+- **Added — session cards in the Lead's chat.** A reply that started a session, or sent one
+  more work, shows a card for it with what it is doing now. Click it to open that session.
+- **Changed — folding a project.** A project is folded and unfolded with its arrow. Where
+  the agents engine is available the name opens the Lead; elsewhere it still folds.
+- **Changed — the Conductor option.** The New Session dialog no longer offers a Conductor
+  where a project has a Lead to open. Existing Conductor sessions are untouched.
 - **Changed — the right column has six tabs.** Files, Changes and History sit on top;
   Terminals, Session and Activity below. Session holds Model, Subagents (the old Agents tab)
   and Agent profile as collapsible sections. Activity holds Jobs, Decisions and Messages

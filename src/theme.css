@@ -305,6 +305,37 @@ button {
   background: var(--hover);
 }
 
+/* The project whose Lead is on screen: the same mark a selected session row carries. */
+.project-head.selected {
+  background: var(--selection-bg);
+}
+
+/* The fold arrow is its own button so the name is free to open the Lead. The negative
+   margin gives it a hit area larger than the 12px glyph without moving the row's text. */
+.project-fold {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: -3px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.project-fold:hover {
+  background: var(--hover);
+}
+
+.project-fold:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .project-head .name {
   color: var(--text-bright);
   font-size: 12.5px;
@@ -6579,15 +6610,31 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
 .hold-dock > * { pointer-events: auto; }
 .ask-dock-more { margin-top: 6px; text-align: right; font-size: 10.5px; color: var(--text-mid); }
 /* Tool permission card: the ask card's chrome, with the tool's summary as a code line. */
-.perm-card-tool { font-family: var(--mono-font); font-size: 14px; }
-.perm-card-cmd {
-  margin: 0 0 2px; padding: 8px 10px; max-height: 132px; overflow: auto;
-  border-radius: 8px; border: 1px solid var(--border); background: var(--panel-bg); color: var(--text-bright);
-  font: 12px/1.45 var(--mono-font); white-space: pre-wrap; overflow-wrap: anywhere;
+/* It is wider and roomier than a question card: a command is long, and at the question
+   card's 300px it wrapped mid-word into a box a few lines tall. */
+.perm-card { width: 400px; max-width: calc(100vw - 32px); padding: 18px 18px 16px; }
+.perm-card .ask-card-q { margin: 0 0 6px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.perm-card .ask-card-who { margin: 0 0 14px; }
+.perm-card .ask-card-name { max-width: 220px; }
+.perm-card-tool {
+  padding: 2px 8px; border-radius: 6px; font: 600 12.5px var(--mono-font);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 30%, transparent);
 }
+/* Breaks at spaces first and inside a word only when one word is wider than the box, so a
+   command reads as words. Scrolls past ten lines or so. */
+.perm-card-cmd {
+  margin: 0; padding: 12px 14px; max-height: 190px; overflow: auto;
+  border-radius: 10px; border: 1px solid var(--border); background: var(--panel-bg); color: var(--text-bright);
+  font: 12px/1.6 var(--mono-font); white-space: pre-wrap; overflow-wrap: break-word; tab-size: 2;
+  scrollbar-width: thin;
+}
+.perm-card .ask-card-ft { margin: 16px 0 0; padding-top: 0; border-top: 0; gap: 8px; }
+.perm-card .ask-card-send { padding: 7px 18px; border-radius: 9px; font-size: 13px; }
+.perm-card .ask-card-note { margin-top: 12px; }
 .perm-card-deny {
-  flex: none; padding: 5px 12px; border-radius: 8px; border: 1px solid var(--border); background: transparent;
-  color: var(--text-bright); font: 600 12.5px var(--ui-font); cursor: pointer;
+  flex: none; padding: 6px 16px; border-radius: 9px; border: 1px solid var(--border); background: transparent;
+  color: var(--text-bright); font: 600 13px var(--ui-font); cursor: pointer;
 }
 .perm-card-deny:hover { background: color-mix(in srgb, var(--text-bright) 6%, transparent); }
 .perm-card-deny:disabled { opacity: 0.4; cursor: default; }

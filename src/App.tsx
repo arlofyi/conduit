@@ -46,6 +46,8 @@ import { RootChatView } from "./components/RootChatView";
 import { NowView } from "./components/NowView";
 // "./agents/index", not "./agents": that name is src/agents.ts, the agent CLI list.
 import { AgentsProvider, AgentView } from "./agents/index";
+import { LeadPanel } from "./components/LeadPanel";
+import { leadProjectOf } from "./leadClick";
 import { StubView } from "./components/StubView";
 import { DocsView } from "./docs/DocsView";
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
@@ -151,6 +153,8 @@ export default function App() {
   const coverActive = rootChatActive || globalView !== null;
   // An agent's chat is a global view too: `agent:<id>`.
   const openAgentId = globalView?.startsWith("agent:") ? globalView.slice("agent:".length) : null;
+  // So is a project's Lead: `lead:<project id>` (leadClick.ts).
+  const openLeadId = leadProjectOf(globalView);
   const openGlobalView = useStore((s) => s.openGlobalView);
   const agentsEnabled = useStore((s) => s.agentsEnabled);
   const openAgent = useCallback((id: string) => openGlobalView(`agent:${id}`), [openGlobalView]);
@@ -1306,6 +1310,9 @@ export default function App() {
           <ErrorBoundary name="global-view">
             {openAgentId !== null ? (
               <AgentView agentId={openAgentId} />
+            ) : openLeadId !== null ? (
+              // Keyed, so one project's Lead never shows under another's name.
+              <LeadPanel key={openLeadId} projectId={openLeadId} />
             ) : globalView === "now" ? (
               <NowView />
             ) : globalView === "docs" ? (

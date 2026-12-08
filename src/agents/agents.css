@@ -86,6 +86,18 @@
   display: block;
   vertical-align: middle;
 }
+/* A fieldset draws a 2px grooved border and a legend sits in it, by the browser's own
+   sheet. Tailwind's reset removes both; without it "How often" in the Hire dialog and the
+   schedule form sat in a white box. */
+:where(.agents-root) :where(fieldset) {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+:where(.agents-root) :where(legend) {
+  padding: 0;
+}
 :where(.agents-root) :where(b, strong) {
   font-weight: bolder;
 }
