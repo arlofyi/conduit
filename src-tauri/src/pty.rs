@@ -68,6 +68,41 @@ impl SinkState {
     }
 }
 
+/// What a newly attached terminal must be sent BEFORE the winsize nudge, in order of
+/// precedence: the cold-spawn snapshot a headless spawn held back (consumed by the caller,
+/// so it reaches the first attach only); else, for a session NOT wrapped in tmux, the output
+/// ring (a plain shell does not repaint on a resize, tmux does); else nothing.
+fn first_frame_decision(
+    held_snapshot: Option<Vec<u8>>,
+    tmux_wrapped: bool,
+    ring: &[u8],
+) -> Option<Vec<u8>> {
+    if let Some(snapshot) = held_snapshot {
+        return Some(snapshot);
+    }
+    if tmux_wrapped {
+        return None;
+    }
+    // The ring drops bytes from its front, so it may open inside a multi-byte character;
+    // skip the continuation bytes (0b10xxxxxx), the same cut `scrollback::trailing` makes.
+    let start = ring
+        .iter()
+        .position(|b| (b & 0b1100_0000) != 0b1000_0000)
+        .unwrap_or(ring.len());
+    let cut = &ring[start..];
+    if cut.is_empty() {
+        None
+    } else {
+        Some(cut.to_vec())
+    }
+}
+
+/// A spawn call on an already-running session only touches its terminal when it brings one.
+/// A headless call (no channel) must leave the attached sink, and the window size, alone.
+fn reattach_touches_terminal(brings_channel: bool) -> bool {
+    brings_channel
+}
+
 type Sink = Arc<Mutex<SinkState>>;
 type Subscribers = Arc<Mutex<Vec<(u64, SyncSender<String>)>>>;
 
@@ -254,6 +289,12 @@ struct PtySession {
     /// out to remote (mobile-bridge) subscribers and new subscriptions are refused. Kept as an
     /// atomic so marking a *running* session sensitive can cut its remote stream immediately.
     suppress_remote: Arc<AtomicBool>,
+    /// The cold-spawn scrollback snapshot a HEADLESS spawn took off disk but had no terminal
+    /// to send to. Handed to the first terminal that attaches (`first_frame_for_attach`).
+    held_snapshot: Option<Vec<u8>>,
+    /// Whether this session's command was wrapped in tmux (always false on Windows). Decides
+    /// whether an attach needs the ring replayed: tmux repaints the whole pane itself.
+    tmux_wrapped: bool,
 }
 
 #[derive(Default)]
@@ -458,7 +499,9 @@ impl PtyManager {
         // POSIX rides build_script's export line (the tmux boundary); Windows rides
         // cmd.env (no tmux there).
         ide_port: Option<u16>,
-        on_event: Channel<String>,
+        // None = headless: start (or find) the session with no terminal attached. A terminal
+        // attaches later by calling spawn again with a channel.
+        on_event: Option<Channel<String>>,
         attachment: Option<String>,
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
@@ -466,12 +509,22 @@ impl PtyManager {
         // a repaint via a winsize nudge, rather than spawning a second process.
         // Single atomic lookup (no contains_key/get gap that could race kill()).
         if let Some(existing) = self.sessions.get(&session_id) {
+            if !reattach_touches_terminal(on_event.is_some()) {
+                // Headless call on a live session: whoever is attached stays attached.
+                return Ok(());
+            }
             if let Ok(s) = existing.lock() {
                 if let Ok(mut sink) = s.sink.lock() {
-                    sink.attach(on_event, attachment);
+                    if let Some(on_event) = on_event {
+                        sink.attach(on_event, attachment);
+                    }
                 }
             }
-            drop(existing); // release the shard guard before resize re-locks it
+            drop(existing); // release the shard guard before replay + resize re-lock it
+                            // What the new terminal needs before the repaint nudge (see `first_frame_for_attach`).
+            if let Some(frame) = self.first_frame_for_attach(&session_id) {
+                self.send_to_current_sink(&session_id, &frame);
+            }
             let _ = self.resize(&session_id, cols, rows.saturating_add(1));
             let _ = self.resize(&session_id, cols, rows);
             return Ok(());
@@ -555,6 +608,11 @@ impl PtyManager {
             cmd
         };
 
+        #[cfg(windows)]
+        let tmux_wrapped = false;
+        #[cfg(not(windows))]
+        let mut tmux_wrapped = false;
+
         #[cfg(not(windows))]
         let mut cmd = {
             let shell = login_shell();
@@ -632,6 +690,7 @@ impl PtyManager {
                     if crate::tmux::has_session(tmux, &session_id) {
                         self.warm_spawns.insert(session_id.clone(), ());
                     }
+                    tmux_wrapped = true;
                     crate::tmux::wrap_command(
                         tmux,
                         Some(&crate::tmux::conf_path()),
@@ -770,7 +829,10 @@ impl PtyManager {
 
         let subscribers: Subscribers = Arc::new(Mutex::new(Vec::new()));
         let subs_for_reader = subscribers.clone();
-        let sink: Sink = Arc::new(Mutex::new(SinkState::attached(on_event, attachment)));
+        let sink: Sink = Arc::new(Mutex::new(match on_event {
+            Some(ch) => SinkState::attached(ch, attachment),
+            None => SinkState::default(),
+        }));
         let output = Arc::new(RingBuffer::new(OUTPUT_RING_BYTES));
         let output_for_reader = output.clone();
         let suppress_flag = Arc::new(AtomicBool::new(suppress_remote));
@@ -789,6 +851,8 @@ impl PtyManager {
                 size: Arc::new((AtomicU16::new(cols), AtomicU16::new(rows))),
                 output,
                 suppress_remote: suppress_flag,
+                held_snapshot: None,
+                tmux_wrapped,
             }),
         );
 
@@ -800,12 +864,20 @@ impl PtyManager {
         // Nothing is emitted for a warm reattach: tmux repaints the pane itself, and a
         // replay on top of that would show the same screen twice.
         if let Some(snapshot) = self.take_cold_scrollback(&session_id) {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(&snapshot);
-            let _ = sink.lock().map(|s| {
-                if let Some(ch) = s.channel.as_ref() {
-                    let _ = ch.send(encoded);
+            let attached = sink.lock().map(|s| s.channel.is_some()).unwrap_or(false);
+            if attached {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&snapshot);
+                let _ = sink.lock().map(|s| {
+                    if let Some(ch) = s.channel.as_ref() {
+                        let _ = ch.send(encoded);
+                    }
+                });
+            } else if let Some(entry) = self.sessions.get(&session_id) {
+                // Headless: no terminal to send it to, so keep it for the first attach.
+                if let Ok(mut session) = entry.lock() {
+                    session.held_snapshot = Some(snapshot);
                 }
-            });
+            }
         }
 
         // The reader self-reaps its map entry when the child exits on its own (below), so
@@ -1046,6 +1118,8 @@ impl PtyManager {
                 size: Arc::new((AtomicU16::new(80), AtomicU16::new(24))),
                 output: Arc::new(RingBuffer::new(4096)),
                 suppress_remote: Arc::new(AtomicBool::new(false)),
+                held_snapshot: None,
+                tmux_wrapped: false,
             }),
         );
         rx
@@ -1192,6 +1266,31 @@ impl PtyManager {
         // scrollback rather than replaying stale content twice.
         crate::scrollback::remove(session_id);
         Some(snapshot)
+    }
+
+    /// The bytes a terminal that has just attached to a RUNNING session must be sent before
+    /// the winsize nudge: the snapshot a headless cold spawn held back (taken, so only the
+    /// first attach gets it), else the output ring for a session not wrapped in tmux, else
+    /// None (tmux repaints the whole pane itself).
+    pub fn first_frame_for_attach(&self, session_id: &str) -> Option<Vec<u8>> {
+        let entry = self.sessions.get(session_id)?;
+        let mut session = entry.lock().ok()?;
+        let ring = session.output.tail_bytes(crate::scrollback::MAX_BYTES);
+        let held = session.held_snapshot.take();
+        first_frame_decision(held, session.tmux_wrapped, &ring)
+    }
+
+    /// Send raw bytes to the session's current desktop channel, encoded exactly as the
+    /// reader thread encodes output. No channel, or a failed send, is silently nothing.
+    fn send_to_current_sink(&self, session_id: &str, bytes: &[u8]) {
+        let Some(entry) = self.sessions.get(session_id) else {
+            return;
+        };
+        let Ok(session) = entry.lock() else {
+            return;
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let _ = send_to_sink(&session.sink, encoded);
     }
 
     /// Detach a session's desktop consumer (its window closed). The PTY, tmux session and
@@ -2105,6 +2204,52 @@ mod tests {
     // imports (same pattern as the hooks.rs test module).
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn attach_under_tmux_replays_nothing() {
+        assert_eq!(first_frame_decision(None, true, b"some output"), None);
+    }
+
+    #[test]
+    fn attach_without_tmux_replays_the_ring() {
+        assert_eq!(
+            first_frame_decision(None, false, b"prompt$ ls\r\n"),
+            Some(b"prompt$ ls\r\n".to_vec())
+        );
+        // The replay is cut on a code-point boundary, like a scrollback snapshot.
+        let mut ring = vec![0xA9u8]; // continuation byte of a split sequence
+        ring.extend_from_slice("ok".as_bytes());
+        assert_eq!(
+            first_frame_decision(None, false, &ring),
+            Some(b"ok".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_snapshot_held_by_a_headless_spawn_goes_to_the_first_attach_only() {
+        // First attach: the held snapshot wins, under tmux or not.
+        assert_eq!(
+            first_frame_decision(Some(b"old".to_vec()), true, b"ring"),
+            Some(b"old".to_vec())
+        );
+        assert_eq!(
+            first_frame_decision(Some(b"old".to_vec()), false, b"ring"),
+            Some(b"old".to_vec())
+        );
+        // It was taken, so the next attach sees none and falls back to the tmux rule.
+        assert_eq!(first_frame_decision(None, true, b"ring"), None);
+    }
+
+    #[test]
+    fn an_empty_ring_replays_nothing() {
+        assert_eq!(first_frame_decision(None, false, b""), None);
+    }
+
+    #[test]
+    fn a_headless_call_on_a_running_session_leaves_the_terminal_alone() {
+        assert!(!reattach_touches_terminal(false));
+        assert!(reattach_touches_terminal(true));
+    }
 
     #[test]
     fn output_batch_after_quiet_spell_is_not_held() {

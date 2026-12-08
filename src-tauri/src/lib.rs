@@ -119,7 +119,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use tauri::ipc::Channel;
 use tauri::{Emitter, Manager, State};
 
 use hooks::HookState;
@@ -210,8 +209,12 @@ fn pty_spawn(
     // server and points claude at it. None = true (the pref's default), so older
     // frontends keep announcing without resending the arg.
     announce_ide: Option<bool>,
-    on_event: Channel<String>,
+    // Optional: omitted = HEADLESS spawn (the session starts with no terminal attached; one
+    // attaches later by calling again with a channel). `Option<Channel>` is not a valid
+    // command argument, so the id is read and bound to the calling webview below.
+    on_event: Option<tauri::ipc::JavaScriptChannelId>,
     attachment: Option<String>,
+    webview: tauri::Webview,
     pty: State<Arc<PtyManager>>,
     hook_state: State<Arc<HookState>>,
     fleet: State<Arc<crate::fleet::FleetState>>,
@@ -817,7 +820,7 @@ fn pty_spawn(
         resume_token,
         strict_mcp,
         ide_port,
-        on_event,
+        on_event.map(|id| id.channel_on(webview)),
         attachment,
     );
     match &res {
