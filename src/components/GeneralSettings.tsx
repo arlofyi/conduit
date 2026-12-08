@@ -3,7 +3,7 @@ import { desktopOs, shiftShortcut } from "../platform";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
-import { Button, ButtonRow, SettingRow } from "./ui";
+import { Button, SettingRow } from "./ui";
 
 /** Mirrors `cli_shim::ShimStatus` (serde camelCase). */
 type ShimStatus = {
@@ -108,18 +108,16 @@ export function GeneralSettings() {
         id="welcome-again"
         title="The welcome"
         detail="What a new copy of Conduit opens on: what it needs on this computer, a first project, a theme. Showing it again changes nothing you have set up."
-        control={
-          <ButtonRow align="start">
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setShowSettings(false);
-                showWelcomeAgain();
-              }}
-            >
-              Show it again
-            </Button>
-          </ButtonRow>
+        trailing={
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setShowSettings(false);
+              showWelcomeAgain();
+            }}
+          >
+            Show it again
+          </Button>
         }
       />
 
@@ -277,22 +275,22 @@ export function GeneralSettings() {
             </>
           ) : undefined
         }
-        control={
-          <ButtonRow align="start">
+        trailing={
+          <>
             {shim?.outdated && (
               <Button variant="primary" onClick={() => void runShim("install_cli_shim")}>
-                Update command line tool
+                Update
               </Button>
             )}
             <Button
-              variant={shim?.installed ? "danger" : "secondary"}
+              variant="secondary"
               onClick={() =>
                 void runShim(shim?.installed ? "remove_cli_shim" : "install_cli_shim")
               }
             >
               {shim?.installed ? "Remove" : "Install"}
             </Button>
-          </ButtonRow>
+          </>
         }
       />
     </div>

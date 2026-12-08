@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { looksAbsolute, projectToOpen, tabTarget } from "./welcomeRules";
+import { projectToOpen, tabTarget } from "./welcomeRules";
 
 describe("projectToOpen", () => {
   const visible = ["a", "b", "c"];
@@ -48,20 +48,5 @@ describe("tabTarget", () => {
 
   it("with nothing to focus, Tab goes nowhere", () => {
     expect(tabTarget(0, -1, false)).toBe(-1);
-  });
-});
-
-describe("looksAbsolute", () => {
-  it("takes POSIX and Windows absolute paths", () => {
-    expect(looksAbsolute("/Users/you/code/app")).toBe(true);
-    expect(looksAbsolute("C:\\code\\app")).toBe(true);
-    expect(looksAbsolute("\\\\server\\share\\app")).toBe(true);
-  });
-
-  it("refuses what the store would take as written and never find", () => {
-    expect(looksAbsolute("~/code/app")).toBe(false);
-    expect(looksAbsolute("code/app")).toBe(false);
-    expect(looksAbsolute("./app")).toBe(false);
-    expect(looksAbsolute("")).toBe(false);
   });
 });

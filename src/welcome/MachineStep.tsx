@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
+import type { AgentId, AgentInfo } from "../agents";
 import { desktopOs } from "../platform";
 import { StateMark } from "./StateMark";
 import { Btn, Check, Copy, External, Step, StepFooter } from "./StepParts";
@@ -17,8 +18,6 @@ import {
 interface MachineStepProps {
   onBack: () => void;
   onNext: () => void;
-  /** Leaves the welcome and opens Settings on Agents. */
-  onMoreAgents: () => void;
 }
 
 const OS = desktopOs(typeof navigator === "undefined" ? "" : navigator.userAgent);
@@ -31,15 +30,16 @@ const OS = desktopOs(typeof navigator === "undefined" ? "" : navigator.userAgent
  * Nothing here stops you going on: Conduit opens without any of it, and says where each
  * thing is missed.
  */
-export function MachineStep({ onBack, onNext, onMoreAgents }: MachineStepProps) {
+export function MachineStep({ onBack, onNext }: MachineStepProps) {
   const agents = useStore((s) => s.agents);
   const installAgent = useStore((s) => s.installAgent);
 
   const [facts, setFacts] = useState<SetupFacts>();
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
-  const [installing, setInstalling] = useState(false);
-  const [installError, setInstallError] = useState<string | null>(null);
+  /** The agent whose installer is running. One at a time: they share a package manager. */
+  const [installing, setInstalling] = useState<AgentId | null>(null);
+  const [installError, setInstallError] = useState<{ id: AgentId; says: string } | null>(null);
   const alive = useRef(true);
   const inFlight = useRef(false);
 
@@ -72,13 +72,13 @@ export function MachineStep({ onBack, onNext, onMoreAgents }: MachineStepProps) 
     };
   }, [check]);
 
-  const install = async () => {
-    setInstalling(true);
+  const install = async (id: AgentId) => {
+    setInstalling(id);
     setInstallError(null);
-    const failed = await installAgent("claude");
+    const failed = await installAgent(id);
     if (!alive.current) return;
-    setInstalling(false);
-    setInstallError(failed);
+    setInstalling(null);
+    setInstallError(failed ? { id, says: failed } : null);
     void check();
   };
 
@@ -103,11 +103,11 @@ export function MachineStep({ onBack, onNext, onMoreAgents }: MachineStepProps) 
       {facts ? (
         <Found
           facts={facts}
+          agents={agents ?? []}
           claudeInstall={claudeInstall}
           installing={installing}
           installError={installError}
-          onInstall={() => void install()}
-          onMoreAgents={onMoreAgents}
+          onInstall={(id) => void install(id)}
         />
       ) : error ? (
         <div className="welcome-notice" role="alert">
@@ -128,17 +128,20 @@ export function MachineStep({ onBack, onNext, onMoreAgents }: MachineStepProps) 
 
 interface FoundProps {
   facts: SetupFacts;
+  /** Every agent Conduit can run, found or not (the store's own scan). */
+  agents: AgentInfo[];
   claudeInstall: string | null;
-  installing: boolean;
-  installError: string | null;
-  onInstall: () => void;
-  onMoreAgents: () => void;
+  installing: AgentId | null;
+  installError: { id: AgentId; says: string } | null;
+  onInstall: (id: AgentId) => void;
 }
 
 /** One list, what Conduit does little without first. Only a row that is not ready says which kind it is. */
-function Found({ facts, claudeInstall, installing, installError, onInstall, onMoreAgents }: FoundProps) {
+function Found({ facts, agents, claudeInstall, installing, installError, onInstall }: FoundProps) {
   const { needed, optional } = setupRows(facts, claudeInstall);
   const others = facts.otherAgents.map((a) => a.label);
+  const more = agents.filter((a) => a.id !== "claude");
+  const [showMore, setShowMore] = useState(false);
 
   return (
     <>
@@ -148,22 +151,60 @@ function Found({ facts, claudeInstall, installing, installError, onInstall, onMo
             key={row.id}
             row={row}
             needed
-            installing={installing}
-            installError={row.id === "claude" ? installError : null}
-            onInstall={onInstall}
+            installing={installing !== null}
+            installError={row.id === "claude" && installError?.id === "claude" ? installError.says : null}
+            onInstall={() => onInstall("claude")}
           />
         ))}
         {optional.map((row) => (
-          <CheckRow key={row.id} row={row} needed={false} installing={false} installError={null} onInstall={onInstall} />
+          <CheckRow key={row.id} row={row} needed={false} installing={false} installError={null} onInstall={() => {}} />
         ))}
       </ul>
 
-      <p className="welcome-also">
-        {others.length > 0 && <>Also found: {others.join(", ")}. A session can run any of them. </>}
-        <button type="button" className="welcome-link" onClick={onMoreAgents}>
-          More agents
-        </button>
-      </p>
+      <div className="welcome-also">
+        <p>
+          {others.length > 0
+            ? `Also found: ${others.join(", ")}. A session can run any of them. `
+            : "Conduit runs other agents too. "}
+          {more.length > 0 && (
+            <button
+              type="button"
+              className="welcome-link"
+              aria-expanded={showMore}
+              onClick={() => setShowMore((shown) => !shown)}
+            >
+              {showMore ? "Fewer agents" : "More agents"}
+            </button>
+          )}
+        </p>
+
+        {showMore && (
+          <ul className="welcome-agents">
+            {more.map((agent) => (
+              <li key={agent.id} className="welcome-agent">
+                <StateMark state={agent.found ? "ready" : "missing"} />
+                <h3 className="welcome-name">{agent.label}</h3>
+                {agent.found ? (
+                  <span className="welcome-agent-found yes">Found</span>
+                ) : agent.installCommand ? (
+                  <Btn small disabled={installing !== null} onClick={() => onInstall(agent.id)}>
+                    {installing === agent.id ? "Installing" : "Install"}
+                  </Btn>
+                ) : (
+                  <span className="welcome-agent-found">Not found</span>
+                )}
+              </li>
+            ))}
+            {installError && installError.id !== "claude" && (
+              <li className="welcome-agent">
+                <p className="welcome-note bad" role="alert">
+                  The install did not finish. {installError.says}
+                </p>
+              </li>
+            )}
+          </ul>
+        )}
+      </div>
     </>
   );
 }

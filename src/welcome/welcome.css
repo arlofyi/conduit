@@ -616,8 +616,53 @@
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--text-dim);
+}
+
+.welcome-also > p {
   -webkit-user-select: text;
   user-select: text;
+}
+
+.welcome-also .welcome-link {
+  font-size: inherit;
+}
+
+.welcome-agents {
+  margin-top: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  list-style: none;
+  animation: welcome-rise-in 200ms var(--w-ease) both;
+}
+
+.welcome-agent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 5px 8px 5px 12px;
+  border-top: 1px solid var(--w-line);
+  background: var(--w-raise-quiet);
+}
+
+.welcome-agent:first-child {
+  border-top: 0;
+}
+
+.welcome-agent .welcome-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.welcome-agent-found {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.welcome-agent-found.yes {
+  color: var(--text-mid);
 }
 
 .welcome-skeleton {
@@ -715,6 +760,55 @@
   font-weight: 600;
   line-height: 24px;
   text-align: center;
+}
+
+.welcome-card-add {
+  border-top: 1px solid var(--w-line);
+}
+
+.welcome-card-add:first-child {
+  border-top: 0;
+}
+
+.welcome-card-add button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-mid);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
+}
+
+.welcome-card-add button:hover:not(:disabled) {
+  background: var(--w-accent-wash);
+  color: var(--text-bright);
+}
+
+.welcome-card-add button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: -2px;
+}
+
+.welcome-swatch.add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--w-line-strong);
+  background: transparent;
+  color: var(--text-mid);
+}
+
+.welcome-card + .welcome-note {
+  margin-top: 10px;
 }
 
 .welcome-tip-mark {

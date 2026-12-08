@@ -2077,8 +2077,12 @@ Ported from Conduit Rooms' welcome; its files there are the visual reference.
   fed by `useVisibleProjects`): added on this run, else the one already selected, else the
   first visible. `projects[0]` may belong to another profile, and "Show it again" must not
   move the person off the project they are in.
-- **The project step checks the folder exists** (`dir_exists`) and that the path is
-  absolute: `Store::add_project` keeps any string it is given and never fails.
+- **The project step adds only through the system's folder window**, and stays on the
+  step so the list grows as folders are chosen. No typed path: `Store::add_project` keeps
+  any string it is given and never fails, so free text made projects that point nowhere.
+  A folder that is already a project is matched (`matchProjectByPath`), never added twice.
+- **"More agents" opens inside the computer check**, drawn from the store's own agent scan
+  with the store's `installAgent`. It must not leave the welcome for Settings.
 - **Rust owns the install lines** (`AgentInfo.install_command`, `tmux::install_hint_here`,
   `git_install_hint`); `setupRows.ts` only words them. tmux is absent from the facts on
   Windows and curl is present only on Linux, and the rows follow.

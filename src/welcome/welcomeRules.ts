@@ -36,11 +36,3 @@ export function tabTarget(count: number, current: number, shift: boolean): numbe
   if (shift && current === 0) return count - 1;
   return null;
 }
-
-/**
- * True for a path the project store can find again. It keeps a path exactly as given, so
- * `~/code` or `code/app` would become a project that points nowhere.
- */
-export function looksAbsolute(path: string): boolean {
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
-}

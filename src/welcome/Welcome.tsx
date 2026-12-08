@@ -40,8 +40,6 @@ export function Welcome() {
   const selectedProjectId = useStore((s) => s.selectedProjectId);
   const leaveWelcome = useStore((s) => s.leaveWelcome);
   const selectProject = useStore((s) => s.selectProject);
-  const setSettingsTab = useStore((s) => s.setSettingsTab);
-  const setShowSettings = useStore((s) => s.setShowSettings);
 
   const [at, setAt] = useState(0);
   const [heading, setHeading] = useState<"forward" | "back">("forward");
@@ -94,13 +92,6 @@ export function Welcome() {
     leaveWelcome();
   };
 
-  /** The full list of agents lives in Settings; the welcome only names what it found. */
-  const moreAgents = () => {
-    leaveWelcome();
-    setSettingsTab("agents");
-    setShowSettings(true);
-  };
-
   const step = STEPS[at];
 
   return (
@@ -131,9 +122,7 @@ export function Welcome() {
           {/* Keyed by step, so each one arrives as itself and takes the keyboard. */}
           <div key={step.id} className={`welcome-step ${heading}`}>
             {step.id === "hello" && <HelloStep onNext={next} />}
-            {step.id === "machine" && (
-              <MachineStep onBack={back} onNext={next} onMoreAgents={moreAgents} />
-            )}
+            {step.id === "machine" && <MachineStep onBack={back} onNext={next} />}
             {step.id === "project" && (
               <ProjectStep onBack={back} onNext={next} onAdded={setAddedId} />
             )}
