@@ -792,7 +792,7 @@ export function GroupTabStrip({
       />
       </div>
       {/* Row 2: the session this pane is showing. */}
-      <div className="session-row">
+      <div className="pane-session-row">
         <div className="crumbs">
           {activeTab && (
             <>
@@ -839,7 +839,7 @@ export function GroupTabStrip({
             </button>
           )}
         </div>
-        <div className="session-row-fill" data-tauri-drag-region />
+        <div className="pane-session-fill" data-tauri-drag-region />
         {/* The terminal is the pane's view and needs no button. Chat is the one other face:
             it covers the terminal, which never stops running under it (see SessionChat). */}
         {richSessionView && activeFound && activeTab && (

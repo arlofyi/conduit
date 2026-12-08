@@ -2058,6 +2058,10 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   only with the rich session view switched on. A Terminal/Changes switch was built and
   removed on the founder's word (2026-12-09): Changes already has its tab in the right
   column.
+- **The second row is `.pane-session-row`, never `.session-row`.** That name is the
+  sidebar's session row; the first cut reused it and the header's flex, padding and
+  background landed on every sidebar row. Check a new class against `theme.css` first: it
+  is one unlayered file with no scoping.
 - The pill beside the status is the session's agent. Rooms shows "in Conduit" there, which
   says nothing inside Conduit.
 

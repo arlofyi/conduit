@@ -33,6 +33,9 @@ All notable changes to Conduit are documented here. This project uses
   Docs (and undo from Settings → Docs → Agents). Settings → Docs → Agents → Hired agents
   is Off, Read, or Read and write; while it is off they have no document tools.
 
+- **Changed — the command palette is easier to read.** Commands are set in the interface
+  font with more room per row, group names read as headings, a row under "Settings" no
+  longer repeats the word, and the keys that move, run and close are shown along the bottom.
 - **Changed — a pane's header is two rows.** The top row holds only the tabs and scrolls
   sideways when there are many (a wheel or trackpad moves it, and it follows the tab you
   switch to). The row under it says which session the pane is showing: project, name,

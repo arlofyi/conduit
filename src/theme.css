@@ -1730,7 +1730,7 @@ button {
 .tab-row::-webkit-scrollbar {
   display: none;
 }
-.session-row {
+.pane-session-row {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1743,10 +1743,10 @@ button {
   scrollbar-width: none;
   background: var(--panel-bg);
 }
-.session-row::-webkit-scrollbar {
+.pane-session-row::-webkit-scrollbar {
   display: none;
 }
-.session-row-fill {
+.pane-session-fill {
   flex: 1 1 0;
   align-self: stretch;
   min-width: 8px;
@@ -5109,6 +5109,93 @@ input[type="number"]:focus {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ---- The command palette ----
+   Same shell as Quick Open and Find in Files, which list paths and stay monospace. This one
+   lists actions, so it reads as interface: the interface font, rows with room, headings
+   that look like headings, and the keys along the bottom. */
+.palette.palette-commands {
+  width: min(620px, calc(100vw - 80px));
+  max-height: min(560px, 68vh);
+  border-radius: 12px;
+  border-color: color-mix(in srgb, var(--text-dim) 35%, var(--border));
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+}
+.palette-commands .palette-input {
+  font-family: var(--ui-font);
+  font-size: 15px;
+  padding: 15px 18px;
+  background: transparent;
+}
+.palette-commands .palette-input::placeholder {
+  color: var(--text-dim);
+}
+.palette-commands .palette-list {
+  padding: 6px 6px 8px;
+  scrollbar-width: thin;
+}
+.palette-commands .palette-group {
+  font-family: var(--ui-font);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  padding: 12px 12px 5px;
+}
+.palette-commands .palette-list > div:first-child .palette-group {
+  padding-top: 6px;
+}
+.palette-commands .palette-row {
+  align-items: center;
+  font-family: var(--ui-font);
+  font-size: 13px;
+  line-height: 18px;
+  padding: 7px 12px;
+  border-radius: 7px;
+  color: color-mix(in srgb, var(--text-bright) 78%, var(--text-mid));
+}
+/* The pointer moves the selection (`onMouseEnter`), so hover has nothing of its own to say. */
+.palette-commands .palette-row:hover {
+  background: none;
+}
+.palette-commands .palette-row.selected {
+  background: color-mix(in srgb, var(--accent) 17%, transparent);
+  color: var(--text-bright);
+}
+.palette-commands .palette-cmd-meta,
+.palette-commands .palette-cmd-note {
+  font-family: var(--mono-font);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.palette-commands .palette-file {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+.palette-foot {
+  display: flex;
+  gap: 16px;
+  justify-content: flex-end;
+  padding: 8px 14px;
+  font-size: 11px;
+  color: var(--text-dim);
+  border-top: 1px solid var(--border);
+}
+.palette-foot kbd {
+  display: inline-block;
+  min-width: 16px;
+  margin-right: 3px;
+  padding: 0 4px;
+  font: 10.5px/15px var(--ui-font);
+  text-align: center;
+  color: var(--text-mid);
+  background: var(--selection-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
 }
 
 .palette-empty {
