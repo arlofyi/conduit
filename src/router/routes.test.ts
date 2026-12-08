@@ -16,6 +16,7 @@ const table: Array<[string, Route]> = [
   ["/docs", { name: "docs" }],
   ["/agents/a1", { name: "agent", agentId: "a1" }],
   ["/lead/p1", { name: "lead", projectId: "p1" }],
+  ["/plugin/linear/issues", { name: "plugin", pluginId: "linear", viewId: "issues" }],
 ];
 
 describe("parse/format", () => {
@@ -31,6 +32,7 @@ describe("parse/format", () => {
     "/project/a/other", "/project/a/board/x", "/project/%E0%A4%A/board", "/rooms/%",
     "project/a", "/agents", "/agents/", "/agents/a/b", "/agent/a", "/lead", "/lead/",
     "/lead/p/x", "/agents/%", "/lead/%E0%A4%A",
+    "/plugin", "/plugin/linear", "/plugin/linear/issues/extra", "/plugin//issues", "/plugin/li near/x",
   ])("parses %j to home", (p) => {
     expect(parseRoute(p)).toEqual(HOME);
   });
@@ -96,6 +98,7 @@ describe("resolveRoute", () => {
     session: (p, id) => p === "p" && id === "s",
     room: (id) => id === "r",
     boardEnabled: true, continuityEnabled: true, canvasEnabled: true, agentsEnabled: true,
+    pluginPage: () => false,
   };
 
   it("returns the same object when nothing changes", () => {
@@ -142,5 +145,15 @@ describe("resolveRoute", () => {
   it("an agent id is not checked: the page handles an unknown one", () => {
     const r: Route = { name: "agent", agentId: "never-heard-of-it" };
     expect(resolveRoute(r, e)).toBe(r);
+  });
+  it("a plugin page resolves only while its plugin has registered it", () => {
+    const r = { name: "plugin", pluginId: "a", viewId: "x" } as const;
+    expect(resolveRoute(r, { ...e, pluginPage: () => true })).toEqual(r);
+    expect(resolveRoute(r, { ...e, pluginPage: () => false })).toEqual(HOME);
+  });
+  it("sameRoute compares both ids", () => {
+    const a = { name: "plugin", pluginId: "a", viewId: "x" } as const;
+    expect(sameRoute(a, { ...a })).toBe(true);
+    expect(sameRoute(a, { ...a, viewId: "y" })).toBe(false);
   });
 });

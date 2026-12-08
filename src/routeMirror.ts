@@ -60,6 +60,7 @@ export function projectModeOf(mode: CenterMode): ProjectMode {
  *   cleared, `selectedProjectId` KEPT. It is the "last project": the sidebar, the
  *   cover-exit route and several helpers read it while a cover is up. No `centerMode`
  *   entry changes. `globalView` is the spelling main's readers expect (`agent:<id>`).
+ * - `plugin`: a cover with no field of its own: every cover cleared, `selectedProjectId` KEPT.
  * - `lead`: as a cover, `globalView` = `lead:<project id>`, but `selectedProjectId` is the
  *   Lead's project (when the profile shows it), as `openLead` did before routes.
  *
@@ -128,6 +129,15 @@ export function mirrorOf(route: Route, prev: Mirror, keep?: readonly string[]): 
         selectedProjectId: kept(),
         selectedRootChatId: null,
         globalView: `${AGENT_PREFIX}${route.agentId}`,
+        canvasOpen: false,
+        centerMode: prev.centerMode,
+      };
+    case "plugin":
+      // A plugin's page is a cover like Now: the last project is kept for the way back.
+      return {
+        selectedProjectId: kept(),
+        selectedRootChatId: null,
+        globalView: null,
         canvasOpen: false,
         centerMode: prev.centerMode,
       };

@@ -10,6 +10,7 @@ import * as TauriEvent from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore, type ToastKind } from "../../store";
 import { router, type Router } from "../../router/history";
+import type { Route } from "../../router/routes";
 import { AppEvents } from "./events";
 import { Plugin, type PluginApp } from "./plugin";
 import { HOST_MODULES, makeRequire } from "./requireShim";
@@ -64,7 +65,8 @@ export function buildApp(id: string): ConduitApp {
     store: useStore,
     invoke,
     router,
-    navigate: (route) => router.navigate(route as Parameters<Router["navigate"]>[0]),
+    // `unknown` for plugin authors; a plugin's own page is `Plugin.openPage`.
+    navigate: (route) => router.navigate(route as Route),
     React,
     events: appEvents,
     toast: (body, kind) => useStore.getState().pushToast(body, kind),

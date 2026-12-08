@@ -12,9 +12,13 @@ export type Route =
   | { name: "work" }
   | { name: "docs" }
   | { name: "agent"; agentId: string }
-  | { name: "lead"; projectId: string };
+  | { name: "lead"; projectId: string }
+  | { name: "plugin"; pluginId: string; viewId: string };
 
 const HOME: Route = { name: "home" };
+
+/** A plugin id or a plugin's page id, as it may appear in `/plugin/<pluginId>/<viewId>`. */
+const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]*$/i;
 
 export function parseRoute(path: string): Route {
   try {
@@ -32,6 +36,10 @@ export function parseRoute(path: string): Route {
         return seg.length === 2 ? { name: "agent", agentId: a } : HOME;
       case "lead":
         return seg.length === 2 ? { name: "lead", projectId: a } : HOME;
+      case "plugin":
+        return seg.length === 3 && PLUGIN_ID.test(a) && PLUGIN_ID.test(b)
+          ? { name: "plugin", pluginId: a, viewId: b }
+          : HOME;
       case "project":
         if (seg.length === 2) return { name: "project", projectId: a, mode: "panes" };
         if (seg.length === 3 && (b === "board" || b === "continuity"))
@@ -55,6 +63,7 @@ export function formatRoute(r: Route): string {
     case "room": return `/rooms/${e(r.chatId)}`;
     case "agent": return `/agents/${e(r.agentId)}`;
     case "lead": return `/lead/${e(r.projectId)}`;
+    case "plugin": return `/plugin/${e(r.pluginId)}/${e(r.viewId)}`;
     case "project": {
       const base = `/project/${e(r.projectId)}`;
       if (r.mode === "board" || r.mode === "continuity") return `${base}/${r.mode}`;
@@ -71,6 +80,8 @@ export function sameRoute(a: Route, b: Route): boolean {
   if (a.name === "room" && b.name === "room") return a.chatId === b.chatId;
   if (a.name === "agent" && b.name === "agent") return a.agentId === b.agentId;
   if (a.name === "lead" && b.name === "lead") return a.projectId === b.projectId;
+  if (a.name === "plugin" && b.name === "plugin")
+    return a.pluginId === b.pluginId && a.viewId === b.viewId;
   return true;
 }
 
@@ -85,6 +96,9 @@ export type Exists = {
    *  list arrives asynchronously from the engine), so an agent route only needs the engine:
    *  an unknown id is the page's to handle, as `AgentView` already does. */
   agentsEnabled: boolean;
+  /** A plugin that is running has registered this page (`<pluginId>:<viewId>` in the
+   *  registry's `pages`). The store answers it; this module never reads the registry. */
+  pluginPage(pluginId: string, viewId: string): boolean;
 };
 
 /** Returns `r` itself when nothing needs to change, a new object otherwise. */
@@ -94,6 +108,7 @@ export function resolveRoute(r: Route, e: Exists): Route {
     case "room": return e.room(r.chatId) ? r : HOME;
     case "agent": return e.agentsEnabled ? r : HOME;
     case "lead": return e.agentsEnabled && e.project(r.projectId) ? r : HOME;
+    case "plugin": return e.pluginPage(r.pluginId, r.viewId) ? r : HOME;
     case "project": {
       if (!e.project(r.projectId)) return HOME;
       if ((r.mode === "board" && !e.boardEnabled) || (r.mode === "continuity" && !e.continuityEnabled))

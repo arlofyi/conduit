@@ -107,6 +107,16 @@ describe("mirrorOf", () => {
     });
   });
 
+  it("a plugin page keeps the last project and clears the covers", () => {
+    const prev = base();
+    const out = mirrorOf({ name: "plugin", pluginId: "a", viewId: "x" }, { ...prev, selectedProjectId: "p1", globalView: "now", selectedRootChatId: "c", canvasOpen: true });
+    expect(out).toMatchObject({ selectedProjectId: "p1", globalView: null, selectedRootChatId: null, canvasOpen: false });
+  });
+
+  it("a plugin page is not a workspace route", () => {
+    expect(isWorkspaceRoute({ name: "plugin", pluginId: "a", viewId: "x" })).toBe(false);
+  });
+
   it("a cover moves a kept project that is gone to the first one left", () => {
     // removeProject used to pick projects[0] when the selected one went; under a cover
     // the mirror is the only writer, so the rule lives here.
@@ -235,6 +245,7 @@ describe("coverExit (leaving a room or Now/Work/Docs)", () => {
     continuityEnabled: true,
     canvasEnabled: true,
     agentsEnabled: true,
+    pluginPage: () => false,
     ...over,
   });
   const active = (pid: string) => (pid === "p1" ? "s1" : null);
@@ -310,6 +321,7 @@ describe("coverExit never lands on a project the profile hides", () => {
     continuityEnabled: true,
     canvasEnabled: true,
     agentsEnabled: true,
+    pluginPage: () => false,
   };
   const none = () => null;
   const hidden: Route = { name: "project", projectId: "p1", mode: "board" };

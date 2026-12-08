@@ -68,6 +68,7 @@ import {
   readWelcomeState,
 } from "./welcome/welcomeState";
 import * as registry from "./monaco/registry";
+import { list as listExtensions } from "./extensions/registry";
 import {
   cycleTabRef,
   moveTab as reduceMoveTab,
@@ -2721,6 +2722,8 @@ export const useStore = create<AppState>((set, get) => {
           agentsEnabled: get().agentsEnabled,
         }),
         project: (id) => visibleIds.has(id),
+        // No plugin is loaded yet at launch, and only project routes are remembered.
+        pluginPage: () => false,
       };
       // The launch rule, decided ONCE per app run (a later load must not re-park a session
       // the user has since opened). `working`: only agents that were mid-task when Conduit
@@ -2789,8 +2792,9 @@ export const useStore = create<AppState>((set, get) => {
         go(launch, true);
       }
       // Navigating to the route already in the address bar is a no-op, so mirror it
-      // explicitly; a later `load` (e.g. after removing an account) only re-resolves.
-      applyRoute();
+      // explicitly; a later `load` (e.g. after removing an account) only re-resolves, so it
+      // is a re-apply (the launch route itself is never a plugin page: see `launchExists`).
+      applyRoute(true);
       // One-time move of this machine's legacy "keep running" pins into the store. Main
       // window only (one writer). The localStorage key is removed once every copy landed;
       // a failure keeps it, and the next launch tries again.
@@ -3870,14 +3874,14 @@ export const useStore = create<AppState>((set, get) => {
       set((st) => ({ rootChatItems: { ...st.rootChatItems, [id]: items } }));
     },
 
-    // Leaves a room, a Now/Work/Docs view, an agent's chat or a Lead for the workspace under
-    // it (else home), as clearing both cover fields did before routes. It never closed the
-    // canvas, and still does not.
+    // Leaves a room, a Now/Work/Docs view, an agent's chat, a Lead or a plugin's page for
+    // the workspace under it (else home), as clearing both cover fields did before routes.
+    // It never closed the canvas, and still does not.
     closeRootChat: () => {
       const here = router.current().name;
       if (
         here === "room" || here === "now" || here === "work" || here === "docs" ||
-        here === "agent" || here === "lead"
+        here === "agent" || here === "lead" || here === "plugin"
       )
         go(leaveCover());
     },
@@ -5510,6 +5514,8 @@ function existsIn(
       WINDOWED && !s.windowProfile.isMain,
     ),
     agentsEnabled: s.agentsEnabled,
+    pluginPage: (pluginId, viewId) =>
+      listExtensions("pages").some((e) => e.pluginId === pluginId && e.viewId === viewId),
   };
 }
 
@@ -5558,13 +5564,22 @@ function mirrorFieldsOf(s: AppState): Mirror {
  * A project route's session id is NOT applied here: arriving at `/project/p/s/x` from
  * history (back/forward) selects p in the mode the route names, and opening and focusing
  * x's tab from the URL is the page's job (the next routing task), not the mirror's.
+ *
+ * `reapply` is true when the store changed under a route that was already applied (not a
+ * navigation). A plugin page the person is ON is then left alone: the registry is not
+ * watched, so a plugin that unloaded leaves its route standing and `PluginPage` says so,
+ * rather than an unrelated store change (a project added, a pref flipped) sending the
+ * person home at some later moment. A NAVIGATION to an unregistered page still goes home.
  */
-function applyRoute(): void {
+function applyRoute(reapply = false): void {
   const s = useStore.getState();
   const route = router.current();
+  const exists = existsIn(s);
+  const e: Exists =
+    reapply && route.name === "plugin" ? { ...exists, pluginPage: () => true } : exists;
   // Before `load` has chosen the launch route nothing is resolved: no project is loaded
   // yet, so every project route would read as gone (see `routeReady`).
-  const resolved = routeReady ? resolveRoute(route, existsIn(s)) : route;
+  const resolved = routeReady ? resolveRoute(route, e) : route;
   if (!sameRoute(resolved, route)) {
     router.navigate(resolved, { replace: true });
     return;
@@ -5614,7 +5629,7 @@ useStore.subscribe((s, prev) => {
     s.canvasEnabled !== prev.canvasEnabled ||
     s.agentsEnabled !== prev.agentsEnabled
   )
-    applyRoute();
+    applyRoute(true);
 });
 // route-mirror:end
 
