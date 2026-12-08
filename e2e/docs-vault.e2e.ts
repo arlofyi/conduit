@@ -4,7 +4,8 @@ import { join } from "node:path";
 
 /**
  * Docs against the REAL window: attach a vault, browse it, read a note with Obsidian
- * syntax, follow a link, search, create a note, and see a change made outside Conduit.
+ * syntax, follow a link, search, edit a note and read the file back, create a note, and
+ * see a change made outside Conduit.
  *
  * The vault is a fresh `mkdtemp` folder that this spec attaches by command, so the app
  * never reads the developer's own vault here (Obsidian's registry is only consulted when
@@ -39,6 +40,30 @@ const domClick = (sel: string, text?: string) =>
     sel,
     text,
   ) as Promise<boolean>;
+
+/** Pick an entry of the Live Preview / Source / Reading menu for the open note. */
+const setMode = async (label: string) => {
+  await domClick(".docs-mode");
+  await waitFor(async () => (await count(".docs-menu button")) >= 3, "the mode menu did not open");
+  const picked = await browser.execute((l: string) => {
+    const el = Array.from(document.querySelectorAll(".docs-menu button")).find((b) =>
+      (b.textContent ?? "").trim().endsWith(l),
+    ) as HTMLElement | undefined;
+    el?.click();
+    return !!el;
+  }, label);
+  expect(picked).toBe(true);
+  await waitFor(async () => ((await textOf(".docs-mode")) ?? "").startsWith(label), `the note did not switch to ${label}`);
+};
+
+/** The text CodeMirror is showing for the visible note. */
+const editorText = () =>
+  browser.execute(() => {
+    const host = Array.from(document.querySelectorAll(".docs-editor")).find(
+      (e) => (e as HTMLElement).style.display !== "none",
+    );
+    return host?.querySelector(".cm-content")?.textContent ?? "";
+  }) as Promise<string>;
 
 const treeNames = () =>
   browser.execute(() =>
@@ -107,8 +132,11 @@ describe("Docs vault", () => {
 
   it("draws a note with Obsidian syntax", async () => {
     await domClick(".docs-tree-row", "Alpha");
+    await waitFor(async () => (await textOf(".docs-crumb-name")) === "Alpha", "the note never opened");
+    // A note opens in the editor. Reading is the drawn page; the tab keeps the mode, so the
+    // notes opened in this tab below are drawn too.
+    await setMode("Reading");
     await waitFor(async () => (await textOf(".docs-note h1")) === "Alpha heading", "the note never drew");
-    expect(await textOf(".docs-title")).toBe("Alpha");
     expect(await count(".docs-note table.docs-props tr")).toBe(2);
     // (The embedded section further down adds its own header link to Beta.)
     expect(
@@ -138,12 +166,15 @@ describe("Docs vault", () => {
 
   it("follows a link, and shows where a note is linked from", async () => {
     await domClick('.docs-note a.docs-link[data-vault-target="Beta.md"]:not(.docs-embed-title)');
-    await waitFor(async () => (await textOf(".docs-title")) === "Beta", "the link did not open Beta");
+    await waitFor(async () => (await textOf(".docs-crumb-name")) === "Beta", "the link did not open Beta");
     // Beta links to Alpha through its alias; Alpha links (and embeds) Beta.
-    expect(await count('.docs-note a.docs-link[data-vault-target="Alpha.md"]')).toBe(1);
-    expect(((await textOf(".docs-backlinks")) ?? "").includes("Alpha")).toBe(true);
+    await waitFor(
+      async () => (await count('.docs-note a.docs-link[data-vault-target="Alpha.md"]')) === 1,
+      "Beta's link back to Alpha never drew",
+    );
+    expect(((await textOf(".docs-noteside")) ?? "").includes("Alpha")).toBe(true);
     await domClick(".docs-nav[aria-label=Back]");
-    await waitFor(async () => (await textOf(".docs-title")) === "Alpha", "Back did not return to Alpha");
+    await waitFor(async () => (await textOf(".docs-crumb-name")) === "Alpha", "Back did not return to Alpha");
   });
 
   it("searches every note", async () => {
@@ -157,6 +188,40 @@ describe("Docs vault", () => {
     await domClick(".docs-side-tabs button", "Tags");
     await waitFor(async () => (await count(".docs-tag-row")) === 2, "tags never listed");
     await domClick(".docs-side-tabs button", "Files");
+  });
+
+  it("edits a note, saves it by itself, and follows a change made outside", async () => {
+    const file = join(vault, "Beta.md");
+    const before = readFileSync(file, "utf8");
+    await domClick(".docs-tree-row", "Beta");
+    await waitFor(async () => (await textOf(".docs-crumb-name")) === "Beta", "Beta did not open");
+    await setMode("Live Preview");
+    await waitFor(async () => (await editorText()).includes("Beta heading"), "the editor never showed the note");
+    // Type the way a person does: into the focused editor, at its cursor.
+    const typed = await browser.execute(() => {
+      const host = Array.from(document.querySelectorAll(".docs-editor")).find(
+        (e) => (e as HTMLElement).style.display !== "none",
+      );
+      const content = host?.querySelector(".cm-content") as HTMLElement | null;
+      if (!content) return false;
+      content.focus();
+      return document.execCommand("insertText", false, "Typed in Conduit. ");
+    });
+    expect(typed).toBe(true);
+    await waitFor(
+      async () => readFileSync(file, "utf8").includes("Typed in Conduit. "),
+      "the edit was never saved to the file",
+      12_000,
+    );
+    // Nothing but the typed words changed: same line ends, same everything else.
+    expect(readFileSync(file, "utf8").replace("Typed in Conduit. ", "")).toBe(before);
+    expect(await count(".docs-bar")).toBe(0);
+
+    // With no unsaved edits, a change made by another program replaces what is shown.
+    writeFileSync(file, "# Beta heading\n\nRewritten outside.\n\n## Part two\n\nEmbedded words.\n");
+    await waitFor(async () => (await editorText()).includes("Rewritten outside."), "the outside change never showed", 20_000);
+    expect(await count(".docs-bar")).toBe(0);
+    await shot("4-editor");
   });
 
   it("creates a note as a real file", async () => {
@@ -213,7 +278,54 @@ describe("Docs vault", () => {
     await input.setValue("gam");
     await waitFor(async () => ((await textOf(".palette-row.selected")) ?? "").startsWith("Gamma"), "Gamma not ranked first");
     await browser.keys("Enter");
-    await waitFor(async () => (await textOf(".docs-title")) === "Gamma", "the switcher did not open Gamma");
+    await waitFor(async () => (await textOf(".docs-crumb-name")) === "Gamma", "the switcher did not open Gamma");
     await shot("3-gamma");
+  });
+
+  it("draws the vault as a graph and opens a note from it", async () => {
+    await domClick(".docs-graph-open");
+    await waitFor(async () => (await textOf(".docs-crumb-name")) === "Graph", "the graph tab did not open");
+    const canvas = ".docs-graph:not(.compact) .docs-graph-canvas";
+    // Alpha, Beta, Gamma, Outside, and the note Alpha links to that does not exist.
+    await waitFor(
+      () =>
+        browser.execute((sel: string) => {
+          const c = document.querySelector(sel) as HTMLCanvasElement | null;
+          return c?.dataset.nodes === "5" && c.dataset.idle === "true";
+        }, canvas) as Promise<boolean>,
+      "the graph never settled with its five nodes",
+      30_000,
+    );
+    await shot("5-graph");
+    // Something was painted: the canvas is not blank.
+    const painted = await browser.execute((sel: string) => {
+      const c = document.querySelector(sel) as HTMLCanvasElement;
+      const data = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+      for (let i = 3; i < data.length; i += 4) if (data[i] !== 0) return true;
+      return false;
+    }, canvas);
+    expect(painted).toBe(true);
+    // Click the node for Beta, where the graph says it is.
+    const clicked = await browser.execute((sel: string) => {
+      const c = document.querySelector(sel) as HTMLCanvasElement & { nodeScreen?: (id: string) => [number, number] | null };
+      const at = c.nodeScreen?.("Beta.md");
+      if (!at) return false;
+      const init = { clientX: at[0], clientY: at[1], button: 0, bubbles: true, pointerId: 1 };
+      c.dispatchEvent(new PointerEvent("pointerdown", init));
+      c.dispatchEvent(new PointerEvent("pointerup", init));
+      return true;
+    }, canvas);
+    expect(clicked).toBe(true);
+    await waitFor(async () => (await textOf(".docs-crumb-name")) === "Beta", "clicking a node did not open its note");
+    // Beside the note, its own small graph: Beta and the one note that links to it.
+    await waitFor(
+      () =>
+        browser.execute(() => {
+          const c = document.querySelector(".docs-graph.compact .docs-graph-canvas") as HTMLCanvasElement | null;
+          return c?.dataset.nodes === "2";
+        }) as Promise<boolean>,
+      "the note's own graph never drew",
+    );
+    await shot("6-local-graph");
   });
 });

@@ -41,6 +41,8 @@ export interface NoteMeta {
   path: string;
   name: string;
   mtimeMs: number;
+  /** When the file was made (the modified time where the filesystem keeps no other). */
+  createdMs: number;
   size: number;
   /** False for an iCloud placeholder: the note is not on this computer yet. */
   downloaded: boolean;
