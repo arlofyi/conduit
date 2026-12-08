@@ -348,6 +348,61 @@ dragged in from the sidebar.
   write rather than silently overwriting it).
 - Design: `docs/superpowers/specs/2026-09-08-canvas-orchestration-board-design.md`.
 
+## Where Docs lives
+
+The Docs view is a window onto the user's Obsidian vault: a folder of markdown files. Rust
+owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan.rs`,
+`vault_index.rs`, `vault_ops.rs`, `vault_watch.rs` state + poller, `vault_commands.rs`);
+the frontend under `src/docs/` mirrors the index and draws it. Stage 1 is a reader; the
+editor (CodeMirror, stage 2) and the graph (stage 3) are specced, not built.
+
+- **Conduit never writes inside `.obsidian/` and never writes Obsidian's `obsidian.json`.**
+  Both are read (the registry finds the vault; `app.json` says where a new note goes and
+  what to ignore). The one exception is an empty `.obsidian/` in a vault Conduit itself
+  creates. A vault Conduit creates is NOT added to the registry: Obsidian rewrites that
+  file while it runs.
+- **Every vault file is named by a vault-RELATIVE path** and resolved by `vault_paths`
+  (per segment, walked with `symlink_metadata`, a link followed only when its target stays
+  inside). Only `vault_attach`/`vault_create` take an absolute path. `check_rel` (what may
+  be listed) is looser than `valid_note_name` (what Conduit will create): a real vault
+  holds names with `#` or a trailing dot, but making one breaks links or a filesystem.
+- **`docs.json`, never `state.json`** (the orphan-sweep rule), under the
+  `mobile-devices.json` rules. It holds the vault path only; per-machine Docs preferences
+  are `localStorage` `conduit.docs`, keyed by vault path.
+- **The watcher is a stat poll, on purpose** (`POLL_VISIBLE` 2 s while Docs shows,
+  `POLL_HIDDEN` 30 s otherwise, and at once on window focus or `vault_refresh`). No
+  file-watching crate: one program on three platforms and no inotify limit. It does
+  nothing until Docs is first opened (`status()` is what sets the root). A pass holds no
+  state lock while it reads files, and `generation` drops a pass that an attach overtook.
+- **An unreadable vault keeps its saved path and its last index.** An unplugged drive or a
+  refused permission is `VaultStatus::Unreadable`, never "you have no vault, make one",
+  and is logged once (`warn_once`), not every two seconds.
+- **`vault_syntax_cases.json` ties Rust to TypeScript.** `vault_scan.rs` (what the index
+  thinks a link or tag is) and `src/docs/syntax.ts` (what the screen draws) are both tested
+  against it, and so are the two link resolvers. A new syntax case goes there FIRST. The
+  rules worth knowing: a tag needs line start or whitespace before `#` and one letter;
+  percent-decoding is all-or-nothing so Rust matches `decodeURIComponent`; resolution is
+  root path, then the linking note's folder, then file name anywhere (shortest path, then
+  path order), then alias, ignoring case; a note may drop `.md`, any other file may not.
+- **Reading never changes a file, and never reads lossily.** `read_note` returns the bytes
+  as they are (BOM and CRLF included) with the stat they were read at, which the editor's
+  save will check. A note that is not UTF-8 is `NotText`, not a lossy string.
+- **`renderNote` output passes the whitelist sanitizer** (`markdown.ts sanitizeHtml`, with
+  the reader's own policy passed in, so the table every other view uses is not widened). A
+  note may have been written by an agent. Links carry `data-vault-target` and NO `href`;
+  images carry `data-vault-asset` and NO `src`; `NoteReader` fills them through Rust.
+- **`src/docs/docsStore.ts` is its own zustand store, not a slice of `store.ts`**, so the
+  pure modules beside it stay importable under the node-env vitest. The tree component is
+  `VaultFiles.tsx`, because `VaultTree.tsx` would differ from `vaultTree.ts` only by case.
+- **Stage 1 limits, stated in the UI and the changelog:** notes are read-only, and a rename
+  does not rewrite links (`vault_ops::rename` is a plain move). Both arrive with stage 2.
+- **Deleting moves into the vault's `.trash/`**, whatever Obsidian's own trash setting
+  says: the system trash would need a new dependency on three platforms.
+- iCloud: a note not on this computer is `.Name.md.icloud` on disk; the walk lists it
+  under its real name with `downloaded: false`, and `vault_download` asks `brctl` for it
+  (macOS only).
+- Design: `docs/superpowers/specs/2026-12-08-docs-obsidian-vault-design.md`.
+
 ## Where the sidebar's order and products live
 
 `src/sidebarArrange.ts` (pure, tested) decides what the project list shows; `Sidebar.tsx`
@@ -373,7 +428,7 @@ only draws it. Products are stored in Rust (`Store.products`, `Project.product_i
 - **Now / Work / Docs are `globalView`**, runtime only, covering the workspace with CSS as a
   root chat does (`coverActive` in `App.tsx`). Every action that clears
   `selectedRootChatId` to show the workspace clears it too; a new one must as well, or the
-  user is left on the Now view. Work and Docs are stubs.
+  user is left on the Now view. Work is a stub; Docs is the vault view (see "Where Docs lives").
 - `useVisibleProjects` is the one profile filter for the sidebar, the Now view and the
   number beside Now. Products are not sent to the phone and have no agent tools.
 - Design: `docs/superpowers/specs/2026-12-08-sidebar-attention-design.md`,
