@@ -26,6 +26,11 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { updateErrorText } from "./updateMessages";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { ask } from "@tauri-apps/plugin-dialog";
+import {
+  FIRST_STEPS_HIDDEN_KEY,
+  WELCOMED_KEY,
+  readWelcomeState,
+} from "./welcome/welcomeState";
 import * as registry from "./monaco/registry";
 import {
   cycleTabRef,
@@ -631,7 +636,22 @@ const SKIPPED_VERSION_KEY = "conduit.skippedVersion";
 let pendingUpdate: Update | null = null;
 
 const DEFAULT_AGENT_KEY = "conduit.defaultAgent";
-const SETUP_DONE_KEY = "conduit.agentSetupComplete";
+/** Read once at store creation; the migration from the old setup flag is persisted here
+ *  so it is decided one time (see welcome/welcomeState.ts). */
+const _initWelcome = (() => {
+  const read = readWelcomeState(
+    (key) => localStorage.getItem(key),
+    () => new Date().toISOString(),
+  );
+  for (const [key, value] of read.writes) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* per-machine memory only; the in-memory state still holds for this run */
+    }
+  }
+  return read.state;
+})();
 const TELEMETRY_OPTOUT_KEY = "conduit.telemetryOptOut";
 function readTelemetryOptOut(): boolean {
   // Default: anonymous telemetry ON (opt-out model). Absent key => not opted out.
@@ -1648,11 +1668,18 @@ interface AppState {
   mergeSyncedSlices: () => Promise<void>;
   agents: AgentInfo[] | null;
   defaultAgent: AgentId;
-  agentSetupComplete: boolean;
+  /** ISO time the welcome was left (finished or skipped). Null = the welcome covers the app. */
+  welcomedAt: string | null;
+  /** True once the first-steps list on Now has been put away. */
+  firstStepsHidden: boolean;
+  /** Puts the welcome away for good, and brings the first-steps list out. */
+  leaveWelcome: () => void;
+  /** Settings -> General. Changes nothing that has been set up. */
+  showWelcomeAgain: () => void;
+  setFirstStepsHidden: (hidden: boolean) => void;
   setDefaultAgent: (id: AgentId) => void;
   /** Run an agent's official installer, then re-detect. Returns an error string or null. */
   installAgent: (id: AgentId) => Promise<string | null>;
-  completeAgentSetup: () => void;
   /** Anonymous-telemetry opt-out (true = do not send). Default false (on). */
   telemetryOptOut: boolean;
   setTelemetryOptOut: (v: boolean) => void;
@@ -2211,7 +2238,8 @@ export const useStore = create<AppState>((set, get) => {
     openrouterUsage: [],
     endpointModels: {},
     agentProfiles: {},
-    agentSetupComplete: localStorage.getItem(SETUP_DONE_KEY) === "1",
+    welcomedAt: _initWelcome.welcomedAt,
+    firstStepsHidden: _initWelcome.firstStepsHidden,
     telemetryOptOut: readTelemetryOptOut(),
 
     mcpServers: _initMcp.servers,
@@ -2829,9 +2857,32 @@ export const useStore = create<AppState>((set, get) => {
         return String(e);
       }
     },
-    completeAgentSetup: () => {
-      localStorage.setItem(SETUP_DONE_KEY, "1");
-      set({ agentSetupComplete: true });
+    leaveWelcome: () => {
+      const at = new Date().toISOString();
+      try {
+        localStorage.setItem(WELCOMED_KEY, at);
+        localStorage.removeItem(FIRST_STEPS_HIDDEN_KEY);
+      } catch {
+        /* still left for this run */
+      }
+      set({ welcomedAt: at, firstStepsHidden: false });
+    },
+    showWelcomeAgain: () => {
+      try {
+        localStorage.removeItem(WELCOMED_KEY);
+      } catch {
+        /* still shown for this run */
+      }
+      set({ welcomedAt: null });
+    },
+    setFirstStepsHidden: (hidden) => {
+      try {
+        if (hidden) localStorage.setItem(FIRST_STEPS_HIDDEN_KEY, "1");
+        else localStorage.removeItem(FIRST_STEPS_HIDDEN_KEY);
+      } catch {
+        /* still applied for this run */
+      }
+      set({ firstStepsHidden: hidden });
     },
     setTelemetryOptOut: (v) => {
       localStorage.setItem(TELEMETRY_OPTOUT_KEY, v ? "1" : "0");

@@ -139,7 +139,7 @@ export default function App() {
   const home = useStore((s) => s.homeDir);
   const load = useStore((s) => s.load);
   const loadAgents = useStore((s) => s.loadAgents);
-  const agentSetupComplete = useStore((s) => s.agentSetupComplete);
+  const welcomedAt = useStore((s) => s.welcomedAt);
   const telemetryOptOut = useStore((s) => s.telemetryOptOut);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
   const rightCollapsed = useStore((s) => s.rightCollapsed);
@@ -1265,7 +1265,7 @@ export default function App() {
       style={{ ["--sidebar-w" as string]: `${sidebarWidth}px` }}
     >
       {!sidebarCollapsed && <Sidebar />}
-      {!agentSetupComplete && <Onboarding />}
+      {!welcomedAt && <Onboarding />}
       {!sidebarCollapsed && (
         <div
           className={`sidebar-resizer ${sidebarDragging ? "dragging" : ""}`}

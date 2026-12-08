@@ -5,7 +5,7 @@ import { McpMatrix } from "./McpMatrix";
 import { TelemetryToggle } from "./TelemetryToggle";
 
 export function Onboarding() {
-  const completeAgentSetup = useStore((s) => s.completeAgentSetup);
+  const completeAgentSetup = useStore((s) => s.leaveWelcome);
   const agents = useStore((s) => s.agents);
   const [step, setStep] = useState(0);
   const anyReady = !agents || agents.some((a) => a.found);
