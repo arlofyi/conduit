@@ -132,7 +132,6 @@ export function WorkspacePage({
               projects={projects}
               pane={pane}
               drag={drag}
-              canvasMode={false}
             />
           </TerminalStack>
 

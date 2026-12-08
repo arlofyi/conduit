@@ -10,7 +10,7 @@ import { RightColumn } from "./RightColumn";
  * while the page is mounted: it holds the companion shells, and a remount would detach and
  * re-attach them for nothing.
  *
- * `shellScope="project"` mounts only this project's shells (and those borrowed into its
+ * The column mounts only this project's shells (and those borrowed into its
  * layout), each the first time it is shown, and assumes one instance per project: callers
  * key this by project id when the project can change under it.
  *
@@ -30,7 +30,7 @@ export function PageRightColumn({ projectId }: { projectId: string }) {
         />
       )}
       <div style={rightCollapsed ? { display: "none" } : { display: "contents" }}>
-        <RightColumn projects={projects} projectId={projectId} shellScope="project" />
+        <RightColumn projects={projects} projectId={projectId} />
       </div>
     </div>
   );

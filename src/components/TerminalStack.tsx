@@ -34,9 +34,9 @@ export interface StackEntry {
  *   adding a keyed node does not move its
  *   siblings.
  *
- * `wanted` decides "first needed" and is asked only until the terminal is mounted. Absent,
- * it is "placed visible", which is what both pages use: sessions that must run with no
- * terminal mounted are started by `useSessionStarter`, not by mounting one here.
+ * "First needed" is "placed visible", asked only until the terminal is mounted: sessions
+ * that must run with no terminal mounted are started by `useSessionStarter`, not by
+ * mounting one here.
  *
  * `children` render AFTER the terminals, inside the same `.term-stack` div (the editor
  * panes, placeholders and drop overlays that share the stack's coordinate space).
@@ -44,7 +44,6 @@ export interface StackEntry {
 export function TerminalStack({
   sessions,
   place,
-  wanted,
   canvasScale,
   className,
   style,
@@ -53,7 +52,6 @@ export function TerminalStack({
 }: {
   sessions: StackEntry[];
   place: (id: string) => TerminalPlacement;
-  wanted?: (id: string, project: Project, session: Session) => boolean;
   canvasScale?: number;
   /** Extra classes after `term-stack` (e.g. `canvas-mode`). */
   className?: string;
@@ -67,9 +65,9 @@ export function TerminalStack({
 
   const shown = [...sessions]
     .sort((a, b) => a.session.id.localeCompare(b.session.id))
-    .filter(({ project, session }) => {
+    .filter(({ session }) => {
       if (mounted.current.has(session.id)) return true;
-      const want = wanted ? wanted(session.id, project, session) : place(session.id).visible;
+      const want = place(session.id).visible;
       if (want) mounted.current.add(session.id);
       return want;
     });

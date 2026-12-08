@@ -52,18 +52,9 @@ const GIT_POLL_MS = 2500;
 export function RightColumn({
   projects,
   projectId,
-  shellScope = "all",
 }: {
   projects: Project[];
   projectId: string | null;
-  /**
-   * Which companion shells this column mounts. `"all"`: one for every session of every
-   * project (no caller since the shell became pages). `"project"` (`PageRightColumn`, one
-   * column per page visit): only this project's sessions and the
-   * sessions borrowed into its layout, each mounted the first time its shell is shown
-   * during this visit and then kept.
-   */
-  shellScope?: "all" | "project";
 }) {
   const topTab = useStore((s) => s.topTab);
   const setTopTab = useStore((s) => s.setTopTab);
@@ -275,19 +266,18 @@ export function RightColumn({
     .sort((a, b) => a.session.id.localeCompare(b.session.id));
   const shellVisible = (sessionId: string) =>
     activeSessionId === sessionId && bottomTab === "terminal";
-  // Shells mounted by this column in "project" scope (unused in "all").
+  // The companion shells this column mounts (one column per page visit, `PageRightColumn`):
+  // only this project's sessions and the sessions borrowed into its layout, each mounted
+  // the first time its shell is shown during this visit and then kept.
   const shellMounted = useRef<Set<string>>(new Set());
-  const inLayout = new Set(shellScope === "project" ? workspaceSessionIds(layout) : []);
-  const shellSessions =
-    shellScope === "all"
-      ? allSessions
-      : allSessions.filter(({ session, project }) => {
-          if (shellMounted.current.has(session.id)) return true;
-          if (project.id !== projectId && !inLayout.has(session.id)) return false;
-          if (!shellVisible(session.id)) return false;
-          shellMounted.current.add(session.id);
-          return true;
-        });
+  const inLayout = new Set(workspaceSessionIds(layout));
+  const shellSessions = allSessions.filter(({ session, project }) => {
+    if (shellMounted.current.has(session.id)) return true;
+    if (project.id !== projectId && !inLayout.has(session.id)) return false;
+    if (!shellVisible(session.id)) return false;
+    shellMounted.current.add(session.id);
+    return true;
+  });
 
   return (
     <div className="right-col">

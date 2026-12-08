@@ -328,15 +328,11 @@ export function PaneStackLayers({
   projects,
   pane,
   drag,
-  canvasMode,
 }: {
   projectId: string | null;
   projects: Project[];
   pane: PaneGeom;
   drag: PaneDrag;
-  /** Editor panes stay mounted but hidden under the canvas. `WorkspacePage` passes false;
-   *  nothing passes true since the canvas became its own page. */
-  canvasMode: boolean;
 }) {
   const moveTab = useStore((s) => s.moveTab);
   const splitTab = useStore((s) => s.splitTab);
@@ -373,7 +369,6 @@ export function PaneStackLayers({
           group's own visibility, unlike the terminals beside it. */}
       {layout &&
         projectId &&
-        !canvasMode &&
         layout.groups.map((g, gi) => {
           if (isMax && gi !== maxIdx) return null;
           const activeTab = g.tabs.find((t) => t.ref === g.activeRef);
