@@ -40,7 +40,8 @@ pub const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 pub const MAX_TIMEOUT_MS: u64 = 600_000;
 const MIN_TIMEOUT_MS: u64 = 100;
-/// Processes one plugin may have running at once (`spawn` is refused past it).
+/// Processes one plugin may have running at once, exec and spawn together; either is
+/// refused past it.
 pub const MAX_RUNNING_PER_PLUGIN: usize = 8;
 /// The event `spawn` output and exits arrive on.
 pub const EVENT: &str = "plugin-proc";
@@ -253,20 +254,21 @@ const PATH_SHELL_LIMIT: Duration = Duration::from_secs(10);
 /// Windows uses `UserPath`. Falls back to Conduit's own PATH on any failure.
 #[cfg(unix)]
 pub fn user_path() -> Option<String> {
-    static CACHE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    // (time of the last attempt, last good PATH, whether that attempt succeeded)
+    static CACHE: Mutex<Option<(Instant, Option<String>, bool)>> = Mutex::new(None);
     static REFRESHING: AtomicBool = AtomicBool::new(false);
     let or_env = |p: Option<String>| p.or_else(|| std::env::var("PATH").ok());
     // The lock is never held across the shell: only to read and to store.
     let cached = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some((at, path)) = &cached {
-        if path_cache_fresh(at.elapsed(), path) {
+    if let Some((at, path, ok)) = &cached {
+        if path_cache_fresh(at.elapsed(), *ok) {
             return or_env(path.clone());
         }
     }
     let owner = !REFRESHING.swap(true, Ordering::SeqCst);
     if !owner {
         // Someone else is resolving: the stale value, if any, will do until they finish.
-        if let Some((_, path)) = cached {
+        if let Some((_, path, _)) = cached {
             return or_env(path);
         }
     }
@@ -279,18 +281,35 @@ pub fn user_path() -> Option<String> {
         }
     }
     let _release = Release(owner);
-    let path = login_shell_path();
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), path.clone()));
+    let resolved = login_shell_path();
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    // Re-read under the lock: another caller may have stored a good value meanwhile.
+    let prev = cache.as_ref().and_then(|(_, p, _)| p.clone());
+    let (path, ok) = path_cache_store(prev, resolved);
+    *cache = Some((Instant::now(), path.clone(), ok));
+    drop(cache);
     or_env(path)
 }
 
-/// A resolved PATH is good for 5 minutes, a failure for 30 s.
+/// A successful resolve is good for 5 minutes; after a failed one the next attempt waits
+/// 30 s.
 #[cfg(unix)]
-fn path_cache_fresh(age: Duration, path: &Option<String>) -> bool {
-    age < if path.is_some() {
-        PATH_TTL
-    } else {
-        PATH_FAILURE_TTL
+fn path_cache_fresh(age_since_attempt: Duration, last_attempt_ok: bool) -> bool {
+    age_since_attempt
+        < if last_attempt_ok {
+            PATH_TTL
+        } else {
+            PATH_FAILURE_TTL
+        }
+}
+
+/// What to cache after a resolve: the new PATH, or on failure the last good one (None
+/// only when there never was one), and whether the attempt succeeded.
+#[cfg(unix)]
+fn path_cache_store(prev_good: Option<String>, resolved: Option<String>) -> (Option<String>, bool) {
+    match resolved {
+        Some(path) => (Some(path), true),
+        None => (prev_good, false),
     }
 }
 
@@ -758,6 +777,7 @@ pub fn spawn_with(
 
     let reg = procs.procs.clone();
     let (plugin, waited) = (plugin.to_string(), key.clone());
+    let closed_if_unwatched = closed.clone();
     let watcher = std::thread::Builder::new()
         .name(format!("plugin-{waited}"))
         .spawn(move || {
@@ -780,6 +800,10 @@ pub fn spawn_with(
             }));
         });
     if let Err(e) = watcher {
+        // The caller never gets this id: the pumps must not emit for it.
+        *closed_if_unwatched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = true;
         abandon(&procs.procs, &key);
         return Err(format!("could not watch {command}: {e}"));
     }
@@ -884,8 +908,10 @@ pub async fn plugin_exec(
     .map_err(|e| format!("exec task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn plugin_spawn(
+/// Off the async workers like `plugin_exec`: resolving the login-shell PATH (first call,
+/// or after the cache expires) runs a shell for up to 10 s.
+#[tauri::command]
+pub async fn plugin_spawn(
     id: String,
     command: String,
     args: Option<Vec<String>>,
@@ -894,22 +920,28 @@ pub fn plugin_spawn(
     store: State<'_, Arc<Store>>,
     procs: State<'_, Arc<PluginProcs>>,
 ) -> Result<String, String> {
-    let own = crate::plugin_native::gate(&id, &store)?;
-    let opts = opts.unwrap_or_default();
-    let path = child_path(&opts);
-    let emit: Emit = Arc::new(move |payload| {
-        let _ = tauri::Emitter::emit(&app, EVENT, payload);
-    });
-    spawn_with(
-        &procs,
-        &id,
-        &own,
-        &command,
-        &args.unwrap_or_default(),
-        &opts,
-        path,
-        emit,
-    )
+    let store = store.inner().clone();
+    let procs = procs.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let own = crate::plugin_native::gate(&id, &store)?;
+        let opts = opts.unwrap_or_default();
+        let path = child_path(&opts);
+        let emit: Emit = Arc::new(move |payload| {
+            let _ = tauri::Emitter::emit(&app, EVENT, payload);
+        });
+        spawn_with(
+            &procs,
+            &id,
+            &own,
+            &command,
+            &args.unwrap_or_default(),
+            &opts,
+            path,
+            emit,
+        )
+    })
+    .await
+    .map_err(|e| format!("spawn task failed: {e}"))?
 }
 
 /// Off the async workers for the same reason as `plugin_exec`: a child that never reads
@@ -943,26 +975,36 @@ pub fn plugin_proc_close_stdin(
     close_stdin(&procs, &id, &proc)
 }
 
-#[tauri::command(async)]
-pub fn plugin_proc_kill(
+/// Off the async workers: on Windows a kill runs `taskkill` and waits for it.
+#[tauri::command]
+pub async fn plugin_proc_kill(
     id: String,
     proc: String,
     store: State<'_, Arc<Store>>,
     procs: State<'_, Arc<PluginProcs>>,
 ) -> Result<(), String> {
-    crate::plugin_native::gate(&id, &store)?;
-    kill_proc(&procs, &id, &proc)
+    let store = store.inner().clone();
+    let procs = procs.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugin_native::gate(&id, &store)?;
+        kill_proc(&procs, &id, &proc)
+    })
+    .await
+    .map_err(|e| format!("kill task failed: {e}"))?
 }
 
 /// Not gated: a plugin that was just turned off must still have its processes ended
-/// (the frontend calls this when it stops a plugin).
-#[tauri::command(async)]
-pub fn plugin_kill_all(id: String, procs: State<'_, Arc<PluginProcs>>) -> Result<(), String> {
+/// (the frontend calls this when it stops a plugin). Off the async workers like
+/// `plugin_proc_kill`.
+#[tauri::command]
+pub async fn plugin_kill_all(id: String, procs: State<'_, Arc<PluginProcs>>) -> Result<(), String> {
     if !crate::plugins::is_valid_id(&id) {
         return Err("invalid plugin id".into());
     }
-    procs.kill_all_for(&id);
-    Ok(())
+    let procs = procs.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || procs.kill_all_for(&id))
+        .await
+        .map_err(|e| format!("kill task failed: {e}"))
 }
 
 #[cfg(test)]
@@ -1398,11 +1440,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_path_is_cached_briefly_and_a_good_one_for_five_minutes() {
-        let good = Some("/bin".to_string());
-        assert!(path_cache_fresh(Duration::from_secs(29), &None));
-        assert!(!path_cache_fresh(Duration::from_secs(31), &None));
-        assert!(path_cache_fresh(Duration::from_secs(299), &good));
-        assert!(!path_cache_fresh(Duration::from_secs(301), &good));
+        assert!(path_cache_fresh(Duration::from_secs(29), false));
+        assert!(!path_cache_fresh(Duration::from_secs(31), false));
+        assert!(path_cache_fresh(Duration::from_secs(299), true));
+        assert!(!path_cache_fresh(Duration::from_secs(301), true));
+        let good = || Some("/good".to_string());
+        // A failed refresh keeps the last good PATH, marked as a failed attempt (30 s).
+        assert_eq!(path_cache_store(good(), None), (good(), false));
+        // None is cached only when there never was a good value.
+        assert_eq!(path_cache_store(None, None), (None, false));
+        assert_eq!(
+            path_cache_store(good(), Some("/new".into())),
+            (Some("/new".to_string()), true)
+        );
     }
 
     #[cfg(unix)]
@@ -1419,7 +1469,7 @@ mod tests {
                     "p",
                     &own(),
                     "/bin/sleep",
-                    &args(&["1"]),
+                    &args(&["30"]),
                     &opts_ms(10_000),
                     None,
                 )
@@ -1431,17 +1481,20 @@ mod tests {
             "p",
             &own(),
             "/bin/sleep",
-            &args(&["1"]),
+            &args(&["30"]),
             &opts_ms(10_000),
             None,
         )
         .unwrap_err();
         assert_eq!(err, "too many running processes (8)");
         let (emit, _) = recorder();
-        let err = spawn(&procs, "p", "/bin/sleep", &["1"], emit).unwrap_err();
+        let err = spawn(&procs, "p", "/bin/sleep", &["30"], emit).unwrap_err();
         assert_eq!(err, "too many running processes (8)");
+        procs.kill_all_for("p");
         for run in runs {
-            assert_eq!(run.join().unwrap().unwrap().code, Some(0));
+            let r = run.join().unwrap().unwrap();
+            assert_eq!(r.code, None, "ended by our signal, not by itself");
+            assert!(!r.timed_out);
         }
         assert_eq!(procs.running("p"), 0);
         let r = exec_with(
