@@ -396,7 +396,10 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   through Conduit's own doors (`write_machine`, `session_is_private`), not around them.
 - **The engine writes only under `<dataDir>/agents/`.** It reads `state.json` and must
   never write there or beside it (the orphan-sweep rule).
-- **Started on demand** (`agents_endpoint`), never at launch, and **stopped by two
+- **Started by the window, not by Rust at launch**: the Agents section's first read calls
+  `agents_endpoint`. The sidebar shows that section, so in practice the engine starts with
+  the first window on macOS when the binary exists; it has to be up for schedules to fire.
+  There is no switch to turn it off yet (the design calls for one). **Stopped by two
   independent paths**: `AgentsHost::stop` (quit, `prepare_for_update`, `agents_stop`) and
   the engine watching `CONDUIT_PARENT_PID`. A scheduled agent spends the user's Claude
   plan; it must not keep running behind an app that is gone.
@@ -410,6 +413,16 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   still run: `find_binary` returning `None` is an ordinary answer.
 - `open-graph-memory` is a PRIVATE git dependency of the sidecar: installing it needs
   access to that repository.
+- **The screens are `src/agents/`** (Rooms' components; `src/agents/README.md` lists what
+  differs). Import them as `./agents/index`: plain `./agents` is `src/agents.ts`, the agent
+  CLI list. `AgentsProvider` wraps everything inside `.app-root` and must stay mounted
+  unconditionally: it sits above the terminal workspace, and mounting it on a condition
+  would remount every terminal (keep-alive rule). An agent's chat is the `globalView`
+  `agent:<id>`.
+- **Agent classes are `tw:`-prefixed utilities; `prose`, `mention`, `task-ref`, `cell-*`,
+  `copy-code`, `is-*` are plain CSS from `src/agents/agents.css` and are NOT.** And
+  `src/agents/tokens.css` is imported LAST in `src/tailwind.css`: the `initial` resets
+  there clear any token defined before them, which then silently makes no CSS.
 - Design: `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
 
 ## Where the sidebar's order and products live
