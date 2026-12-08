@@ -11,7 +11,7 @@ import { drawSelection, EditorView, keymap } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { useStore } from "../store";
 import { useDocsStore } from "./docsStore";
-import { AUTOSAVE_MS, afterSave, isDirty, onDiskChange, openBuffer, sameStat, type Buffer, type Stat } from "./editor/buffer";
+import { AUTOSAVE_MS, afterSave, isDirty, onDiskChange, openBuffer, type Buffer, type Stat } from "./editor/buffer";
 import { linkTextFor, pasteAsLink, wrapSelection } from "./editor/commands";
 import { completionAt, noteOptions, tagOptions } from "./editor/complete";
 import { livePreview, type PreviewContext } from "./editor/previewPlugin";
@@ -345,7 +345,13 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
   // Leaving the tab saves; coming back focuses.
   useEffect(() => {
     if (!visible) void flush();
-    else if (mode !== "reading" && load.state === "editing") viewRef.current?.focus();
+    else if (mode !== "reading" && load.state === "editing") {
+      // Never take the keyboard from a field someone is typing in: a new note opens here
+      // while its name is being typed in the tree, and losing focus ends that rename.
+      const active = document.activeElement;
+      const typing = active instanceof HTMLElement && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
+      if (!typing) viewRef.current?.focus();
+    }
   }, [visible, flush, mode, load.state]);
 
   // The vault says this note's file changed.
@@ -353,12 +359,13 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
     const buffer = bufferRef.current;
     const view = viewRef.current;
     if (!lastDiff || !buffer || !view || !lastDiff.changed.includes(buffer.path)) return;
-    const meta = useDocsStore.getState().index?.notes.find((n) => n.path === buffer.path);
-    if (meta && sameStat(buffer.savedStat, meta)) return; // our own save, coming back
-    let stale = false;
+    // Always ask the file itself. The index in the store is the one from BEFORE this
+    // change (the diff arrives first), so its stat still matches our last save and would
+    // call another program's write "ours". And a later diff must not cancel this read:
+    // it may not name this note, and the change would then never be shown.
     void invoke<NoteRead>("vault_read", { path: buffer.path })
       .then((read) => {
-        if (stale || read.kind !== "text" || bufferRef.current !== buffer) return;
+        if (read.kind !== "text" || bufferRef.current !== buffer) return;
         const disk = { mtimeMs: read.mtimeMs, size: read.size };
         const verdict = onDiskChange(buffer, view.state.doc.toString(), disk);
         if (verdict === "ours") return;
@@ -370,9 +377,6 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
         replaceWith(view, read.text, disk);
       })
       .catch(() => undefined);
-    return () => {
-      stale = true;
-    };
   }, [lastDiff]);
 
   /** Put the file's text in the editor, keeping the cursor on its line where it can. */

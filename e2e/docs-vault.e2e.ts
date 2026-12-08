@@ -168,7 +168,10 @@ describe("Docs vault", () => {
     await domClick('.docs-note a.docs-link[data-vault-target="Beta.md"]:not(.docs-embed-title)');
     await waitFor(async () => (await textOf(".docs-crumb-name")) === "Beta", "the link did not open Beta");
     // Beta links to Alpha through its alias; Alpha links (and embeds) Beta.
-    expect(await count('.docs-note a.docs-link[data-vault-target="Alpha.md"]')).toBe(1);
+    await waitFor(
+      async () => (await count('.docs-note a.docs-link[data-vault-target="Alpha.md"]')) === 1,
+      "Beta's link back to Alpha never drew",
+    );
     expect(((await textOf(".docs-noteside")) ?? "").includes("Alpha")).toBe(true);
     await domClick(".docs-nav[aria-label=Back]");
     await waitFor(async () => (await textOf(".docs-crumb-name")) === "Alpha", "Back did not return to Alpha");
