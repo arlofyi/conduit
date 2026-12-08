@@ -11,7 +11,7 @@
  * Store-free and router-free apart from the pure `routes.ts` types.
  */
 import type { CenterMode } from "./centerViews";
-import type { ProjectMode, Route } from "./router/routes";
+import { resolveRoute, type Exists, type ProjectMode, type Route } from "./router/routes";
 
 export type GlobalViewName = "now" | "work" | "docs";
 
@@ -160,6 +160,46 @@ export function coverExitRoute(
     prefs,
     activeSessionId: last.activeSessionId,
   });
+}
+
+/** A WORKSPACE route: what a room or Now/Work/Docs covers. The store remembers the last
+ *  one it was on (`lastWorkspace`), so leaving a cover goes back to it. */
+export function isWorkspaceRoute(r: Route): boolean {
+  return r.name === "project" || r.name === "canvas" || r.name === "home";
+}
+
+/**
+ * Where leaving a room or Now/Work/Docs goes: back to the workspace route that was under
+ * it (`lastWorkspace`: the canvas, a project in its mode, or home), as it did when those
+ * were CSS layers over a still-showing workspace. A panes route comes back with the
+ * layout's CURRENT active session (`activeSessionOf`), which may have moved meanwhile.
+ *
+ * If that route no longer resolves to itself (its project removed, the canvas or the board
+ * switched off), the mirrored last project in its remembered mode, else home.
+ */
+export function coverExit(
+  lastWorkspace: Route | null,
+  mirror: Mirror,
+  exists: Exists,
+  activeSessionOf: (projectId: string) => string | null,
+): Route {
+  if (lastWorkspace && resolveRoute(lastWorkspace, exists) === lastWorkspace) {
+    if (lastWorkspace.name === "project" && lastWorkspace.mode === "panes") {
+      const sid = activeSessionOf(lastWorkspace.projectId);
+      return sid
+        ? { name: "project", projectId: lastWorkspace.projectId, mode: "panes", sessionId: sid }
+        : { name: "project", projectId: lastWorkspace.projectId, mode: "panes" };
+    }
+    return lastWorkspace;
+  }
+  const pid = mirror.selectedProjectId;
+  if (pid && exists.project(pid))
+    return projectRoute(pid, {
+      stored: mirror.centerMode[pid],
+      prefs: { boardEnabled: exists.boardEnabled, continuityViewEnabled: exists.continuityEnabled },
+      activeSessionId: activeSessionOf(pid),
+    });
+  return { name: "home" };
 }
 
 /**

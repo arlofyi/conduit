@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Exists, Route } from "./router/routes";
-import { initialRoute, savedRoutePath } from "./startup";
+import { initialRoute, lastRouteWrite, savedRoutePath } from "./startup";
 
 const IDS = ["p-alpha", "p-beta", "p-gamma"];
 
@@ -49,7 +49,7 @@ describe("initialRoute", () => {
     expect(initialRoute(null, "none", exists({}, []))).toEqual(HOME);
   });
 
-  it("reopens a remembered view, room or session that still exists", () => {
+  it("reopens a remembered project in its mode, with its session", () => {
     expect(initialRoute("/project/p-beta/board", "last", exists())).toEqual({
       name: "project",
       projectId: "p-beta",
@@ -61,8 +61,22 @@ describe("initialRoute", () => {
       mode: "panes",
       sessionId: "s-live",
     });
-    expect(initialRoute("/rooms/c-live", "last", exists())).toEqual({ name: "room", chatId: "c-live" });
-    expect(initialRoute("/work", "last", exists())).toEqual({ name: "work" });
+  });
+
+  it("never launches onto a room, a global view or the canvas", () => {
+    // Those are runtime-only, as they always were: a launch restores the last project.
+    expect(initialRoute("/rooms/c-live", "last", exists())).toEqual(HOME);
+    expect(initialRoute("/work", "last", exists())).toEqual(HOME);
+    expect(initialRoute("/now", "last", exists())).toEqual(HOME);
+    expect(initialRoute("/canvas", "last", exists())).toEqual(HOME);
+  });
+
+  it("a dev reload keeps whatever page the address bar names, room or canvas too", () => {
+    expect(initialRoute(null, "last", exists(), { name: "room", chatId: "c-live" })).toEqual({
+      name: "room",
+      chatId: "c-live",
+    });
+    expect(initialRoute(null, "none", exists(), { name: "canvas" })).toEqual({ name: "canvas" });
   });
 
   it("degrades a remembered route that no longer fully exists", () => {
@@ -76,8 +90,6 @@ describe("initialRoute", () => {
       projectId: "p-beta",
       mode: "panes",
     });
-    expect(initialRoute("/rooms/c-gone", "last", exists())).toEqual(HOME);
-    expect(initialRoute("/canvas", "last", exists({ canvasEnabled: false }))).toEqual(HOME);
   });
 
   it("a route already in the address bar (a dev reload) wins over the memory", () => {
@@ -104,8 +116,7 @@ describe("initialRoute", () => {
 
 describe("savedRoutePath", () => {
   it("prefers the saved route", () => {
-    expect(savedRoutePath("/now", "p-alpha")).toBe("/now");
-    expect(savedRoutePath("/", "p-alpha")).toBe("/");
+    expect(savedRoutePath("/project/p-beta/board", "p-alpha")).toBe("/project/p-beta/board");
   });
 
   it("migrates the old last-project memory once, when no route was saved", () => {
@@ -116,5 +127,16 @@ describe("savedRoutePath", () => {
   it("is null when nothing was remembered", () => {
     expect(savedRoutePath(null, null)).toBeNull();
     expect(savedRoutePath(null, "")).toBeNull();
+  });
+});
+
+describe("lastRouteWrite", () => {
+  it("remembers a project route, forgets on home, leaves covers alone", () => {
+    expect(lastRouteWrite({ name: "project", projectId: "p", mode: "board" })).toBe(
+      "/project/p/board",
+    );
+    expect(lastRouteWrite({ name: "home" })).toBeNull();
+    for (const r of [{ name: "canvas" }, { name: "now" }, { name: "room", chatId: "c" }] as Route[])
+      expect(lastRouteWrite(r)).toBeUndefined();
   });
 });

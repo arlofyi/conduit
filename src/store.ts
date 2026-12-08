@@ -15,10 +15,9 @@ import {
   writeStoredPref,
 } from "./themes";
 import type { TerminalRenderer } from "./terminalRenderer";
-import { initialRoute, savedRoutePath, type OpenBehavior } from "./startup";
+import { initialRoute, lastRouteWrite, savedRoutePath, type OpenBehavior } from "./startup";
 import { router } from "./router/history";
 import {
-  formatRoute,
   resolveRoute,
   sameRoute,
   type Exists,
@@ -26,8 +25,10 @@ import {
   type Route,
 } from "./router/routes";
 import {
+  coverExit,
   coverExitRoute,
   followActiveTab,
+  isWorkspaceRoute,
   mirrorOf,
   projectModeOf,
   projectRoute,
@@ -723,6 +724,9 @@ let launchDecided = false;
  *  route would resolve to home, and a dev reload's address-bar route would be thrown away
  *  before `load` could honour it. */
 let routeReady = false;
+/** The last WORKSPACE route shown (a project, the canvas or home): what a room or
+ *  Now/Work/Docs covers, and where leaving one goes back to (`coverExit`). Runtime only. */
+let lastWorkspace: Route | null = null;
 
 // Session lifecycle prefs (Settings → Sessions); the rules live in sessionLifecycle.ts.
 // The legacy restore switch below is read once, only to carry over an explicit opt-out.
@@ -846,7 +850,8 @@ const OPEN_BEHAVIOR_KEY = "conduit.openBehavior";
 /** Pre-router launch memory: a bare project id. Read once as a migration when
  *  `conduit.lastRoute` is absent, and removed the first time a route is written. */
 const LAST_PROJECT_KEY = "conduit.lastProject";
-/** The launch memory: the last route, formatted (`/project/abc/board`, `/rooms/x`, `/`). */
+/** The launch memory: the last PROJECT route, formatted (`/project/abc/board`). Rooms,
+ *  Now/Work/Docs and the canvas are runtime-only and never written here. */
 const LAST_ROUTE_KEY = "conduit.lastRoute";
 function readOpenBehavior(): OpenBehavior {
   try {
@@ -876,11 +881,12 @@ function readLastRoute(): string | null {
     return null;
   }
 }
-function writeLastRoute(path: string): void {
+function writeLastRoute(path: string | null): void {
   try {
-    // Home is written too ("/"): closing the last project forgets it, rather than leaving
-    // the next launch pointed at a project the user deliberately closed.
-    localStorage.setItem(LAST_ROUTE_KEY, path);
+    // null (home) forgets: closing the last project must not leave the next launch
+    // pointed at a project the user deliberately closed.
+    if (path) localStorage.setItem(LAST_ROUTE_KEY, path);
+    else localStorage.removeItem(LAST_ROUTE_KEY);
     localStorage.removeItem(LAST_PROJECT_KEY);
   } catch {
     /* quota — non-fatal */
@@ -2180,8 +2186,26 @@ export const useStore = create<AppState>((set, get) => {
       mode,
     });
   };
-  /** Leaving a cover (canvas, room, Now/Work/Docs): the last project, else home. */
-  const coverExit = (): Route => {
+  /** Leaving a room or Now/Work/Docs: back to the workspace route under it (the canvas, a
+   *  project in its mode, or home), else the last project, else home. */
+  const leaveCover = (): Route => {
+    const s = get();
+    return coverExit(
+      lastWorkspace,
+      {
+        selectedProjectId: s.selectedProjectId,
+        selectedRootChatId: s.selectedRootChatId,
+        globalView: s.globalView,
+        canvasOpen: s.canvasOpen,
+        centerMode: s.centerMode,
+      },
+      existsIn(s),
+      (pid) => activeSessionIdOf(s.layouts[pid]),
+    );
+  };
+  /** Leaving the canvas (closed, or its pref switched off): the last project, else home.
+   *  There is no workspace "under" the canvas; it is one. */
+  const canvasExit = (): Route => {
     const s = get();
     const pid = s.selectedProjectId;
     const last =
@@ -2674,7 +2698,7 @@ export const useStore = create<AppState>((set, get) => {
         go(firstVisible ? routeToProject(firstVisible) : { name: "home" }, true);
       } else if (here.name === "room") {
         const chat = s.rootChats.find((c) => c.id === here.chatId);
-        if (chat && !inProfile(chat.profileId, id, known)) go(coverExit(), true);
+        if (chat && !inProfile(chat.profileId, id, known)) go(leaveCover(), true);
       }
     },
 
@@ -3454,7 +3478,7 @@ export const useStore = create<AppState>((set, get) => {
       // In the room being removed: back to the last project (else home), BEFORE the room
       // goes, so the route never names a gone room. Replace: that page is gone.
       const here = router.current();
-      if (here.name === "room" && here.chatId === id) go(coverExit(), true);
+      if (here.name === "room" && here.chatId === id) go(leaveCover(), true);
       set((st) => {
         const { [id]: _items, ...rootChatItems } = st.rootChatItems;
         const { [id]: _run, ...rootChatRunning } = st.rootChatRunning;
@@ -3481,7 +3505,7 @@ export const useStore = create<AppState>((set, get) => {
     // closed the canvas, and still does not.
     closeRootChat: () => {
       const here = router.current().name;
-      if (here === "room" || here === "now" || here === "work" || here === "docs") go(coverExit());
+      if (here === "room" || here === "now" || here === "work" || here === "docs") go(leaveCover());
     },
 
     sendRootChat: async (id, text) => {
@@ -4919,13 +4943,13 @@ export const useStore = create<AppState>((set, get) => {
       if (ok) go({ name: "canvas" });
       // Closing (or a refused open) leaves the canvas for the last project; when the
       // canvas is not showing there is nothing to close.
-      else if (router.current().name === "canvas") go(coverExit());
+      else if (router.current().name === "canvas") go(canvasExit());
     },
     setCanvasEnabled: (v) => {
       writeViewPref(CANVAS_ENABLED_KEY, v);
       // Switched off while showing: back to the last project, not home (which is where the
       // route mirror's re-resolve would otherwise send a canvas route that stopped existing).
-      if (!v && router.current().name === "canvas") go(coverExit(), true);
+      if (!v && router.current().name === "canvas") go(canvasExit(), true);
       set({ canvasEnabled: v });
     },
     setBoardEnabled: (v) => {
@@ -5036,6 +5060,7 @@ function applyRoute(): void {
     router.navigate(resolved, { replace: true });
     return;
   }
+  if (isWorkspaceRoute(route)) lastWorkspace = route;
   const prev: Mirror = {
     selectedProjectId: s.selectedProjectId,
     selectedRootChatId: s.selectedRootChatId,
@@ -5052,8 +5077,12 @@ router.subscribe(() => {
   // Remember where we are for the next launch. Main window only: a secondary window
   // restores from its own pinned profile and never reads this memory, and letting it
   // write would clobber main's memory with whatever the secondary happened to show.
+  // Only a project route is remembered; home forgets; a cover leaves the memory alone.
   const s = useStore.getState();
-  if (routeReady && s.windowProfile.isMain) writeLastRoute(formatRoute(router.current()));
+  if (routeReady && s.windowProfile.isMain) {
+    const w = lastRouteWrite(router.current());
+    if (w !== undefined) writeLastRoute(w);
+  }
 });
 
 // A route can stop existing without a navigation: a project, session or room removed, a

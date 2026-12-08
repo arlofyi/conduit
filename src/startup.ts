@@ -22,8 +22,8 @@ export type OpenBehavior =
 /**
  * The route to open at launch.
  *
- * `"none"` is home. Otherwise the remembered route, if it still parses to something that
- * exists (`resolveRoute` degrades a gone session or a switched-off view to its project,
+ * `"none"` is home. Otherwise the remembered PROJECT route, if it still parses to something
+ * that exists (`resolveRoute` degrades a gone session or a switched-off view to its project,
  * and anything else gone to home). A stale or absent memory resolves to HOME, never to the
  * first project. Falling back to `projects[0]` is exactly the behaviour this replaced: on
  * the first launch after a change nothing is remembered yet, so a first-project fallback
@@ -46,7 +46,23 @@ export function initialRoute(
     if (here.name !== "home") return here;
   }
   if (behavior === "none") return { name: "home" };
-  return resolveRoute(parseRoute(saved ?? ""), e);
+  // Only a project is ever restored: rooms, Now/Work/Docs and the canvas are runtime-only,
+  // as they always were. Anything else saved reads as no memory.
+  const route = parseRoute(saved ?? "");
+  if (route.name !== "project") return { name: "home" };
+  return resolveRoute(route, e);
+}
+
+/**
+ * What the launch memory should do when the route becomes `r`: a path to store (a project
+ * route), null to forget (home -- closing the last project forgets it, rather than leaving
+ * the next launch pointed at a project the user deliberately closed), or undefined to leave
+ * it alone (a cover: the project under it stays the one to come back to).
+ */
+export function lastRouteWrite(r: Route): string | null | undefined {
+  if (r.name === "project") return formatRoute(r);
+  if (r.name === "home") return null;
+  return undefined;
 }
 
 /**

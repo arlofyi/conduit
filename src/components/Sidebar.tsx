@@ -1407,7 +1407,6 @@ function SessionContextMenu() {
   const startProjectRename = useStore((s) => s.startProjectRename);
   const startRootChatRename = useStore((s) => s.startRootChatRename);
   const removeRootChat = useStore((s) => s.removeRootChat);
-  const selectProject = useStore((s) => s.selectProject);
   const setCenterMode = useStore((s) => s.setCenterMode);
   const boardEnabled = useStore((s) => s.boardEnabled);
   const setProjectColor = useStore((s) => s.setProjectColor);
@@ -1546,7 +1545,8 @@ function SessionContextMenu() {
         {boardEnabled && (
           <button
             onClick={() => {
-              selectProject(menu.projectId);
+              // One navigation: the board route selects the project too. (Selecting it
+              // first, then switching mode, made two history entries.)
               setCenterMode(menu.projectId, "board");
               closeMenu();
             }}

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { Exists, Route } from "./router/routes";
 import {
+  coverExit,
   coverExitRoute,
   followActiveTab,
   mirrorOf,
@@ -219,5 +221,76 @@ describe("followActiveTab", () => {
     expect(followActiveTab({ name: "room", chatId: "c1" }, "p1", "s2")).toBeNull();
     expect(followActiveTab({ name: "canvas" }, "p1", "s2")).toBeNull();
     expect(followActiveTab({ name: "home" }, "p1", "s2")).toBeNull();
+  });
+});
+
+describe("coverExit (leaving a room or Now/Work/Docs)", () => {
+  const ex = (over: Partial<Exists> = {}): Exists => ({
+    project: (id) => id === "p1" || id === "p2",
+    session: (_p, id) => id === "s1",
+    room: () => true,
+    boardEnabled: true,
+    continuityEnabled: true,
+    canvasEnabled: true,
+    ...over,
+  });
+  const active = (pid: string) => (pid === "p1" ? "s1" : null);
+
+  it("canvas -> room -> close lands back on the canvas", () => {
+    expect(coverExit({ name: "canvas" }, base(), ex(), active)).toEqual({ name: "canvas" });
+  });
+
+  it("a project's board -> now -> close lands on that project's board", () => {
+    const last: Route = { name: "project", projectId: "p2", mode: "board" };
+    expect(coverExit(last, base({ centerMode: { p2: "board" } }), ex(), active)).toEqual(last);
+  });
+
+  it("a panes route comes back with the layout's CURRENT active session", () => {
+    const last: Route = { name: "project", projectId: "p1", mode: "panes", sessionId: "old" };
+    expect(coverExit(last, base(), ex(), active)).toEqual({
+      name: "project",
+      projectId: "p1",
+      mode: "panes",
+      sessionId: "s1",
+    });
+  });
+
+  it("home -> now -> close lands home", () => {
+    expect(coverExit({ name: "home" }, base(), ex(), active)).toEqual({ name: "home" });
+  });
+
+  it("falls back to the mirrored last project when the last workspace is gone", () => {
+    const gone: Route = { name: "project", projectId: "p-removed", mode: "panes" };
+    expect(coverExit(gone, base({ selectedProjectId: "p1" }), ex(), active)).toEqual({
+      name: "project",
+      projectId: "p1",
+      mode: "panes",
+      sessionId: "s1",
+    });
+    // Canvas switched off since: same fallback, in the project's remembered mode.
+    expect(
+      coverExit(
+        { name: "canvas" },
+        base({ selectedProjectId: "p2", centerMode: { p2: "continuity" } }),
+        ex({ canvasEnabled: false }),
+        active,
+      ),
+    ).toEqual({ name: "project", projectId: "p2", mode: "continuity" });
+    // A board that was switched off does not resolve to itself either.
+    expect(
+      coverExit(
+        { name: "project", projectId: "p2", mode: "board" },
+        base({ selectedProjectId: "p2", centerMode: { p2: "board" } }),
+        ex({ boardEnabled: false }),
+        active,
+      ),
+    ).toEqual({ name: "project", projectId: "p2", mode: "panes" });
+  });
+
+  it("goes home when nothing is known", () => {
+    expect(coverExit(null, base({ selectedProjectId: null }), ex(), active)).toEqual({ name: "home" });
+    expect(
+      coverExit(null, base({ selectedProjectId: "p-removed" }), ex(), active),
+    ).toEqual({ name: "home" });
   });
 });
