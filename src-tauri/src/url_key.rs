@@ -26,6 +26,8 @@ const SECRET_FILE: &str = "mcp-secret";
 pub const FLEET: &str = "fleet";
 /// Scope of a root-chat address (`?rootchat=<chat id>`).
 pub const ROOT_CHAT: &str = "rootchat";
+/// Scope of a project Lead's addresses (`?lead=<project id>`).
+pub const LEAD: &str = "lead";
 
 fn secret() -> &'static str {
     static SECRET: OnceLock<String> = OnceLock::new();
@@ -91,5 +93,12 @@ mod tests {
         assert_eq!(admit(false, ROOT_CHAT, "s1", Some(&k)), Err(401));
         // No id is nobody, even with the key an empty id would get.
         assert_eq!(admit(false, FLEET, "", Some(&key(FLEET, ""))), Err(401));
+    }
+
+    #[test]
+    fn a_leads_key_is_not_a_conductors() {
+        assert_ne!(key(LEAD, "p1"), key(FLEET, "p1"));
+        assert_ne!(key(LEAD, "p1"), key(ROOT_CHAT, "p1"));
+        assert_eq!(admit(false, LEAD, "p1", Some(&key(FLEET, "p1"))), Err(401));
     }
 }
