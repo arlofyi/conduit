@@ -26,6 +26,8 @@ export interface ConduitApp extends PluginApp {
   notify(title: string, body?: string): Promise<void>;
   log(message: string): void;
   window: { readonly isMain: boolean };
+  /** The host's React, for plugins that do not `require("react")`. */
+  React: typeof React;
 }
 
 /** Every module a plugin may `require`. React and friends are the app's OWN instances, so
@@ -62,6 +64,8 @@ export function buildApp(id: string): ConduitApp {
     store: useStore,
     invoke,
     router,
+    navigate: (route) => router.navigate(route as Parameters<Router["navigate"]>[0]),
+    React,
     events: appEvents,
     toast: (body, kind) => useStore.getState().pushToast(body, kind),
     notify: async (title, body = "") => {

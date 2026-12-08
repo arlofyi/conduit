@@ -10,6 +10,7 @@ function fakeApp(): PluginApp {
     events: new AppEvents(),
     loadData: async (id) => data.get(id),
     saveData: async (id, v) => { data.set(id, v); },
+    navigate: vi.fn(),
   };
 }
 
@@ -85,5 +86,50 @@ describe("Plugin", () => {
     expect(list("commands")).toEqual([]);
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy).toHaveBeenCalledWith(err);
+  });
+});
+
+describe("Plugin extension points", () => {
+  beforeEach(() => resetForTests());
+
+  it("every add method namespaces its id and is undone on dispose", () => {
+    const p = new Plugin(fakeApp(), m); const C = () => null;
+    p.addPage({ id: "v", title: "V", component: C });
+    p.addSidebarItem({ id: "s", label: "S", page: "v" });
+    p.addRightTab({ id: "t", label: "T", zone: "top", component: C });
+    p.addSettingsPage({ id: "g", label: "G", component: C });
+    p.addStatusItem({ id: "i", component: C });
+    p.addContextMenuItem({ id: "c", target: "session", label: "C", run() {} });
+    p.addTheme({ id: "th", label: "Th", appearance: "dark", cssVars: { "--accent": "#f00" } });
+    for (const pt of ["pages","sidebarItems","rightTabs","settingsPages","statusItems","contextMenuItems","themes"] as const) {
+      expect(list(pt).map((e) => e.id)).toEqual([`hello:${{pages:"v",sidebarItems:"s",rightTabs:"t",settingsPages:"g",statusItems:"i",contextMenuItems:"c",themes:"th"}[pt]}`]);
+      expect(list(pt)[0].pluginId).toBe("hello");
+    }
+    disposeAll(p);
+    for (const pt of ["pages","sidebarItems","rightTabs","settingsPages","statusItems","contextMenuItems","themes"] as const) expect(list(pt)).toEqual([]);
+  });
+  it("a sidebar item with a page opens that page", () => {
+    const app = fakeApp(); const p = new Plugin(app, m);
+    p.addSidebarItem({ id: "s", label: "S", page: "v" });
+    list("sidebarItems")[0].onSelect();
+    expect(app.navigate).toHaveBeenCalledWith({ name: "plugin", pluginId: "hello", viewId: "v" });
+  });
+  it("a sidebar item needs exactly one of page or run", () => {
+    const p = new Plugin(fakeApp(), m);
+    expect(() => p.addSidebarItem({ id: "s", label: "S" })).toThrow("addSidebarItem needs exactly one of page or run");
+    expect(() => p.addSidebarItem({ id: "s", label: "S", page: "v", run() {} })).toThrow("addSidebarItem needs exactly one of page or run");
+  });
+  it("a duplicate id throws and leaves the first entry", () => {
+    const p = new Plugin(fakeApp(), m); const C = () => null;
+    p.addPage({ id: "v", title: "One", component: C });
+    expect(() => p.addPage({ id: "v", title: "Two", component: C })).toThrow(/already registered/);
+    expect(list("pages").map((e) => e.title)).toEqual(["One"]);
+  });
+  it("a theme's base follows its appearance unless given", () => {
+    const p = new Plugin(fakeApp(), m);
+    p.addTheme({ id: "d", label: "D", appearance: "dark", cssVars: {} });
+    p.addTheme({ id: "l", label: "L", appearance: "light", cssVars: {} });
+    p.addTheme({ id: "x", label: "X", appearance: "dark", base: "warm-dim", cssVars: {} });
+    expect(list("themes").map((t) => t.base)).toEqual(["warm-near-black", "warm-light", "warm-dim"]);
   });
 });
