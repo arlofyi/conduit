@@ -99,8 +99,10 @@ import {
 } from "./centerViews";
 import type * as Monaco from "monaco-editor";
 import type { SettingsTab } from "./components/Settings";
-import type { PluginDescriptor, PluginPermission } from "./plugins/types";
+import { runtimeOf, type PluginDescriptor, type PluginPermission } from "./plugins/types";
 import { pluginHost } from "./plugins/host";
+import { appPluginHost } from "./plugins/app/host";
+import type { BootState } from "./plugins/app/boot";
 import { feedSession } from "./plugins";
 import {
   DEFAULT_FORMAT_CONFIG,
@@ -2006,6 +2008,12 @@ interface AppState {
   disablePlugin: (id: string) => Promise<void>;
   removePlugin: (id: string) => Promise<void>;
   setAllPluginsEnabled: (enabled: boolean) => Promise<void>;
+  /** This window's plugin boot verdict (safe mode, the plugin that crashed last start). */
+  pluginBoot: BootState | null;
+  setPluginBoot: (boot: BootState) => void;
+  /** Approve an app plugin's files as shown (its `contentHash`), enable it and start it. */
+  approveAppPlugin: (id: string) => Promise<void>;
+  setPluginDev: (id: string, dev: boolean) => Promise<void>;
 
   addProject: (path: string) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
@@ -2323,6 +2331,14 @@ interface AppState {
   setContinuityFeed: (projectId: string, feed: ContinuityFeed) => void;
 }
 
+/** Stop a plugin through the host its runtime names. An id with no descriptor is stopped
+ *  in both: each host treats an id it is not running as a no-op. */
+async function stopPluginById(plugins: PluginDescriptor[], id: string): Promise<void> {
+  const desc = plugins.find((p) => p.id === id);
+  if (!desc || runtimeOf(desc) === "worker") pluginHost.stop(id);
+  if (!desc || runtimeOf(desc) === "app") await appPluginHost.stop(id);
+}
+
 export const useStore = create<AppState>((set, get) => {
   const _initMcp = readMcpState();
 
@@ -2609,6 +2625,7 @@ export const useStore = create<AppState>((set, get) => {
     mcpBusy: {},
 
     plugins: [],
+    pluginBoot: null,
 
     topTab: "files",
     bottomTab: "terminals",
@@ -3386,25 +3403,42 @@ export const useStore = create<AppState>((set, get) => {
       const plugins = await invoke<PluginDescriptor[]>("list_plugins");
       set({ plugins });
     },
+    // Worker plugins only: an app plugin is enabled by `approveAppPlugin`.
     enablePlugin: async (id, grants, version) => {
       await invoke("set_plugin_grants", { id, permissions: grants, consentedVersion: version });
       await invoke("set_plugin_enabled", { id, enabled: true });
       await get().refreshPlugins();
       const desc = get().plugins.find((p) => p.id === id);
-      if (desc) await pluginHost.start(desc);
+      if (desc && runtimeOf(desc) === "worker") await pluginHost.start(desc);
     },
     disablePlugin: async (id) => {
-      pluginHost.stop(id);
+      await stopPluginById(get().plugins, id);
       await invoke("set_plugin_enabled", { id, enabled: false });
       await get().refreshPlugins();
     },
     removePlugin: async (id) => {
-      pluginHost.stop(id);
+      await stopPluginById(get().plugins, id);
       await invoke("remove_plugin", { id });
       await get().refreshPlugins();
     },
+    setPluginBoot: (boot) => set({ pluginBoot: boot }),
+    approveAppPlugin: async (id) => {
+      const before = get().plugins.find((p) => p.id === id);
+      if (!before || runtimeOf(before) !== "app") throw new Error(`${id} is not an app plugin`);
+      await invoke("approve_app_plugin", { id, expectedHash: before.contentHash });
+      await get().refreshPlugins();
+      const desc = get().plugins.find((p) => p.id === id);
+      if (desc) await appPluginHost.start(desc, { marker: get().windowProfile.isMain });
+    },
+    setPluginDev: async (id, dev) => {
+      await invoke("set_plugin_dev", { id, dev });
+      await get().refreshPlugins();
+    },
     setAllPluginsEnabled: async (enabled) => {
-      if (!enabled) pluginHost.stopAll();
+      if (!enabled) {
+        pluginHost.stopAll();
+        await appPluginHost.stopAll();
+      }
       for (const p of get().plugins) {
         if (p.manifest && p.problems.length === 0) {
           await invoke("set_plugin_enabled", { id: p.id, enabled });

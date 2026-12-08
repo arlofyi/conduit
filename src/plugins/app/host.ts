@@ -1,0 +1,201 @@
+// Runs app-runtime plugins inside the window. Worker plugins never come here (that is
+// `src/plugins/host.ts`), and an app plugin is never handed to the worker host.
+//
+// The only DOM this touches is one `<style data-plugin="<id>">` per running plugin in
+// `document.head`. Nothing is mounted near `.term-stack` or `RightColumn`.
+import { invoke } from "@tauri-apps/api/core";
+import { reportError } from "../../reportError";
+import { runtimeOf, type PluginDescriptor } from "../types";
+import { buildApp, pluginRequire } from "./api";
+import { Plugin, disposeAll, runOnload } from "./plugin";
+import { pickExport, wrapSource } from "./requireShim";
+
+/** How long `onload` may take before the plugin is counted as running anyway. */
+export const ONLOAD_TIMEOUT_MS = 10_000;
+
+export const NOT_A_PLUGIN = "main.js must export a class that extends Plugin";
+
+interface AppBundle { source: string; styles: string; hash: string }
+
+interface Entry {
+  id: string;
+  plugin: Plugin;
+  style: HTMLStyleElement | null;
+  /** The content hash of the files this instance was loaded from. */
+  hash: string;
+  /** Set once the entry has been stopped or has failed; its cleanup ran. */
+  dead: boolean;
+}
+
+function messageOf(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return typeof e === "string" ? e : String(e);
+}
+
+/** Logged with the plugin id in the message. Never the plugin's source or data. */
+export function reportPluginError(id: string, what: string, e: unknown): void {
+  const wrapped = new Error(`plugin ${id} ${what}: ${messageOf(e)}`);
+  if (e instanceof Error && e.stack) wrapped.stack = e.stack;
+  reportError("error", wrapped, `plugin:${id}`);
+}
+
+class AppPluginHostImpl {
+  /** Running plugins, in start order (a Map keeps insertion order). */
+  private running = new Map<string, Entry>();
+  /** Ids whose start() is in flight; reserved synchronously so a second start is a no-op. */
+  private starting = new Set<string>();
+  /** A stop() that arrived mid-start: honoured when that start finishes. */
+  private stopAfterStart = new Set<string>();
+  private errors = new Map<string, string>();
+  private listeners = new Set<() => void>();
+
+  async start(desc: PluginDescriptor, opts: { marker: boolean }): Promise<void> {
+    const id = desc.id;
+    if (runtimeOf(desc) !== "app" || !desc.manifest) return;
+    if (this.running.has(id) || this.starting.has(id)) return;
+    this.starting.add(id);
+    this.errors.delete(id);
+    let marked = false;
+    let style: HTMLStyleElement | null = null;
+    let entry: Entry | null = null;
+    try {
+      if (opts.marker) {
+        await invoke("plugin_loading_mark", { id });
+        marked = true;
+      }
+
+      let bundle: AppBundle;
+      try {
+        bundle = await invoke<AppBundle>("read_app_plugin", { id });
+      } catch (e) {
+        // A refusal (not approved, files changed, invalid) is "stopped", never "errored".
+        console.warn(`[plugin ${id}] not started: ${messageOf(e)}`);
+        return;
+      }
+
+      style = document.createElement("style");
+      style.dataset.plugin = id;
+      style.textContent = bundle.styles;
+      document.head.appendChild(style);
+
+      const url = URL.createObjectURL(new Blob([wrapSource(bundle.source, id)], { type: "text/javascript" }));
+      let mod: { default: (module: { exports: unknown }, exports: unknown, require: (n: string) => unknown) => void };
+      try {
+        mod = await import(/* @vite-ignore */ url);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      const module: { exports: unknown } = { exports: {} };
+      mod.default(module, module.exports, pluginRequire());
+      const exp = pickExport(module.exports);
+      if (!(typeof exp === "function" && exp.prototype instanceof Plugin)) throw new Error(NOT_A_PLUGIN);
+
+      const Ctor = exp as typeof Plugin;
+      const m = desc.manifest;
+      const plugin = new Ctor(buildApp(id), { id: m.id, name: m.name, version: m.version });
+      const e: Entry = { id, plugin, style, hash: bundle.hash, dead: false };
+      entry = e;
+      const result = await runOnload(plugin, ONLOAD_TIMEOUT_MS, (err) => this.fail(e, err));
+      if (typeof result === "object") {
+        // runOnload already disposed what onload registered.
+        this.fail(e, result.error);
+        return;
+      }
+      if (e.dead) return; // a late failure landed before this continuation ran
+      this.running.set(id, e);
+    } catch (e) {
+      if (entry) {
+        disposeAll(entry.plugin);
+        this.fail(entry, e);
+      } else {
+        style?.remove();
+        this.errors.set(id, messageOf(e));
+        reportPluginError(id, "failed to load", e);
+      }
+    } finally {
+      if (marked) {
+        try {
+          await invoke("plugin_loading_clear");
+        } catch (e) {
+          reportPluginError(id, "could not clear the loading marker", e);
+        }
+      }
+      this.starting.delete(id);
+      this.notify();
+      if (this.stopAfterStart.delete(id)) await this.stop(id);
+    }
+  }
+
+  async stop(id: string): Promise<void> {
+    const e = this.running.get(id);
+    if (!e) {
+      if (this.starting.has(id)) this.stopAfterStart.add(id);
+      return;
+    }
+    this.running.delete(id);
+    e.dead = true;
+    try {
+      await e.plugin.onunload();
+    } catch (err) {
+      reportPluginError(id, "onunload failed", err);
+    }
+    disposeAll(e.plugin);
+    e.style?.remove();
+    this.notify();
+  }
+
+  /** Stops every running plugin, last started first. */
+  async stopAll(): Promise<void> {
+    for (const id of [...this.running.keys()].reverse()) await this.stop(id);
+  }
+
+  status(id: string): "running" | "errored" | "stopped" {
+    if (this.running.has(id)) return "running";
+    if (this.errors.has(id)) return "errored";
+    return "stopped";
+  }
+
+  errorOf(id: string): string | null {
+    return this.errors.get(id) ?? null;
+  }
+
+  /** Ids of running plugins, in start order. */
+  runningIds(): string[] {
+    return [...this.running.keys()];
+  }
+
+  /** The content hash a running plugin was loaded from, or null. */
+  loadedHash(id: string): string | null {
+    return this.running.get(id)?.hash ?? null;
+  }
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  /** An onload that threw (or rejected after it was counted slow). Idempotent per entry. */
+  private fail(e: Entry, err: unknown): void {
+    if (e.dead) return;
+    e.dead = true;
+    e.style?.remove();
+    if (this.running.get(e.id) === e) this.running.delete(e.id);
+    this.errors.set(e.id, messageOf(err));
+    reportPluginError(e.id, "onload failed", err);
+    this.notify();
+  }
+
+  private notify(): void {
+    for (const fn of [...this.listeners]) {
+      try {
+        fn();
+      } catch (err) {
+        reportError("error", err, "plugin-host-subscriber");
+      }
+    }
+  }
+}
+
+export const appPluginHost = new AppPluginHostImpl();

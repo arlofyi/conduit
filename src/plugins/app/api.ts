@@ -1,0 +1,80 @@
+// The `app` object an app-runtime plugin is handed, one per plugin, and the modules its
+// `require` can reach. App plugins are trusted code running in the window: this is a
+// convenience surface, not a security boundary.
+import * as React from "react";
+import * as ReactDOM from "react-dom";
+import * as JsxRuntime from "react/jsx-runtime";
+import * as Zustand from "zustand";
+import * as TauriCore from "@tauri-apps/api/core";
+import * as TauriEvent from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
+import { useStore, type ToastKind } from "../../store";
+import { router, type Router } from "../../router/history";
+import { AppEvents } from "./events";
+import { Plugin, type PluginApp } from "./plugin";
+import { makeRequire } from "./requireShim";
+
+/** The one event bus app plugins listen on. Re-exported from `src/plugins/index.ts`. */
+export const appEvents = new AppEvents();
+
+export interface ConduitApp extends PluginApp {
+  store: typeof useStore;
+  invoke: typeof invoke;
+  router: Router;
+  events: AppEvents;
+  toast(body: string, kind?: ToastKind): void;
+  notify(title: string, body?: string): Promise<void>;
+  log(message: string): void;
+  window: { readonly isMain: boolean };
+}
+
+/** Every module a plugin may `require`. React and friends are the app's OWN instances, so
+ *  a plugin's components and hooks share the app's React. */
+export function hostModules(): Record<string, unknown> {
+  return {
+    conduit: { Plugin },
+    react: React,
+    "react-dom": ReactDOM,
+    "react/jsx-runtime": JsxRuntime,
+    zustand: Zustand,
+    "@tauri-apps/api/core": TauriCore,
+    "@tauri-apps/api/event": TauriEvent,
+  };
+}
+
+export function pluginRequire(): (name: string) => unknown {
+  return makeRequire(hostModules());
+}
+
+/** A plugin's data is its own: a call naming another plugin's id is refused. */
+function ownId(own: string, asked: string): string {
+  if (asked !== own) throw new Error(`plugin ${own} cannot reach the data of ${asked}`);
+  return own;
+}
+
+export function buildApp(id: string): ConduitApp {
+  return {
+    store: useStore,
+    invoke,
+    router,
+    events: appEvents,
+    toast: (body, kind) => useStore.getState().pushToast(body, kind),
+    notify: async (title, body = "") => {
+      await invoke("notify_user", { title, subtitle: null, body });
+    },
+    log: (message) => console.info(`[plugin ${id}]`, message),
+    window: {
+      get isMain() {
+        return useStore.getState().windowProfile.isMain;
+      },
+    },
+    loadData: async (asked) => {
+      const text = await invoke<string | null>("plugin_load_data", { id: ownId(id, asked) });
+      if (text === null || text === undefined || text === "") return null;
+      return JSON.parse(text) as unknown;
+    },
+    saveData: async (asked, value) => {
+      await invoke("plugin_save_data", { id: ownId(id, asked), json: JSON.stringify(value ?? null) });
+    },
+  };
+}
