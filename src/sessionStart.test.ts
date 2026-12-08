@@ -46,3 +46,48 @@ describe("shouldStartHeadless", () => {
     expect(f({ launchMode: "none", inCurrentProject: true })).toBe(false);
   });
 });
+
+import { idsToStart, newlyStopped, removedIds } from "./sessionStart";
+
+describe("idsToStart", () => {
+  const mk = (id: string, o: Partial<StartInput> = {}) => ({ ...base, id, ...o });
+  it("is empty for nothing", () => {
+    expect(idsToStart([])).toEqual([]);
+  });
+  it("is sorted and order-stable", () => {
+    const a = [mk("b", { launchResume: true }), mk("a", { launchResume: true })];
+    expect(idsToStart(a)).toEqual(["a", "b"]);
+    expect(idsToStart([...a].reverse())).toEqual(["a", "b"]);
+  });
+  it("leaves out each excluded kind", () => {
+    const r = { launchResume: true };
+    expect(
+      idsToStart([
+        mk("ok", r),
+        mk("spawned", { ...r, spawned: true }),
+        mk("shell", { ...r, shellOnly: true }),
+        mk("stopped", { ...r, stopped: true }),
+        mk("parked", { ...r, parked: true }),
+        mk("idle"),
+      ]),
+    ).toEqual(["ok"]);
+  });
+});
+
+describe("newlyStopped", () => {
+  it("returns spawned sessions whose record is stopped", () => {
+    expect(
+      newlyStopped([
+        { id: "a", stopped: true, spawned: true },
+        { id: "b", stopped: true, spawned: false },
+        { id: "c", stopped: false, spawned: true },
+      ]),
+    ).toEqual(["a"]);
+  });
+});
+
+describe("removedIds", () => {
+  it("returns known ids absent from the store", () => {
+    expect(removedIds(new Set(["a", "b"]), new Set(["b"]))).toEqual(["a"]);
+  });
+});
