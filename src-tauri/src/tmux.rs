@@ -425,10 +425,28 @@ pub fn list_sessions(tmux: &Path) -> Vec<String> {
 /// A tmux session with no Conduit session is a real leak -- it holds a process forever and
 /// nothing will ever attach to it again.
 pub fn orphans(existing: &[String], live_session_ids: &[String]) -> Vec<String> {
-    let live: Vec<String> = live_session_ids.iter().map(|id| session_name(id)).collect();
+    // A live id names itself, and a live shell id also names its owner. A name survives when
+    // it is live, or when it is a shell (`<session>__term[-k]`) of a live session: extra
+    // shells are not in the persisted list, so they are kept by their owner.
+    let mut live: Vec<String> = Vec::new();
+    for id in live_session_ids {
+        live.push(session_name(id));
+        if let Some(owner) = crate::shell_ids::owner(id) {
+            live.push(session_name(owner));
+        }
+    }
     existing
         .iter()
-        .filter(|name| !live.contains(name))
+        .filter(|name| {
+            if live.contains(name) {
+                return false;
+            }
+            let owner_live = name
+                .strip_prefix(PREFIX)
+                .and_then(crate::shell_ids::owner_of_tmux_rest)
+                .is_some_and(|(session, _)| live.contains(&format!("{PREFIX}{session}")));
+            !owner_live
+        })
         .cloned()
         .collect()
 }
@@ -592,6 +610,18 @@ mod tests {
         ];
         let live = vec!["alive".to_string(), "alive::term".to_string()];
         assert_eq!(orphans(&existing, &live), vec!["cdt-dead".to_string()]);
+    }
+
+    #[test]
+    fn extra_shells_follow_their_session() {
+        let existing = vec![
+            "cdt-alive".to_string(),
+            "cdt-alive__term".to_string(),
+            "cdt-alive__term-k2".to_string(),
+            "cdt-dead__term-k2".to_string(),
+        ];
+        let live = vec!["alive".to_string(), "alive::term".to_string()];
+        assert_eq!(orphans(&existing, &live), vec!["cdt-dead__term-k2"]);
     }
 
     #[test]

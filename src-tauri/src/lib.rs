@@ -92,6 +92,7 @@ mod search;
 mod session_budget;
 mod session_files;
 mod session_options;
+mod shell_ids;
 mod status_rules;
 mod store;
 mod subagents;
@@ -982,6 +983,12 @@ fn pty_kill(session_id: String, pty: State<Arc<PtyManager>>) {
     pty.kill(&session_id);
 }
 
+/// Destroy every companion shell of a session (not the agent).
+#[tauri::command(async)]
+fn pty_kill_shells(session_id: String, pty: State<Arc<PtyManager>>) {
+    pty.kill_shells(&session_id);
+}
+
 /// Which worktree of `project_path`'s repository `cwd` is in (its root), or None when
 /// `cwd` is elsewhere. Spawns git, so it runs on the thread pool.
 #[tauri::command(async)]
@@ -1332,7 +1339,7 @@ fn remove_project(id: String, store: State<Arc<Store>>, pty: State<Arc<PtyManage
     if let Some(p) = store.list().into_iter().find(|p| p.id == id) {
         for s in p.sessions {
             pty.kill(&s.id);
-            pty.kill(&format!("{}::term", s.id));
+            pty.kill_shells(&s.id);
         }
     }
     store.remove_project(&id);
@@ -2802,7 +2809,7 @@ fn remove_session(
     fleet.news.forget(&session_id);
     jobs.kill_owned_by(&session_id);
     pty.kill(&session_id);
-    pty.kill(&format!("{session_id}::term"));
+    pty.kill_shells(&session_id);
     // A Hermes session owns a generated overlay directory under the data dir. Deleting the
     // session without it would leave one directory per session ever created. Unconditional
     // (and ignoring failure) because it is a cheap no-op for every other agent.
@@ -2859,7 +2866,7 @@ pub(crate) fn retire_session(
     // `retire`, never `kill`: the session is coming back, so its scrollback snapshot has to
     // outlive the teardown. `kill` means destroy and deletes it.
     pty.retire(session_id);
-    pty.retire(&format!("{session_id}::term"));
+    pty.retire_shells(session_id);
     // The status mirror is hook-driven; with the agent gone no hook will ever clear a
     // stale "running", which would keep the quit guard warning about a dead process.
     fleet.set_running(session_id, false);
@@ -2916,7 +2923,7 @@ fn stop_idle_sessions(
     for id in &targets {
         // Same contract as stop_session: retire, don't destroy.
         pty.retire(id);
-        pty.retire(&format!("{id}::term"));
+        pty.retire_shells(id);
         fleet.set_running(id, false);
         store.set_session_agent_state(id, Some("idle"));
         store.set_session_stopped(id, true);
@@ -4152,6 +4159,7 @@ pub fn run() {
             pty_write,
             pty_resize,
             pty_kill,
+            pty_kill_shells,
             worktree_root,
             stop_session,
             start_session,

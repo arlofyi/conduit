@@ -281,7 +281,7 @@ fn role_word(role: SessionRole) -> &'static str {
 }
 
 fn shell_id(session_id: &str) -> String {
-    format!("{session_id}::term")
+    crate::shell_ids::first(session_id)
 }
 
 fn status_of(ctx: &Ctx, session_id: &str) -> (String, Option<String>) {

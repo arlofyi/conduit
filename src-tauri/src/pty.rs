@@ -1184,6 +1184,49 @@ impl PtyManager {
         self.tear_down(session_id, Teardown::Retire);
     }
 
+    /// Every shell id of `session`: the first one always, registered ones, and (with tmux)
+    /// ones that only survive in a tmux server from a previous run. Deduplicated.
+    pub fn shell_ids(&self, session: &str) -> Vec<String> {
+        let mut ids = vec![crate::shell_ids::first(session)];
+        for id in self.session_ids() {
+            if crate::shell_ids::owner(&id) == Some(session) {
+                ids.push(id);
+            }
+        }
+        #[cfg(not(windows))]
+        if let Some(tmux) = self.tmux_path() {
+            let own = crate::tmux::session_name(session);
+            let own = own.strip_prefix(crate::tmux::PREFIX).unwrap_or(&own);
+            for name in crate::tmux::list_sessions(tmux) {
+                let found = name
+                    .strip_prefix(crate::tmux::PREFIX)
+                    .and_then(crate::shell_ids::owner_of_tmux_rest);
+                if let Some((s, id)) = found {
+                    if s == own {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        ids.retain(|id| seen.insert(id.clone()));
+        ids
+    }
+
+    /// DESTROY every shell of `session` (snapshots deleted, as `kill`).
+    pub fn kill_shells(&self, session: &str) {
+        for id in self.shell_ids(session) {
+            self.kill(&id);
+        }
+    }
+
+    /// RETIRE every shell of `session` (snapshots kept, as `retire`).
+    pub fn retire_shells(&self, session: &str) {
+        for id in self.shell_ids(session) {
+            self.retire(&id);
+        }
+    }
+
     /// The one implementation behind `kill` and `retire`. They differ only in the two
     /// dispositions `Teardown` names, which is exactly why that decision is a tested table
     /// rather than a comment.
