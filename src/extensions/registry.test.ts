@@ -31,4 +31,15 @@ describe("extension registry", () => {
     expect(list("commands")).not.toBe(before);
     off();
   });
+  it("has a slot for every point", () => {
+    for (const p of ["commands", "pages", "sidebarItems", "rightTabs", "settingsPages", "statusItems", "contextMenuItems", "themes"] as const) {
+      expect(list(p)).toEqual([]);
+    }
+  });
+  it("points do not share ids", () => {
+    const C = () => null;
+    register("pages", { id: "a:x", pluginId: "a", viewId: "x", title: "X", component: C });
+    expect(() => register("statusItems", { id: "a:x", pluginId: "a", component: C })).not.toThrow();
+    expect(() => register("pages", { id: "a:x", pluginId: "a", viewId: "x", title: "X", component: C })).toThrow(/already registered/);
+  });
 });

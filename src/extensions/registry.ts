@@ -3,6 +3,9 @@
 // Pure -- it must never import the store (the node-env vitest cannot load it).
 
 import type { Command } from "../commands";
+import { POINT_NAMES, type Point, type Points } from "./points";
+
+export type { Point, Points } from "./points";
 
 export interface CommandEntry extends Omit<Command, "run"> {
   run: () => void;
@@ -10,11 +13,6 @@ export interface CommandEntry extends Omit<Command, "run"> {
   order?: number;
   hotkey?: string;
 }
-
-export interface Points {
-  commands: CommandEntry;
-}
-export type Point = keyof Points;
 
 type Slot<P extends Point> = {
   /** Registration order, in insertion sequence. */
@@ -24,9 +22,10 @@ type Slot<P extends Point> = {
   listeners: Set<() => void>;
 };
 
-const slots: { [P in Point]: Slot<P> } = {
-  commands: { entries: [], sorted: [], listeners: new Set() },
-};
+// Built from `POINT_NAMES`, which `points.ts` checks covers every key of `Points`.
+const slots = Object.fromEntries(
+  POINT_NAMES.map((p) => [p, { entries: [], sorted: [], listeners: new Set() }]),
+) as unknown as { [P in Point]: Slot<P> };
 
 function sortEntries<P extends Point>(entries: Points[P][]): Points[P][] {
   const ordered = entries

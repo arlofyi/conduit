@@ -1,0 +1,31 @@
+import { describe, expect, it } from "vitest";
+import { activeTabOr, menuItemsFor, pluginPageState, slotErrorKey } from "./select";
+
+describe("plugin selection rules", () => {
+  it("activeTabOr keeps a known tab and falls back from a gone plugin tab", () => {
+    expect(activeTabOr("files", ["files", "changes"], [], "files")).toBe("files");
+    expect(activeTabOr("plugin:a:t", ["files"], [{ id: "a:t" }], "files")).toBe("plugin:a:t");
+    expect(activeTabOr("plugin:a:t", ["files"], [], "files")).toBe("files");
+    expect(activeTabOr("nonsense", ["files"], [], "files")).toBe("files");
+  });
+  it("menuItemsFor filters by kind and when, and survives a throwing when", () => {
+    const t = { kind: "session", projectId: "p", sessionId: "s" } as const;
+    const mk = (id: string, target: "session" | "project", when?: () => boolean) =>
+      ({ id, pluginId: "a", target, label: id, when, run() {} });
+    const out = menuItemsFor(
+      [mk("1", "session"), mk("2", "project"), mk("3", "session", () => false), mk("4", "session", () => { throw new Error("x"); })],
+      t,
+    );
+    expect(out.map((e) => e.id)).toEqual(["1"]);
+  });
+  it("pluginPageState finds a page or says missing", () => {
+    const C = () => null;
+    const e = { id: "a:x", pluginId: "a", viewId: "x", title: "X", component: C };
+    expect(pluginPageState([e], "a", "x")).toEqual({ entry: e });
+    expect(pluginPageState([e], "a", "y")).toEqual({ missing: true });
+    expect(pluginPageState([e], "b", "x")).toEqual({ missing: true });
+  });
+  it("slotErrorKey", () => {
+    expect(slotErrorKey("a", "status:x")).toBe("a:status:x");
+  });
+});
