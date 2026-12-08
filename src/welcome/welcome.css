@@ -168,7 +168,7 @@
 }
 
 .welcome-header.hero .welcome-lead {
-  max-width: 54ch;
+  max-width: 62ch;
   font-size: 14px;
 }
 
@@ -194,6 +194,8 @@
   min-height: 0;
   margin-top: 24px;
   padding-bottom: 20px;
+  /* The scene is sized to fit; a larger system font must not run it under the buttons. */
+  overflow: hidden;
 }
 
 .welcome-footer {
@@ -396,7 +398,7 @@
 .welcome-preview-lines {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .welcome-preview-place {
@@ -781,8 +783,8 @@
 /* ---- Look, notifications, statistics ---- */
 
 .welcome-section + .welcome-section {
-  margin-top: 20px;
-  padding-top: 18px;
+  margin-top: 16px;
+  padding-top: 14px;
   border-top: 1px solid var(--w-line);
 }
 
@@ -797,8 +799,22 @@
   min-width: 0;
 }
 
-.welcome-section .welcome-note {
-  max-width: 52ch;
+/* The app's own switch row (TelemetryToggle), set flush in the welcome's column. */
+.welcome-section .setting-row {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.welcome-section .setting-row-head {
+  padding: 0;
+}
+
+.welcome-section .setting-row-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-bright);
 }
 
 .welcome-themes {
@@ -839,7 +855,7 @@
 
 .welcome-theme-window {
   display: flex;
-  height: 54px;
+  height: 44px;
   overflow: hidden;
   border-radius: 5px;
 }
@@ -854,7 +870,7 @@
   flex-direction: column;
   gap: 4px;
   width: 34%;
-  padding: 8px 5px;
+  padding: 7px 5px;
 }
 
 .welcome-theme-side i,
@@ -869,7 +885,7 @@
   flex: 1;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 6px;
+  padding: 7px 6px;
 }
 
 .welcome-theme-label {

@@ -41,15 +41,13 @@ export function FleetPreview() {
           Add invite-by-email. API and web.
         </Line>
         <Line name="Conductor" agent="claude" shown={beat >= 2} typing={beat === 2}>
-          Two sessions. Codex takes the API, Claude takes the form. I will check they agree
-          on the call.
+          Two sessions: Codex takes the API, Claude takes the form.
         </Line>
         <Line name="api" role="session" agent="codex" shown={beat >= 4} typing={beat === 4}>
-          Done. POST /invites takes emails and one role, returns who was invited and who
-          was already a member.
+          Done. POST /invites takes emails and one role.
         </Line>
         <Line name="web" role="session" agent="claude" shown={beat >= 6} typing={beat === 6}>
-          Form sends them in one call and lists anyone skipped. Matches the API.
+          The form sends them in one call. It matches the API.
         </Line>
       </div>
     </figure>
