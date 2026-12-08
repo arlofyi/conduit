@@ -101,7 +101,6 @@ mod screen_rules;
 #[cfg(not(windows))]
 mod screen_watch;
 mod scrollback;
-mod search;
 #[cfg_attr(windows, allow(dead_code))]
 mod session_budget;
 mod session_files;
@@ -3339,12 +3338,6 @@ fn list_project_files(dir: String) -> Vec<String> {
     }
 }
 
-/// Find in Files. `(async)`: a cold rg over a big tree can take a second.
-#[tauri::command(async)]
-fn search_content(dir: String, query: String) -> Result<search::SearchResult, String> {
-    search::search(&dir, &query)
-}
-
 /// Search across a project's files (the Search tab). `overrides` are the window's edited
 /// buffers by absolute path; `id` lets a newer search end this one.
 #[tauri::command(async)]
@@ -4589,7 +4582,6 @@ pub fn run() {
             create_project_dir,
             clone_project_repo,
             list_project_files,
-            search_content,
             text_search,
             text_replace_in_files,
             text_replace_in_text,

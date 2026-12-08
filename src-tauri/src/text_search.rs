@@ -854,6 +854,28 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
     }
 
+    /// Not a check: a measurement, run by hand against a real folder.
+    /// `CONDUIT_SEARCH_DIR=<repo> cargo test --lib time_a_real_search -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn time_a_real_search() {
+        let Ok(dir) = std::env::var("CONDUIT_SEARCH_DIR") else {
+            return;
+        };
+        for text in ["useStore", "fn ", "zzzz-not-there"] {
+            let t = std::time::Instant::now();
+            let o = search(&dir, &q(text), None, &HashMap::new(), "test-time", 1).unwrap();
+            eprintln!(
+                "{text:?}: {} files searched, {} with matches, {} listed, truncated {}, {:?}",
+                o.searched,
+                o.files.len(),
+                o.matches,
+                o.truncated,
+                t.elapsed()
+            );
+        }
+    }
+
     #[test]
     fn a_newer_search_ends_an_older_one_of_the_same_caller_only() {
         claim("win-a", 1);

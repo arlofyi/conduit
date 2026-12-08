@@ -2134,6 +2134,35 @@ the buffers themselves are `src/monaco/registry.ts`.
 - **Large-file options are set on every model attach, both ways** (`isLargeFile`): one
   editor instance swaps models, so reduced options would stick to the next small file.
 
+## Where search and replace live
+
+`text_search.rs` (engine) + `src/searchModel.ts` (the tab's rules, pure) +
+`SearchPanel.tsx` (the right column's Search tab).
+
+- **One engine finds, previews and replaces.** The old `search.rs` shelled out to rg, git
+  grep or grep, three dialects; a replace computed by a fourth could not match what any of
+  them listed. A test rebuilds the replaced text from the hits' own `replaced` strings and
+  compares it with `replace_text`. Do not add a second matcher (Monaco's `findMatches`
+  included) for open files: they go through `text_replace_in_text`.
+- **A plain-text replacement is never expanded.** Only a regular expression search reads
+  `$1`; otherwise "$1.00" is typed text.
+- **A disk replace carries the stat the SEARCH read** and goes through
+  `write_file_checked`; a file that changed since is `SKIP_CHANGED`, never overwritten.
+  A target path with `..` or an absolute path is refused: it must be one this module listed.
+- **An open file is replaced through its buffer** (one undo step). One that was clean is
+  then saved; one with unsaved edits is left dirty. Edited buffers are sent to the search
+  as `overrides`, so the list shows the text the person sees.
+- **Cancellation is per window** (`claim`/`is_current`, keyed by window label). One id for
+  the whole app let a search in one window end another's.
+- **Never searched, so never rewritten:** not UTF-8, a NUL in the first 8 KB, over
+  `MAX_FILE_BYTES`. Files come from `git ls-files` (gitignore honoured), else the bounded
+  walk Quick Open uses.
+- **"Replace All" is off when the list was cut short** (`canReplaceAll`): it acts on the
+  listed files, and a truncated list is not "all".
+- The tab unmounts when another top tab shows; its query and results are kept per project
+  for the run (`kept` in `SearchPanel.tsx`).
+- Measured on this repository (debug build, 1,397 files): 45 to 110 ms a search.
+
 ## Where the pane grid lives
 
 A project's panes are a tree of splits (`src/grid.ts`, pure, tested), so a pane can be split

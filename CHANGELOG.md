@@ -5,6 +5,15 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — search and replace across files.** Find in Files (⇧⌘F) is now a Search tab in
+  the right column that stays open while you work. Options: match case, whole word,
+  regular expression, and files to include or leave out. Results are grouped by file; the
+  arrow keys step through them and the editor follows.
+- **Added — replace.** One match, every match in a file, or every listed match, with the
+  change previewed in each result line. An open file is changed through its editor, so
+  undo works. A file that changed after the search ran is left alone and named.
+- **Changed — search no longer needs `rg` or `grep`.** It runs inside Conduit, honours
+  `.gitignore` in a repository, and searches unsaved edits as you see them.
 - **Changed — a file clicked in the terminal opens beside it.** Ctrl/Cmd-clicking a file
   path in a terminal now opens the file in a pane to the right of that terminal instead of
   as a tab over it, so the agent and the file are on screen together. Further files join

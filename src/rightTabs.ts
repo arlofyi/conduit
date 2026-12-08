@@ -3,7 +3,7 @@
  * imported under the node-env vitest). `store.ts` re-exports the tab types.
  */
 
-export type TopTab = "files" | "changes" | "history";
+export type TopTab = "files" | "changes" | "history" | "search";
 export type BottomTab = "terminals" | "session" | "activity";
 
 export type ActivitySegment = "jobs" | "decisions" | "messages";

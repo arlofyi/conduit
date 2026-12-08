@@ -455,7 +455,7 @@ export type { CenterMode } from "./centerViews";
  *  beside the route mirror, which is its only writer. */
 export type { GlobalView } from "./routeMirror";
 import type { GlobalView } from "./routeMirror";
-export type PaletteKind = "quickopen" | "search" | "commands";
+export type PaletteKind = "quickopen" | "commands";
 export type SessionStatus = "idle" | "running" | "needsInput" | "done";
 
 /** A one-shot install command for tmux plus its button caption (mirrors Rust
@@ -2195,6 +2195,10 @@ interface AppState {
   clearPendingReveal: () => void;
 
   setTopTab: (t: TopTab) => void;
+  /** Bumped each time Find in Files is asked for; the Search tab focuses its field on it. */
+  searchFocus: number;
+  /** Find in Files: open the right column on its Search tab and focus the field. */
+  openSearch: () => void;
   setBottomTab: (t: BottomTab) => void;
   // ---- products: sidebar groups of projects (stored in Rust; see store.rs) ----
   products: Product[];
@@ -4646,6 +4650,12 @@ export const useStore = create<AppState>((set, get) => {
       }),
 
     setTopTab: (t) => set({ topTab: t }),
+    searchFocus: 0,
+    openSearch: () =>
+      set((s) => {
+        if (s.rightCollapsed) writeRightCollapsed(false);
+        return { rightCollapsed: false, topTab: "search" as TopTab, searchFocus: s.searchFocus + 1 };
+      }),
     setBottomTab: (t) => set({ bottomTab: t }),
 
     setRestoreSessionsOnOpen: (v) => {

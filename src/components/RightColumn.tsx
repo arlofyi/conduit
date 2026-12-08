@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SearchPanel } from "./SearchPanel";
 import { invoke } from "@tauri-apps/api/core";
 import {
   useStore,
@@ -269,6 +270,11 @@ export function RightColumn({
             active={topTab === "history"}
             onClick={() => setTopTab("history")}
           />
+          <PanelTab
+            label="Search"
+            active={topTab === "search"}
+            onClick={() => setTopTab("search")}
+          />
           <div className="tab-strip-fill" data-tauri-drag-region />
           <button className="panel-action" title="Refresh" onClick={refresh}>
             <RefreshIcon size={12} />
@@ -293,6 +299,8 @@ export function RightColumn({
               dir={workingDirectory}
               onDiscarded={refreshGit}
             />
+          ) : topTab === "search" ? (
+            <SearchPanel key={projectId} projectId={projectId} dir={workingDirectory} />
           ) : (
             <div className="git-host">
               <GitGraph commits={graph} />
