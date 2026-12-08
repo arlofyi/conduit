@@ -3329,6 +3329,12 @@ fn git_diff_hunks(dir: String, path: String) -> Result<Vec<git::Hunk>, String> {
     git::diff_hunks(&dir, &path)
 }
 
+/// Who last changed one line. Asked for by the person, never polled.
+#[tauri::command(async)]
+fn git_blame_line(dir: String, path: String, line: u32) -> Result<git::Blame, String> {
+    git::blame_line(&dir, &path, line)
+}
+
 /// Quick Open corpus: `git ls-files` in a repo, bounded walk elsewhere.
 #[tauri::command(async)]
 fn list_project_files(dir: String) -> Vec<String> {
@@ -4578,6 +4584,7 @@ pub fn run() {
             git_graph,
             git_show_head,
             git_diff_hunks,
+            git_blame_line,
             git_discard_file,
             create_project_dir,
             clone_project_repo,

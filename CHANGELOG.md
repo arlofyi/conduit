@@ -5,6 +5,15 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — outline and Go to Symbol.** The editor's top row shows the function or class
+  the cursor is in; click it, or press ⇧⌘O, for a list of the file's symbols. Works for
+  TypeScript, JavaScript, Rust, Python, Go, PHP, Ruby, Java, Kotlin, Swift, C# and Markdown
+  headings, without a language server.
+- **Added — see and revert one change.** Click a change stripe beside the line numbers to
+  see what was there before, and "Revert this change" to put it back (undo works). ⌥F3 and
+  ⇧⌥F3 step to the next and previous change in the file.
+- **Added — blame a line.** Right-click, "Blame This Line": who last changed it, when, and
+  the commit.
 - **Added — search and replace across files.** Find in Files (⇧⌘F) is now a Search tab in
   the right column that stays open while you work. Options: match case, whole word,
   regular expression, and files to include or leave out. Results are grouped by file; the

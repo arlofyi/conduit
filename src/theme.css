@@ -8189,3 +8189,85 @@ span.srch-twist {
 .srch-hit.selected .srch-row-act {
   visibility: visible;
 }
+
+/* ---- Editor: outline crumbs, the shown change, blame ---- */
+.code-crumb-sym {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-mid);
+  font: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.code-crumb-sym:hover {
+  color: var(--text-bright);
+}
+.code-crumb-sep {
+  margin-right: 8px;
+  color: var(--text-dim);
+}
+.blame-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.change-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--sidebar-bg);
+  color: var(--text-mid);
+  font-size: 11px;
+}
+.change-bar-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.change-bar button {
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: none;
+  color: var(--text-mid);
+  font-size: 11px;
+  cursor: pointer;
+}
+.change-bar button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text-bright);
+}
+.change-bar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+/* What HEAD had, drawn above the changed lines. */
+.change-zone {
+  white-space: pre;
+  overflow: hidden;
+  padding-left: 4px;
+  color: var(--text-mid);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  border-left: 3px solid var(--red);
+}
+/* The stripes are buttons now. */
+.gutter-added,
+.gutter-modified,
+.gutter-deleted {
+  cursor: pointer;
+}

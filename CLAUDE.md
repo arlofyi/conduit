@@ -2163,6 +2163,29 @@ the buffers themselves are `src/monaco/registry.ts`.
   for the run (`kept` in `SearchPanel.tsx`).
 - Measured on this repository (debug build, 1,397 files): 45 to 110 ms a search.
 
+## Where the editor's outline and change tools live
+
+`src/symbols.ts` and `src/editorChanges.ts` (both pure, tested); `CodeEditorPane.tsx`
+draws them; `git.rs` supplies hunks and blame.
+
+- **The outline is a line scan, not a parser** (`symbolsOf`): one pattern list per
+  language, nesting by indentation. It feeds the breadcrumb and, through
+  `registerDocumentSymbolProvider` in `monaco/setup.ts`, Monaco's own Go to Symbol. A
+  language with no patterns gets nothing, and a file over `LARGE_FILE_LINES` is not
+  scanned. A language server (stage 5) replaces it per language; do not grow the patterns
+  toward a parser.
+- **Hunks describe the SAVED file** (`git diff -U0 HEAD`, read when the buffer is clean).
+  So the change tools refuse a dirty buffer: line numbers would be off. `Hunk.removed`
+  carries HEAD's lines; `revertEdit` turns one hunk into one buffer edit, and a test
+  applies each edit to text rather than checking its numbers.
+- **A revert is an edit plus `saveFile(path, { auto: true })`**: the auto flag skips
+  format-on-save, which would change lines the person did not ask about. The save is what
+  makes the stripes read again.
+- **The before-text is a Monaco view zone and takes no clicks** (zones sit under the text
+  layer), so the buttons are in `.change-bar` above the editor.
+- **Blame is one line, asked for** (`git blame --porcelain -L n,n` through `git::command`).
+  Never on a timer, and never for a dirty buffer.
+
 ## Where the pane grid lives
 
 A project's panes are a tree of splits (`src/grid.ts`, pure, tested), so a pane can be split

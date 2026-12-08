@@ -80,10 +80,14 @@ import "monaco-editor/esm/vs/editor/contrib/readOnlyMessage/browser/contribution
 // (typed via vite/client in src/vite-env.d.ts). editor.worker is the ONLY worker we ship.
 // Extension is required before the `?worker` query for the same package-exports reason
 // as above (Vite's resolver follows the same "exports" map as tsc/node).
+// Go to Symbol in the file (⇧⌘O): the list comes from the provider registered below.
+import "monaco-editor/esm/vs/editor/standalone/browser/quickAccess/standaloneGotoSymbolQuickAccess.js";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker.js?worker";
 import { invoke } from "@tauri-apps/api/core";
 import { THEMES, type ThemeId, registerMonacoThemeSetter, currentThemeId } from "../themes";
 import { setModelFactory, type RegistryModel } from "./registry";
+import { OUTLINE_LANGUAGES, symbolsOf, type SymKind } from "../symbols";
+import { LARGE_FILE_LINES } from "../autoSave";
 
 export { monaco };
 
@@ -171,6 +175,32 @@ export function initMonaco(): void {
   setModelFactory((path, value, languageId) =>
     monaco.editor.createModel(value, languageId, monaco.Uri.file(path)) as unknown as RegistryModel,
   );
+  // The outline behind Go to Symbol and the breadcrumb: `symbols.ts`, no language server.
+  const kindOf: Record<SymKind, monaco.languages.SymbolKind> = {
+    class: monaco.languages.SymbolKind.Class,
+    function: monaco.languages.SymbolKind.Function,
+    method: monaco.languages.SymbolKind.Method,
+    type: monaco.languages.SymbolKind.Interface,
+    const: monaco.languages.SymbolKind.Constant,
+    module: monaco.languages.SymbolKind.Module,
+    heading: monaco.languages.SymbolKind.String,
+  };
+  monaco.languages.registerDocumentSymbolProvider(OUTLINE_LANGUAGES, {
+    provideDocumentSymbols(model) {
+      if (model.getLineCount() > LARGE_FILE_LINES) return [];
+      return symbolsOf(model.getValue(), model.getLanguageId()).map((s) => {
+        const end = Math.min(s.endLine, model.getLineCount());
+        return {
+          name: s.name,
+          detail: "",
+          kind: kindOf[s.kind],
+          tags: [],
+          range: new monaco.Range(s.line, 1, end, model.getLineMaxColumn(end)),
+          selectionRange: new monaco.Range(s.line, 1, s.line, model.getLineMaxColumn(s.line)),
+        };
+      });
+    },
+  });
   // Let themes.ts recolor Monaco live on theme change (one global setTheme).
   registerMonacoThemeSetter((id) => monaco.editor.setTheme(monacoThemeIdFor(id)));
   // Respect the theme the user actually has applied, not just the default.
