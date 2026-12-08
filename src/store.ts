@@ -519,8 +519,8 @@ export interface ContextMenuState {
   productId?: string;
 }
 
-import type { TopTab, BottomTab } from "./rightTabs";
-export type { TopTab, BottomTab };
+import type { TopTab, BottomTab, PluginTabId } from "./rightTabs";
+export type { TopTab, BottomTab, PluginTabId };
 
 // ---- Claude ambient (status + usage) — mirror Rust serde camelCase ----
 export interface StatusComponent { name: string; status: string; }
@@ -1575,8 +1575,8 @@ interface AppState {
   editingSessionId: string | null;
   editingProjectId: string | null;
   homeDir: string | null;
-  topTab: TopTab;
-  bottomTab: BottomTab;
+  topTab: TopTab | PluginTabId;
+  bottomTab: BottomTab | PluginTabId;
   themePref: ThemePref;
   activeThemeId: ThemeId;
 
@@ -2204,8 +2204,8 @@ interface AppState {
   pendingReveal: { path: string; line: number; col: number } | null;
   clearPendingReveal: () => void;
 
-  setTopTab: (t: TopTab) => void;
-  setBottomTab: (t: BottomTab) => void;
+  setTopTab: (t: TopTab | PluginTabId) => void;
+  setBottomTab: (t: BottomTab | PluginTabId) => void;
   // ---- products: sidebar groups of projects (stored in Rust; see store.rs) ----
   products: Product[];
   loadProducts: () => Promise<void>;

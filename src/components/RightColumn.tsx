@@ -19,10 +19,13 @@ import { ContinuityDetail, type ContinuityRow } from "./ContinuityPanels";
 import { supersededMap } from "../continuityFeed";
 import { useJobs } from "../hooks/useJobs";
 import { jobsForProject, runningJobCount } from "../jobs";
-import { activitySegments } from "../rightTabs";
+import { activitySegments, type TopTab, type BottomTab } from "../rightTabs";
 import { branchBarLabel } from "../sessionDirRule";
 import { projectSubOf } from "../hooks/useSessionDirs";
 import { useContinuityFeed } from "../hooks/useContinuityFeed";
+import { usePoint } from "../extensions/usePoint";
+import { activeTabOr } from "../extensions/select";
+import { PluginSlot } from "../plugins/app/PluginSlot";
 import { PlusIcon, RefreshIcon } from "./Icons";
 
 // How often to re-read git state so the panel reflects branch switches / commits
@@ -37,21 +40,17 @@ export function RightColumn({
   projects: Project[];
   projectId: string | null;
 }) {
-  const topTab = useStore((s) => s.topTab);
+  const storedTopTab = useStore((s) => s.topTab);
   const setTopTab = useStore((s) => s.setTopTab);
-  const bottomTab = useStore((s) => s.bottomTab);
+  const storedBottomTab = useStore((s) => s.bottomTab);
   const setBottomTab = useStore((s) => s.setBottomTab);
-
-  // Focus the bottom shell only when the user deliberately opens the Terminal tab —
-  // never when it's merely revealed by switching sessions (that focus belongs to the
-  // agent terminal in the center). Otherwise switching Claude tabs lands the cursor in
-  // this shell. `prevBottomTab` lags one render behind, so this is true on exactly the
-  // render where bottomTab flips to "terminals".
-  const prevBottomTab = useRef(bottomTab);
-  const focusShellOnReveal = bottomTab === "terminals" && prevBottomTab.current !== "terminals";
+  const pluginTabs = usePoint("rightTabs");
+  const topPluginTabs = useMemo(() => pluginTabs.filter((t) => t.zone === "top"), [pluginTabs]);
+  const bottomPluginTabs = useMemo(() => pluginTabs.filter((t) => t.zone === "bottom"), [pluginTabs]);
+  const topTab = activeTabOr(storedTopTab, ["files", "changes", "history"], topPluginTabs, "files");
   useEffect(() => {
-    prevBottomTab.current = bottomTab;
-  }, [bottomTab]);
+    if (topTab !== storedTopTab) setTopTab(topTab as TopTab);
+  }, [topTab, storedTopTab, setTopTab]);
 
   // Continuity's running memory. Availability is decided by the Rust probe: the tabs do not
   // exist until continuity's database is reachable AND has at least one session in it. The
@@ -79,10 +78,27 @@ export function RightColumn({
   // The Activity tab exists only while it has a segment (jobs, or an available feed). If it
   // vanishes while selected, fall back to Terminals rather than rendering a headless panel.
   const hasActivity = activitySegments(jobs.length, feedAvailable).length > 0;
+  const bottomTab = activeTabOr(
+    storedBottomTab,
+    hasActivity ? ["terminals", "session", "activity"] : ["terminals", "session"],
+    bottomPluginTabs,
+    "terminals",
+  );
   useEffect(() => {
-    if (!hasActivity && bottomTab === "activity") setBottomTab("terminals");
-  }, [hasActivity, bottomTab, setBottomTab]);
+    if (bottomTab !== storedBottomTab) setBottomTab(bottomTab as BottomTab);
+  }, [bottomTab, storedBottomTab, setBottomTab]);
   const runningJobs = runningJobCount(jobs);
+
+  // Focus the bottom shell only when the user deliberately opens the Terminal tab —
+  // never when it's merely revealed by switching sessions (that focus belongs to the
+  // agent terminal in the center). Otherwise switching Claude tabs lands the cursor in
+  // this shell. `prevBottomTab` lags one render behind, so this is true on exactly the
+  // render where bottomTab flips to "terminals".
+  const prevBottomTab = useRef(bottomTab);
+  const focusShellOnReveal = bottomTab === "terminals" && prevBottomTab.current !== "terminals";
+  useEffect(() => {
+    prevBottomTab.current = bottomTab;
+  }, [bottomTab]);
 
   const layout = useStore((s) => (projectId ? s.layouts[projectId] : undefined));
   const sessionDirs = useStore((s) => s.sessionDirs);
@@ -269,6 +285,14 @@ export function RightColumn({
             active={topTab === "history"}
             onClick={() => setTopTab("history")}
           />
+          {topPluginTabs.map((t) => (
+            <PanelTab
+              key={t.id}
+              label={t.label}
+              active={topTab === `plugin:${t.id}`}
+              onClick={() => setTopTab(`plugin:${t.id}`)}
+            />
+          ))}
           <div className="tab-strip-fill" data-tauri-drag-region />
           <button className="panel-action" title="Refresh" onClick={refresh}>
             <RefreshIcon size={12} />
@@ -293,10 +317,18 @@ export function RightColumn({
               dir={workingDirectory}
               onDiscarded={refreshGit}
             />
-          ) : (
+          ) : topTab === "history" ? (
             <div className="git-host">
               <GitGraph commits={graph} />
             </div>
+          ) : (
+            topPluginTabs.map((t) =>
+              topTab === `plugin:${t.id}` ? (
+                <PluginSlot key={t.id} pluginId={t.pluginId} what={`right-tab:${t.id}`}>
+                  <t.component projectId={projectId} sessionId={activeSessionId} dir={workingDirectory || null} />
+                </PluginSlot>
+              ) : null,
+            )
           )}
         </div>
       </div>
@@ -318,6 +350,14 @@ export function RightColumn({
               onClick={() => setBottomTab("activity")}
             />
           )}
+          {bottomPluginTabs.map((t) => (
+            <PanelTab
+              key={t.id}
+              label={t.label}
+              active={bottomTab === `plugin:${t.id}`}
+              onClick={() => setBottomTab(`plugin:${t.id}`)}
+            />
+          ))}
           <div className="tab-strip-fill" data-tauri-drag-region />
           {bottomTab === "terminals" && selected && (
             <button
@@ -358,6 +398,13 @@ export function RightColumn({
             <p className="placeholder" style={{ padding: 12 }}>
               No session selected.
             </p>
+          )}
+          {bottomPluginTabs.map((t) =>
+            bottomTab === `plugin:${t.id}` && projectId ? (
+              <PluginSlot key={t.id} pluginId={t.pluginId} what={`right-tab:${t.id}`}>
+                <t.component projectId={projectId} sessionId={activeSessionId} dir={workingDirectory || null} />
+              </PluginSlot>
+            ) : null,
           )}
         </div>
       </div>

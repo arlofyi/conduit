@@ -8,6 +8,12 @@ describe("plugin selection rules", () => {
     expect(activeTabOr("plugin:a:t", ["files"], [], "files")).toBe("files");
     expect(activeTabOr("nonsense", ["files"], [], "files")).toBe("files");
   });
+  it("activeTabOr keeps a bottom built-in and rejects a plugin tab of the other zone", () => {
+    const bottom = ["terminals", "session", "activity"] as const;
+    expect(activeTabOr("terminals", bottom, [{ id: "a:t" }], "terminals")).toBe("terminals");
+    expect(activeTabOr("plugin:a:top", bottom, [{ id: "a:t" }], "terminals")).toBe("terminals");
+    expect(activeTabOr("activity", ["terminals", "session"], [], "terminals")).toBe("terminals");
+  });
   it("menuItemsFor filters by kind and when, and survives a throwing when", () => {
     const t = { kind: "session", projectId: "p", sessionId: "s" } as const;
     const mk = (id: string, target: "session" | "project", when?: () => boolean) =>

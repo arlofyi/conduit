@@ -6,6 +6,9 @@
 export type TopTab = "files" | "changes" | "history";
 export type BottomTab = "terminals" | "session" | "activity";
 
+/** A plugin tab in the store: `plugin:` plus the registry id (`<pluginId>:<localId>`). */
+export type PluginTabId = `plugin:${string}`;
+
 export type ActivitySegment = "jobs" | "decisions" | "messages";
 
 /** The Activity tab's segments, in order. Empty means the tab does not exist. */
