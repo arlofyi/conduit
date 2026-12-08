@@ -38,6 +38,7 @@ import {
   type Mirror,
 } from "./routeMirror";
 import { parseAutoSaveMode, saveRefusal, type AutoSaveMode } from "./autoSave";
+import { parseLspChoices, parseLspPref, type LspChoice, type LspPref } from "./lsp/lspModel";
 import { insertTabAt, joinGroup, openBeside, repairLayout } from "./layout";
 import {
   evened,
@@ -891,6 +892,22 @@ function writeAgentsEnabled(v: boolean): void {
 }
 
 const AUTO_PROJECT_COLORS_KEY = "conduit.autoProjectColors";
+const LSP_PREF_KEY = "conduit.languageServers";
+const LSP_CHOICES_KEY = "conduit.lspProjects";
+function readLocal(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function writeLocal(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* private mode / quota: the choice lasts for this run */
+  }
+}
 function readAutoProjectColors(): boolean {
   try {
     return localStorage.getItem(AUTO_PROJECT_COLORS_KEY) !== "0"; // default on (absent => true)
@@ -1645,6 +1662,12 @@ interface AppState {
   setAgentsEnabled: (v: boolean) => void;
   autoProjectColors: boolean;
   setAutoProjectColors: (v: boolean) => void;
+  /** May a language server start by itself? Per machine (`conduit.languageServers`). */
+  lspPref: LspPref;
+  setLspPref: (v: LspPref) => void;
+  /** The person's yes or no per project (`conduit.lspProjects`). */
+  lspChoices: Record<string, LspChoice>;
+  setLspChoice: (projectId: string, choice: LspChoice) => void;
   /** Set (string) or clear (null) a project's chosen accent colour. */
   setProjectColor: (projectId: string, color: string | null) => Promise<void>;
 
@@ -2919,6 +2942,19 @@ export const useStore = create<AppState>((set, get) => {
       // Off means off now: the engine is stopped, and with it every schedule.
       if (!v) void invoke("agents_stop").catch(() => {});
     },
+    lspPref: parseLspPref(readLocal(LSP_PREF_KEY)),
+    setLspPref: (v) => {
+      writeLocal(LSP_PREF_KEY, v);
+      set({ lspPref: v });
+    },
+    lspChoices: parseLspChoices(readLocal(LSP_CHOICES_KEY)),
+    setLspChoice: (projectId, choice) =>
+      set((s) => {
+        // Read-modify-write: another window may have answered for another project.
+        const next = { ...parseLspChoices(readLocal(LSP_CHOICES_KEY)), [projectId]: choice };
+        writeLocal(LSP_CHOICES_KEY, JSON.stringify(next));
+        return { lspChoices: { ...s.lspChoices, ...next } };
+      }),
     autoProjectColors: readAutoProjectColors(),
     setAutoProjectColors: (v) => {
       writeAutoProjectColors(v);

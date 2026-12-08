@@ -5,6 +5,9 @@ import type * as Monaco from "monaco-editor";
 import { monaco, languageFor, setLastFocusedEditor } from "../monaco/setup";
 import { LARGE_FILE_LINES, isLargeFile } from "../autoSave";
 import { enclosing, symbolsOf, type Sym } from "../symbols";
+import { attach as attachLsp } from "../lsp/lspClient";
+import { chipFor, hasServerFor, lspDecision, type LspStatus } from "../lsp/lspModel";
+import { confirmDialog } from "../confirmDialog";
 import {
   anchorOf,
   blameText,
@@ -320,6 +323,9 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
       fontSize: initialFont,
       lineHeight: editorLineHeight(initialFont),
       wordWrap: prefs.wordWrap ? "on" : "off",
+      // The completion list is a language server's. Words from the file are not offered:
+      // a file with no server behaves as it did before the list existed.
+      wordBasedSuggestions: "off",
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       // Whitespace stays invisible except inside a selection — enough to spot stray
@@ -967,6 +973,37 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
     void ed?.getAction(id)?.run();
   };
 
+  // Language server: started only when the person allowed it (lspDecision), for the
+  // languages one exists for. Reading a file never starts one.
+  const lspPref = useStore((s) => s.lspPref);
+  const lspChoice = useStore((s) => s.lspChoices[projectId]);
+  const projectPath = useStore((s) => s.projects.find((p) => p.id === projectId)?.path);
+  const [lsp, setLsp] = useState<{ path: string; status: LspStatus } | null>(null);
+  const lspWanted = !!activePath && hasModel && hasServerFor(langId);
+  const decision = lspWanted ? lspDecision(lspPref, lspChoice) : "no";
+  useEffect(() => {
+    const ed = editorRef.current;
+    const model = ed?.getModel();
+    if (decision !== "start" || !activePath || !model || !projectPath || load.kind !== "ready") return;
+    let alive = true;
+    const path = activePath;
+    void attachLsp({ id: projectId, path: projectPath }, path, model).then((status) => {
+      if (alive) setLsp({ path, status });
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decision, activePath, projectPath, projectId, load.kind, hasModel, langId]);
+  const lspChip = chipFor(decision, lsp && lsp.path === activePath ? lsp.status : null);
+  const onStartLsp = async () => {
+    const ok = await confirmDialog(
+      "Start a language server for this project?\n\nIt gives completion, hover, go to definition and errors as you type. It is a program from this project or your computer, and it runs code the project names (TypeScript plugins, Rust build scripts), the same as opening the folder in another editor.",
+    );
+    // A cancel is "not now", not "never": a stored no would hide the only way back.
+    if (ok) useStore.getState().setLspChoice(projectId, "yes");
+  };
+
   const fc = load.kind === "ready" ? load.fc : null;
   // Binary raster images skip the banner: the ImagePreview overlay renders instead.
   const isImage = !!activePath && !!fc && fc.binary && isImagePath(activePath);
@@ -1036,6 +1073,16 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
           </button>
         )}
         <span className="code-crumb-spacer" />
+        {lspChip &&
+          (lspChip.action === "start" ? (
+            <button className="md-toggle-btn" title={lspChip.title} onClick={() => void onStartLsp()}>
+              {lspChip.label}
+            </button>
+          ) : (
+            <span className="status-chip" title={lspChip.title}>
+              {lspChip.label}
+            </span>
+          ))}
         {blame && (
           <span className="status-chip blame-chip" title={blame.text}>
             {blame.text}

@@ -80,6 +80,13 @@ import "monaco-editor/esm/vs/editor/contrib/readOnlyMessage/browser/contribution
 // (typed via vite/client in src/vite-env.d.ts). editor.worker is the ONLY worker we ship.
 // Extension is required before the `?worker` query for the same package-exports reason
 // as above (Vite's resolver follows the same "exports" map as tsc/node).
+// What a language server feeds (src/lsp/lspClient.ts): the completion list, parameter
+// hints, go to definition (F12) and ⌘-click. With no server running they stay quiet:
+// word-based suggestions are switched off where the editor is made.
+import "monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController.js";
+import "monaco-editor/esm/vs/editor/contrib/parameterHints/browser/parameterHints.js";
+import "monaco-editor/esm/vs/editor/contrib/gotoSymbol/browser/goToCommands.js";
+import "monaco-editor/esm/vs/editor/contrib/gotoSymbol/browser/link/goToDefinitionAtPosition.js";
 // Go to Symbol in the file (⇧⌘O): the list comes from the provider registered below.
 import "monaco-editor/esm/vs/editor/standalone/browser/quickAccess/standaloneGotoSymbolQuickAccess.js";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker.js?worker";

@@ -5,6 +5,13 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — language servers in the editor.** For TypeScript, JavaScript and Rust:
+  completion as you type, hover, parameter hints, go to definition (F12 or ⌘-click, across
+  files) and errors as you type. Conduit uses the server the project or your computer
+  already has (`typescript-language-server`, TypeScript 7's own `tsc --lsp`,
+  `rust-analyzer`) and says which line installs a missing one. Nothing starts until you
+  press "Start language server" in a file's top row, once per project; Settings → General
+  can make that always or never.
 - **Added — outline and Go to Symbol.** The editor's top row shows the function or class
   the cursor is in; click it, or press ⇧⌘O, for a list of the file's symbols. Works for
   TypeScript, JavaScript, Rust, Python, Go, PHP, Ruby, Java, Kotlin, Swift, C# and Markdown

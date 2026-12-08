@@ -229,6 +229,17 @@ servers, run by Rust.
   servers". The plan decides whether the first start in a project asks once.
 - Windows and Linux compile the host; only macOS is verified by hand.
 
+### Stage 5 as built (2026-12-09)
+
+- The first start in a project asks (open question 2): default `ask`, with `on` and `off`
+  in Settings → General.
+- Built: completion, hover, signature help, go to definition across files, diagnostics by
+  push and by pull. Not built: rename, references, code actions, server formatting.
+- Found while building: TypeScript 7 is its own server and breaks
+  `typescript-language-server`; it also only answers pulled diagnostics.
+- The outline stays `symbols.ts` for now; `textDocument/documentSymbol` is allowed through
+  the host but not yet used.
+
 ## Order and size
 
 | Stage | What | Rough size |
