@@ -534,10 +534,19 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   a file.
 - After a write the server refreshes the index and emits `vault-changed` (the open note
   follows as for any outside change) and `docs-agent-wrote` (the toast).
-- Design: `docs/superpowers/specs/2026-12-09-docs-for-agents-design.md`. Built: read and
-  write tools for sessions and root chats. Not yet: the hired agents' document tools
-  (the engine's key scope and the `hiredAgents` switch exist; the Settings control is
-  off until the sidecar uses them).
+- **Hired agents reach it from the sidecar, by file.** The server writes
+  `<dataDir>/docs-endpoint.json` (0600: the engine's address with its key, and the
+  `hiredAgents` level) when it binds and whenever the switches change
+  (`publish_endpoint`). `sidecars/agents/src/conduit/vaultDocs.ts` reads it on EVERY call
+  and serves Rooms' five doc tools (`list_docs` … `append_to_doc`, names unchanged) from
+  the vault; `off` offers none of them, rather than the engine's own docs, which no
+  Conduit screen shows. The level in the file only decides what is offered; the server
+  decides again. It accepts a loopback address only. `write_doc` on an existing note is
+  a read plus `vault_write` with that read's stat; `edit_doc` is `vault_edit`, done in
+  Rust under the same check.
+- The engine's binary is built, not committed: a change under `sidecars/agents` reaches
+  a running app only after `bun run build.ts` there.
+- Design: `docs/superpowers/specs/2026-12-09-docs-for-agents-design.md`.
 
 ## Where the agents engine lives
 

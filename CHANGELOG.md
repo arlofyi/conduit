@@ -19,7 +19,12 @@ All notable changes to Conduit are documented here. This project uses
   third setting, "Read and write" (a chat you can reach from your phone still only
   reads). Docs shows a notice when an agent changes a note, and Settings → Docs → Agents
   lists what agents changed, each with "Restore the text from before". Agents cannot
-  delete or rename notes. Hired agents come next.
+  delete or rename notes.
+- **Changed — a hired agent's documents are your notes.** The agents you hire used to
+  write documents into a store Conduit has no screen for. Their document tools now read
+  and write your vault instead, so what an agent writes up is a note you can open in
+  Docs (and undo from Settings → Docs → Agents). Settings → Docs → Agents → Hired agents
+  is Off, Read, or Read and write; while it is off they have no document tools.
 
 - **Added — the graph in Docs.** The button beside the vault's name opens the whole vault
   as a graph in a tab: every note, the notes that are linked to but not written yet, and

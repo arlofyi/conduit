@@ -66,8 +66,8 @@ function AgentAccessSection() {
       />
       <SettingRow
         title="Hired agents"
-        detail="Not connected yet: hired agents get your notes in a later step."
-        trailing={<Segmented value="off" options={[{ ...LEVELS[0] }, { ...LEVELS[1], disabled: true }]} onChange={() => undefined} label="Hired agents and your notes" />}
+        detail="The agents you hire use your notes as their documents: what one writes up is a note you can open in Docs. They run without asking, some on a schedule, so this switch is the permission. Off, they have no document tools at all."
+        trailing={<Segmented value={access.hiredAgents} options={LEVELS} onChange={(hiredAgents) => save({ ...access, hiredAgents })} label="Hired agents and your notes" />}
       />
       {error && <Notice tone="error">{error}</Notice>}
       <AgentWrites />
