@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "../confirmDialog";
+import { menuItemsFor } from "../extensions/select";
+import { PluginMenuItems } from "../plugins/app/menuItems";
 import { invoke } from "@tauri-apps/api/core";
 import {
   useStore,
@@ -1487,6 +1489,7 @@ function StatusAccessory({
 
 function SessionContextMenu() {
   const menu = useStore((s) => s.menu);
+  const pluginMenuEntries = usePoint("contextMenuItems");
   const projects = useStore((s) => s.projects);
   const rootChats = useStore((s) => s.rootChats);
   const closeMenu = useStore((s) => s.closeMenu);
@@ -1685,6 +1688,11 @@ function SessionContextMenu() {
             )}
           </>
         )}
+        <PluginMenuItems
+          items={menuItemsFor(pluginMenuEntries, { kind: "project", projectId: menu.projectId })}
+          target={{ kind: "project", projectId: menu.projectId }}
+          close={closeMenu}
+        />
         <div className="context-menu-sep" />
         <button
           className="danger"
@@ -1939,6 +1947,11 @@ function SessionContextMenu() {
       >
         Open in VS Code
       </button>
+      <PluginMenuItems
+        items={menuItemsFor(pluginMenuEntries, { kind: "session", projectId: menu.projectId, sessionId: sid })}
+        target={{ kind: "session", projectId: menu.projectId, sessionId: sid }}
+        close={closeMenu}
+      />
       <button
         className="danger"
         onClick={() => {
