@@ -20,6 +20,16 @@ import { TurnReviewOverlay } from "./TurnReviewOverlay";
 import { diffKey } from "../ideBridge";
 import { fontForZoom } from "../terminalZoom";
 import { isMacPlatform } from "../keyboardGuards";
+import { markEnded, runtimeOf } from "../sessionRuntime";
+import { ensureSpawned } from "../sessionSpawn";
+import { onMountAction } from "../terminalMount";
+
+// The hint lines a waiting pane shows. Written on the transition AND on a fresh mount (a new
+// xterm starts empty, so a stopped or parked session would otherwise show a blank pane).
+const STOPPED_HINT =
+  "\x1b[2m── session stopped. Click here or press any key to resume ──\x1b[0m\r\n";
+const PARKED_HINT =
+  "\x1b[2m── session closed to save memory. Click here or press any key to resume ──\x1b[0m\r\n";
 
 function b64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64);
@@ -52,9 +62,10 @@ interface Props {
   /** "conductor" attaches the fleet MCP server + persona at spawn; default "worker". */
   role?: SessionRole;
   /**
-   * The user stopped this session (hibernate). Its PTYs are killed and NOT respawned
-   * until this goes false again. The xterm instance stays mounted throughout — the
-   * keep-alive rule is untouched — so scrollback survives a whole stop/start cycle.
+   * The user stopped this session (hibernate). Its processes are retired by Rust and NOT
+   * started again until this goes false. A terminal mounted across the stop keeps its
+   * xterm, so its scrollback survives the cycle; one mounted while stopped shows the
+   * stopped hint on an empty screen.
    */
   stopped?: boolean;
   /**
@@ -81,21 +92,25 @@ interface Props {
 }
 
 /**
- * One live terminal. Ports TerminalPane.swift + the rendering half of the
- * keep-alive trick: this component is mounted for the whole life of the session
- * and NEVER unmounts on tab switch — visibility is toggled via CSS by the parent.
- * The PTY is spawned lazily the first time the terminal becomes visible (matching
- * SwiftTerm's lazy launch and sidestepping fit()-on-hidden = 0×0).
+ * One terminal VIEW onto a session. The session's process belongs to Rust, and whether it
+ * exists lives in `sessionRuntime` (`runtimeOf(id).spawned`), which outlives this
+ * component. Unmounting disposes the xterm and DETACHES it (`pty_detach`); the process
+ * keeps running exactly as it was. Mounting one again attaches to it (`ensureSpawned` with
+ * a fresh channel), and Rust repaints. Inside a page, terminals are still never reordered
+ * or reparented, and visibility is toggled by CSS from the parent.
+ *
+ * A terminal attaches lazily, the first time it is visible (sidestepping fit()-on-hidden =
+ * 0×0). If the session's process does not exist yet, that attach is the spawn.
  */
 export function TerminalView({
   sessionId,
   projectId,
   workingDirectory,
   visible,
-  worktreeName,
+  // `worktreeName` and `role` stay in Props for the callers, but the spawn arguments are
+  // built from the store by `ensureSpawned`, the one builder of `pty_spawn` arguments.
   shellOnly = false,
   dirReady = true,
-  role,
   stopped = false,
   focusOnReveal = true,
   onFocusGroup,
@@ -126,56 +141,62 @@ export function TerminalView({
   const innerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Xterm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
-  const spawnedRef = useRef(false);
+  /** THIS mount is wired to the session's output (its channel is the one Rust holds).
+   *  Not "the process exists": that is `runtimeOf(sessionId).spawned`, which outlives the
+   *  mount. Starts false on every mount; set when an attach (or the spawn it causes)
+   *  begins, cleared by a stop, a shell respawn, or a failed attach. */
+  const attachedRef = useRef(false);
+  /** This mount's id for Rust (`attachment`), so a late detach from an old mount cannot
+   *  silence a newer one. One per mount; a shell respawn inside the mount reuses it. */
+  const attachmentRef = useRef<string>("");
+  if (!attachmentRef.current) attachmentRef.current = crypto.randomUUID();
+  /** Bumped for every channel this mount creates; a channel whose number is no longer the
+   *  latest drops its data (a shell respawn creates a second channel in one mount). */
+  const channelSeqRef = useRef(0);
+  /** The runtime gen of a shell kill this mount is waiting on (`respawnShell`), else null.
+   *  No attach may start meanwhile: a pty_spawn landing before the kill would re-attach to
+   *  the doomed PTY. The kill's own continuation attaches when it lands. */
+  const killPendingRef = useRef<number | null>(null);
   const resizeTimer = useRef<number | null>(null);
   const disposedRef = useRef(false);
   /** The live renderer addon. Declared up here, not next to its effect, because the
    *  create effect's cleanup has to dispose it BEFORE it disposes the xterm. */
   const rendererRef = useRef<RendererHandle | null>(null);
-  /** Dir the live PTY was spawned in — respawn trigger compares against the prop. */
-  const spawnedDirRef = useRef<string | null>(null);
   /** Latest workingDirectory for closures created in the mount-once effect (openPath). */
   const wdRef = useRef(workingDirectory);
   useEffect(() => {
     wdRef.current = workingDirectory;
   }, [workingDirectory]);
-  /** Monotonic PTY generation. Bumped when a shell PTY is killed for respawn; each
-   *  Channel closes over its generation so a doomed PTY's late output (including the
-   *  "[process exited]" notice) can't paint into the reset terminal. */
-  const spawnGenRef = useRef(0);
-  /** Set when this session is hibernated; consumed by the next spawn, which clears the
-   *  pane so Rust's cold-spawn scrollback replay isn't printed on top of the same screen.
-   *  A ref (not the stop effect doing the reset directly) because the resume can arrive
-   *  through either the stop transition or the reveal path, depending on whether the pane
-   *  was on screen when the flag cleared. */
-  const resetOnSpawnRef = useRef(false);
-  /** Keystrokes typed while `pty_spawn` is in flight, sent in order once it resolves.
-   *  `pty_spawn` runs off the UI thread (and one at a time), while `pty_write` stays on it
-   *  to keep keystroke order -- so a key pressed as a session opens would otherwise reach
-   *  Rust before the session exists and be dropped. Both used to share one thread, which
-   *  queued the write behind the spawn for free. Holds the spawn generation it waits on, so
-   *  a superseded spawn resolving late cannot release input meant for its replacement. */
+  /** Set when THIS mount's screen holds something a cold spawn's scrollback replay would
+   *  duplicate: the screen a stop left behind, or a hint line. Consumed by the next attach,
+   *  which clears the pane first. A ref (not the stop effect doing the reset directly)
+   *  because the resume can arrive through either the stop transition or the reveal path,
+   *  depending on whether the pane was on screen when the flag cleared. Mount-local: a
+   *  fresh mount starts on an empty screen and owes no reset. */
+  const resetOnAttachRef = useRef(false);
+  /** Which hint line this mount has on screen, so each is written once per mount. */
+  const hintShownRef = useRef<"stopped" | "parked" | null>(null);
+  /** Keystrokes typed while `pty_spawn` (a spawn or an attach) is in flight, sent in order
+   *  once it resolves. `pty_spawn` runs off the UI thread (and one at a time), while
+   *  `pty_write` stays on it to keep keystroke order -- so a key pressed as a session opens
+   *  would otherwise reach Rust before the session exists and be dropped. Both used to share
+   *  one thread, which queued the write behind the spawn for free. Holds the channel number
+   *  it waits on, so a superseded attach resolving late cannot release input meant for its
+   *  replacement. */
   const spawnPendingRef = useRef<number | null>(null);
   const pendingInputRef = useRef<string[]>([]);
 
   // Settings → Sessions. `parked`: this session came back from the last run and waits for
-  // you (a click, a key, or opening it); `launchResume`: its agent was mid-task when
-  // Conduit closed, so it starts by itself. Both are decided once at launch (store.load).
-  const launchMode = useStore((s) => s.sessionLifecycle.launchRestore);
+  // you (a click, a key, or opening it). Decided once at launch (store.load). Which sessions
+  // start by themselves is `useSessionStarter`'s job, not this view's.
   const parked = useStore((s) => !!s.parkedSessions[sessionId]);
-  const launchResume = useStore((s) => !!s.launchResume[sessionId]);
-  // A session created during this run (a new one, a fleet_spawn worker) is not part of
-  // the launch rule: it starts the way sessions always did, so a worker spawned into a
-  // background tab still runs its brief.
-  const createdThisRun = useStore((s) => s.launchSessionIds[sessionId] !== true);
-  /** Whether the "closed, press a key" hint is on screen (so it is written once). */
-  const parkHintRef = useRef(false);
   /** Resume a parked or stopped pane from a key or click inside it. Returns true when it
    *  did, so the key that woke the session is not also typed into it. Reassigned every
    *  render because the input handlers are bound once, at create time. */
   const wakeRef = useRef<() => boolean>(() => false);
   wakeRef.current = () => {
-    if (spawnedRef.current || shellOnly) return false;
+    // Only a session whose process does not exist can be woken.
+    if (runtimeOf(sessionId).spawned || shellOnly) return false;
     const st = useStore.getState();
     if (stopped) {
       void st.startSession(projectId, sessionId);
@@ -188,79 +209,65 @@ export function TerminalView({
     return false;
   };
   const rendererPref = useStore((s) => s.terminalRenderer);
-  const selectedProjectId = useStore((s) => s.selectedProjectId);
-
-  // Spawn the PTY exactly once (guarded by spawnedRef). Shared by the reveal path and the
-  // eager restore-on-open path, so a restored session can come back live (and resume — Claude
-  // via --resume, agy via --conversation) without the user clicking its tab first.
-  const spawnPty = (cols: number, rows: number) => {
-    if (spawnedRef.current) return;
-    spawnedRef.current = true;
+  // Attach THIS mount to the session: spawn it if its process does not exist, else
+  // re-attach (Rust swaps our channel in and repaints). Guarded by attachedRef, so the
+  // reveal path and the stop-transition path cannot both attach one mount. A spawn that
+  // resumes (Claude via --resume, agy via --conversation) comes back live the same way.
+  const attach = (cols: number, rows: number) => {
+    if (attachedRef.current || killPendingRef.current !== null) return;
+    attachedRef.current = true;
     // Resuming a hibernated session: clear the pane first. Its tmux session is gone, so the
-    // spawn below is COLD, and a cold spawn's first frame is the scrollback snapshot Rust
-    // replays (`take_cold_scrollback`). That snapshot is the same screen this terminal is
-    // still showing — without the reset the user would see it twice, the exact duplication
+    // spawn is COLD, and a cold spawn's first frame is the scrollback snapshot Rust replays
+    // (`take_cold_scrollback`). That snapshot is the same screen this terminal is still
+    // showing — without the reset the user would see it twice, the exact duplication
     // `warm_spawns` exists to prevent on the reattach path. The snapshot is the better copy
     // anyway: it also survives quitting the app, which the live buffer does not.
-    if (resetOnSpawnRef.current) {
-      resetOnSpawnRef.current = false;
+    if (resetOnAttachRef.current) {
+      resetOnAttachRef.current = false;
       termRef.current?.reset();
     }
-    // Read the dir from the ref, not the render closure: a deferred respawn (below)
-    // may run after newer renders, and must spawn into the LATEST resolved dir.
-    const wd = wdRef.current;
-    spawnedDirRef.current = wd;
-    // The MCP registry lives in localStorage, so Rust can't turn a session's allowlisted
-    // NAMES into launchable commands — send the definitions with the spawn. Looked up fresh
-    // every time, so editing a server in the matrix takes effect on the next start without
-    // rewriting any session record. Rust still decides WHICH names apply (the persisted
-    // allowlist wins); this is only the dictionary it resolves them against.
-    const st = useStore.getState();
-    const session = st.projects.flatMap((p) => p.sessions).find((s) => s.id === sessionId);
-    const allowed = session?.mcpServers;
-    const mcpAllowlist =
-      allowed == null ? null : st.mcpServers.filter((s) => allowed.includes(s.name));
-    const gen = spawnGenRef.current;
+    hintShownRef.current = null;
+    // The channel goes quiet when the mount is disposed, when the session's process ends
+    // (`markEnded` bumps the runtime gen: a stop, a shell respawn, a failed spawn), or when
+    // this mount has since made a newer channel — so a doomed PTY's late output (including
+    // its "[process exited]" notice) cannot paint into the pane.
+    const gen = runtimeOf(sessionId).gen;
+    const seq = ++channelSeqRef.current;
+    const live = () =>
+      !disposedRef.current && gen === runtimeOf(sessionId).gen && seq === channelSeqRef.current;
     const channel = new Channel<string>();
     channel.onmessage = (msg) => {
-      if (disposedRef.current || gen !== spawnGenRef.current) return;
+      if (!live()) return;
       termRef.current?.write(b64ToBytes(msg));
     };
-    spawnPendingRef.current = gen;
+    spawnPendingRef.current = seq;
     const releaseInput = (deliver: boolean) => {
-      if (spawnPendingRef.current !== gen) return;
+      if (spawnPendingRef.current !== seq) return;
       const queued = pendingInputRef.current;
       pendingInputRef.current = [];
       spawnPendingRef.current = null;
       if (!deliver || disposedRef.current) return;
       for (const data of queued) void invoke("pty_write", { sessionId, data }).catch(() => {});
     };
-    void invoke("pty_spawn", {
-      sessionId,
-      workingDirectory: wd,
-      cols,
-      rows,
-      shellOnly,
-      worktreeName: worktreeName ?? null,
-      role: role ?? "worker",
-      // A backend-spawned worker carries a first prompt; consumed once here.
-      initialPrompt: useStore.getState().takePendingPrompt(sessionId) ?? null,
-      mcpAllowlist,
-      // IDE announce pref (Settings → General): read at spawn time, not subscribed —
-      // a toggle applies to the NEXT spawn, never respawns a live terminal.
-      announceIde: useStore.getState().announceAsIde,
-      onEvent: channel,
-    })
+    void ensureSpawned(sessionId, { cols, rows, channel, attachment: attachmentRef.current })
       .then(() => {
+        // Unmounted while the attach was in flight: the cleanup's detach may have reached
+        // Rust BEFORE this attach stored the channel, so detach again now that it has.
+        if (disposedRef.current) {
+          void invoke("pty_detach", { sessionId, attachment: attachmentRef.current }).catch(
+            () => {},
+          );
+          return;
+        }
         releaseInput(true);
         // Cold-spawn repaint. When the agent resumes (`claude --resume <id>`, agy
         // `--conversation=<id>`) it replays into the alternate screen and nothing repaints
         // it, so the pane can come back blank or half-drawn — the long-standing "resume
-        // looks broken" symptom. pty_spawn's RE-ATTACH fast path already nudges the winsize
+        // looks broken" symptom. pty_spawn's RE-ATTACH path already nudges the winsize
         // for exactly this reason; the cold path never did. Harmless for a fresh session
-        // (a resize to rows+1 and straight back).
+        // or a re-attach (a resize to rows+1 and straight back).
         window.setTimeout(() => {
-          if (disposedRef.current || gen !== spawnGenRef.current || !spawnedRef.current) return;
+          if (!live() || !attachedRef.current) return;
           const t = termRef.current;
           if (!t || !visibleRef.current) return;
           void invoke("pty_resize", { sessionId, cols: t.cols, rows: t.rows + 1 })
@@ -270,7 +277,37 @@ export function TerminalView({
       })
       .catch((e) => {
         releaseInput(false);
-        termRef.current?.write(`\r\n[spawn error: ${e}]\r\n`);
+        // Only if this is still the latest attempt: a stop or respawn in between already
+        // reset the flag, and a newer attach owns it now.
+        if (seq === channelSeqRef.current) attachedRef.current = false;
+        if (!disposedRef.current) termRef.current?.write(`\r\n[spawn error: ${e}]\r\n`);
+      });
+  };
+
+  /** A companion shell whose process runs in the wrong directory: a confirmed worktree was
+   *  deleted (fall back to the project root) or a deleted one came back, possibly while no
+   *  terminal was mounted. Kill + respawn the shell there; scrollback for this pane is
+   *  intentionally sacrificed. NEVER applied to agent terminals — an agent is never
+   *  restarted for a directory change. */
+  const respawnShell = () => {
+    if (!shellOnly || !runtimeOf(sessionId).spawned) return;
+    // End the runtime FIRST (bumps the gen) so the doomed PTY's channel goes silent, then
+    // reset.
+    const gen = markEnded(sessionId, null);
+    attachedRef.current = false;
+    killPendingRef.current = gen;
+    termRef.current?.reset();
+    // Await the kill before respawning: if pty_spawn could land first, it would
+    // re-attach to the doomed PTY and the kill would leave a dead pane.
+    void invoke("pty_kill", { sessionId })
+      .catch(() => {})
+      .then(() => {
+        if (killPendingRef.current === gen) killPendingRef.current = null;
+        if (disposedRef.current || gen !== runtimeOf(sessionId).gen) return;
+        const term = termRef.current;
+        if (term && visibleRef.current && dirReady) {
+          attach(term.cols || 80, term.rows || 24);
+        }
       });
   };
 
@@ -631,6 +668,18 @@ export function TerminalView({
     return () => {
       unregister();
       disposedRef.current = true;
+      // Unmounting is a DETACH, never a teardown: the session keeps running in Rust exactly
+      // as it was, and the next mount attaches to it. So no markEnded, pty_kill,
+      // stop_session or pty_resize here. The attachment id makes Rust ignore this if a
+      // newer mount has already swapped its own channel in.
+      if (attachedRef.current) {
+        attachedRef.current = false;
+        void invoke("pty_detach", { sessionId, attachment: attachmentRef.current }).catch(
+          () => {},
+        );
+      }
+      pendingInputRef.current = [];
+      spawnPendingRef.current = null;
       if (resizeTimer.current) window.clearTimeout(resizeTimer.current);
       window.removeEventListener("resize", onWinResize);
       ro.disconnect();
@@ -718,20 +767,39 @@ export function TerminalView({
       const cols = term.cols;
       const rows = term.rows;
 
-      if (!spawnedRef.current) {
-        if (dirReady && !stopped && !parked) {
-          spawnPty(cols, rows);
-        } else if (parked && !shellOnly && !parkHintRef.current) {
-          // Back from the last run, not asked for yet: say so instead of starting an agent
-          // nobody requested. The hint is cleared by the spawn that answers it.
-          parkHintRef.current = true;
-          resetOnSpawnRef.current = true;
-          term.write(
-            "\x1b[2m── session closed to save memory. Click here or press any key to resume ──\x1b[0m\r\n",
-          );
-        }
-      } else {
+      if (attachedRef.current) {
         void invoke("pty_resize", { sessionId, cols, rows }).catch(() => {});
+      } else {
+        // Not attached yet in THIS mount. The process may not exist, may have been started
+        // headless by useSessionStarter, or may have been left running by an earlier mount.
+        const rt = runtimeOf(sessionId);
+        const action = onMountAction({
+          shellOnly,
+          stopped,
+          parked,
+          dirReady,
+          spawned: rt.spawned,
+          spawnedDir: rt.spawnedDir,
+          workingDirectory,
+        });
+        if (action === "attach") {
+          attach(cols, rows);
+        } else if (action === "respawn-shell") {
+          respawnShell();
+        } else if (action === "hint-stopped" && hintShownRef.current !== "stopped") {
+          // A fresh xterm for a stopped session is empty: say why. Cleared by the attach
+          // that answers it.
+          hintShownRef.current = "stopped";
+          resetOnAttachRef.current = true;
+          term.write(STOPPED_HINT);
+        } else if (action === "hint-parked" && hintShownRef.current !== "parked") {
+          // Back from the last run, not asked for yet: say so instead of starting an agent
+          // nobody requested. The hint is cleared by the attach that answers it.
+          hintShownRef.current = "parked";
+          resetOnAttachRef.current = true;
+          term.write(PARKED_HINT);
+        }
+        // "wait": the directory is not confirmed yet; dirReady is a dep, so this runs again.
       }
       // Only the agent terminal pulls focus on reveal; the right-panel shell opts out
       // (focusOnReveal=false on a session switch) so it can't steal focus from Claude.
@@ -760,61 +828,28 @@ export function TerminalView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, dirReady, stopped, parked]);
 
-  // Eager restore-on-open: bring every session of the ACTIVE project live without waiting for
-  // a click (VSCode-style — the whole project comes back where you left off). Companion shells
-  // (shellOnly) stay lazy. Spawns with fallback dims; the reveal-refit corrects the size when
-  // the tab is actually shown. Gated by the restoreSessionsOnOpen setting (default on).
-  // A session the user deliberately stopped is skipped here: without that, restoring the
-  // project on the next open would relaunch it and silently undo the decision — which is
-  // exactly why `stopped` is persisted rather than kept in component state.
-  //
-  // Settings → Sessions decides who that is. `working` (default): only a session whose
-  // agent was still mid-task when Conduit closed (`launchResume`), in whichever project it
-  // lives. `project`: the old rule above. `none`: nobody.
-  useEffect(() => {
-    if (spawnedRef.current || shellOnly || stopped) return;
-    const eager =
-      launchResume ||
-      ((launchMode === "project" || createdThisRun) && projectId === selectedProjectId);
-    if (!eager) return;
-    const term = termRef.current;
-    if (!term) return;
-    spawnPty(term.cols || 80, term.rows || 24);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [launchMode, launchResume, createdThisRun, selectedProjectId, stopped]);
+  // (Eager restore-on-open used to live here. Starting sessions without a visible terminal
+  // is now `useSessionStarter`'s job, mounted in App; this view only attaches.)
 
   // Shell-only: the resolved directory changed after spawn — a confirmed worktree was
-  // deleted (fall back to the project root) or a deleted one came back. Kill + respawn
-  // the shell there; scrollback for this pane is intentionally sacrificed. NEVER applied
-  // to agent terminals — the keep-alive rule stands.
+  // deleted (fall back to the project root) or a deleted one came back. Compared against
+  // the RUNTIME's directory, so this also fires on mount when the directory changed while
+  // no terminal was mounted. `respawnShell` does nothing for an agent terminal.
   useEffect(() => {
-    if (!shellOnly || !spawnedRef.current) return;
-    if (spawnedDirRef.current === workingDirectory) return;
-    // Bump the generation FIRST so the doomed PTY's channel goes silent, then reset.
-    const gen = ++spawnGenRef.current;
-    spawnedRef.current = false;
-    spawnedDirRef.current = null;
-    termRef.current?.reset();
-    // Await the kill before respawning: if pty_spawn could land first, it would
-    // re-attach to the doomed PTY and the kill would leave a dead pane.
-    void invoke("pty_kill", { sessionId })
-      .catch(() => {})
-      .then(() => {
-        if (disposedRef.current || gen !== spawnGenRef.current) return;
-        const term = termRef.current;
-        if (term && visibleRef.current && dirReady) {
-          spawnPty(term.cols || 80, term.rows || 24);
-        }
-      });
+    if (!shellOnly) return;
+    const rt = runtimeOf(sessionId);
+    if (!rt.spawned || rt.spawnedDir === workingDirectory) return;
+    respawnShell();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workingDirectory]);
 
-  // Session hibernate: the user stopped or restarted this session.
+  // Session hibernate: the user stopped or restarted this session WHILE this terminal was
+  // mounted. (A terminal mounted on an already-stopped session gets its hint from the
+  // reveal path's `onMountAction`.)
   //
-  // This is the ONLY path that may kill an AGENT PTY without deleting the session, and it
-  // fires exclusively on an explicit user gesture (tab close, sidebar Stop, bulk stop-idle).
-  // The keep-alive rule is otherwise untouched: tab switches, layout changes, group moves
-  // and directory changes must still never reach an agent terminal.
+  // Tearing an AGENT's processes down without deleting the session happens only on an
+  // explicit user gesture (tab close, sidebar Stop, bulk stop-idle), in Rust. Tab switches,
+  // layout changes, group moves and directory changes must still never reach an agent.
   const prevStoppedRef = useRef(stopped);
   useEffect(() => {
     const was = prevStoppedRef.current;
@@ -822,18 +857,22 @@ export function TerminalView({
     if (was === stopped) return; // first run, or a re-render with no transition
 
     if (stopped) {
-      if (!spawnedRef.current) return; // never spawned — nothing to do
-      // Bump the generation FIRST so the doomed PTY's trailing frames (including its
-      // "[process exited]" notice) can't paint over the stop marker below.
-      spawnGenRef.current++;
-      spawnedRef.current = false;
-      spawnedDirRef.current = null;
-      resetOnSpawnRef.current = true;
+      // Never ran, in this mount or headless — nothing to do. `attachedRef` is checked too
+      // because useSessionStarter may already have marked the runtime ended: it reacts to
+      // the same store change synchronously, before this effect runs.
+      if (!attachedRef.current && !runtimeOf(sessionId).spawned) return;
+      // End the runtime FIRST (bumps the gen) so the doomed PTY's trailing frames
+      // (including its "[process exited]" notice) can't paint over the stop marker below.
+      // The starter may have done it already; a second call only bumps the gen again.
+      markEnded(sessionId, "stopped");
+      attachedRef.current = false;
+      resetOnAttachRef.current = true;
       // Deliberately NO reset() here: a stopped tab keeps showing where the session got to.
-      // The clear happens at the NEXT spawn, just before Rust replays the snapshot.
-      termRef.current?.write(
-        "\r\n\x1b[2m── session stopped. Click here or press any key to resume ──\x1b[0m\r\n",
-      );
+      // The clear happens at the NEXT attach, just before Rust replays the snapshot.
+      if (hintShownRef.current !== "stopped") {
+        hintShownRef.current = "stopped";
+        termRef.current?.write("\r\n" + STOPPED_HINT);
+      }
       // No pty_kill here. Tearing down the processes belongs to the `stop_session` /
       // `stop_idle_sessions` command that set this flag, and it uses RETIRE. `pty_kill` is
       // DESTROY — it would delete the scrollback snapshot the resume depends on, so a
@@ -841,14 +880,14 @@ export function TerminalView({
       return;
     }
 
-    // Restarting. Only spawn if this pane is actually on screen; a hidden one picks it up
-    // through the reveal path above (which now also gates on `stopped`).
-    // The repaint nudge lives in spawnPty, so it covers this path and the reveal path
+    // Restarting. Only attach if this pane is actually on screen; a hidden one picks it up
+    // through the reveal path above (which also gates on `stopped`).
+    // The repaint nudge lives in attach, so it covers this path and the reveal path
     // equally — a stopped session can resume through either, depending on whether its pane
     // was already on screen when the flag cleared.
     const term = termRef.current;
     if (!term || !visibleRef.current || !dirReady) return;
-    spawnPty(term.cols || 80, term.rows || 24);
+    attach(term.cols || 80, term.rows || 24);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stopped]);
 
@@ -927,7 +966,9 @@ export function TerminalView({
       } catch {
         return;
       }
-      if (spawnedRef.current) {
+      // Only a mount wired to the process negotiates its size; a mount that is not
+      // attached yet sends its size with the attach.
+      if (attachedRef.current) {
         void invoke("pty_resize", {
           sessionId,
           cols: term.cols,
@@ -945,9 +986,11 @@ export function TerminalView({
     >
       <div ref={innerRef} className="term-inner" />
       {/* The rich view COVERS the terminal, it does not replace it. `.term-inner` above
-          stays mounted and attached the whole time this is on screen -- unmounting or
-          reparenting an xterm kills its PTY, which is the one rule this file exists to
-          protect. Closing the pane reveals the terminal exactly as it was, mid-run.
+          stays mounted and attached the whole time this is on screen. Unmounting the
+          xterm disposes it and detaches from the session (the process is Rust's and keeps
+          running), but it would lose this pane's screen and scrollback, so an overlay
+          must never cause it; and inside a page terminals are never reordered or
+          reparented. Closing the pane reveals the terminal exactly as it was, mid-run.
 
           Companion shells are excluded: they have no transcript, so there would be
           nothing to render but an empty pane over a working shell. */}
