@@ -313,6 +313,12 @@ pub fn handle_open<F: FnOnce(OpenPayload)>(mut request: Request, expected: &str,
         })
         .collect();
 
+    // Who is asking, before a byte of the body is read.
+    if let Err(reject) = authenticate(&headers, expected) {
+        let _ = request.respond(Response::empty(reject.status()));
+        return;
+    }
+
     let codepage = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(CODEPAGE_HEADER))

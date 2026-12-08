@@ -815,7 +815,7 @@ impl ProviderAdapter for CodexAdapter {
         #[cfg(not(windows))]
         {
             let tail = format!(
-                "curl -s -m 5 -X POST -H \"Content-Type: application/json\" --data-binary @.conduit/result.json \"http://127.0.0.1:${{CONDUIT_HOOK_PORT:-0}}/hook?session=${{CONDUIT_SESSION_ID:-{session_id}}}&event=result\" >/dev/null 2>&1 || true"
+                "curl -s -m 5 -X POST -H \"Content-Type: application/json\" --data-binary @.conduit/result.json \"http://127.0.0.1:${{CONDUIT_HOOK_PORT:-0}}/hook?session=${{CONDUIT_SESSION_ID:-{session_id}}}&event=result&key=${{CONDUIT_HOOK_KEY:-}}\" >/dev/null 2>&1 || true"
             );
             format!(
                 "codex{flags} exec --json --output-last-message .conduit/result.json --output-schema .conduit/result.schema.json {quoted}; {tail}; codex{flags} || codex{retry_flags}"

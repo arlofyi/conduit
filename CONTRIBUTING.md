@@ -46,10 +46,14 @@ Please keep changes scoped and match the surrounding style.
 
 ## A note on the architecture
 
-The keep-alive design (all terminals mounted once, positioned by CSS) is load-bearing:
-**never** move a `TerminalView` between DOM parents or conditionally unmount one — that
-kills the underlying PTY (`claude`) process. Layout is expressed purely through state +
-CSS positioning. Keep that invariant when touching the workspace.
+A terminal view may unmount, but the process under it must not die with it. The `claude`
+PTY belongs to Rust: unmounting a `TerminalView` (a page change, a closed tab) disposes its
+xterm and detaches it (`pty_detach`), and the next mount re-attaches through
+`ensureSpawned`, the only caller of `pty_spawn`. What stays forbidden is reordering or
+reparenting terminals *inside* a page, which now costs a detach and re-attach of each: layout
+is expressed through state + CSS positioning. Which page shows is a typed route in hash history
+(`src/router/`); the store mirrors it, so navigate with `router.navigate` rather than setting
+`selectedProjectId` and friends. See `CLAUDE.md`, "Where routing lives".
 
 ## Reporting bugs
 

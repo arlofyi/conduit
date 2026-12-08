@@ -1,7 +1,8 @@
 /**
  * Compiles the sidecar into ONE executable: no Node, no node_modules beside it.
  *
- *   bun run build.ts [--out <file>]
+ *   bun run build.ts [--target <rust triple>] [--out <file>]   one system (default: this one)
+ *   bun run build.ts --universal [--out <file>]                 both Macs, joined with lipo
  *
  * By default the binary lands where Tauri looks for an external binary:
  * `src-tauri/binaries/conduit-agents-<target triple>`.
@@ -11,7 +12,7 @@
  * `node:sqlite`. `bunx --bun vitest run --config vitest.bun.config.ts` runs the whole
  * test suite against that same substitution.
  */
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 const here = import.meta.dir;
@@ -36,7 +37,15 @@ function flag(name: string): string | undefined {
 const BUN_TARGET: Record<string, string> = {
   "aarch64-apple-darwin": "bun-darwin-arm64",
   "x86_64-apple-darwin": "bun-darwin-x64",
+  "x86_64-unknown-linux-gnu": "bun-linux-x64",
+  "aarch64-unknown-linux-gnu": "bun-linux-arm64",
+  "x86_64-pc-windows-msvc": "bun-windows-x64",
 };
+
+/** Tauri looks for an external binary under this name: the triple, and `.exe` on Windows. */
+function binaryName(triple: string): string {
+  return `conduit-agents-${triple}${triple.includes("windows") ? ".exe" : ""}`;
+}
 
 /** Compiles the sidecar for one target into `outfile`. */
 async function compile(triple: string, outfile: string): Promise<void> {
@@ -53,6 +62,8 @@ async function compile(triple: string, outfile: string): Promise<void> {
         name: "node-sqlite-on-bun",
         setup(build) {
           build.onResolve({ filter: /^node:sqlite$/ }, () => ({ path: resolve(here, "runtime/sqlite.ts") }));
+          // Left out, not compiled in: see runtime/noBrowser.ts for why it cannot be.
+          build.onResolve({ filter: /^playwright-core$/ }, () => ({ path: resolve(here, "runtime/noBrowser.ts") }));
         },
       },
     ],
@@ -62,7 +73,27 @@ async function compile(triple: string, outfile: string): Promise<void> {
     for (const log of result.logs) console.error(log);
     process.exit(1);
   }
+  assertStandsAlone(outfile);
   console.log(`built ${outfile}`);
+}
+
+/**
+ * The binary must run on a machine that has never seen this checkout. A library that
+ * finds its files through `__dirname` gets THIS folder's path fixed into the binary, and
+ * then works here, and in CI (which runs what it just built, in the same folder), and
+ * nowhere else. Nothing but running it elsewhere shows that, so the build itself refuses:
+ * the path of this folder must not appear in what it made.
+ */
+function assertStandsAlone(outfile: string): void {
+  const built = readFileSync(outfile);
+  for (const spelling of [here, here.replaceAll("/", "\\")]) {
+    const at = built.indexOf(spelling);
+    if (at === -1) continue;
+    const around = built.subarray(Math.max(0, at - 60), at + spelling.length + 140).toString("latin1").replace(/[^\x20-\x7e]+/g, " ");
+    console.error(`The binary names the folder it was built in, so it would only run here:\n  ...${around}...`);
+    console.error("Something compiled in finds its own files by path. Leave it out of the build (see runtime/noBrowser.ts).");
+    process.exit(1);
+  }
 }
 
 const binaries = resolve(here, "../../src-tauri/binaries");
@@ -86,5 +117,5 @@ if (process.argv.includes("--universal")) {
   console.log(`built ${universal}`);
 } else {
   const triple = flag("--target") ?? targetTriple();
-  await compile(triple, flag("--out") ? resolve(flag("--out")!) : resolve(binaries, `conduit-agents-${triple}`));
+  await compile(triple, flag("--out") ? resolve(flag("--out")!) : resolve(binaries, binaryName(triple)));
 }

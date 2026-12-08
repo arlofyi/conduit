@@ -136,7 +136,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use tauri::ipc::Channel;
 use tauri::{Emitter, Manager, State};
 
 use hooks::HookState;
@@ -230,7 +229,12 @@ fn pty_spawn(
     // server and points claude at it. None = true (the pref's default), so older
     // frontends keep announcing without resending the arg.
     announce_ide: Option<bool>,
-    on_event: Channel<String>,
+    // Optional: omitted = HEADLESS spawn (the session starts with no terminal attached; one
+    // attaches later by calling again with a channel). `Option<Channel>` is not a valid
+    // command argument, so the id is read and bound to the calling webview below.
+    on_event: Option<tauri::ipc::JavaScriptChannelId>,
+    attachment: Option<String>,
+    webview: tauri::Webview,
     pty: State<Arc<PtyManager>>,
     hook_state: State<Arc<HookState>>,
     fleet: State<Arc<crate::fleet::FleetState>>,
@@ -239,6 +243,24 @@ fn pty_spawn(
     agy_resume: State<Arc<crate::agy_usage::AgyResumeState>>,
 ) -> Result<(), String> {
     let _gate = SPAWN_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    // A session that is already running is a RE-ATTACH, and runs none of the setup below.
+    // Since terminals unmount with their page this happens on every return to a page, and
+    // much of that setup is not idempotent: it appends fleet blocks to AGENTS.md, re-baselines
+    // agy's conversation capture, shells out to find node, rewrites hook and MCP files.
+    let channel: Option<tauri::ipc::Channel<String>> = on_event.map(|id| id.channel_on(webview));
+    match &channel {
+        Some(ch) => {
+            if pty.reattach(&session_id, cols, rows, ch.clone(), attachment.clone()) {
+                return Ok(());
+            }
+        }
+        // Headless on a live session: it is running, which is all the caller asked.
+        None => {
+            if pty.has(&session_id) {
+                return Ok(());
+            }
+        }
+    }
     let port = hook_state.port.load(Ordering::SeqCst);
     let agent = if shell_only {
         crate::agent::AgentId::Claude // shell companion: agent is irrelevant
@@ -877,7 +899,8 @@ fn pty_spawn(
         strict_mcp,
         denied_mcp,
         ide_port,
-        on_event,
+        channel,
+        attachment,
     );
     match &res {
         Ok(()) if !shell_only => diag::bump(diag::Counter::SessionsSpawned),
@@ -1041,6 +1064,13 @@ fn pty_resize(
 #[tauri::command(async)]
 fn pty_kill(session_id: String, pty: State<Arc<PtyManager>>) {
     pty.kill(&session_id);
+}
+
+/// Sync on purpose: one mutex write, and it must not queue behind spawns. Clears the output
+/// sink only if `attachment` is still the one that installed it (see `detach_attachment`).
+#[tauri::command]
+fn pty_detach(session_id: String, attachment: String, pty: State<Arc<PtyManager>>) -> bool {
+    pty.detach_attachment(&session_id, &attachment)
 }
 
 /// Destroy every companion shell of a session (not the agent).
@@ -4340,6 +4370,7 @@ pub fn run() {
             pty_write,
             pty_resize,
             pty_kill,
+            pty_detach,
             pty_kill_shells,
             worktree_root,
             stop_session,

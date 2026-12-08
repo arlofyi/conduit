@@ -100,169 +100,198 @@ pub fn start(
 
         let report_seq = crate::report::SeqGate::default();
 
-        for mut request in server.incoming_requests() {
-            if request.method() != &Method::Post {
-                let _ = request.respond(Response::from_string("ok"));
-                continue;
-            }
+        // The accept loop only ROUTES. It never reads a body: a request body is read off
+        // the socket on demand, tiny_http has no read deadline, and one client that sent
+        // its headers and then nothing used to stop every route on this server (hooks,
+        // `/open`, `/job`, `/ask`, `/permission`) for as long as it kept the socket open.
+        // Hook posts are handed to this thread, in order, once their body is in.
+        let (posts_tx, posts_rx) = std::sync::mpsc::channel::<HookPost>();
+        let worker_app = app.clone();
+        let worker_store = store.clone();
+        let worker_broker = broker.clone();
+        let worker_asks = asks.clone();
+        thread::spawn(move || {
+            for request in server.incoming_requests() {
+                if request.method() != &Method::Post {
+                    let _ = request.respond(Response::from_string("ok"));
+                    continue;
+                }
 
-            let url = request.url().to_string();
+                let url = request.url().to_string();
 
-            // The `conduit` CLI launcher. Unlike every other route here this one ACTS,
-            // so it is authenticated (see cli_open::parse_open) rather than trusted.
-            // Note that the non-POST early return above answers OPTIONS with a bare 200
-            // and no CORS headers — which IS the preflight refusal the design relies on.
-            // `conduit run` and friends (`jobs.rs`). Also acts, so it passes the same two
-            // checks as `/open`. On its own thread: `wait` blocks for as long as asked.
-            if url.starts_with("/job") {
-                let token = cli_token.clone();
-                let jobs = app.state::<Arc<crate::jobs::Jobs>>().inner().clone();
-                std::thread::spawn(move || crate::jobs::handle_job(request, &token, &jobs));
-                continue;
-            }
-            // sudo for sessions (Linux): the `sudo` client asking for an unlock. Acts, so it
-            // passes the `/open` checks; blocks while a card is up, so it has its own thread.
-            #[cfg(target_os = "linux")]
-            if url.starts_with("/sudo") {
-                let token = cli_token.clone();
-                let app = app.clone();
-                std::thread::spawn(move || crate::sudo_relay::handle_sudo(request, &token, &app));
-                continue;
-            }
-            if url.starts_with("/open") {
-                let app = app.clone();
-                let token = cli_token.clone();
-                let store = store.clone();
-                let reg = reg.clone();
-                let pending_opens = pending_opens.clone();
-                let window_mode = window_mode.clone();
-                crate::cli_open::handle_open(request, &token, move |open| {
-                    let profile_match = store.project_profile_for_path(&open.path);
+                // The `conduit` CLI launcher. Unlike every other route here this one ACTS,
+                // so it is authenticated (see cli_open::parse_open) rather than trusted.
+                // Note that the non-POST early return above answers OPTIONS with a bare 200
+                // and no CORS headers — which IS the preflight refusal the design relies on.
+                // `conduit run` and friends (`jobs.rs`). Also acts, so it passes the same two
+                // checks as `/open`. On its own thread: `wait` blocks for as long as asked.
+                if url.starts_with("/job") {
+                    let token = cli_token.clone();
+                    let jobs = app.state::<Arc<crate::jobs::Jobs>>().inner().clone();
+                    std::thread::spawn(move || crate::jobs::handle_job(request, &token, &jobs));
+                    continue;
+                }
+                // sudo for sessions (Linux): the `sudo` client asking for an unlock. Acts, so it
+                // passes the `/open` checks; blocks while a card is up, so it has its own thread.
+                #[cfg(target_os = "linux")]
+                if url.starts_with("/sudo") {
+                    let token = cli_token.clone();
+                    let app = app.clone();
+                    std::thread::spawn(move || {
+                        crate::sudo_relay::handle_sudo(request, &token, &app)
+                    });
+                    continue;
+                }
+                if url.starts_with("/open") {
+                    let app = app.clone();
+                    let token = cli_token.clone();
+                    let store = store.clone();
+                    let reg = reg.clone();
+                    let pending_opens = pending_opens.clone();
+                    let window_mode = window_mode.clone();
+                    // Its own thread, like every other route that reads a body.
+                    thread::spawn(move || {
+                        crate::cli_open::handle_open(request, &token, move |open| {
+                            let profile_match = store.project_profile_for_path(&open.path);
 
-                    // Known project whose own profile has no LIVE window yet: queue the
-                    // open for that window's boot-time drain (`take_pending_opens`) and
-                    // create/focus it directly, rather than falling through to the
-                    // focused/main fallback below. That fallback used to hand the event
-                    // to whatever window happened to be open, and App.tsx's
-                    // foreign-project redirect there only knows how to open/focus the
-                    // right window -- it has nothing to hand the payload to once that
-                    // window exists, so the requested project was never selected and
-                    // `--agent` never spawned a session.
-                    //
-                    // GATED on `window_mode` (reported by the frontend -- see
-                    // `WindowModeFlag`'s doc comment), not merely on `label_for` missing.
-                    // `label_for` is a profile-EQUALITY lookup, and in SWITCH mode the
-                    // registry holds exactly one entry ("main" -> whichever profile is
-                    // currently active) -- so it misses for every OTHER (inactive)
-                    // profile too, which is the common case with more than one profile
-                    // defined. Without this gate, a `conduit <path>` on a project in a
-                    // merely-inactive (not literally windowless) profile would have read
-                    // that ordinary miss as "no window anywhere for this profile" and
-                    // built a REAL second OS window even in switch mode -- exactly the
-                    // invariant this feature must never break.
-                    if window_mode.get() {
-                        if let Some(profile) = &profile_match {
-                            if reg.label_for(profile).is_none() {
-                                match crate::open_or_focus_profile_window(&app, &reg, profile) {
-                                    Ok(label) => {
-                                        pending_opens.push(&label, open);
-                                        return;
-                                    }
-                                    Err(e) => {
-                                        // Don't drop the open on a failed window build --
-                                        // fall through to the old fallback below (whatever
-                                        // window is focused, else "main") instead. Reaching
-                                        // the wrong window still beats losing the
-                                        // invocation outright, which a bare `return` here
-                                        // would have done.
-                                        crate::diag::error(
-                                            "hooks",
-                                            format!("pending-open window creation failed: {e}"),
-                                        );
+                            // Known project whose own profile has no LIVE window yet: queue the
+                            // open for that window's boot-time drain (`take_pending_opens`) and
+                            // create/focus it directly, rather than falling through to the
+                            // focused/main fallback below. That fallback used to hand the event
+                            // to whatever window happened to be open, and App.tsx's
+                            // foreign-project redirect there only knows how to open/focus the
+                            // right window -- it has nothing to hand the payload to once that
+                            // window exists, so the requested project was never selected and
+                            // `--agent` never spawned a session.
+                            //
+                            // GATED on `window_mode` (reported by the frontend -- see
+                            // `WindowModeFlag`'s doc comment), not merely on `label_for` missing.
+                            // `label_for` is a profile-EQUALITY lookup, and in SWITCH mode the
+                            // registry holds exactly one entry ("main" -> whichever profile is
+                            // currently active) -- so it misses for every OTHER (inactive)
+                            // profile too, which is the common case with more than one profile
+                            // defined. Without this gate, a `conduit <path>` on a project in a
+                            // merely-inactive (not literally windowless) profile would have read
+                            // that ordinary miss as "no window anywhere for this profile" and
+                            // built a REAL second OS window even in switch mode -- exactly the
+                            // invariant this feature must never break.
+                            if window_mode.get() {
+                                if let Some(profile) = &profile_match {
+                                    if reg.label_for(profile).is_none() {
+                                        match crate::open_or_focus_profile_window(
+                                            &app, &reg, profile,
+                                        ) {
+                                            Ok(label) => {
+                                                pending_opens.push(&label, open);
+                                                return;
+                                            }
+                                            Err(e) => {
+                                                // Don't drop the open on a failed window build --
+                                                // fall through to the old fallback below (whatever
+                                                // window is focused, else "main") instead. Reaching
+                                                // the wrong window still beats losing the
+                                                // invocation outright, which a bare `return` here
+                                                // would have done.
+                                                crate::diag::error(
+                                                    "hooks",
+                                                    format!(
+                                                        "pending-open window creation failed: {e}"
+                                                    ),
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-                    }
 
-                    // Everything else: the matched project's own (already live) profile
-                    // window, else whichever window has OS focus, else "main". App.tsx's
-                    // `cli-open` listener is window-scoped, so an event that reaches the
-                    // wrong window is silently ignored rather than landing in EVERY
-                    // window the way a broadcast used to -- which is what let a
-                    // `conduit .` on a path NOT yet open, with two windows up, race: both
-                    // windows' Any-scoped listeners missed the (window-local) project
-                    // match and both called `addProject`, adding it twice.
-                    let target = profile_match
-                        .and_then(|profile| reg.label_for(&profile))
-                        .or_else(|| crate::focused_label(&app))
-                        .unwrap_or_else(|| "main".to_string());
+                            // Everything else: the matched project's own (already live) profile
+                            // window, else whichever window has OS focus, else "main". App.tsx's
+                            // `cli-open` listener is window-scoped, so an event that reaches the
+                            // wrong window is silently ignored rather than landing in EVERY
+                            // window the way a broadcast used to -- which is what let a
+                            // `conduit .` on a path NOT yet open, with two windows up, race: both
+                            // windows' Any-scoped listeners missed the (window-local) project
+                            // match and both called `addProject`, adding it twice.
+                            let target = profile_match
+                                .and_then(|profile| reg.label_for(&profile))
+                                .or_else(|| crate::focused_label(&app))
+                                .unwrap_or_else(|| "main".to_string());
 
-                    // Show AND unminimize AND focus: on macOS an app whose window was
-                    // closed is still running, and emitting into a hidden window would
-                    // "succeed" while the user saw nothing happen. If the target's own
-                    // window is gone (a stale registry entry, or "main" closed), fall
-                    // back to ANY live window -- and emit to THAT window's own label,
-                    // never the stale `target`: focusing window B while emitting to
-                    // label A would leave nothing listening.
-                    let win = app
-                        .get_webview_window(&target)
-                        .or_else(|| app.webview_windows().into_values().next());
-                    let Some(win) = win else {
-                        return;
-                    };
-                    let target = win.label().to_string();
-                    let _ = win.show();
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
-                    let _ = app.emit_to(&target, "cli-open", &open);
-                });
-                continue;
+                            // Show AND unminimize AND focus: on macOS an app whose window was
+                            // closed is still running, and emitting into a hidden window would
+                            // "succeed" while the user saw nothing happen. If the target's own
+                            // window is gone (a stale registry entry, or "main" closed), fall
+                            // back to ANY live window -- and emit to THAT window's own label,
+                            // never the stale `target`: focusing window B while emitting to
+                            // label A would leave nothing listening.
+                            let win = app
+                                .get_webview_window(&target)
+                                .or_else(|| app.webview_windows().into_values().next());
+                            let Some(win) = win else {
+                                return;
+                            };
+                            let target = win.label().to_string();
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                            let _ = app.emit_to(&target, "cli-open", &open);
+                        })
+                    });
+                    continue;
+                }
+
+                // PermissionRequest: blocking, own thread, so a pending permission never
+                // stalls the hook loop. The HTTP response IS the decision Claude reads from
+                // the hook's stdout. See broker.rs.
+                if url.starts_with("/permission") {
+                    let app = app.clone();
+                    let broker = broker.clone();
+                    let gate = ask_gate.clone();
+                    let store = store.clone();
+                    thread::spawn(move || {
+                        handle_permission(request, &url, &app, &broker, &gate, &store)
+                    });
+                    continue;
+                }
+
+                // AskUserQuestion: blocking, own thread. See asks.rs.
+                if url.starts_with("/ask") {
+                    let app = app.clone();
+                    let asks = asks.clone();
+                    let gate = ask_gate.clone();
+                    let store = store.clone();
+                    thread::spawn(move || handle_ask(request, &url, &app, &asks, &gate, &store));
+                    continue;
+                }
+
+                // Every other route got this already; `/hook` did not. A hook is sent by curl
+                // or an agent's own HTTP client, and neither sends `Origin` -- only a browser
+                // does. A web page that learned a session id could otherwise post lifecycle
+                // events for it (a `stop` cancels that session's pending question) with a
+                // no-preflight form POST. Refused before the body is read.
+                if is_browser_request(request.headers().iter().map(|h| h.field.as_str().as_str())) {
+                    let _ = request.respond(Response::from_string("").with_status_code(403u16));
+                    continue;
+                }
+
+                hand_over_post(request, url, &posts_tx);
             }
+        });
 
-            // PermissionRequest: blocking, own thread, so a pending permission never
-            // stalls the hook loop. The HTTP response IS the decision Claude reads from
-            // the hook's stdout. See broker.rs.
-            if url.starts_with("/permission") {
-                let app = app.clone();
-                let broker = broker.clone();
-                let gate = ask_gate.clone();
-                let store = store.clone();
-                thread::spawn(move || {
-                    handle_permission(request, &url, &app, &broker, &gate, &store)
-                });
-                continue;
-            }
-
-            // AskUserQuestion: blocking, own thread. See asks.rs.
-            if url.starts_with("/ask") {
-                let app = app.clone();
-                let asks = asks.clone();
-                let gate = ask_gate.clone();
-                let store = store.clone();
-                thread::spawn(move || handle_ask(request, &url, &app, &asks, &gate, &store));
-                continue;
-            }
-
-            // Every other route got this already; `/hook` did not. A hook is sent by curl
-            // or an agent's own HTTP client, and neither sends `Origin` -- only a browser
-            // does. A web page that learned a session id could otherwise post lifecycle
-            // events for it (a `stop` cancels that session's pending question) with a
-            // no-preflight form POST. Refused before the body is read.
-            if is_browser_request(request.headers().iter().map(|h| h.field.as_str().as_str())) {
-                let _ = request.respond(Response::from_string("").with_status_code(403u16));
-                continue;
-            }
-
-            // Parse query string: /hook?session=<id>&event=<name>
+        let (app, store, broker, asks) = (worker_app, worker_store, worker_broker, worker_asks);
+        // Sessions that have proved their hook key this run. See `hook_post_admitted`.
+        let mut keyed_sessions: std::collections::HashSet<String> = Default::default();
+        for HookPost { request, url, body } in posts_rx {
+            // Parse query string: /hook?session=<id>&event=<name>[&key=<hook key>]
             let (session, event) = parse_query(&url);
-
-            // Cap the body so a runaway/malicious POST can't exhaust memory.
-            let mut body = String::new();
-            let _ = request
-                .as_reader()
-                .take(1024 * 1024)
-                .read_to_string(&mut body);
+            let supplied = query_value(&url, "key");
+            let own_key = session.as_deref().is_some_and(|sid| {
+                crate::url_key::matches(crate::url_key::HOOK, sid, supplied.as_deref())
+            });
+            let keyed = own_key
+                || session.as_deref().is_some_and(|sid| {
+                    crate::url_key::matches(crate::url_key::HOOK_INTERNAL, sid, supplied.as_deref())
+                });
 
             // agy usage: the status-line helper POSTs agy's payload here and echoes our
             // response as its status line. Handle before the generic "ok" respond so the
@@ -333,7 +362,7 @@ pub fn start(
                     // spawn (via the AgyResumeState baseline), so two sessions sharing an agy
                     // home don't cross-capture. Refuse an id already claimed by another session
                     // (never point two sessions at one conversation). Skip if already captured.
-                    if let Some(sid) = session.as_deref() {
+                    if let Some(sid) = session.as_deref().filter(|_| keyed) {
                         if store.session_agent_conversation_id(sid).is_none() {
                             let config_dir = store.session_account_config_dir(sid);
                             if let Some(home) =
@@ -397,6 +426,20 @@ pub fn start(
                 continue;
             }
 
+            // KEY GATE. A session id is not a secret: it is in the agent's own command
+            // line, which every user of this computer can list. So the id alone no longer
+            // buys anything another session or the Conductor acts on, and once a session
+            // has shown its key, nothing at all. See `hook_post_admitted`.
+            if own_key {
+                keyed_sessions.insert(session.clone());
+            }
+            if !hook_post_admitted(keyed, keyed_sessions.contains(&session), &event) {
+                if std::env::var("CONDUIT_HOOK_LOG").as_deref() == Ok("1") {
+                    eprintln!("[hook] refused unkeyed {event} for session={session}");
+                }
+                continue;
+            }
+
             let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
 
             // `conduit report`: a program saying what it is doing, for sessions whose
@@ -452,8 +495,12 @@ pub fn start(
             // Conduit Code is the same case by a different transport: it has no hook
             // config at all and POSTs its own `sessionstart` here when it finds
             // `CONDUIT_SESSION_ID` in its environment, with the same two fields.
+            // Keyed only: the id named here is what the next launch resumes. Conduit Code
+            // is the exception, because it posts from its own binary, which does not send
+            // the key yet.
             if event == "sessionstart"
                 && captures_conversation_from_sessionstart(store.session_agent(&session))
+                && (keyed || store.session_agent(&session) == crate::agent::AgentId::ConduitCode)
             {
                 if let Some(cid) = parsed
                     .get("session_id")
@@ -486,6 +533,7 @@ pub fn start(
             // looking lost. Persisted immediately, so a crash one second later still reopens
             // the right conversation.
             if event == "sessionstart"
+                && keyed
                 && store.session_agent(&session) == crate::agent::AgentId::Claude
             {
                 let reported = parsed.get("session_id").and_then(|v| v.as_str());
@@ -565,6 +613,86 @@ pub fn start(
             );
         }
     });
+}
+
+/// One hook post, body already read, on its way to the worker.
+struct HookPost {
+    request: tiny_http::Request,
+    url: String,
+    body: String,
+}
+
+/// The most hook bodies being read at once. An honest post's body arrives with its
+/// headers; a reader only lingers for a client that stalls, so this bounds what such
+/// clients can hold.
+const MAX_BODY_READERS: usize = 64;
+static BODY_READERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A body tiny_http has already read in full: reading it cannot wait on the client.
+/// It buffers a body of at most 1024 bytes itself, unless the client asked for
+/// `100 Continue`, before the request is ever handed out.
+fn body_is_buffered(length: Option<usize>, expects_continue: bool) -> bool {
+    !expects_continue && length.is_some_and(|n| n <= 1024)
+}
+
+/// Read a hook post's body and pass it to the worker, WITHOUT ever blocking the accept
+/// loop on a client. A buffered body is read here, which keeps small posts in arrival
+/// order; any other is read on its own thread. Capped at 1 MB either way.
+fn hand_over_post(
+    mut request: tiny_http::Request,
+    url: String,
+    tx: &std::sync::mpsc::Sender<HookPost>,
+) {
+    fn read(request: &mut tiny_http::Request) -> String {
+        let mut body = String::new();
+        let _ = request
+            .as_reader()
+            .take(1024 * 1024)
+            .read_to_string(&mut body);
+        body
+    }
+    let expects_continue = request.headers().iter().any(|h| h.field.equiv("Expect"));
+    if body_is_buffered(request.body_length(), expects_continue) {
+        let body = read(&mut request);
+        let _ = tx.send(HookPost { request, url, body });
+        return;
+    }
+    if BODY_READERS.fetch_add(1, Ordering::SeqCst) >= MAX_BODY_READERS {
+        BODY_READERS.fetch_sub(1, Ordering::SeqCst);
+        let _ = request.respond(Response::from_string("").with_status_code(503u16));
+        return;
+    }
+    let tx = tx.clone();
+    thread::spawn(move || {
+        let body = read(&mut request);
+        BODY_READERS.fetch_sub(1, Ordering::SeqCst);
+        let _ = tx.send(HookPost { request, url, body });
+    });
+}
+
+/// One query parameter of a hook address.
+fn query_value(url: &str, name: &str) -> Option<String> {
+    url.split('?').nth(1)?.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == name).then(|| v.to_string())
+    })
+}
+
+/// Verbs whose body another session or the Conductor acts on.
+const KEYED_ONLY_VERBS: &[&str] = &["result", "note"];
+
+/// Whether a post for a KNOWN session goes any further. `keyed`: it carried the session's
+/// hook key (`url_key::HOOK`, exported to the session as `CONDUIT_HOOK_KEY`). `proved`:
+/// some post for this session has carried it during this run.
+///
+/// - A keyed post is always taken.
+/// - Once a session has proved its key, an unkeyed post for it is somebody else's.
+/// - A session that has never shown a key was started by a build from before the key
+///   (it lives on in tmux across an update) or is an agent that posts for itself. Its
+///   posts still move its status, as they always did, but never carry a `result` or a
+///   `note`. The conversation captures check `keyed` themselves.
+fn hook_post_admitted(keyed: bool, proved: bool, event: &str) -> bool {
+    keyed || (!proved && !KEYED_ONLY_VERBS.contains(&event))
 }
 
 /// Build the board record a `result`/`note` hook event should append, from the
@@ -1090,9 +1218,10 @@ pub(crate) fn opencode_plugin_js(port: u16) -> String {
     const TEMPLATE: &str = r#"// Conduit status bridge — auto-generated; do not edit.
 const PORT = process.env.CONDUIT_HOOK_PORT || "__PORT__";
 const SID = process.env.CONDUIT_SESSION_ID || "unknown";
+const KEY = process.env.CONDUIT_HOOK_KEY || "";
 const post = (event, body) => {
   try {
-    fetch("http://127.0.0.1:" + PORT + "/hook?session=" + SID + "&event=" + event, {
+    fetch("http://127.0.0.1:" + PORT + "/hook?session=" + SID + "&event=" + event + "&key=" + KEY, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}),
@@ -1159,7 +1288,7 @@ pub fn write_codex_result_script(worktree_path: &str, port: u16) -> std::io::Res
     let dir = Path::new(worktree_path).join(".conduit");
     fs::create_dir_all(&dir)?;
     let content = format!(
-        "@echo off\r\ncurl -s -m 5 -X POST -H \"Content-Type: application/json\" --data-binary @.conduit\\result.json \"http://127.0.0.1:{port}/hook?session=%CONDUIT_SESSION_ID%&event=result\" >NUL 2>&1\r\n"
+        "@echo off\r\ncurl -s -m 5 -X POST -H \"Content-Type: application/json\" --data-binary @.conduit\\result.json \"http://127.0.0.1:{port}/hook?session=%CONDUIT_SESSION_ID%&event=result&key=%CONDUIT_HOOK_KEY%\" >NUL 2>&1\r\n"
     );
     fs::write(dir.join("result.cmd"), content)
 }
@@ -1211,9 +1340,16 @@ pub fn write_worker_brief_context(worktree_path: &str) {
 
 /// Append a block to the worktree's `AGENTS.md`, creating it if absent. The context file
 /// every non-Claude adapter reads (Claude uses `CLAUDE.md` and ignores this one).
+///
+/// Idempotent: a block already in the file verbatim is not appended again. A spawn that
+/// runs this twice for one worktree (a restart, or a re-attach that once reached here)
+/// would otherwise grow the file by one copy each time.
 fn append_agents_md(worktree_path: &str, block: &str) {
     let path = Path::new(worktree_path).join("AGENTS.md");
     let mut content = fs::read_to_string(&path).unwrap_or_default();
+    if content.contains(block) {
+        return;
+    }
     if !content.is_empty() && !content.ends_with('\n') {
         content.push('\n');
     }
@@ -1313,11 +1449,11 @@ fn codex_hook_relay_contents() -> &'static str {
         // This Codex build keeps a Windows hook's stdin pipe open while it waits for
         // the hook to finish. curl's @- waits for EOF and deadlocks PreToolUse. The
         // lifecycle/status path only needs the event verb, so send a bounded body.
-        "@echo off\r\nif not defined CONDUIT_SESSION_ID exit /b 0\r\nif not defined CONDUIT_HOOK_PORT exit /b 0\r\ncurl.exe -s -m 2 -X POST -H \"Content-Type: application/json\" --data-raw \"{}\" -o NUL \"http://127.0.0.1:%CONDUIT_HOOK_PORT%/hook?session=%CONDUIT_SESSION_ID%&event=%~1\" >NUL 2>NUL\r\nexit /b 0\r\n"
+        "@echo off\r\nif not defined CONDUIT_SESSION_ID exit /b 0\r\nif not defined CONDUIT_HOOK_PORT exit /b 0\r\ncurl.exe -s -m 2 -X POST -H \"Content-Type: application/json\" --data-raw \"{}\" -o NUL \"http://127.0.0.1:%CONDUIT_HOOK_PORT%/hook?session=%CONDUIT_SESSION_ID%&event=%~1&key=%CONDUIT_HOOK_KEY%\" >NUL 2>NUL\r\nexit /b 0\r\n"
     }
     #[cfg(not(windows))]
     {
-        "#!/bin/sh\n[ -n \"$CONDUIT_SESSION_ID\" ] || exit 0\n[ -n \"$CONDUIT_HOOK_PORT\" ] || exit 0\ncurl -s -m 2 -X POST -H 'Content-Type: application/json' --data-binary @- \"http://127.0.0.1:$CONDUIT_HOOK_PORT/hook?session=$CONDUIT_SESSION_ID&event=$1\" >/dev/null 2>&1 || true\n"
+        "#!/bin/sh\n[ -n \"$CONDUIT_SESSION_ID\" ] || exit 0\n[ -n \"$CONDUIT_HOOK_PORT\" ] || exit 0\ncurl -s -m 2 -X POST -H 'Content-Type: application/json' --data-binary @- \"http://127.0.0.1:$CONDUIT_HOOK_PORT/hook?session=$CONDUIT_SESSION_ID&event=$1&key=$CONDUIT_HOOK_KEY\" >/dev/null 2>&1 || true\n"
     }
 }
 
@@ -1353,7 +1489,7 @@ pub fn permission_relay_path() -> std::path::PathBuf {
 /// `-o NUL` keeps the server's reply out of the hook's stdout: for UserPromptSubmit and
 /// SessionStart, Claude adds a hook's stdout to the model's context.
 #[cfg(windows)]
-const HOOK_RELAY_CMD: &str = "@echo off\r\nsetlocal\r\nif not defined CONDUIT_SESSION_ID exit /b 0\r\nset \"CONDUIT_RELAY_PORT=%~2\"\r\nif defined CONDUIT_HOOK_PORT set \"CONDUIT_RELAY_PORT=%CONDUIT_HOOK_PORT%\"\r\ncurl.exe -s -m 2 -o NUL -X POST -H \"Content-Type: application/json\" --data-binary @- \"http://127.0.0.1:%CONDUIT_RELAY_PORT%/hook?session=%CONDUIT_SESSION_ID%&event=%~1\" 2>NUL\r\nexit /b 0\r\n";
+const HOOK_RELAY_CMD: &str = "@echo off\r\nsetlocal\r\nif not defined CONDUIT_SESSION_ID exit /b 0\r\nset \"CONDUIT_RELAY_PORT=%~2\"\r\nif defined CONDUIT_HOOK_PORT set \"CONDUIT_RELAY_PORT=%CONDUIT_HOOK_PORT%\"\r\ncurl.exe -s -m 2 -o NUL -X POST -H \"Content-Type: application/json\" --data-binary @- \"http://127.0.0.1:%CONDUIT_RELAY_PORT%/hook?session=%CONDUIT_SESSION_ID%&event=%~1&key=%CONDUIT_HOOK_KEY%\" 2>NUL\r\nexit /b 0\r\n";
 
 /// `conduit-ask.cmd <fallback port> <max seconds>`. Unlike the status relay its stdout
 /// is the hook's answer, so curl writes it through; `-f` keeps an HTTP error silent.
@@ -1848,7 +1984,7 @@ fn command(event: &str, port: u16) -> Value {
     #[cfg(not(windows))]
     let cmd = {
         let url = format!(
-            "http://127.0.0.1:${{CONDUIT_HOOK_PORT:-{port}}}/hook?session=${{CONDUIT_SESSION_ID:-unknown}}&event={event}"
+            "http://127.0.0.1:${{CONDUIT_HOOK_PORT:-{port}}}/hook?session=${{CONDUIT_SESSION_ID:-unknown}}&event={event}&key=${{CONDUIT_HOOK_KEY:-}}"
         );
         format!(
             "{ENDPOINT_PRELUDE} \
@@ -1959,6 +2095,56 @@ fn is_conduit_entry(entry: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unkeyed_post_never_carries_a_result_or_a_note() {
+        for verb in KEYED_ONLY_VERBS {
+            assert!(!hook_post_admitted(false, false, verb), "{verb}");
+            assert!(hook_post_admitted(true, false, verb), "{verb}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_proved_its_key_takes_no_unkeyed_post() {
+        for verb in ["prompt", "stop", "sessionstart", "report", "tooluse"] {
+            // Never keyed (an older build's session): status still moves.
+            assert!(hook_post_admitted(false, false, verb), "{verb}");
+            // Keyed once: the id alone buys nothing.
+            assert!(!hook_post_admitted(false, true, verb), "{verb}");
+            assert!(hook_post_admitted(true, true, verb), "{verb}");
+        }
+    }
+
+    #[test]
+    fn only_a_body_tiny_http_already_holds_is_read_on_the_accept_loop() {
+        assert!(body_is_buffered(Some(0), false));
+        assert!(body_is_buffered(Some(1024), false));
+        // Read on demand from the socket: a client can stall these.
+        assert!(!body_is_buffered(Some(1025), false));
+        assert!(!body_is_buffered(Some(10), true));
+        assert!(!body_is_buffered(None, false));
+    }
+
+    #[test]
+    fn the_key_is_read_from_the_address() {
+        assert_eq!(
+            query_value("/hook?session=a&event=stop&key=abc", "key").as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            query_value("/hook?session=a&event=stop&key=", "key").as_deref(),
+            Some("")
+        );
+        assert_eq!(query_value("/hook?session=a", "key"), None);
+    }
+
+    #[test]
+    fn every_posix_hook_command_sends_the_session_key() {
+        assert!(command("stop", 8423)
+            .to_string()
+            .contains("&key=${CONDUIT_HOOK_KEY:-}"));
+        assert!(opencode_plugin_js(8423).contains("\"&key=\" + KEY"));
+    }
     use crate::agent::ProviderAdapter;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -2938,6 +3124,31 @@ mod tests {
             .filter(|e| e["matcher"] == "AskUserQuestion")
             .count();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn append_agents_md_does_not_repeat_a_block() {
+        let dir = fresh_test_dir("agents_md_once");
+        let wt = dir.to_str().unwrap();
+        fs::write(dir.join("AGENTS.md"), "# Project\n").unwrap();
+        append_agents_md(wt, "\n## Fleet tools\n\nbrief\n");
+        append_agents_md(wt, "\n## Fleet tools\n\nbrief\n");
+        let text = fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+        assert_eq!(text.matches("## Fleet tools").count(), 1);
+        assert!(text.starts_with("# Project\n"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_agents_md_still_appends_a_different_block() {
+        let dir = fresh_test_dir("agents_md_two");
+        let wt = dir.to_str().unwrap();
+        append_agents_md(wt, "\n## Fleet mission\n\n**Objective:** a\n");
+        append_agents_md(wt, "\n## Fleet tools\n\nbrief\n");
+        let text = fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+        assert_eq!(text.matches("## Fleet mission").count(), 1);
+        assert_eq!(text.matches("## Fleet tools").count(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A unique, empty temp directory for one test. Removed if a stale copy exists.

@@ -15,11 +15,11 @@
 //!   never offers the engine to a phone.
 //! - **The token is never logged.** It is read from the engine's 0600 runtime file and
 //!   handed to the window, nothing else.
-//! - **macOS only for now.** The engine assumes macOS at boot; elsewhere the command answers
-//!   that plainly and nothing is spawned.
+//! - **macOS, Linux and Windows.** One engine binary per system, named for its target
+//!   triple (`target_triple`). A system with no triple here, or a build with no binary,
+//!   answers plainly and spawns nothing.
 //!
 //! Design: `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
@@ -71,17 +71,40 @@ pub fn pick_port(is_free: impl Fn(u16) -> bool) -> Option<u16> {
 }
 
 /// The window origins the engine will answer: the built app's, and the dev server's.
+///
+/// The built app's own origin differs by system: `tauri://localhost` on macOS and Linux,
+/// `http://tauri.localhost` on Windows (WebView2 has no custom scheme there; `https://`
+/// when the app is configured for it). All are named, since each is only ever this app.
 pub fn allowed_origins(dev_port: u16) -> String {
-    format!("tauri://localhost,http://localhost:{dev_port},http://127.0.0.1:{dev_port}")
+    format!(
+        "tauri://localhost,http://tauri.localhost,https://tauri.localhost,\
+         http://localhost:{dev_port},http://127.0.0.1:{dev_port}"
+    )
 }
 
 /// The engine's file name as Tauri bundles an external binary: bare in a built app,
-/// suffixed with the target triple in the source tree.
-pub fn binary_names(target_triple: &str) -> [String; 2] {
+/// suffixed with the target triple in the source tree. `exe` is the system's executable
+/// suffix (`.exe` on Windows, nothing elsewhere).
+pub fn binary_names(target_triple: &str, exe: &str) -> [String; 2] {
     [
-        "conduit-agents".to_string(),
-        format!("conduit-agents-{target_triple}"),
+        format!("conduit-agents{exe}"),
+        format!("conduit-agents-{target_triple}{exe}"),
     ]
+}
+
+/// The Rust target triple the engine is built for on this system, as `build.ts` names its
+/// output. `None` where no engine is built: Conduit then has no agents, and says so.
+pub fn target_triple() -> Option<String> {
+    let os = if cfg!(target_os = "macos") {
+        "apple-darwin"
+    } else if cfg!(target_os = "linux") {
+        "unknown-linux-gnu"
+    } else if cfg!(target_os = "windows") {
+        "pc-windows-msvc"
+    } else {
+        return None;
+    };
+    Some(format!("{}-{os}", std::env::consts::ARCH))
 }
 
 /// Everything the engine is told, as environment. `claude` is the Claude CLI to run turns
@@ -139,13 +162,11 @@ impl AgentsHost {
 
     /// Where the engine is, starting it if it is not running. Holds the lock for the whole
     /// start, so two windows asking at once get one engine, not two.
-    #[cfg(target_os = "macos")]
     pub fn endpoint(&self) -> Result<Endpoint, String> {
         self.endpoint_in(&Self::data_dir())
     }
 
     /// `endpoint`, with the engine's directory named: tests run a real engine in a temp dir.
-    #[cfg(target_os = "macos")]
     fn endpoint_in(&self, data_dir: &Path) -> Result<Endpoint, String> {
         let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(child) = slot.as_mut() {
@@ -181,11 +202,6 @@ impl AgentsHost {
         Err(last)
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub fn endpoint(&self) -> Result<Endpoint, String> {
-        Err("Agents are not available on this system yet.".to_string())
-    }
-
     /// Stop the engine if it is running. Quit, an update, or the feature switched off.
     pub fn stop(&self) {
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -214,9 +230,8 @@ fn port_is_free(port: u16) -> bool {
 
 /// The engine's binary: beside Conduit's own executable in a built app, or in
 /// `src-tauri/binaries` when run from the source tree.
-#[cfg(target_os = "macos")]
 fn find_binary() -> Option<PathBuf> {
-    let triple = format!("{}-apple-darwin", std::env::consts::ARCH);
+    let triple = target_triple()?;
     let dirs = [
         std::env::current_exe()
             .ok()
@@ -225,13 +240,13 @@ fn find_binary() -> Option<PathBuf> {
     ];
     dirs.into_iter()
         .flatten()
-        .flat_map(|dir| binary_names(&triple).map(|name| dir.join(name)))
+        .flat_map(|dir| {
+            binary_names(&triple, std::env::consts::EXE_SUFFIX).map(|name| dir.join(name))
+        })
         .find(|path| path.is_file())
 }
 
-#[cfg(target_os = "macos")]
 fn spawn(data_dir: &Path, skip: &[u16]) -> Result<(Child, u16), String> {
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
     let binary = find_binary()
@@ -262,7 +277,8 @@ fn spawn(data_dir: &Path, skip: &[u16]) -> Result<(Child, u16), String> {
         .find(|a| a.id == crate::agent::AgentId::Claude)
         .and_then(|a| a.path);
 
-    Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .envs(engine_env(
             data_dir,
             &crate::store::data_dir(),
@@ -277,25 +293,34 @@ fn spawn(data_dir: &Path, skip: &[u16]) -> Result<(Child, u16), String> {
         .current_dir(data_dir)
         .stdin(Stdio::null())
         .stdout(log)
-        .stderr(errors)
-        // Its own group: a Ctrl-C in the terminal that runs `tauri dev` must reach it
-        // through `stop`, in order, not as a stray signal.
-        .process_group(0)
+        .stderr(errors);
+    // Its own group: a Ctrl-C in the terminal that runs `tauri dev` must reach it
+    // through `stop`, in order, not as a stray signal.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    // The engine is a console program: without this Windows opens a black window for it.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
         .spawn()
         .map(|child| (child, port))
         .map_err(|e| format!("Could not start the agents engine: {}", e.kind()))
 }
 
 /// How many ports a start is tried on before giving up (see `endpoint_in`).
-#[cfg(target_os = "macos")]
 const START_ATTEMPTS: usize = 3;
 
 /// How long a start may take before it is called a failure.
-#[cfg(target_os = "macos")]
 const START_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Wait for the engine to say it is listening, or to die trying.
-#[cfg(target_os = "macos")]
 fn await_endpoint(data_dir: &Path, child: &mut Child) -> Result<Endpoint, String> {
     let started = std::time::Instant::now();
     while started.elapsed() < START_DEADLINE {
@@ -396,7 +421,8 @@ mod tests {
     fn the_engine_answers_the_app_window_and_the_dev_server_only() {
         assert_eq!(
             allowed_origins(1420),
-            "tauri://localhost,http://localhost:1420,http://127.0.0.1:1420"
+            "tauri://localhost,http://tauri.localhost,https://tauri.localhost,\
+             http://localhost:1420,http://127.0.0.1:1420"
         );
         assert!(allowed_origins(1555).contains("http://localhost:1555"));
     }
@@ -404,12 +430,28 @@ mod tests {
     #[test]
     fn the_binary_is_found_bare_or_with_its_triple() {
         assert_eq!(
-            binary_names("aarch64-apple-darwin"),
+            binary_names("aarch64-apple-darwin", ""),
             [
                 "conduit-agents".to_string(),
                 "conduit-agents-aarch64-apple-darwin".to_string()
             ]
         );
+        // Windows: the suffix goes last, after the triple, as Tauri names it.
+        assert_eq!(
+            binary_names("x86_64-pc-windows-msvc", ".exe"),
+            [
+                "conduit-agents.exe".to_string(),
+                "conduit-agents-x86_64-pc-windows-msvc.exe".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn every_system_conduit_ships_on_has_an_engine_triple() {
+        let triple = target_triple().expect("macOS, Linux and Windows each build an engine");
+        assert!(triple.starts_with(std::env::consts::ARCH), "{triple}");
+        let known = ["apple-darwin", "unknown-linux-gnu", "pc-windows-msvc"];
+        assert!(known.iter().any(|os| triple.ends_with(os)), "{triple}");
     }
 
     #[test]
@@ -442,7 +484,6 @@ mod tests {
     /// The whole life of a real engine, when one has been built
     /// (`bun run build.ts` in sidecars/agents). Without the binary there is nothing to
     /// run and the test says so; CI does not build it.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_real_engine_starts_once_answers_and_stops() {
         if find_binary().is_none() {
@@ -468,7 +509,12 @@ mod tests {
 
         host.stop();
         assert!(host.child.lock().unwrap().is_none());
-        // Stopped by request, it removed its own runtime file and freed the port.
+        // Stopped by request, it freed the port; and where it can be ASKED to stop
+        // (a signal, on unix) it removed its own runtime file. Windows has no such
+        // signal: the engine is ended outright and the file stays, which is harmless,
+        // since a runtime file is only believed for the pid we started and is deleted
+        // before the next start.
+        #[cfg(unix)]
         assert!(!dir.join(RUNTIME_FILE).exists());
         assert!(std::net::TcpStream::connect(("127.0.0.1", first.port)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
@@ -505,7 +551,7 @@ mod tests {
         // The name `find_binary` looks for beside Conduit's own executable.
         assert_eq!(
             release["bundle"]["externalBin"],
-            serde_json::json!([format!("binaries/{}", binary_names("x")[0])])
+            serde_json::json!([format!("binaries/{}", binary_names("x", "")[0])])
         );
         assert_eq!(
             release["bundle"]["macOS"]["entitlements"],
@@ -526,6 +572,27 @@ mod tests {
                 "{wider} is not needed by the engine"
             );
         }
+    }
+
+    #[test]
+    fn linux_and_windows_releases_ship_the_engine_too() {
+        for conf in [
+            include_str!("../tauri.release-linux.conf.json"),
+            include_str!("../tauri.release-windows.conf.json"),
+        ] {
+            let release: serde_json::Value = serde_json::from_str(conf).unwrap();
+            assert_eq!(
+                release["bundle"]["externalBin"],
+                serde_json::json!(["binaries/conduit-agents"])
+            );
+        }
+        let workflow = include_str!("../../.github/workflows/release.yml");
+        assert!(workflow.contains("--config src-tauri/tauri.release-linux.conf.json"));
+        assert!(workflow.contains("--config src-tauri/tauri.release-windows.conf.json"));
+        // No leg is skipped: the engine is built, then booted, on every one.
+        assert!(!workflow
+            .contains("if: matrix.platform == 'macos-latest'\n        uses: oven-sh/setup-bun"));
+        assert!(workflow.contains("bun run smoke.ts"));
     }
 
     #[test]

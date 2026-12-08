@@ -35,6 +35,19 @@ pub const DOCS: &str = "docs";
 pub const DOCS_CHAT: &str = "docs-chat";
 pub const DOCS_ENGINE: &str = "docs-engine";
 
+/// Scope of a session's hook key (`/hook?session=<id>&key=…`, `CONDUIT_HOOK_KEY`).
+pub const HOOK: &str = "hook";
+
+/// Scope of the key Conduit's own screen watcher posts with. Admitted like a session's
+/// key, but it is no proof that the SESSION has one: a session started by an older build
+/// has no `CONDUIT_HOOK_KEY`, and its own posts must keep working beside the watcher's.
+pub const HOOK_INTERNAL: &str = "hook-internal";
+
+/// Whether `supplied` is `id`'s key under `scope`. No `Origin` rule: the caller has its own.
+pub fn matches(scope: &str, id: &str, supplied: Option<&str>) -> bool {
+    !id.is_empty() && supplied.is_some_and(|k| same_key(k, &key(scope, id)))
+}
+
 fn secret() -> &'static str {
     static SECRET: OnceLock<String> = OnceLock::new();
     SECRET.get_or_init(|| {
@@ -75,6 +88,18 @@ pub fn admit(has_origin: bool, scope: &str, id: &str, supplied: Option<&str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hook_key_is_the_sessions_own_and_no_other_scope() {
+        let k = key(HOOK, "s1");
+        assert!(matches(HOOK, "s1", Some(&k)));
+        assert!(!matches(HOOK, "s2", Some(&k)));
+        assert!(!matches(HOOK_INTERNAL, "s1", Some(&k)));
+        assert!(!matches("fleet", "s1", Some(&k)));
+        assert!(!matches(HOOK, "s1", Some("")));
+        assert!(!matches(HOOK, "s1", None));
+        assert!(!matches(HOOK, "", Some(&key(HOOK, ""))));
+    }
 
     #[test]
     fn a_key_is_bound_to_its_id_and_its_scope() {

@@ -9,11 +9,12 @@ import { doneSeenIn } from "../statusRules";
  * in front of the user, it reads as idle. The rule is `doneSeenIn` (pure, tested); this
  * only supplies what is on screen and owns the one timer.
  *
- * "In front" is the same test a question card uses to hand itself back to the terminal
- * (`askShouldHandOff`): this window focused, that session selected, and its terminal not
- * covered by the Continuity view. A session visible in a second pane but not selected is
- * not "looked at" -- two definitions of "the session the user is watching" is how a card
- * and a dot end up disagreeing.
+ * "In front" is `sessionInFront` (src/inFront.ts), the same answer a question card uses to
+ * hand itself back to the terminal: this window focused, on a project page in panes mode,
+ * and that session the active tab. The board, the Continuity view and the canvas show no
+ * session in front. A session visible in a second pane but not the active tab is not
+ * "looked at" -- two definitions of "the session the user is watching" is how a card and a
+ * dot end up disagreeing.
  */
 export function useDoneSeen() {
   useEffect(() => {
@@ -27,7 +28,7 @@ export function useDoneSeen() {
     const check = () => {
       const st = useStore.getState();
       const view = handOffView(st);
-      const id = view.selectedSessionId;
+      const id = view.inFront;
       const live = id ? st.live[id] : undefined;
       const wait =
         id && live

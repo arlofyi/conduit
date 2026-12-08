@@ -33,6 +33,24 @@ All notable changes to Conduit are documented here. This project uses
   Docs (and undo from Settings → Docs → Agents). Settings → Docs → Agents → Hired agents
   is Off, Read, or Read and write; while it is off they have no document tools.
 
+- **Added — agents and services on Windows and Linux.** Hired agents, their schedules and
+  connected services now come with Conduit on all three systems. On Windows, an unsigned
+  build is stopped by Smart App Control where that is switched on.
+- **Fixed — another user of this computer could run commands through the `conduit` command.**
+  The command passed Conduit's access token to `curl` as an argument, where anyone on the
+  computer could read it from the process list while a `conduit wait` or `conduit run` was
+  going, and then start jobs as you. The token now goes to `curl` on its standard input.
+  Reinstall the command from Settings to get the new one (it will read as outdated).
+- **Fixed — one stalled connection froze status, questions and the `conduit` command.** A
+  program that opened a connection to Conduit, sent part of a request and then nothing
+  stopped every status update, question card, permission card and `conduit` call until it
+  let go. Requests are now read off the thread that accepts them.
+- **Fixed — a session's status and results could be faked by anything that knew its id.** A
+  session id is visible in the process list. Sessions now prove their reports with a key
+  only they are given; a report without it can no longer file a worker's result or note or
+  change which conversation a session resumes, and is ignored entirely once the session has
+  shown its key. Sessions already running when you update keep working as before until
+  they are restarted.
 - **Added — the graph in Docs.** The button beside the vault's name opens the whole vault
   as a graph in a tab: every note, the notes that are linked to but not written yet, and
   (when switched on) tags and attachments. Drag to move around, scroll or pinch to zoom,
@@ -95,12 +113,12 @@ All notable changes to Conduit are documented here. This project uses
   switched on for a coding agent stops answering until the switch is back on.
 - **Fixed — the letter in an agent's badge sits in the middle.** It was drawn small in the
   bottom-left corner of its square.
-- **Added — talk to a connected service (macOS).** A service you connected appears under
+- **Added — talk to a connected service.** A service you connected appears under
   Services in the sidebar and has a chat of its own: ask it what is going on there, or to
   do something, and it answers through the service's own tools. The "+" beside Services
   opens the same "Connect a service" catalogue. Servers you add by hand are no longer
   listed there; they are under Settings → MCP servers.
-- **Added — connect a service, with sign-in (macOS).** Settings → MCP servers has a "Connect a
+- **Added — connect a service, with sign-in.** Settings → MCP servers has a "Connect a
   service" button: pick from a catalogue of services run by the companies behind them (Sentry,
   Linear, Notion, Stripe and more), or add one by its address, and sign in on the service's
   own page when it asks. A connected service appears in the list and can be switched on for
@@ -141,11 +159,11 @@ All notable changes to Conduit are documented here. This project uses
 - **Added — Vault search, tags and quick switcher.** Search every note, browse by tag, and
   jump to a note by name with ⌘O. A note changed in Obsidian or any other app shows up within
   a couple of seconds.
-- **Added — hire agents (macOS).** The Agents section is real: the "+" opens a dialog that
+- **Added — hire agents.** The Agents section is real: the "+" opens a dialog that
   drafts an agent from a name and what you want it for, and each agent you hire gets its own
   chat. From its row or its chat you can edit its persona and instructions, read its notes
   and memory, and let it go. This is Conduit Rooms' agent system, running on Rooms' engine
-  inside Conduit. Not on Windows or Linux yet.
+  inside Conduit.
 - **Added — schedules for agents.** Give an agent work on a clock: every so many minutes, or
   daily at a time on the days you pick, or run it now. Its report lands in its chat. A
   scheduled agent uses your Claude plan each time it runs, and stops when Conduit quits.
@@ -169,6 +187,21 @@ All notable changes to Conduit are documented here. This project uses
   checks again when you come back from your terminal.
 - **Added — first steps.** A short list at the top of Now of the first things worth doing,
   ticked as you do them. Put it away, or bring it back, from Settings → General.
+- **Fixed — a question no longer goes unseen while you are in a room or on Now, Work or Docs.** If you had left a project in the Continuity view, a question a session asked while you were elsewhere could stay hidden for up to ten minutes, with no card anywhere and no menu in the session's terminal. It now shows as a card wherever you are.
+- **Fixed — a session you cannot see no longer counts as the one in front of you.** On Now, Work, Docs or in a room, the last session's sidebar row stayed highlighted, its questions were sent to a terminal that was not on screen, and returning to the window cleared its "needs you".
+- **Changed — pages are real pages.** Going to another project, a room, Now, or the canvas shows only that page, and your sessions keep running underneath. Coming back shows the session's current screen.
+- **Changed — leaving a room or Now, Work or Docs returns to the page it covered.** That is the canvas, or the project in the view you left it in.
+- **Changed — an agent's chat and a project's Lead are pages too.** Back and forward reach them like any other page, and leaving one returns to the page it covered. A project's shells in the right column belong to that project's page: going elsewhere leaves them running, and coming back shows them again.
+- **Added — back and forward.** Go back to the page you were on and forward again, as in a browser: Cmd+[ and Cmd+] on macOS (they work inside a terminal), Alt+Left and Alt+Right on Windows and Linux (not inside a terminal, editor or text field), the mouse's side buttons, and Back and Forward in the View menu. Pages that no longer exist are skipped.
+- **Changed — sessions that are not on screen no longer hold a terminal in memory.** Only the pages you are looking at keep terminals open; the sessions themselves keep running.
+- **Changed — a session created in a project you are not looking at starts right away.** A session you or an agent create in another project no longer waits for you to open that project before it starts.
+- **Changed — the sidebar leaves the canvas.** Clicking a project or session in the sidebar while on the canvas goes to that project.
+- **Changed — opening a session or file takes you to the panes.** Opening a session or file in a project that is showing its task board or Continuity view switches it back to panes.
+- **Changed — no session is "in front" on the canvas, task board or Continuity view.** A question or permission prompt from a session there shows as a card, and the session shows its badge and sends notifications, because you are not looking at its terminal.
+- **Changed — a stopped session explains itself.** The first time its pane appears after a relaunch it shows the "session stopped" line, instead of a blank pane.
+- **Changed — closing a tab or removing a card lets go of its terminal.** Reopening it shows the session's current screen.
+- **Fixed — drafts survive going to another page.** Edits made in a diff review and an unsent draft in the rich session view are still there when you come back.
+- **Fixed — a failed background start is retried.** A session that fails to start with no terminal open is tried again, up to three times ten seconds apart, and the failure is logged, instead of silently never starting.
 - **Added — a project row says what the project is doing.** Each project in the sidebar now
   shows "needs you", "done" or "working" beside its name, also while it is collapsed, so a
   busy project no longer looks like an idle one.

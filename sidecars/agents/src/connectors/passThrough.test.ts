@@ -14,7 +14,8 @@ describe("the pass-through's key", () => {
     expect(first).toMatch(/^[0-9a-f]{64}$/);
     expect(loadPassThroughSecret(dir)).toBe(first);
     expect(readFileSync(join(dir, "mcp-key"), "utf8").trim()).toBe(first);
-    expect(statSync(join(dir, "mcp-key")).mode & 0o777).toBe(0o600);
+    // Windows has no such mode: there the file is the user's by where it is kept.
+    if (process.platform !== "win32") expect(statSync(join(dir, "mcp-key")).mode & 0o777).toBe(0o600);
   });
 
   it("belongs to one service and one secret", () => {

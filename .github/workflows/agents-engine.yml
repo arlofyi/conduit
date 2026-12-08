@@ -1,0 +1,73 @@
+name: Agents engine
+
+# The agents engine (sidecars/agents) is its own program with its own tests, and it ships
+# for macOS, Linux and Windows. This builds it and BOOTS it on each: nobody has all three
+# on a desk, and "it compiled" says nothing about whether it starts.
+#
+# Its own workflow, not a job in ci.yml: it runs when the engine changes (and on main), so
+# an unrelated pull request is not held up by it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sidecars/agents/**"
+      - ".github/workflows/agents-engine.yml"
+  pull_request:
+    paths:
+      - "sidecars/agents/**"
+      - ".github/workflows/agents-engine.yml"
+  workflow_dispatch:
+
+jobs:
+  engine:
+    name: Engine (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: sidecars/agents
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      # 24: the tests use node:sqlite, which older Node does not have.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      # The unit suite came from Conduit Rooms, which was only ever run on macOS; on
+      # Windows it is not run (it was never written for it). What IS run there is the
+      # program itself, below.
+      - name: Tests on Node (the real node:sqlite)
+        if: runner.os != 'Windows'
+        run: pnpm test
+
+      - name: Tests on Bun (the stand-in the binary uses)
+        if: runner.os != 'Windows'
+        env:
+          EXPECT_BUN: "1"
+        run: bunx --bun vitest run --config vitest.bun.config.ts
+
+      - name: Build the binary
+        run: bun run build.ts
+
+      # The thing that ships, alone in an empty folder: starts, refuses a call with no
+      # token, opens its database, hires an agent, lists the catalogue, guards the
+      # pass-through, and leaves Conduit's folder alone. No model is used.
+      - name: Boot it
+        run: bun run smoke.ts

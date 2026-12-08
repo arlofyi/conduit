@@ -14,11 +14,13 @@ export function askGateOpen(i: { enabled: boolean; viewOpen: boolean; windowFocu
 }
 
 /** Hand back once the user is looking at that session's own terminal — the menu is about
- *  to be useful there, and a card elsewhere would be a second copy of the same question. */
-export type HandOffView = { selectedSessionId: string | null; continuityVisible: boolean; windowFocused: boolean };
+ *  to be useful there, and a card elsewhere would be a second copy of the same question.
+ *  `inFront` is `sessionInFront` (src/inFront.ts): null for an unfocused window, the board,
+ *  the Continuity view, the canvas and every page that is not a project's panes. */
+export type HandOffView = { inFront: string | null };
 
 export function askShouldHandOff(ask: Pick<PendingAsk, "session">, v: HandOffView): boolean {
-  return v.windowFocused && !v.continuityVisible && v.selectedSessionId === ask.session;
+  return v.inFront !== null && v.inFront === ask.session;
 }
 
 /** The permission cards worth drawing. Claude's own dialog is already up in every

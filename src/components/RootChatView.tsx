@@ -7,8 +7,8 @@ import { ArrowUpIcon, ChatBubbleIcon } from "./Icons";
 
 /** The root-level chat surface, styled after Arlo's vault chat: a fresh chat opens
  *  as a centered home (greeting, hero composer, recent chats), and becomes a thread
- *  the moment the first exchange exists. Purely data-driven — no terminal, no PTY;
- *  mounted as a layer while the terminal workspace stays mounted (display:none). */
+ *  the moment the first exchange exists. Purely data-driven — no terminal, no PTY.
+ *  The room page (src/pages/RoomPage.tsx). */
 export function RootChatView() {
   const chatId = useStore((s) => s.selectedRootChatId);
   const chat = useStore((s) => s.rootChats.find((c) => c.id === s.selectedRootChatId));

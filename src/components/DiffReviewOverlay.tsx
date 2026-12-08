@@ -1,6 +1,8 @@
 // The IDE openDiff review pane (2026-09-23 spec). Covers the session's terminal the
 // way SessionChat does — an absolutely positioned sibling inside `.term-host` — so
-// the xterm underneath stays mounted and attached (keep-alive rule).
+// the xterm underneath stays mounted and attached while the review is open. The overlay
+// unmounts with its page; edits made in the review are kept per diff (`diffDrafts`) and
+// come back when it mounts again.
 //
 // The MODIFIED side is editable on purpose: the protocol's accept reply carries the
 // final contents back to claude (`[FILE_SAVED, <contents>]`), which is how edits made
@@ -24,6 +26,7 @@ import type * as Monaco from "monaco-editor";
 import { monaco, languageFor } from "../monaco/setup";
 import { useStore, baseName, type FileContent } from "../store";
 import { diffKey, diffQueueInfo, type PendingDiff } from "../ideBridge";
+import { diffDrafts } from "../drafts";
 
 const EDITOR_BASE_FONT = 13;
 const LAYOUT_KEY = "conduit.diffReview.inline";
@@ -90,7 +93,10 @@ export function DiffReviewOverlay({ diff }: { diff: PendingDiff }) {
         setIsNewFile(missing);
         const size = EDITOR_BASE_FONT + useStore.getState().fontZoom;
         const o = monaco.editor.createModel(original, language);
-        const m = monaco.editor.createModel(diff.newFileContents, language);
+        // Edits made before the overlay last unmounted (the person went to another page,
+        // or chose "Answer in terminal" and then "Show diff") come back; else the proposal.
+        const draft = diffDrafts.get(diffKey(diff));
+        const m = monaco.editor.createModel(draft ?? diff.newFileContents, language);
         modelsRef.current = { o, m };
         const ed = monaco.editor.createDiffEditor(hostRef.current, {
           automaticLayout: true,
@@ -125,6 +131,18 @@ export function DiffReviewOverlay({ diff }: { diff: PendingDiff }) {
       });
     return () => {
       alive = false;
+      // Keep the person's edits for this diff BEFORE the models go: only the page in front
+      // is mounted, so leaving it unmounts this overlay with the review still pending. A
+      // diff that has already left the queue (answered, closed from the terminal) is not
+      // live, and its text is dropped rather than kept for a later diff reusing the key.
+      const edited = modelsRef.current?.m;
+      if (edited) {
+        const key = diffKey(diff);
+        diffDrafts.save(key, edited.getValue(), {
+          live: useStore.getState().pendingDiffs.some((d) => diffKey(d) === key),
+          unchanged: diff.newFileContents,
+        });
+      }
       editorRef.current?.dispose();
       editorRef.current = null;
       modelsRef.current?.o.dispose();

@@ -20,6 +20,18 @@ export function isInTerminal(target: EventTarget | null): boolean {
   return !!(target as Element | null)?.closest?.(".term-host");
 }
 
+/** True when the keystroke landed inside xterm itself (its helper textarea is where the
+ *  keys of a focused terminal arrive). Narrower than `isInTerminal`: the rich session
+ *  view's composer sits inside `.term-host` too, and is an ordinary text field. */
+export function isInXterm(target: EventTarget | null): boolean {
+  return !!(target as Element | null)?.closest?.(".xterm, .xterm-helper-textarea");
+}
+
+/** True when the keystroke landed inside a Monaco editor. */
+export function isInEditor(target: EventTarget | null): boolean {
+  return !!(target as Element | null)?.closest?.(".monaco-editor");
+}
+
 /** True when the keystroke landed inside an ordinary editable field. */
 export function isEditableTarget(target: EventTarget | null): boolean {
   return !!(target as Element | null)?.closest?.(EDITABLE_SELECTOR);

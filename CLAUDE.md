@@ -179,9 +179,28 @@ with the three files — is incomplete work.
 
 ## Architecture gotchas (don't reintroduce)
 
-- **Keep-alive terminals are load-bearing.** Never reparent or conditionally unmount an
-  `xterm` / `TerminalView` — it kills the underlying `claude` PTY. Layout is expressed
-  purely through CSS from group weights (see CONTRIBUTING.md).
+- **A terminal view may unmount; the process may not die with it.** The PTY belongs to Rust,
+  never to a mounted `xterm`. Unmounting a `TerminalView` disposes its xterm and sends
+  `pty_detach { sessionId, attachment }`; the process keeps running and the next mount
+  re-attaches to it (under tmux only a cold-start snapshot a headless spawn held back is
+  replayed, and tmux redraws after the size nudge; without tmux `attach_frame` replays the
+  snapshot, then the output ring). So a page change, a closed tab or a removed canvas card
+  is safe. Killing is only `pty_kill` / retire. **All spawning goes through `ensureSpawned`
+  (`src/sessionSpawn.ts`)**, the one caller of `pty_spawn`: it queues per session
+  (`spawnSequence.ts`) and answers `"spawned" | "attached" | "skipped"`. Never call
+  `pty_spawn` anywhere else, or two starts race and one drops the first prompt. `pty_detach`
+  clears the sink only when the attachment id matches, so a late detach from an old mount
+  cannot cut off a newer one. **Inside a page the old rule still holds:** terminals are
+  placed by CSS in stable id order; never reorder or reparent them, because that now costs a
+  detach and re-attach (a repaint, and xterm-side state such as scroll position and
+  selection is lost) on every visible agent. See "Where routing lives".
+  **`pty_spawn` for a live session runs NONE of the spawn setup**: right after `SPAWN_GATE`
+  it calls `PtyManager::reattach` (with a channel) or returns at once (headless). That path
+  now runs on every return to a page, once per mounted terminal, and the setup is not
+  idempotent (it appends fleet blocks to `AGENTS.md`, re-baselines agy's conversation
+  capture, shells out, rewrites hook/MCP files). Put new spawn-time work below that check.
+  A re-attach to a session whose program has exited (its entry stays in the map off Windows)
+  gets the `[process exited]` notice at the end of its first frame (`SinkState::exited`).
 - **Lean dependencies.** The Rust side intentionally has no outbound HTTP client; network
   calls shell out to `curl` (see `claude_status.rs` / `claude_usage.rs`). Don't pull in
   `reqwest`/`tokio` for a couple of GETs without a real reason. The one exception is the
@@ -271,13 +290,13 @@ layout's panes.
 - **Removal repairs EVERY layout, not the owner's.** `revalidateAllLayouts` runs on
   `removeSession`/`removeProject` because a dead session may be sitting in someone else's
   panes. It skips persisting layouts that did not change.
-- **The terminals were already all mounted.** `WorkspaceCenter`'s `allSessions` flat-maps
-  every project's sessions into one permanent keep-alive stack and moves them with CSS
-  alone, so this needed no remounting -- only dropping `placeSession`'s ownership gate in
-  pane mode. Canvas mode never regains that gate either, now that the board is global (see
-  "Where the orchestration board lives" below): membership is the node list, which spans
-  every project by design, so a borrowed tab and a canvas node answer "whose is this"
-  the same way.
+- **Placement has no ownership gate.** `TerminalStack` (`src/components/TerminalStack.tsx`)
+  places every session the page shows, whichever project it belongs to, with CSS alone
+  (`src/placement.ts`), so a borrowed tab needed no remounting -- only dropping the
+  ownership gate in pane placement. Canvas placement never regains that gate either, now
+  that the board is global (see "Where the orchestration board lives" below): membership is
+  the node list, which spans every project by design, so a borrowed tab and a canvas node
+  answer "whose is this" the same way.
 - **Differentiation is all-or-nothing per layout.** `isMixedLayout` decides; when true
   EVERY tab is badged, not just the visitors, because badging only the foreign ones makes
   "no badge" mean "the host", which is the knowledge the badge exists to supply. When
@@ -326,23 +345,25 @@ dragged in from the sidebar.
   (largest first, so a nested section paints over its parent) and cards paint in plain
   document order after them. There is no z field to maintain and must never be one:
   reordering an array reorders the DOM nodes React renders from it, React reorders DOM to
-  match list order, and a reorder is a reparent — which kills the PTY under it (the
-  keep-alive rule at the top of this file). If a future "bring to front" needs stored order,
-  it has to be a *separate* sort key read only for paint order, never the array itself.
+  match list order, and a reorder is a reparent — which detaches and re-attaches the
+  terminal under it (a repaint, and the xterm's scroll and selection are lost; see the
+  terminal-lifetime rule at the top of this file). If a future "bring to front" needs stored
+  order, it has to be a *separate* sort key read only for paint order, never the array
+  itself.
 - **The stack carries `translate()` only; the underlay keeps `scale()`.** `.canvas-underlay`
   is DOM and SVG, which a `transform: scale()` renders as vectors — cheap and always crisp.
   `.term-stack` holds real terminals, which under a CSS scale would resample a rasterized
-  glyph atlas into blur. So canvas terminals are placed in **screen pixels**
-  (`node.x * zoom + pan.x`, in `WorkspaceCenter.placeSession`) and rasterize natively via
+  glyph atlas into blur. So canvas terminals are placed in **screen pixels** (`node.x * zoom
+  + pan.x`, in `placeCanvasSession`, `src/placement.ts`) and rasterize natively via
   `fontForZoom` (`src/terminalZoom.ts`), which quantizes zoom to a ladder of integer font
   sizes — a fractional font size gives a fractional cell width whose rounding error
   accumulates visibly across a row. **A terminal must never be refit for a zoom change** —
   only a real change in the logical box or the base font may call `fit()`
   (`fitInputsChanged` in `Terminal.tsx` gates every fit path on this, including the
-  font-zoom effect's own). Refitting on zoom is what used to rewrap a running agent's
-  output every frame of a pinch gesture; the gate is what stops it. Below the legibility
-  floor (`LIVE_ZOOM_MIN`) terminals drop to cards instead — DOM, crisp at any scale, no
-  rasterizer needed — and return crisp on settle once the zoom rung is chosen.
+  font-zoom effect's own). Refitting on zoom is what used to rewrap a running agent's output
+  every frame of a pinch gesture; the gate is what stops it. Below the legibility floor
+  (`LIVE_ZOOM_MIN`) terminals drop to cards instead — DOM, crisp at any scale, no rasterizer
+  needed — and return crisp on settle once the zoom rung is chosen.
 - **`.canvas-underlay` and `.term-stack` are siblings, not ancestor/descendant** — the
   stack paints above at a higher z-index, and each *visible* terminal takes
   `pointer-events` back individually so its own content is interactive. This means a
@@ -355,7 +376,7 @@ dragged in from the sidebar.
   if mounted inside `.canvas-underlay`'s own stacking context, no matter what z-index they
   declare (`CanvasRail.tsx`'s own doc comment calls this out by count). The fix is always
   the same shape: bind at the common ancestor (capture phase, for input) or mount as a
-  sibling *after* `.term-stack` in `WorkspaceCenter` (for paint). Don't add a new
+  sibling *after* `.term-stack` in `CanvasPage` (for paint). Don't add a new
   interactive or visible layer as a JSX prop on `.canvas-underlay` or a child of it —
   check whether it needs to win against a terminal first.
 - **Section membership is geometric and captured once, at drag start** (`membersOf` in
@@ -580,7 +601,8 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   `agentsEnabled` (Settings → General, default on) is the switch: off, `setEngineEnabled`
   makes every read fail at once with `AGENTS_OFF` WITHOUT calling `agents_endpoint`, the
   event stream is not opened, the two sidebar sections are not drawn, and `agents_stop`
-  is called. `AgentsProvider` stays mounted either way (keep-alive rule). **Stopped by two
+  is called. `AgentsProvider` stays mounted either way (it sits above the page; see below).
+  **Stopped by two
   independent paths**: `AgentsHost::stop` (quit, `prepare_for_update`, `agents_stop`) and
   the engine watching `CONDUIT_PARENT_PID`. A scheduled agent spends the user's Claude
   plan; it must not keep running behind an app that is gone.
@@ -589,10 +611,35 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   `Debug`; the token goes to the window and nowhere else.
 - **`connect-src` allows `http://127.0.0.1:*`** for this: the port is not known at build
   time. The engine still demands its token and refuses a foreign `Origin`.
-- macOS only (`#[cfg(target_os = "macos")]`); elsewhere `agents_endpoint` says so. The
-  binary is built, never committed (`src-tauri/binaries/`), and a build without it must
-  still run: `find_binary` returning `None` is an ordinary answer.
-- **It ships through `tauri.release-macos.conf.json`, never `tauri.conf.json`.** An
+- **macOS, Linux and Windows**, one engine binary per system (`agents_host::target_triple`,
+  `binary_names`; `.exe` after the triple on Windows). The binary is built, never committed
+  (`src-tauri/binaries/`), and a build without it must still run: `find_binary` returning
+  `None` is an ordinary answer. Verified by running it: macOS (here), Windows 11 on ARM
+  under x64 emulation (a VM, 2026-12-09, twelve checks), Ubuntu 26.04 ARM64 under
+  Wayland (a VM, same day, fourteen checks, incl. 0600 secrets and a clean stop on SIGTERM).
+  The x86_64 Linux binary, the one the `.deb` ships, has only been compiled;
+  `.github/workflows/agents-engine.yml` builds and BOOTS it on all three (`smoke.ts`).
+- **The binary must run where it was not built, and the build refuses one that would not.**
+  `playwright-core` finds its files through `__dirname`, which Bun fixes to the BUILD
+  machine's folder; the engine then stopped at start on every other machine, and every
+  test passed because every test ran where it was built (CI too: it runs what it just
+  built). `build.ts` now leaves the library out (`runtime/noBrowser.ts`) and
+  `assertStandsAlone` fails the build if the output contains the build folder's path.
+  Never "fix" that check by excluding a path: leave the offending library out instead.
+- **Windows blocks an unsigned engine.** Smart App Control refused the `.exe` ("An
+  Application Control policy has blocked this file") until it was turned off in the VM.
+  The Windows installer is unsigned today, so agents on Windows work only where that
+  protection is off, until the release is Authenticode-signed. Conduit's own `.exe` has
+  the same exposure.
+- **Windows details:** the engine is a console program, so it is spawned with
+  `CREATE_NO_WINDOW`; there is no signal to ask it to stop, so it is ended outright and
+  its runtime file stays (harmless: believed only for the pid we started, deleted before
+  the next start); the built app's origin is `http://tauri.localhost`, which
+  `allowed_origins` names beside macOS and Linux's `tauri://localhost`; a browser is opened
+  through `rundll32 url.dll,FileProtocolHandler`, never `cmd /c start` (a sign-in address
+  carries `&`).
+- **It ships through the release configs (`tauri.release-{macos,linux,windows}.conf.json`),
+  never `tauri.conf.json`.** An
   `externalBin` in the shared config must exist for EVERY build (dev, CI, Windows, Linux).
   The release workflow's macOS leg builds `conduit-agents-universal-apple-darwin`
   (`bun run build.ts --universal`, two halves joined with lipo) and passes that config,
@@ -611,9 +658,12 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
 - **The screens are `src/agents/`** (Rooms' components; `src/agents/README.md` lists what
   differs). Import them as `./agents/index`: plain `./agents` is `src/agents.ts`, the agent
   CLI list. `AgentsProvider` wraps everything inside `.app-root` and must stay mounted
-  unconditionally: it sits above the terminal workspace, and mounting it on a condition
-  would remount every terminal (keep-alive rule). An agent's chat is the `globalView`
-  `agent:<id>`.
+  unconditionally: it sits above the page, and mounting it on a condition would remount
+  the page under it (every visible terminal detaches and re-attaches) and reset the
+  agents' own caches. An agent's chat is the route `/agents/:agentId` (`AgentPage`); the
+  mirrored `globalView` spells it `agent:<id>`, which is what the provider highlights.
+  `resolveRoute` knows only whether the engine is on (`Exists.agentsEnabled`): which
+  agents exist arrives later from the engine, so an unknown id is `AgentView`'s to say.
 - **Agent classes are `tw:`-prefixed utilities; `prose`, `mention`, `task-ref`, `cell-*`,
   `copy-code`, `is-*` are plain CSS from `src/agents/agents.css` and are NOT.** And
   `src/agents/tokens.css` is imported LAST in `src/tailwind.css`: the `initial` resets
@@ -681,10 +731,11 @@ only draws it. Products are stored in Rust (`Store.products`, `Project.product_i
   rule). A project whose product is gone is drawn loose, never hidden.
 - **Removing a product only ungroups.** `remove_product` clears `product_id` on its
   members; a test pins that the projects survive.
-- **Now / Work / Docs are `globalView`**, runtime only, covering the workspace with CSS as a
-  root chat does (`coverActive` in `App.tsx`). Every action that clears
-  `selectedRootChatId` to show the workspace clears it too; a new one must as well, or the
-  user is left on the Now view. Work is a stub; Docs is the vault view (see "Where Docs lives").
+- **Now / Work / Docs are routes** (`/now`, `/work`, `/docs`), each its own page
+  (`NowPage`, `WorkPage`, `DocsPage`) that replaces the workspace instead of covering it.
+  `globalView` is only the store's mirror of the route. Leaving one is a navigation, via
+  `coverExit` (see "Where routing lives"). Work is a stub; Docs is the vault view
+  (see "Where Docs lives").
 - `useVisibleProjects` is the one profile filter for the sidebar, the Now view and the
   number beside Now. Products are not sent to the phone and have no agent tools.
 - Design: `docs/superpowers/specs/2026-12-08-sidebar-attention-design.md`,
@@ -934,9 +985,13 @@ themselves; prefs are Settings → Sessions (`SessionSettings.tsx`, stored as
   the old rescue read that as a stuck turn and made it `idle` -- which auto-stop retires.
   `status_rules::awaits_user` / `statusRules.awaitsUser` name those tools; the rescue
   answers `needsInput` for them and the 20-min stale sweep skips them.
-- **Terminals mount lazily** in `WorkspaceCenter` (`mountedTerminals`): first shown,
-  launch-resumed, created this run, or the old `project` mode. Once mounted, never
-  unmounted -- the keep-alive rule is unchanged.
+- **A session starts with no terminal mounted** (`src/hooks/useSessionStarter.ts`, rule in
+  `src/sessionStart.ts`): launch-resumed, created this run in ANY project of this window,
+  or, in the `project` launch mode, a session of the current project. It goes through
+  `ensureSpawned` headless, at most 3 attempts 10 s apart (`MAX_START_ATTEMPTS`,
+  `START_RETRY_MS`), the first failure and the give-up logged. Arriving at a URL never
+  starts or unparks a session. A mounted terminal attaches to the process; unmounting
+  detaches it (see the terminal-lifetime rule under "Architecture gotchas").
 - **Updates:** `installUpdate` is `download()` → `prepare_for_update` (kill_all) →
   `install()`, because on Windows `install()` exits the process with no quit path.
 - Design: `docs/superpowers/specs/2026-10-16-session-lifecycle-and-hygiene-design.md`.
@@ -952,8 +1007,9 @@ touch `self` on import, so a static import would break the Node-env vitest. Two 
   pane and WebKit caps how many are live; a pane that loses its context drops to canvas *in
   place* and the stored preference is NOT rewritten. Same split as `workingDirOf` vs
   `effectiveDirOf`.
-- **Switching must never recreate the xterm** — that would kill the PTY (keep-alive rule
-  above). `Terminal.tsx` keeps the renderer in its own effect keyed on the pref, so a change
+- **Switching must never recreate the xterm** — that would drop it and re-attach (see the
+  terminal-lifetime rule under "Architecture gotchas"), losing its scroll and selection.
+  `Terminal.tsx` keeps the renderer in its own effect keyed on the pref, so a change
   disposes one addon and loads another on the live instance; the create effect stays `[]`.
 
 ## Where the terminal's mouse ownership lives
@@ -1114,7 +1170,8 @@ argument decides who answers. The contract text is in the conduit-code repo
   `conduit-code`. Tests that need "not installed" set `PATH` to the system's own
   directories, because a developer machine may really have `conduit-code`.
 - The Windows half (`conduit.cmd`) follows the same rule but has only been compiled and
-  text-checked, never run. The marker went to `conduit-cli-shim-v5`.
+  text-checked, never run. The marker went to `conduit-cli-shim-v5`, then `v6` when the
+  token left curl's arguments (see "Where the local trust boundary lives").
 
 ## Where the agent manual lives
 
@@ -1566,21 +1623,24 @@ Settings → Privacy. The page shows the request itself, not a description of it
 ## Where diagnostics live
 
 Local only -- `diag.rs` shares nothing with the opt-out PostHog ping in `telemetry.rs`, and
-nothing it records leaves the machine. Rust logs through `diag::error/warn/info(source, msg)`
-(`warn_once(key, ..)` inside poll loops), never a bare `eprintln!` on an error path: lines go
-to `data_dir()/logs/conduit.log` (2 MB x 3 files, UTC timestamps) and to stderr. The file is
-opened only by `diag::init()`, which only `run()` calls, so tests never write the real data
-dir. `init` also chains a panic hook (thread, location, backtrace; `try_lock` so a panic under
-the log lock cannot deadlock) and an hourly stats line; the same line is written at
-`RunEvent::Exit` and in `prepare_for_update`, because the Windows updater exits with no Exit
-event. Counters (`diag::bump(Counter::..)`) are per-run, in memory. `redact` is a SECOND line
-of defence, not a licence: never pass a token, QR secret, nonce, prompt/chat text, MCP env or
-file contents (root chat logs the exit status, never the stderr tail). The frontend forwards
-through `src/reportError.ts` -> `log_frontend_error` (capped, 20/min, deduped for 5 s in TS).
-`ErrorBoundary` panels remount their children on "Reload panel", so a boundary must NEVER wrap
-`.term-stack` or `RightColumn` (keep-alive rule): only overlays and conditionally mounted views.
-UI: Settings -> About -> Diagnostics (`diagnostics` command; its `report` is pre-redacted).
-The phone keeps its own local log (see `mobile/README.md`); the two never exchange logs.
+nothing it records leaves the machine. Rust logs through `diag::error/warn/info(source,
+msg)` (`warn_once(key, ..)` inside poll loops), never a bare `eprintln!` on an error path:
+lines go to `data_dir()/logs/conduit.log` (2 MB x 3 files, UTC timestamps) and to stderr.
+The file is opened only by `diag::init()`, which only `run()` calls, so tests never write
+the real data dir. `init` also chains a panic hook (thread, location, backtrace; `try_lock`
+so a panic under the log lock cannot deadlock) and an hourly stats line; the same line is
+written at `RunEvent::Exit` and in `prepare_for_update`, because the Windows updater exits
+with no Exit event. Counters (`diag::bump(Counter::..)`) are per-run, in memory. `redact` is
+a SECOND line of defence, not a licence: never pass a token, QR secret, nonce, prompt/chat
+text, MCP env or file contents (root chat logs the exit status, never the stderr tail). The
+frontend forwards through `src/reportError.ts` -> `log_frontend_error` (capped, 20/min,
+deduped for 5 s in TS). `ErrorBoundary` panels remount their children on "Reload panel",
+which would drop and re-attach every terminal under one, so a boundary must NEVER wrap
+`.term-stack` or `RightColumn`: only overlays and conditionally mounted views. `PageSwitch`
+wraps every page except the two that hold terminals (workspace and canvas) for the same
+reason. UI: Settings -> About -> Diagnostics (`diagnostics` command; its `report` is
+pre-redacted). The phone keeps its own local log (see `mobile/README.md`); the two never
+exchange logs.
 
 ## Where the IDE integration lives
 
@@ -1705,13 +1765,12 @@ the spawn path underneath.
   `RoutingPanel` (so a card for project Y was routed by whichever project was opened
   last). An unloaded project yields `routesPending`, not "no agent available" — the two
   are both disabled, but only one is a verdict.
-- **Approving navigates to the work.** `approveDecision` applies
-  `rootProposals.ts`'s `approvalFocus` — select the CARD's project, drop the chat layer,
-  toast which project. Root chat is global, so the approved project is routinely not the
-  selected one, and `Terminal.tsx`'s eager spawn is gated on
-  `projectId === selectedProjectId`: without the jump "Start it" starts nothing, and since
-  `pendingPrompts` is runtime-only, quitting before opening that project loses the brief
-  and the session later spawns with no task. The session's own tab is opened by
+- **Approving navigates to the work.** `approveDecision` applies `rootProposals.ts`'s
+  `approvalFocus` — select the CARD's project, drop the chat layer, toast which project.
+  Root chat is global, so the approved project is routinely not the selected one, and the
+  jump keeps "Start it" landing where the person can see the work. The session itself no
+  longer needs it: `useSessionStarter` starts a session created this run in ANY project, so
+  the brief is not lost for want of a mounted terminal. The session's own tab is opened by
   `mergeSpawnedSession` off `fleet-spawn`, not here — opening it here would race
   `repairLayout`, which prunes a tab whose session is not in the store yet.
 - **A model-invented id must never render as a promise.** `dispatch_work` refuses a `kind`
@@ -1765,6 +1824,84 @@ transcript after 30 days by default (`cleanupPeriodDays`), and a root chat's his
 - Claude chats only: an Antigravity chat's history is agy's database. Project SESSIONS have
   the same 30-day hazard and are not covered.
 - Design: `docs/superpowers/specs/2026-12-08-room-transcript-mirror-design.md`.
+
+## Where routing lives
+
+A typed route in hash history is the truth about which page shows. No router library: the
+whole thing is `src/router/routes.ts` (pure: `Route`, `parseRoute`, `formatRoute`,
+`sameRoute`, `resolveRoute`, `Exists`), `src/router/history.ts` (`createRouter(env, { alive
+})` and the lazy `router`) and `src/router/useRoute.ts`. **`src/router/*` must not import
+the store**; the store tells it what exists through `Exists` and `router.setAlive`.
+
+- **The table.** `/` home; `/project/:pid` panes; `/project/:pid/s/:sid`;
+  `/project/:pid/board`; `/project/:pid/continuity`; `/canvas`; `/rooms/:chatId`; `/now`;
+  `/work`; `/docs`; `/agents/:agentId` (a hired agent's or a service's chat);
+  `/lead/:projectId` (a project's Lead). Strict: an unknown path or a trailing slash is
+  home. `resolveRoute` degrades a route whose project, room or session is gone, or whose
+  view is switched off (agents off ends both of the last two), to what still exists.
+- **The store MIRRORS the route.** `selectedProjectId`, `selectedRootChatId`, `globalView`,
+  `canvasOpen` and `centerMode` are written ONLY between `// route-mirror:begin` and
+  `// route-mirror:end` in `src/store.ts`, and `src/store.routeSeam.test.ts` fails on any
+  other write. An action that changes the page calls `router.navigate`, never `set`. The
+  fields still exist because many readers use them; do not remove them or add a writer.
+  Pure decisions live in `src/routeMirror.ts` (`mirrorOf`, `projectRoute`, `coverExit`,
+  `followActiveTab`). On `canvas`, `room`, `now`/`work`/`docs` and `agent` the mirrored
+  `selectedProjectId` stays "the last project", which is what a cover returns to; on
+  `lead` it is the Lead's project, as `openLead` always set it. `openGlobalView(view)`
+  takes every `GlobalView` spelling and navigates (`routeOfGlobalView`).
+- **Push vs replace, and the two traps.** An action that goes somewhere PUSHES, naming the
+  tab (`/project/p/s/x`), BEFORE it changes the layout. The URL's session id then follows
+  the layout's active tab by REPLACE (`followActiveTab`, called after `applyLayout`
+  commits). That order is what keeps it safe: a replace can only land on the entry the push
+  just made, and because it runs on a layout change and never on a route change, a push is
+  not "corrected" back to the old tab in between. Do not call it from the route subscriber.
+- **Cover exit.** Leaving a room, Now/Work/Docs, an agent's chat or a Lead goes back to
+  the workspace route that was under it (`lastWorkspace`: canvas, a project in its mode, or
+  home), with a panes route carrying the layout's CURRENT active session. If that no longer
+  resolves, or the profile hides its project, the mirrored last project, else home
+  (`coverExit`). Never a hidden project.
+- **Launch.** `initialRoute` (`src/startup.ts`) decides; only PROJECT routes are saved
+  (`conduit.lastRoute`, main window only; `conduit.lastProject` is read once as a
+  migration). A non-home route already in the address bar (a dev reload) wins over the
+  memory.
+- **"In front" vs "selected" are different questions.** `sessionInFront(route, layout,
+  focused)` (`src/inFront.ts`) and `globalSelectedSessionId(state)` mean the session the
+  person is LOOKING AT: only a project's panes page, window focused. Null on the board, the
+  Continuity view, the canvas, a room, Now/Work/Docs, an agent's chat, a Lead and home. Use it for question and
+  permission hand-offs, the hold dock, done-seen, notification and needs-you suppression,
+  the focus-return clear and the highlighted sidebar row. `selectedSessionId(state)` is the
+  active session of the last project whatever page shows: use it for what an action applies
+  to (a new session's `--effort`, the usage bar's layout, the sidebar's ambient agent).
+  Picking the wrong one is how a session nobody can see stopped counting as watched.
+- **One page is mounted.** `src/pages/PageSwitch.tsx` is an exhaustive switch over the
+  route; `App.tsx` no longer keeps a workspace under `display: none`. Pages: `HomePage`,
+  `WorkspacePage` (keyed by `projectId`), `CanvasPage`, `RoomPage`, `NowPage`, `WorkPage`,
+  `DocsPage` (main's `DocsView`), `AgentPage` (`AgentView`), `LeadPage` (`LeadPanel`). The pieces `WorkspaceCenter` used to hold are
+  `src/components/workspaceParts.tsx`, `TerminalStack.tsx`, `src/placement.ts` and
+  `PageRightColumn.tsx`. Pages without terminals sit in an `ErrorBoundary` keyed by route;
+  the two terminal pages do not (see "Where diagnostics live").
+- **Adding a page** is one `Route` member, its `parseRoute`/`formatRoute`/`sameRoute` cases
+  in `routes.ts`, and one `case` in `PageSwitch`; the switch is exhaustive, so `tsc` finds
+  the rest. Decide what `mirrorOf` does with it and whether it is a workspace route
+  (`isWorkspaceRoute`).
+- **Terminal lifetime across pages** is the rule under "Architecture gotchas". The process
+  exists in Rust; "it exists" is `src/sessionRuntime.ts`, "this mount is attached" is
+  component-local. Drafts that must outlive an unmount live in `src/drafts.ts`: edits in a
+  pending IDE diff review (per `diffKey`, pruned with the queue) and the rich session view's
+  composer (per session).
+- **Back / forward.** `router.back()`/`forward()` jump to the nearest entry `alive` accepts
+  with ONE `history.go` (the store's `alive` is `resolveRoute(r, exists) === r` plus project
+  visibility), using the index kept in `history.state`. A `go` the router started that has
+  not landed sets a pending flag, and further presses are dropped until the popstate or
+  `PENDING_MS` (500 ms): `go` is relative to wherever the browser is when it runs, so a
+  second press computed from a stale index could overshoot onto a dead entry. Keys are
+  `navKey` (`src/navKey.ts`, pure): macOS Cmd+[ / Cmd+] (fire in a terminal, not in a Monaco
+  editor or a text field), Windows/Linux Alt+Left / Alt+Right (not in a terminal, an editor
+  or a text field), plus mouse buttons 3 and 4, and the View menu items `nav-back` /
+  `nav-forward` (`menu.rs`, deliberately no accelerator).
+- **Deliberately not done.** No router library. No `conduit://` scheme. Settings and the
+  palettes are still modals, not routes. The mirror fields were not deleted.
+- Design: `docs/superpowers/specs/2026-12-08-routing-design.md`.
 
 ## Where the unified session directory lives
 
@@ -1841,10 +1978,25 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   rule: a new field there is one more way an older build fails to parse it). A corrupt blob
   reads as one shell per session and is backed up once on the next write; extra shells that
   were running stay alive, unlisted, until their session is stopped, deleted or reaped.
-- **Shells are keep-alive.** One `TerminalView shellOnly` per shell, mounted in stable id
-  order, never reparented; the accordion only changes CSS. A session's first row is expanded
-  by default and expansion is runtime only. "+" adds a shell already expanded and focused,
-  so it spawns at once; a shell listed from a previous run re-attaches when first expanded.
+- **Shells live in Rust; their rows live with the page.** `RightColumn` is rendered once
+  per page visit (`PageRightColumn`), and `TerminalsTab` draws rows only for that page's
+  sessions (`scope`: the project's own and the ones borrowed into its layout). A row's
+  `TerminalView shellOnly` mounts the first time the row is shown during the visit and is
+  then kept until the page unmounts, in stable id order, never reparented; the accordion
+  only changes CSS. Leaving the page unmounts them, which only DETACHES (`pty_detach`):
+  the shells keep running and the next visit re-attaches. A session's first row is
+  expanded by default; expansion, "New shell there" directories and "created this run" are
+  runtime only, kept per window across visits (`kept` in `TerminalsTab.tsx`): a lost
+  override would hand the row the base directory, and the mount would then kill and
+  respawn the shell there (`terminalMount`'s `respawn-shell`). "+" adds a shell already
+  expanded and focused, so it spawns at once; a shell listed from a previous run, or left
+  by an earlier visit, re-attaches when first expanded.
+- **A shell spawns where its row says.** `ensureSpawned` parses every shell id with
+  `shells.ts shellOwner` (Rust's `shell_ids::owner` grammar) and spawns a shell in the
+  directory the row passed (`spawnArgs.ts shellSpawnDir`), so the respawn check and the
+  spawn agree. `sessionRuntime` keys shells by their full id; a stop ends them
+  (`endShellsOf`, from `useSessionStarter`) and a removal forgets them (`forgetShellsOf`);
+  closing one forgets it. `useSessionStarter` never starts a shell.
 - **Closing asks unless the shell is provably empty** (`closeNeedsConfirm`, `shellRows.ts`):
   no prompt ONLY when this window created the shell during this run and `pty_is_running` is
   false. Every other shell asks, even one never spawned here, because it may be alive in
@@ -1852,14 +2004,15 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   leaves a fresh, collapsed, unspawned `::term`, remounted through its generation key.
 - **A row's key changes in exactly two cases** (`gens`): its shell was closed, or its
   session was started again after a stop (`shellsToRemount`, on the stopped -> started
-  transition only). A stop retires every shell and `Terminal.tsx` never respawns a
-  `shellOnly` pane by itself, so without the remount the rows stay dead. Any other key,
-  order or parent change for a live shell is the keep-alive bug.
+  transition only, seen during one visit). A stop retires every shell and `Terminal.tsx`
+  never respawns a `shellOnly` pane by itself, so without the remount the rows stay dead.
+  Any other key, order or parent change for a mounted shell within a visit is a bug: it
+  costs a detach and re-attach (scroll position and selection lost).
 - **Every change to `conduit.shells` is read-modify-write** (`applyToStored`), and other
   windows' writes are adopted through the `storage` event. Each window used to write its
   whole in-memory list, so one window's add erased another's. Only the MAIN window prunes:
   a window that has not yet received a session created elsewhere would prune its entry, and
-  the sync would then unmount that session's live shells in the window that owns them.
+  the sync would then drop that session's rows in the window showing them.
 - **Shells never follow worktree drift.** A row running in the base directory says "agent
   moved to X" and offers "New shell there"; that shell's directory is runtime only.
 - **The short prompt** (`shell_prompt.rs`, Settings -> Terminal, default on) shortens only
@@ -2389,11 +2542,12 @@ the JSONL Claude already writes. No model generates it and none summarizes it --
 renderer over a file, and costs nothing.
 
 **It covers the terminal; it never replaces it.** The pane is an absolutely positioned
-sibling inside `.term-host`, so the xterm stays mounted and attached (the keep-alive rule
-above). Two consequences worth keeping: a session revealed with the pane open must not pull
-terminal focus, or the caret lands behind the pane -- and that check reads a REF, since
-adding it to the reveal effect's deps would re-run a fit and its spawn branch on every
-toggle. Claude-only, enforced in `session_transcript` rather than assumed in the view.
+sibling inside `.term-host`, so the xterm stays mounted and attached (it must not be
+unmounted for the toggle: that is a detach and re-attach). Two consequences worth keeping: a
+session revealed with the pane open must not pull terminal focus, or the caret lands behind
+the pane -- and that check reads a REF, since adding it to the reveal effect's deps would
+re-run a fit and its spawn branch on every toggle. Claude-only, enforced in
+`session_transcript` rather than assumed in the view.
 
 ## Where session hibernate + the per-session MCP allowlist live
 
@@ -2402,20 +2556,20 @@ servers it loads. Both are driven by two `#[serde(default)]` fields on `Session`
 (`store.rs`): `stopped` and `mcp_servers`.
 
 - **Hibernate.** `stop_session` / `start_session` / `stop_idle_sessions` in `lib.rs` (bulk
-  selection is the pure, tested `idle_stop_targets`). They call **`PtyManager::retire`, never
-  `kill`** — the two share one `tear_down` and differ only in `Teardown::keeps_snapshot()`.
-  `kill` is DESTROY and deletes the scrollback snapshot; a retired session must keep it, so it
-  comes back like one `session_budget` reaped or one that lost its tmux server to a reboot.
-  **Do not "simplify" a retire into a kill.** The frontend must not tear down either: the
-  `stopped` effect in `Terminal.tsx` only manages the pane, because a stray `pty_kill` there
-  would destroy the snapshot the command just preserved.
-  The keep-alive rule is otherwise unchanged: tab switches, layout changes and directory
-  changes must still never touch an agent terminal. The effect fires on *transitions* only
-  (`prevStoppedRef`); the pane is cleared at the NEXT spawn (`resetOnSpawnRef`), not at the
-  stop, because a resume is a cold spawn whose first frame is the snapshot replay — clearing
-  late is what stops the same screen printing twice. Opening a stopped session resumes it
-  (`selectSession` / `openToSide` clear the flag); the eager restore-on-open effect skips it,
-  which is why `stopped` is persisted rather than component state.
+  selection is the pure, tested `idle_stop_targets`). They call **`PtyManager::retire`,
+  never `kill`** — the two share one `tear_down` and differ only in
+  `Teardown::keeps_snapshot()`. `kill` is DESTROY and deletes the scrollback snapshot; a
+  retired session must keep it, so it comes back like one `session_budget` reaped or one
+  that lost its tmux server to a reboot. **Do not "simplify" a retire into a kill.** The
+  frontend must not tear down either: the `stopped` effect in `Terminal.tsx` only manages
+  the pane, because a stray `pty_kill` there would destroy the snapshot the command just
+  preserved. Tab switches, layout changes and directory changes must still never kill an
+  agent's process. The effect fires on *transitions* only (`prevStoppedRef`); the pane is
+  cleared at the NEXT spawn (`resetOnSpawnRef`), not at the stop, because a resume is a cold
+  spawn whose first frame is the snapshot replay — clearing late is what stops the same
+  screen printing twice. Opening a stopped session resumes it (`selectSession` /
+  `openToSide` clear the flag); the headless starter (`useSessionStarter`) skips it, which
+  is why `stopped` is persisted rather than component state.
 - **MCP allowlist (Claude only).** `agent::session_mcp_config_json` builds a per-session
   `--mcp-config` file (merging the fleet block when the session has one); `pty_spawn` writes
   it and sets `strict_mcp`, which appends `--strict-mcp-config` in `build_script` /
@@ -2450,18 +2604,20 @@ TOPMOST project opened (and, under `restoreSessionsOnOpen`, every one of its ses
 spawned) no matter what the user was last in — and a sidebar drag-reorder silently changed
 which project launched.
 
-- The decision is `initialProjectSelection` in `src/startup.ts`, kept pure because
+- The decision is `initialRoute` in `src/startup.ts` (it returns a ROUTE; only a project
+  route is ever restored), kept pure because
   `store.ts` cannot be imported under the node-env vitest (it touches `localStorage` and
   the Tauri bridge at module scope). `src/startup.test.ts` covers it.
-- **A stale or absent memory resolves to `null`, never to `projects[0]`.** Falling back to
+- **A stale or absent memory resolves to home, never to `projects[0]`.** Falling back to
   the first project is the exact bug; a fallback would reproduce it once on every machine's
-  first launch after the change and then hide it. `null` is also free — no selected project
-  means `Terminal.tsx`'s eager-spawn effect (`projectId !== selectedProjectId`) starts
-  nothing, and `WorkspaceCenter` already renders an empty state for it.
-- **The memory is written by a `useStore.subscribe` at the bottom of `store.ts`, not by
-  each action.** Seven code paths move `selectedProjectId` (select project/session, open to
-  side, add project, add session, reopen closed tab, remove project); a memory six of them
-  forget to update is worse than none.
+  first launch after the change and then hide it. Home is also free — no selected project
+  means no session is started for the `project` launch mode, and `HomePage` renders the
+  empty state for it.
+- **The memory is `conduit.lastRoute`, written from the route itself** (`lastRouteWrite` in
+  `startup.ts`), not by each action: a project route stores its path, home forgets it, a
+  cover (room, Now, canvas) leaves it alone. Main window only. `conduit.lastProject` is read
+  once as a migration (`savedRoutePath`). A memory every action had to remember to update
+  is worse than none.
 - User-facing switch: `openBehavior` (`"last"` default | `"none"`), Settings → General.
 
 ## Where the welcome lives
@@ -2470,8 +2626,8 @@ which project launched.
 Ported from Conduit Rooms' welcome; its files there are the visual reference.
 
 - **The welcome COVERS the app; it never wraps it.** `App.tsx` renders `<Welcome />` as a
-  fixed sibling layer (z-index 950, under dialogs), so `.term-stack` stays mounted beneath
-  it and "Show it again" mid-work costs no PTY (keep-alive rule).
+  fixed sibling layer (z-index 950, under dialogs), so the page under it stays mounted and
+  "Show it again" mid-work detaches no terminal.
 - **State is two `localStorage` keys** (`conduit.welcomedAt`, `conduit.firstStepsHidden`),
   never `state.json` (the orphan-sweep rule). `welcomeState.ts` decides and returns the
   writes; the store performs them. **The migration from `conduit.agentSetupComplete` must
@@ -2490,8 +2646,8 @@ Ported from Conduit Rooms' welcome; its files there are the visual reference.
   which rechecks. Unverified on a Mac without the tools.
 - **The keyboard stays in the welcome while it covers the app.** Tab cycles inside it
   (`welcomeRules.tabTarget`) and `App.tsx`'s shortcut handler returns early while
-  `welcomedAt` is unset: the terminals are mounted underneath, and a key that reached one
-  would be typed to an agent nobody can see.
+  `welcomedAt` is unset: the page's terminals are mounted underneath, and a key that
+  reached one would be typed to an agent nobody can see.
 - **Only a project this window shows is opened or acted on** (`welcomeRules.projectToOpen`,
   fed by `useVisibleProjects`): added on this run, else the one already selected, else the
   first visible. `projects[0]` may belong to another profile, and "Show it again" must not
@@ -2525,18 +2681,19 @@ Ported from Conduit Rooms' welcome; its files there are the visual reference.
 ## Where session restore + safe shutdown lives
 
 VSCode-style "reopen where I left off" + a running-agent quit guard (Claude + agy; others
-deferred). Opening a project eagerly spawns all its sessions (`Terminal.tsx`'s
-`spawnPty`/eager effect, gated by `restoreSessionsOnOpen`; Settings -> General). Resume:
+deferred). Sessions start without a mounted terminal (`useSessionStarter`, which reads the
+launch mode, Settings -> Sessions; `restoreSessionsOnOpen` is the older switch). Resume:
 Claude via `claude --resume <conversation>` (see "Where conversation continuity lives" -- it
 is NOT always the session id), agy via `agy --conversation=<uuid>` threaded as
-`resume_token` through `spawn` -> `build_invocation`. agy won't let us pin our own id, so the
-`agyusage` hook captures the id agy chose from `~/.gemini/antigravity-cli/conversations/<uuid>.db`,
-disambiguated by a spawn-time baseline (`agy_usage::AgyResumeState`) so two sessions sharing an
-agy home don't cross-capture (`Session.agent_conversation_id`). Shutdown: `lib.rs`
-`live_running_agent` (fleet `running_sessions` cross-checked against a live PTY) gates
-`CloseRequested`/`menu.rs` quit; `App.tsx` shows the confirm. agy activity reaches the guard via
-its status-line `agent_state` (`agy_usage::agent_state_is_active` -> `FleetState::set_running`),
-since agy fires no Claude-style lifecycle hooks. Design:
+`resume_token` through `spawn` -> `build_invocation`. agy won't let us pin our own id, so
+the `agyusage` hook captures the id agy chose from
+`~/.gemini/antigravity-cli/conversations/<uuid>.db`, disambiguated by a spawn-time baseline
+(`agy_usage::AgyResumeState`) so two sessions sharing an agy home don't cross-capture
+(`Session.agent_conversation_id`). Shutdown: `lib.rs` `live_running_agent` (fleet
+`running_sessions` cross-checked against a live PTY) gates `CloseRequested`/`menu.rs` quit;
+`App.tsx` shows the confirm. agy activity reaches the guard via its status-line
+`agent_state` (`agy_usage::agent_state_is_active` -> `FleetState::set_running`), since agy
+fires no Claude-style lifecycle hooks. Design:
 `docs/superpowers/specs/2026-07-12-session-restore-and-safe-shutdown-design.md`.
 
 ## Where the session status rules live
@@ -2789,8 +2946,8 @@ into and read a session's companion shell.
   that follows makes the window run its own `stopSession`, which is idempotent and is what
   clears its `live` map.
 - **Start is the window's.** Rust cannot mint a terminal channel. `requestSessionStart`
-  sets `launchResume[id]`, the one flag both the lazy mount (`WorkspaceCenter`) and the
-  eager spawn (`Terminal.tsx`) read for a session in ANY project, so it starts without the
+  sets `launchResume[id]`, the one flag `useSessionStarter` reads for a session in ANY
+  project, so it starts without the
   selection or focus moving. The tool waits 10 s for a live PTY and says what it saw.
 - **A move carries the record, then the conversation.** Only a stopped session with no
   worktree that is not a Conductor. Claude keeps transcripts under a folder named for the
@@ -2839,8 +2996,30 @@ now wants proof that the caller can read this user's data directory.
   agent's address survives a Conduit restart; the config files that hold one are written
   0600. An agent started by a build from before this has an address with no key and loses
   its fleet tools until its session is restarted.
-- **`/hook` refuses any request with `Origin`** like every other route on that server. It
-  stays otherwise unauthenticated on purpose (display data, provenance-gated by session id).
+- **`/hook` refuses any request with `Origin`** like every other route on that server, and
+  a session proves its posts with a key: `CONDUIT_HOOK_KEY` =
+  `url_key::key(HOOK, session id)`, exported beside `CONDUIT_SESSION_ID` (the export line
+  AND `cmd.env`) and sent as `&key=`. A session id is not a secret (it is in the agent's
+  command line, which every user can list). The rule is `hooks::hook_post_admitted`: a keyed
+  post is taken; an unkeyed one never carries `result` or `note` and never sets the
+  conversation a session resumes; and once a session has shown its key in this run, an
+  unkeyed post for it is dropped. The middle state exists because a session started by an
+  older build lives on in tmux with no key, and Conduit Code posts from its own binary. A
+  NEW sender of hook posts must add `&key=`, or its posts stop counting the moment the
+  session's own hooks fire. Conduit's screen watcher uses its own scope (`HOOK_INTERNAL`),
+  which is admitted but proves nothing about the session's environment. `/ask` and
+  `/permission` are not keyed.
+- **The hook server's accept loop never reads a request body.** tiny_http reads a body
+  over 1024 bytes on demand with no deadline, so one client that sent headers and stopped
+  froze every route (measured). The loop only routes: `/open`, `/job`, `/sudo`, `/ask`,
+  `/permission` and `/lead-news` each run on their own thread, and a hook post goes through
+  `hand_over_post` to ONE worker thread that keeps hook handling in order. Do not add
+  `as_reader()` to the loop, and authenticate before reading (`handle_open` and
+  `handle_job` do). Not bounded: threads held by stalled `/open` or `/job` connections.
+- **A token never rides a command's arguments.** The shim gives curl its
+  `X-Conduit-Token` header through `-K -` (standard input). `tests/cli_jobs.rs` watches the
+  process list during a `conduit wait`. The Windows shim still uses `-H`; Windows does not
+  show one user's command lines to another.
 - **A secret file is CREATED 0600, never written and then narrowed**: `machines::write_private`
   (temp file opened with the mode, then renamed). `cli-token` used to be `fs::write` then
   `set_permissions`.
@@ -3000,18 +3179,21 @@ the agents engine (the Claude Agent SDK) and is shown as a chat, not a terminal.
 - **The name's click is decided in `leadClick.ts`** (pure, tested): the Lead where
   `useLeadsAvailable()` says the engine answered, a fold everywhere else, which is what
   the name did before. The arrow is its own button (`.project-fold`) and always folds;
-  e2e specs that fold a project click it, not the name. `lead:<project id>` is a
-  `globalView`, so every rule for those applies (CSS cover, terminals stay mounted, any
-  action that shows the workspace clears it). Removing the project, or switching agents
-  off, closes it.
-- **`openLead` selects the project as well as showing the view, and that is load-bearing.**
-  A session the Lead starts arrives as `fleet-spawn`, and `Terminal.tsx`'s eager spawn is
-  gated on `projectId === selectedProjectId` (the same gate root chat's `approvalFocus`
-  exists for). With the project selected the worker starts behind the cover at fallback
-  size and is refit when shown. If the person moves to another project while a Lead turn
-  is running, a session it starts then waits until its project is opened, exactly as a
-  Conductor's does.
-- **The Conductor is not gone.** It is the orchestrator on Windows and Linux, in a build
+  e2e specs that fold a project click it, not the name. A Lead is the route
+  `/lead/:projectId` (`LeadPage`, keyed by project); the mirrored `globalView` spells it
+  `lead:<project id>` (`leadView`), which the sidebar's highlighted row reads. It is a
+  cover like Now: leaving it is a navigation through `coverExit`. Removing the project
+  navigates off it first (to the first project left, as before), and switching agents off
+  leaves it through `coverExit` before the flag flips; a stale history entry resolves home.
+- **`openLead` selects the project as well as showing the view.** The mirror sets
+  `selectedProjectId` to the Lead's project on a `lead` route (other covers keep the last
+  project), so the sidebar, the usage bar and the palettes follow the project the Lead
+  talks about. It is no longer what starts a session the Lead spawns: `useSessionStarter`
+  starts a session created this run in any project, with no terminal mounted, and its
+  terminal attaches when the person opens it.
+- **The Lead now follows the engine onto Windows and Linux**, because the name's click asks
+  only whether the engine answered. Nobody has opened a Lead there yet.
+- **The Conductor is not gone.** It is the orchestrator in a build
   without the engine binary, and in any project that already has one. The New Session
   dialog stops offering it only where a Lead can be opened (`offersConductor`).
 - **A reply's session cards open by Conduit's id, never by name.** Rooms finds a started

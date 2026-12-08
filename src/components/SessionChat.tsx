@@ -7,6 +7,7 @@ import { AGENTS } from "../agents";
 import { modeLabel, nextMode } from "../permissionMode";
 import { renderMarkdown, splitInsights } from "../markdown";
 import { pasteAndSubmit } from "../terminalInput";
+import { chatDrafts } from "../drafts";
 import { ArrowUpIcon } from "./Icons";
 
 /**
@@ -15,11 +16,12 @@ import { ArrowUpIcon } from "./Icons";
  * tool lines, and composer classes) so the app has ONE chat look, condensed into a
  * centered column rather than running the pane's full width.
  *
- * **It never replaces the terminal, it covers it.** The xterm and its PTY are load-bearing
- * and keep-alive (see CLAUDE.md): unmounting or reparenting one kills the running `claude`.
- * So this is an absolutely-positioned sibling INSIDE `.term-host` — the terminal underneath
- * stays mounted, attached, and receiving output the entire time this is on screen. Closing
- * the pane reveals it exactly as it was, mid-run.
+ * **It never replaces the terminal, it covers it.** Unmounting the xterm would not stop the
+ * running `claude` (it only detaches), but it would throw away the pane's screen and
+ * scrollback. So this is an absolutely-positioned sibling INSIDE `.term-host` — the
+ * terminal underneath stays mounted, attached, and receiving output the entire time this is
+ * on screen. Closing the pane reveals it exactly as it was, mid-run. Both unmount together
+ * when their page does; the unsent draft survives that (`chatDrafts`).
  *
  * The content is read from the transcript Claude already writes, so nothing here costs a
  * token: no model generates this UI, and no model is asked to summarize anything. It is a
@@ -313,7 +315,20 @@ export function SessionChat({
   const agentId = useStore((s) => findSession(s.projects, sessionId)?.session.agent ?? "claude");
   const live = useStore((s) => s.live[sessionId]);
   const rows: ChatRow[] = useMemo(() => groupTools(items ?? []), [items]);
-  const [draft, setDraft] = useState("");
+  // The unsent text outlives this view (it unmounts with its page): read back on mount,
+  // kept on unmount, pruned with the session (`chatDrafts`, store.ts).
+  const [draft, setDraft] = useState(() => (readOnly ? "" : chatDrafts.get(sessionId) ?? ""));
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  useEffect(() => {
+    if (readOnly) return;
+    return () => {
+      chatDrafts.save(sessionId, draftRef.current, {
+        live: !!findSession(useStore.getState().projects, sessionId),
+        unchanged: "",
+      });
+    };
+  }, [sessionId, readOnly]);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const [pinned, setPinned] = useState(true);

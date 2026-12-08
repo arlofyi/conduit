@@ -169,12 +169,13 @@ fn report_body(tell: Tell, seq: u64) -> serde_json::Value {
 /// requests) holds here as it does everywhere else.
 fn post_report(port: u16, session: &str, body: &serde_json::Value) -> std::io::Result<()> {
     let body = body.to_string();
+    let key = crate::url_key::key(crate::url_key::HOOK_INTERNAL, session);
     let mut stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     write!(
         stream,
-        "POST /hook?session={session}&event=report HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+        "POST /hook?session={session}&event=report&key={key} HTTP/1.1\r\nHost: 127.0.0.1\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )?;
@@ -392,7 +393,14 @@ mod tests {
         )
         .unwrap();
         let (url, body) = handle.join().unwrap();
-        assert_eq!(url, "/hook?session=sess-9&event=report");
+        // Keyed with the watcher's own scope, which is not the session's key.
+        assert_eq!(
+            url,
+            format!(
+                "/hook?session=sess-9&event=report&key={}",
+                crate::url_key::key(crate::url_key::HOOK_INTERNAL, "sess-9")
+            )
+        );
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&body).unwrap(),
             serde_json::json!({"state": "blocked", "kind": "permission", "seq": 7, "source": "screen"})

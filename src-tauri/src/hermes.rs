@@ -266,7 +266,8 @@ const HOOK_TIMEOUT_S: u32 = 5;
 ///   `hermes config get hooks_auto_accept` answers `false` without the overlay and `true`
 ///   with it, and `hermes hooks test on_session_start` fires the command successfully.
 pub fn hook_command(port: u16, session_id: &str, verb: &str) -> String {
-    let url = format!("http://127.0.0.1:{port}/hook?session={session_id}&event={verb}");
+    let key = crate::url_key::key(crate::url_key::HOOK, session_id);
+    let url = format!("http://127.0.0.1:{port}/hook?session={session_id}&event={verb}&key={key}");
     format!("curl -s -m 2 -X POST -H \"Content-Type: application/json\" --data-binary @- \"{url}\"")
 }
 
