@@ -5,6 +5,9 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — agents in a second Conduit.** With one Conduit already running (a dev build
+  beside the installed app), the second one's agents engine stopped as it started. Each now
+  finds a port of its own.
 - **Added — a switch for agents and services.** Settings → General → "Agents and services".
   Off stops Conduit's agents engine and keeps it from starting: the Agents and Services
   sections leave the sidebar and schedules stop, and nothing is deleted. A service you had

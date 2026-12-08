@@ -189,6 +189,20 @@ fn read_endpoint(data_dir: &Path, pid: u32) -> Option<Endpoint> {
     parse_runtime_file(&text, pid)
 }
 
+/// Whether nothing is listening on a loopback port.
+///
+/// Binding alone does not answer that: `std` binds with SO_REUSEADDR, and the bind
+/// succeeds on macOS while another program is listening there on the wildcard address.
+/// Measured on 2026-12-08: with one engine on 8559, a bind to 127.0.0.1:8559 succeeded,
+/// the port was handed to a second engine, and that engine stopped with "Port 8559 is
+/// taken". So a port is free only if it can be bound AND nothing answers a connection.
+fn port_is_free(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let answered =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)).is_ok();
+    !answered && std::net::TcpListener::bind(addr).is_ok()
+}
+
 /// The engine's binary: beside Conduit's own executable in a built app, or in
 /// `src-tauri/binaries` when run from the source tree.
 #[cfg(target_os = "macos")]
@@ -215,8 +229,8 @@ fn spawn(data_dir: &Path) -> Result<Child, String> {
         .ok_or_else(|| "This build of Conduit does not include the agents engine.".to_string())?;
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("Could not make the agents folder: {}", e.kind()))?;
-    let port = pick_port(|p| std::net::TcpListener::bind(("127.0.0.1", p)).is_ok())
-        .ok_or_else(|| "No free port for the agents engine.".to_string())?;
+    let port =
+        pick_port(port_is_free).ok_or_else(|| "No free port for the agents engine.".to_string())?;
     // A runtime file from an earlier engine must not be read as this one's.
     let _ = std::fs::remove_file(data_dir.join(RUNTIME_FILE));
 
@@ -444,5 +458,70 @@ mod tests {
         assert!(!dir.join(RUNTIME_FILE).exists());
         assert!(std::net::TcpStream::connect(("127.0.0.1", first.port)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_port_something_is_listening_on_is_not_free() {
+        // On the wildcard address, as the engine listens: the case a bind alone misses.
+        let held = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert!(!port_is_free(port));
+        drop(held);
+        assert!(port_is_free(port));
+    }
+
+    // ---- Packaging. A release build is the only place these are exercised, so they are
+    // pinned here: a slip would ship an app whose Agents section says there is no engine.
+
+    #[test]
+    fn an_ordinary_build_does_not_need_the_engine() {
+        // `externalBin` in the shared config would make EVERY build (dev, CI, Windows,
+        // Linux) fail unless the binary had been built first.
+        let shared = include_str!("../tauri.conf.json");
+        assert!(
+            !shared.contains("externalBin"),
+            "the engine belongs in the release config"
+        );
+    }
+
+    #[test]
+    fn the_macos_release_ships_and_entitles_the_engine() {
+        let release: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.release-macos.conf.json")).unwrap();
+        // The name `find_binary` looks for beside Conduit's own executable.
+        assert_eq!(
+            release["bundle"]["externalBin"],
+            serde_json::json!([format!("binaries/{}", binary_names("x")[0])])
+        );
+        assert_eq!(
+            release["bundle"]["macOS"]["entitlements"],
+            "entitlements.release.plist"
+        );
+        // Without this the hardened engine does not start (measured; see the plist).
+        let plist = include_str!("../entitlements.release.plist");
+        assert!(plist.contains("<key>com.apple.security.cs.allow-jit</key>"));
+        // And nothing wider than what was measured to be needed.
+        for wider in [
+            "disable-library-validation",
+            "allow-unsigned-executable-memory",
+            "allow-dyld-environment-variables",
+            "get-task-allow",
+        ] {
+            assert!(
+                !plist.contains(wider),
+                "{wider} is not needed by the engine"
+            );
+        }
+    }
+
+    #[test]
+    fn the_release_workflow_builds_the_engine_for_the_app_it_bundles() {
+        let workflow = include_str!("../../.github/workflows/release.yml");
+        assert!(workflow.contains("--config src-tauri/tauri.release-macos.conf.json"));
+        // One app for both kinds of Mac needs one engine for both.
+        assert!(workflow.contains("--target universal-apple-darwin"));
+        assert!(workflow.contains("bun run build.ts --universal"));
+        // The private dependency: asked for by name, and its absence is an error, not a skip.
+        assert!(workflow.contains("AGENTS_ENGINE_DEPS_TOKEN"));
     }
 }

@@ -77,8 +77,12 @@ jobs:
       max-parallel: 1
       matrix:
         include:
+          # tauri.release-macos.conf.json adds the agents engine (an external binary) and the
+          # one entitlement it needs. It is a release-only config, like the Linux one: the
+          # engine is built here (below), so a local `pnpm tauri build` and every CI build
+          # work without it, and such a build simply has no agents.
           - platform: macos-latest
-            args: --target universal-apple-darwin
+            args: --target universal-apple-darwin --config src-tauri/tauri.release-macos.conf.json
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
           - platform: windows-latest
             # `bundle.targets` in tauri.conf.json is macOS-shaped, so the Windows
@@ -130,6 +134,35 @@ jobs:
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+
+      # The agents engine (sidecars/agents): Conduit Rooms' sidecar compiled to ONE binary
+      # with Bun, for both kinds of Mac, joined with lipo. Tauri then finds it as
+      # src-tauri/binaries/conduit-agents-universal-apple-darwin and signs and notarizes
+      # it with the app. macOS only: the engine does not run elsewhere yet.
+      - name: Install Bun
+        if: matrix.platform == 'macos-latest'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      # One of the engine's dependencies (open-graph-memory) is a PRIVATE repository.
+      # AGENTS_ENGINE_DEPS_TOKEN is a token that can read it and nothing else. Without the
+      # secret this step fails here, plainly, rather than shipping an app with no agents.
+      - name: Build the agents engine
+        if: matrix.platform == 'macos-latest'
+        env:
+          AGENTS_ENGINE_DEPS_TOKEN: ${{ secrets.AGENTS_ENGINE_DEPS_TOKEN }}
+        run: |
+          if [ -z "$AGENTS_ENGINE_DEPS_TOKEN" ]; then
+            echo "::error::AGENTS_ENGINE_DEPS_TOKEN is not set: the agents engine cannot be built."
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${AGENTS_ENGINE_DEPS_TOKEN}@github.com/".insteadOf "https://github.com/"
+          cd sidecars/agents
+          pnpm install --frozen-lockfile
+          bun run build.ts --universal
+          git config --global --unset-all url."https://x-access-token:${AGENTS_ENGINE_DEPS_TOKEN}@github.com/".insteadOf
+          lipo -info ../../src-tauri/binaries/conduit-agents-universal-apple-darwin
 
       # Notarization uses an App Store Connect API key. The bundler auto-discovers
       # the private key at ~/private_keys/AuthKey_<APPLE_API_KEY>.p8, so we write it

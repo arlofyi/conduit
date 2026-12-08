@@ -15,8 +15,31 @@ pnpm install        # needs read access to the private open-graph-memory reposit
 pnpm typecheck
 pnpm test           # on Node, with the real node:sqlite
 bunx --bun vitest run --config vitest.bun.config.ts   # on Bun, with runtime/sqlite.ts
-bun run build.ts    # → src-tauri/binaries/conduit-agents-<target triple>
+bun run build.ts              # → src-tauri/binaries/conduit-agents-<this machine's triple>
+bun run build.ts --universal  # → …/conduit-agents-universal-apple-darwin (both Macs, joined with lipo)
 ```
+
+## How it ships
+
+Only the macOS release carries it (`.github/workflows/release.yml`, the macOS leg):
+the workflow builds the universal binary and passes
+`src-tauri/tauri.release-macos.conf.json`, which names it as an external binary and adds
+`entitlements.release.plist`. Tauri signs and notarizes it with the app, and it lands
+beside Conduit's own executable, where `agents_host::find_binary` looks.
+
+- **Not in `tauri.conf.json`, on purpose.** An external binary named there must exist for
+  every build: dev, CI, Windows, Linux. A build without the engine is an ordinary build
+  whose Agents section says so.
+- **`allow-jit` is required and is all that is required** (measured 2026-12-08 on an
+  ad-hoc hardened copy: without it the engine stops at `SharedArrayBuffer is not
+  defined`; with it alone it starts).
+- **The join survives.** Both halves of the universal binary were run after `lipo`
+  (the x86_64 half under Rosetta).
+- The release needs the secret `AGENTS_ENGINE_DEPS_TOKEN`: a token that can read the
+  private `open-graph-memory` repository. Without it the macOS leg fails by name.
+- About 160 MB is added to the universal app (two runtimes of about 80 MB each).
+- NOT yet done by anyone: a real notarized release run. The entitlement was tested with
+  an ad-hoc signature, not Apple's notary service.
 
 ## What differs from Rooms' sidecar
 

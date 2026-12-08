@@ -484,6 +484,18 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
 - macOS only (`#[cfg(target_os = "macos")]`); elsewhere `agents_endpoint` says so. The
   binary is built, never committed (`src-tauri/binaries/`), and a build without it must
   still run: `find_binary` returning `None` is an ordinary answer.
+- **It ships through `tauri.release-macos.conf.json`, never `tauri.conf.json`.** An
+  `externalBin` in the shared config must exist for EVERY build (dev, CI, Windows, Linux).
+  The release workflow's macOS leg builds `conduit-agents-universal-apple-darwin`
+  (`bun run build.ts --universal`, two halves joined with lipo) and passes that config,
+  which also adds `entitlements.release.plist`. Three tests in `agents_host.rs` pin it.
+- **`allow-jit` and nothing wider.** Under the hardened runtime the Bun-compiled engine
+  stops at `SharedArrayBuffer is not defined` without it and starts with it alone
+  (measured on an ad-hoc signed copy). Tauri signs app and engine with one entitlements
+  file, so Conduit carries it too. A real notarized release has NOT been run yet.
+- **`port_is_free` connects as well as binds.** `std` binds with SO_REUSEADDR and the bind
+  succeeds on macOS while another engine listens on the wildcard address; a second
+  Conduit (a dev build beside the installed app) was handed 8559 and its engine died.
 - `open-graph-memory` is a PRIVATE git dependency of the sidecar: installing it needs
   access to that repository.
 - **The screens are `src/agents/`** (Rooms' components; `src/agents/README.md` lists what
