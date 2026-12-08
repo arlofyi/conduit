@@ -179,9 +179,19 @@ with the three files — is incomplete work.
 
 ## Architecture gotchas (don't reintroduce)
 
-- **Keep-alive terminals are load-bearing.** Never reparent or conditionally unmount an
-  `xterm` / `TerminalView` — it kills the underlying `claude` PTY. Layout is expressed
-  purely through CSS from group weights (see CONTRIBUTING.md).
+- **A terminal view may unmount; the process may not die with it.** The PTY belongs to
+  Rust, never to a mounted `xterm`. Unmounting a `TerminalView` disposes its xterm and
+  sends `pty_detach { sessionId, attachment }`; the process keeps running and the next
+  mount re-attaches to it (a first frame of the current screen). So a page change, a closed
+  tab or a removed canvas card is safe. Killing is only `pty_kill` / retire. **All spawning
+  goes through `ensureSpawned` (`src/sessionSpawn.ts`)**, the one caller of `pty_spawn`: it
+  queues per session (`spawnSequence.ts`) and answers `"spawned" | "attached" | "skipped"`.
+  Never call `pty_spawn` anywhere else, or two starts race and one drops the first prompt.
+  `pty_detach` clears the sink only when the attachment id matches, so a late detach from
+  an old mount cannot cut off a newer one. **Inside a page the old rule still holds:**
+  terminals are placed by CSS in stable id order; never reorder or reparent them, because
+  that now costs a detach and re-attach (a repaint, and xterm-side state such as scroll
+  position and selection is lost) on every visible agent. See "Where routing lives".
 - **Lean dependencies.** The Rust side intentionally has no outbound HTTP client; network
   calls shell out to `curl` (see `claude_status.rs` / `claude_usage.rs`). Don't pull in
   `reqwest`/`tokio` for a couple of GETs without a real reason. The one exception is the
@@ -245,13 +255,13 @@ layout's panes.
 - **Removal repairs EVERY layout, not the owner's.** `revalidateAllLayouts` runs on
   `removeSession`/`removeProject` because a dead session may be sitting in someone else's
   panes. It skips persisting layouts that did not change.
-- **The terminals were already all mounted.** `WorkspaceCenter`'s `allSessions` flat-maps
-  every project's sessions into one permanent keep-alive stack and moves them with CSS
-  alone, so this needed no remounting -- only dropping `placeSession`'s ownership gate in
-  pane mode. Canvas mode never regains that gate either, now that the board is global (see
-  "Where the orchestration board lives" below): membership is the node list, which spans
-  every project by design, so a borrowed tab and a canvas node answer "whose is this"
-  the same way.
+- **Placement has no ownership gate.** `TerminalStack` (`src/components/TerminalStack.tsx`)
+  places every session the page shows, whichever project it belongs to, with CSS alone
+  (`src/placement.ts`), so a borrowed tab needed no remounting -- only dropping the
+  ownership gate in pane placement. Canvas placement never regains that gate either, now
+  that the board is global (see "Where the orchestration board lives" below): membership is
+  the node list, which spans every project by design, so a borrowed tab and a canvas node
+  answer "whose is this" the same way.
 - **Differentiation is all-or-nothing per layout.** `isMixedLayout` decides; when true
   EVERY tab is badged, not just the visitors, because badging only the foreign ones makes
   "no badge" mean "the host", which is the knowledge the badge exists to supply. When
@@ -300,14 +310,15 @@ dragged in from the sidebar.
   (largest first, so a nested section paints over its parent) and cards paint in plain
   document order after them. There is no z field to maintain and must never be one:
   reordering an array reorders the DOM nodes React renders from it, React reorders DOM to
-  match list order, and a reorder is a reparent — which kills the PTY under it (the
-  keep-alive rule at the top of this file). If a future "bring to front" needs stored order,
+  match list order, and a reorder is a reparent — which detaches and re-attaches the
+  terminal under it (a repaint, and the xterm's scroll and selection are lost; see the
+  terminal-lifetime rule at the top of this file). If a future "bring to front" needs stored order,
   it has to be a *separate* sort key read only for paint order, never the array itself.
 - **The stack carries `translate()` only; the underlay keeps `scale()`.** `.canvas-underlay`
   is DOM and SVG, which a `transform: scale()` renders as vectors — cheap and always crisp.
   `.term-stack` holds real terminals, which under a CSS scale would resample a rasterized
   glyph atlas into blur. So canvas terminals are placed in **screen pixels**
-  (`node.x * zoom + pan.x`, in `WorkspaceCenter.placeSession`) and rasterize natively via
+  (`node.x * zoom + pan.x`, in `placeCanvasSession`, `src/placement.ts`) and rasterize natively via
   `fontForZoom` (`src/terminalZoom.ts`), which quantizes zoom to a ladder of integer font
   sizes — a fractional font size gives a fractional cell width whose rounding error
   accumulates visibly across a row. **A terminal must never be refit for a zoom change** —
@@ -329,7 +340,7 @@ dragged in from the sidebar.
   if mounted inside `.canvas-underlay`'s own stacking context, no matter what z-index they
   declare (`CanvasRail.tsx`'s own doc comment calls this out by count). The fix is always
   the same shape: bind at the common ancestor (capture phase, for input) or mount as a
-  sibling *after* `.term-stack` in `WorkspaceCenter` (for paint). Don't add a new
+  sibling *after* `.term-stack` in `CanvasPage` (for paint). Don't add a new
   interactive or visible layer as a JSX prop on `.canvas-underlay` or a child of it —
   check whether it needs to win against a terminal first.
 - **Section membership is geometric and captured once, at drag start** (`membersOf` in
@@ -370,10 +381,10 @@ only draws it. Products are stored in Rust (`Store.products`, `Project.product_i
   rule). A project whose product is gone is drawn loose, never hidden.
 - **Removing a product only ungroups.** `remove_product` clears `product_id` on its
   members; a test pins that the projects survive.
-- **Now / Work / Docs are `globalView`**, runtime only, covering the workspace with CSS as a
-  root chat does (`coverActive` in `App.tsx`). Every action that clears
-  `selectedRootChatId` to show the workspace clears it too; a new one must as well, or the
-  user is left on the Now view. Work and Docs are stubs.
+- **Now / Work / Docs are routes** (`/now`, `/work`, `/docs`), each its own page
+  (`NowPage`, `WorkPage`, `DocsPage`) that replaces the workspace instead of covering it.
+  `globalView` is only the store's mirror of the route. Leaving one is a navigation, via
+  `coverExit` (see "Where routing lives"). Work and Docs are stubs.
 - `useVisibleProjects` is the one profile filter for the sidebar, the Now view and the
   number beside Now. Products are not sent to the phone and have no agent tools.
 - Design: `docs/superpowers/specs/2026-12-08-sidebar-attention-design.md`,
@@ -616,9 +627,13 @@ themselves; prefs are Settings → Sessions (`SessionSettings.tsx`, stored as
   the old rescue read that as a stuck turn and made it `idle` -- which auto-stop retires.
   `status_rules::awaits_user` / `statusRules.awaitsUser` name those tools; the rescue
   answers `needsInput` for them and the 20-min stale sweep skips them.
-- **Terminals mount lazily** in `WorkspaceCenter` (`mountedTerminals`): first shown,
-  launch-resumed, created this run, or the old `project` mode. Once mounted, never
-  unmounted -- the keep-alive rule is unchanged.
+- **A session starts with no terminal mounted** (`src/hooks/useSessionStarter.ts`, rule in
+  `src/sessionStart.ts`): launch-resumed, created this run in ANY project of this window,
+  or, in the `project` launch mode, a session of the current project. It goes through
+  `ensureSpawned` headless, at most 3 attempts 10 s apart (`MAX_START_ATTEMPTS`,
+  `START_RETRY_MS`), the first failure and the give-up logged. Arriving at a URL never starts or unparks a
+  session. A mounted terminal attaches to the process; unmounting detaches it (see the
+  terminal-lifetime rule under "Architecture gotchas").
 - **Updates:** `installUpdate` is `download()` → `prepare_for_update` (kill_all) →
   `install()`, because on Windows `install()` exits the process with no quit path.
 - Design: `docs/superpowers/specs/2026-10-16-session-lifecycle-and-hygiene-design.md`.
@@ -634,8 +649,8 @@ touch `self` on import, so a static import would break the Node-env vitest. Two 
   pane and WebKit caps how many are live; a pane that loses its context drops to canvas *in
   place* and the stored preference is NOT rewritten. Same split as `workingDirOf` vs
   `effectiveDirOf`.
-- **Switching must never recreate the xterm** — that would kill the PTY (keep-alive rule
-  above). `Terminal.tsx` keeps the renderer in its own effect keyed on the pref, so a change
+- **Switching must never recreate the xterm** — that would drop it and re-attach (see the
+  terminal-lifetime rule under "Architecture gotchas"), losing its scroll and selection. `Terminal.tsx` keeps the renderer in its own effect keyed on the pref, so a change
   disposes one addon and loads another on the live instance; the create effect stays `[]`.
 
 ## Where the terminal's mouse ownership lives
@@ -1259,8 +1274,10 @@ event. Counters (`diag::bump(Counter::..)`) are per-run, in memory. `redact` is 
 of defence, not a licence: never pass a token, QR secret, nonce, prompt/chat text, MCP env or
 file contents (root chat logs the exit status, never the stderr tail). The frontend forwards
 through `src/reportError.ts` -> `log_frontend_error` (capped, 20/min, deduped for 5 s in TS).
-`ErrorBoundary` panels remount their children on "Reload panel", so a boundary must NEVER wrap
-`.term-stack` or `RightColumn` (keep-alive rule): only overlays and conditionally mounted views.
+`ErrorBoundary` panels remount their children on "Reload panel", which would drop and re-attach
+every terminal under one, so a boundary must NEVER wrap `.term-stack` or `RightColumn`: only
+overlays and conditionally mounted views. `PageSwitch` wraps every page except the two that
+hold terminals (workspace and canvas) for the same reason.
 UI: Settings -> About -> Diagnostics (`diagnostics` command; its `report` is pre-redacted).
 The phone keeps its own local log (see `mobile/README.md`); the two never exchange logs.
 
@@ -1390,10 +1407,9 @@ the spawn path underneath.
 - **Approving navigates to the work.** `approveDecision` applies
   `rootProposals.ts`'s `approvalFocus` — select the CARD's project, drop the chat layer,
   toast which project. Root chat is global, so the approved project is routinely not the
-  selected one, and `Terminal.tsx`'s eager spawn is gated on
-  `projectId === selectedProjectId`: without the jump "Start it" starts nothing, and since
-  `pendingPrompts` is runtime-only, quitting before opening that project loses the brief
-  and the session later spawns with no task. The session's own tab is opened by
+  selected one, and the jump keeps "Start it" landing where the person can see the work.
+  The session itself no longer needs it: `useSessionStarter` starts a session created this
+  run in ANY project, so the brief is not lost for want of a mounted terminal. The session's own tab is opened by
   `mergeSpawnedSession` off `fleet-spawn`, not here — opening it here would race
   `repairLayout`, which prunes a tab whose session is not in the store yet.
 - **A model-invented id must never render as a promise.** `dispatch_work` refuses a `kind`
@@ -1448,6 +1464,79 @@ transcript after 30 days by default (`cleanupPeriodDays`), and a root chat's his
   the same 30-day hazard and are not covered.
 - Design: `docs/superpowers/specs/2026-12-08-room-transcript-mirror-design.md`.
 
+## Where routing lives
+
+A typed route in hash history is the truth about which page shows. No router library: the
+whole thing is `src/router/routes.ts` (pure: `Route`, `parseRoute`, `formatRoute`,
+`sameRoute`, `resolveRoute`, `Exists`), `src/router/history.ts` (`createRouter(env, { alive })`
+and the lazy `router`) and `src/router/useRoute.ts`. **`src/router/*` must not import the
+store**; the store tells it what exists through `Exists` and `router.setAlive`.
+
+- **The table.** `/` home; `/project/:pid` panes; `/project/:pid/s/:sid`; `/project/:pid/board`;
+  `/project/:pid/continuity`; `/canvas`; `/rooms/:chatId`; `/now`; `/work`; `/docs`. Strict:
+  an unknown path or a trailing slash is home. `resolveRoute` degrades a route whose
+  project, room or session is gone, or whose view is switched off, to what still exists.
+- **The store MIRRORS the route.** `selectedProjectId`, `selectedRootChatId`, `globalView`,
+  `canvasOpen` and `centerMode` are written ONLY between `// route-mirror:begin` and
+  `// route-mirror:end` in `src/store.ts`, and `src/store.routeSeam.test.ts` fails on any
+  other write. An action that changes the page calls `router.navigate`, never `set`. The
+  fields still exist because many readers use them; do not remove them or add a writer.
+  Pure decisions live in `src/routeMirror.ts` (`mirrorOf`, `projectRoute`, `coverExit`,
+  `followActiveTab`). On `canvas`, `room` and `now`/`work`/`docs` the mirrored
+  `selectedProjectId` stays "the last project", which is what a cover returns to.
+- **Push vs replace, and the two traps.** An action that goes somewhere PUSHES, naming the
+  tab (`/project/p/s/x`), BEFORE it changes the layout. The URL's session id then follows the
+  layout's active tab by REPLACE (`followActiveTab`, called after `applyLayout` commits).
+  That order is what keeps it safe: a replace can only land on the entry the push just made,
+  and because it runs on a layout change and never on a route change, a push is not
+  "corrected" back to the old tab in between. Do not call it from the route subscriber.
+- **Cover exit.** Leaving a room or Now/Work/Docs goes back to the workspace route that was
+  under it (`lastWorkspace`: canvas, a project in its mode, or home), with a panes route
+  carrying the layout's CURRENT active session. If that no longer resolves, or the profile
+  hides its project, the mirrored last project, else home (`coverExit`). Never a hidden
+  project.
+- **Launch.** `initialRoute` (`src/startup.ts`) decides; only PROJECT routes are saved
+  (`conduit.lastRoute`, main window only; `conduit.lastProject` is read once as a migration).
+  A non-home route already in the address bar (a dev reload) wins over the memory.
+- **"In front" vs "selected" are different questions.** `sessionInFront(route, layout,
+  focused)` (`src/inFront.ts`) and `globalSelectedSessionId(state)` mean the session the
+  person is LOOKING AT: only a project's panes page, window focused. Null on the board, the
+  Continuity view, the canvas, a room, Now/Work/Docs and home. Use it for question and
+  permission hand-offs, the hold dock, done-seen, notification and needs-you suppression,
+  the focus-return clear and the highlighted sidebar row. `selectedSessionId(state)` is the
+  active session of the last project whatever page shows: use it for what an action applies
+  to (a new session's `--effort`, the usage bar's layout, the sidebar's ambient agent).
+  Picking the wrong one is how a session nobody can see stopped counting as watched.
+- **One page is mounted.** `src/pages/PageSwitch.tsx` is an exhaustive switch over the
+  route; `App.tsx` no longer keeps a workspace under `display: none`. Pages: `HomePage`,
+  `WorkspacePage` (keyed by `projectId`), `CanvasPage`, `RoomPage`, `NowPage`, `WorkPage`,
+  `DocsPage`. The pieces `WorkspaceCenter` used to hold are `src/components/workspaceParts.tsx`,
+  `TerminalStack.tsx`, `src/placement.ts` and `PageRightColumn.tsx`. Pages without terminals
+  sit in an `ErrorBoundary` keyed by route; the two terminal pages do not (see
+  "Where diagnostics live").
+- **Adding a page** is one `Route` member, its `parseRoute`/`formatRoute`/`sameRoute` cases in
+  `routes.ts`, and one `case` in `PageSwitch`; the switch is exhaustive, so `tsc` finds the
+  rest. Decide what `mirrorOf` does with it and whether it is a workspace route
+  (`isWorkspaceRoute`).
+- **Terminal lifetime across pages** is the rule under "Architecture gotchas". The process
+  exists in Rust; "it exists" is `src/sessionRuntime.ts`, "this mount is attached" is
+  component-local. Drafts that must outlive an unmount live in `src/drafts.ts`: edits in a
+  pending IDE diff review (per `diffKey`, pruned with the queue) and the rich session view's
+  composer (per session).
+- **Back / forward.** `router.back()`/`forward()` jump to the nearest entry `alive` accepts
+  with ONE `history.go` (the store's `alive` is `resolveRoute(r, exists) === r` plus project
+  visibility), using the index kept in `history.state`. A `go` the router started that has not
+  landed sets a pending flag, and further presses are dropped until the popstate or
+  `PENDING_MS` (500 ms): `go` is relative to wherever the browser is when it runs, so a
+  second press computed from a stale index could overshoot onto a dead entry. Keys are
+  `navKey` (`src/navKey.ts`, pure): macOS Cmd+[ / Cmd+] (fire in a terminal, not in a
+  Monaco editor or a text field), Windows/Linux Alt+Left / Alt+Right (not in a terminal, an
+  editor or a text field), plus mouse buttons 3 and 4, and the View menu items `nav-back` /
+  `nav-forward` (`menu.rs`, deliberately no accelerator).
+- **Deliberately not done.** No router library. No `conduit://` scheme. Settings and the
+  palettes are still modals, not routes. The mirror fields were not deleted.
+- Design: `docs/superpowers/specs/2026-12-08-routing-design.md`.
+
 ## Where the unified session directory lives
 
 Every panel (Files/Changes/Git, tab-strip path, Open in VS Code) and the right-panel
@@ -1458,8 +1547,8 @@ exists on disk, else the project root. **Never wire a new consumer to `workingDi
 map is filled by the one resolver `src/hooks/useSessionDirs.ts` (1 s confirm poll via
 the Rust `dir_exists` command in `fsops.rs`, ~5 s deletion sweep; a pending worktree
 keeps NO entry — that absence holds the shell's `dirReady` gate closed). Shell
-kill+respawn on dir change lives in `Terminal.tsx` and is strictly `shellOnly` — agent
-terminals are keep-alive and must never be respawned. Design:
+kill+respawn on dir change lives in `Terminal.tsx` and is strictly `shellOnly` — an agent's
+process must never be respawned for a directory change. Design:
 `docs/superpowers/specs/2026-07-18-unified-session-directory-design.md`.
 
 ## Where the continuity panels live
@@ -1970,8 +2059,8 @@ the JSONL Claude already writes. No model generates it and none summarizes it --
 renderer over a file, and costs nothing.
 
 **It covers the terminal; it never replaces it.** The pane is an absolutely positioned
-sibling inside `.term-host`, so the xterm stays mounted and attached (the keep-alive rule
-above). Two consequences worth keeping: a session revealed with the pane open must not pull
+sibling inside `.term-host`, so the xterm stays mounted and attached (it must not be
+unmounted for the toggle: that is a detach and re-attach). Two consequences worth keeping: a session revealed with the pane open must not pull
 terminal focus, or the caret lands behind the pane -- and that check reads a REF, since
 adding it to the reveal effect's deps would re-run a fit and its spawn branch on every
 toggle. Claude-only, enforced in `session_transcript` rather than assumed in the view.
@@ -1990,12 +2079,12 @@ servers it loads. Both are driven by two `#[serde(default)]` fields on `Session`
   **Do not "simplify" a retire into a kill.** The frontend must not tear down either: the
   `stopped` effect in `Terminal.tsx` only manages the pane, because a stray `pty_kill` there
   would destroy the snapshot the command just preserved.
-  The keep-alive rule is otherwise unchanged: tab switches, layout changes and directory
-  changes must still never touch an agent terminal. The effect fires on *transitions* only
+  Tab switches, layout changes and directory changes must still never kill an agent's
+  process. The effect fires on *transitions* only
   (`prevStoppedRef`); the pane is cleared at the NEXT spawn (`resetOnSpawnRef`), not at the
   stop, because a resume is a cold spawn whose first frame is the snapshot replay — clearing
   late is what stops the same screen printing twice. Opening a stopped session resumes it
-  (`selectSession` / `openToSide` clear the flag); the eager restore-on-open effect skips it,
+  (`selectSession` / `openToSide` clear the flag); the headless starter (`useSessionStarter`) skips it,
   which is why `stopped` is persisted rather than component state.
 - **MCP allowlist (Claude only).** `agent::session_mcp_config_json` builds a per-session
   `--mcp-config` file (merging the fleet block when the session has one); `pty_spawn` writes
@@ -2031,25 +2120,27 @@ TOPMOST project opened (and, under `restoreSessionsOnOpen`, every one of its ses
 spawned) no matter what the user was last in — and a sidebar drag-reorder silently changed
 which project launched.
 
-- The decision is `initialProjectSelection` in `src/startup.ts`, kept pure because
+- The decision is `initialRoute` in `src/startup.ts` (it returns a ROUTE; only a project
+  route is ever restored), kept pure because
   `store.ts` cannot be imported under the node-env vitest (it touches `localStorage` and
   the Tauri bridge at module scope). `src/startup.test.ts` covers it.
 - **A stale or absent memory resolves to `null`, never to `projects[0]`.** Falling back to
   the first project is the exact bug; a fallback would reproduce it once on every machine's
   first launch after the change and then hide it. `null` is also free — no selected project
-  means `Terminal.tsx`'s eager-spawn effect (`projectId !== selectedProjectId`) starts
-  nothing, and `WorkspaceCenter` already renders an empty state for it.
-- **The memory is written by a `useStore.subscribe` at the bottom of `store.ts`, not by
-  each action.** Seven code paths move `selectedProjectId` (select project/session, open to
-  side, add project, add session, reopen closed tab, remove project); a memory six of them
-  forget to update is worse than none.
+  means no session is started for the `project` launch mode, and `HomePage` renders the
+  empty state for it.
+- **The memory is `conduit.lastRoute`, written from the route itself** (`lastRouteWrite` in
+  `startup.ts`), not by each action: a project route stores its path, home forgets it, a
+  cover (room, Now, canvas) leaves it alone. Main window only. `conduit.lastProject` is read
+  once as a migration (`savedRoutePath`). A memory every action had to remember to update
+  is worse than none.
 - User-facing switch: `openBehavior` (`"last"` default | `"none"`), Settings → General.
 
 ## Where session restore + safe shutdown lives
 
 VSCode-style "reopen where I left off" + a running-agent quit guard (Claude + agy; others
-deferred). Opening a project eagerly spawns all its sessions (`Terminal.tsx`'s
-`spawnPty`/eager effect, gated by `restoreSessionsOnOpen`; Settings -> General). Resume:
+deferred). Sessions start without a mounted terminal (`useSessionStarter`, which
+reads the launch mode, Settings -> Sessions; `restoreSessionsOnOpen` is the older switch). Resume:
 Claude via `claude --resume <conversation>` (see "Where conversation continuity lives" -- it
 is NOT always the session id), agy via `agy --conversation=<uuid>` threaded as
 `resume_token` through `spawn` -> `build_invocation`. agy won't let us pin our own id, so the
@@ -2302,8 +2393,8 @@ into and read a session's companion shell.
   that follows makes the window run its own `stopSession`, which is idempotent and is what
   clears its `live` map.
 - **Start is the window's.** Rust cannot mint a terminal channel. `requestSessionStart`
-  sets `launchResume[id]`, the one flag both the lazy mount (`WorkspaceCenter`) and the
-  eager spawn (`Terminal.tsx`) read for a session in ANY project, so it starts without the
+  sets `launchResume[id]`, the one flag `useSessionStarter` reads for a session in ANY
+  project, so it starts without the
   selection or focus moving. The tool waits 10 s for a live PTY and says what it saw.
 - **A move carries the record, then the conversation.** Only a stopped session with no
   worktree that is not a Conductor. Claude keeps transcripts under a folder named for the

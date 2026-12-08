@@ -446,6 +446,8 @@ newer than it exists.
 | App entry, commands, window/bundle config                     | `src-tauri/src/lib.rs`, `src-tauri/tauri.conf.json` |
 | Workspace state + Tauri command bridge                        | `src/store.ts`                                      |
 | Workspace UI (groups, tabs, tree, editor, graph)              | `src/components/*`, `src/App.tsx`                   |
+| Routing (typed hash routes, back/forward)                     | `src/router/*`, `src/routeMirror.ts`                |
+| Pages (one mounted per route)                                 | `src/pages/*`                                       |
 | Theme (palette + ANSI)                                        | `src/theme.css`, `src/components/GitGraph.tsx`      |
 
 **The load-bearing trick:** every session's terminal is mounted once in a flat,

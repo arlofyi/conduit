@@ -7,6 +7,17 @@ All notable changes to Conduit are documented here. This project uses
 
 - **Fixed — a session you cannot see no longer counts as the one in front of you.** On Now, Work, Docs or in a room, the last session's sidebar row stayed highlighted, its questions were sent to a terminal that was not on screen, and returning to the window cleared its "needs you".
 
+- **Changed — pages are real pages.** Going to another project, a room, Now, or the canvas shows only that page, and your sessions keep running underneath. Coming back shows the session's current screen.
+- **Added — back and forward.** Go back to the page you were on and forward again, as in a browser: Cmd+[ and Cmd+] on macOS (they work inside a terminal), Alt+Left and Alt+Right on Windows and Linux (not inside a terminal, editor or text field), the mouse's side buttons, and Back and Forward in the View menu. Pages that no longer exist are skipped.
+- **Changed — sessions that are not on screen no longer hold a terminal in memory.** Only the pages you are looking at keep terminals open; the sessions themselves keep running.
+- **Changed — a session created in a project you are not looking at starts right away.** A session you or an agent create in another project no longer waits for you to open that project before it starts.
+- **Changed — the sidebar leaves the canvas.** Clicking a project, session or tab in the sidebar while on the canvas goes to that project.
+- **Changed — opening a session or file takes you to the panes.** Opening a session or file in a project that is showing its task board or Continuity view switches it back to panes.
+- **Changed — no session is "in front" on the canvas, task board or Continuity view.** A question or permission prompt from a session there shows as a card, and the session shows its badge and sends notifications, because you are not looking at its terminal.
+- **Changed — a stopped session explains itself.** The first time its pane appears after a relaunch it shows the "session stopped" line, instead of a blank pane.
+- **Changed — closing a tab or removing a card lets go of its terminal.** Reopening it shows the session's current screen.
+- **Fixed — drafts survive going to another page.** Edits made in a diff review and an unsent draft in the rich session view are still there when you come back.
+- **Fixed — a failed background start is retried.** A session that fails to start with no terminal open is tried again, up to three times ten seconds apart, and the failure is logged, instead of silently never starting.
 - **Added — a project row says what the project is doing.** Each project in the sidebar now
   shows "needs you", "done" or "working" beside its name, also while it is collapsed, so a
   busy project no longer looks like an idle one.
