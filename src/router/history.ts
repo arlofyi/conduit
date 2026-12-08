@@ -49,7 +49,17 @@ export function createRouter(env: Env, opts?: { alive?: (r: Route) => boolean })
     if (timer !== null) env.clearTimeout(timer);
     timer = null;
   };
-  const notify = () => subs.forEach((f) => f());
+  // Each subscriber on its own: the store's mirror is registered first, and one that threw
+  // used to leave `useRoute` un-notified, so the page and the URL went out of step. The
+  // router imports nothing from the app, so the error goes to the console.
+  const notify = () =>
+    subs.forEach((f) => {
+      try {
+        f();
+      } catch (e) {
+        console.error("router subscriber threw", e);
+      }
+    });
 
   // Mark the entry we start on (keeps its URL), so going back to it later has an index.
   env.history.replaceState({ i: 0 }, "", env.location.hash);

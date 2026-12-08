@@ -330,3 +330,20 @@ describe("module import", () => {
     await expect(import("./history")).resolves.toBeDefined();
   });
 });
+
+describe("subscribers", () => {
+  it("a throwing subscriber does not stop the next one", () => {
+    const r = createRouter(fakeEnv("").env);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const second = vi.fn();
+    r.subscribe(() => {
+      throw new Error("boom");
+    });
+    r.subscribe(second);
+    expect(() => r.navigate(proj("a"))).not.toThrow();
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(r.current()).toEqual(proj("a"));
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+});
