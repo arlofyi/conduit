@@ -5,6 +5,7 @@ import { RefreshIcon } from '@agents/components/Icons';
 import { Avatar, Button, CopyButton, IconButton, Notice, Pulse } from '@agents/components/ui';
 import { formatClock, formatFull } from '@agents/lib/time';
 import { MessageBody } from "./MessageBody";
+import { StartedSessions } from "@agents/features/lead/StartedSessions";
 import { ReplyTrail, StopButton } from "./ReplyTrail";
 
 interface MessageGroupProps {
@@ -119,6 +120,8 @@ function MessageEntry({ message, name, unaidedLabel, canRerun, onStop, onRerun }
 
       <ReplyTrail message={message} unaidedLabel={unaidedLabel} onStop={onStop} />
       <MessageBody message={message} />
+      {/* Drawn only inside a project's Lead chat: elsewhere there is nothing to give them (see the component). */}
+      {message.authorKind === "lead" && <StartedSessions message={message} />}
 
       {message.status === "streaming" && <WritingFooter message={message} onStop={onStop} />}
 

@@ -8,7 +8,7 @@ import {
   type SDKAssistantMessageError,
   type SDKMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import { newId, type LeadFailure } from "@rooms/shared";
+import { newId, type LeadFailure, type ReplyStep } from "@rooms/shared";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +23,7 @@ import {
   WEB_TOOLS,
   type ToolGuard,
 } from "./repoGuard";
-import { stepOf } from "./stepOf";
+import { resultsIn, stepAfterResult, stepOf } from "./stepOf";
 import {
   APP_TOOL_CALLS,
   type AppTool,
@@ -158,6 +158,9 @@ async function* runWake(
 ): AsyncGenerator<WakeEvent> {
   const firstTextTimer = startFirstTextTimer(request, abort, state);
   let hasText = false;
+  /** Each tool call still waiting for its result, with the step it was shown as. */
+  const waiting = new Map<string, Called>();
+  let stepsGiven = 0;
 
   try {
     const messages = query({
@@ -174,7 +177,18 @@ async function* runWake(
         continue;
       }
 
-      for (const step of stepsIn(message, request)) yield step;
+      for (const called of callsIn(message, request)) {
+        waiting.set(called.toolUseId, { ...called, index: stepsGiven });
+        stepsGiven += 1;
+        yield { type: "step", step: called.step };
+      }
+
+      for (const result of resultsIn(message)) {
+        const called = waiting.get(result.toolUseId);
+        waiting.delete(result.toolUseId);
+        const changed = called && stepAfterResult(called.toolName, called.step, result.text);
+        if (called && changed) yield { type: "step_changed", index: called.index, step: changed };
+      }
 
       const failure = failureIn(message);
       if (failure) {
@@ -306,12 +320,22 @@ function textDelta(message: SDKMessage, hasText: boolean): string | null {
   return null;
 }
 
+/** A tool call and the step it is shown as. `index` is the step's place among this wake's steps. */
+interface Called {
+  toolUseId: string;
+  toolName: string;
+  step: ReplyStep;
+  index: number;
+}
+
 /** One step for each tool the lead has just decided to call. */
-function stepsIn(message: SDKMessage, request: WakeRequest): WakeEvent[] {
+function callsIn(message: SDKMessage, request: WakeRequest): Omit<Called, "index">[] {
   if (message.type !== "assistant" || message.parent_tool_use_id !== null) return [];
 
-  return message.message.content.flatMap((block): WakeEvent[] =>
-    block.type === "tool_use" ? [{ type: "step", step: stepFor(block.name, block.input, request) }] : [],
+  return message.message.content.flatMap((block) =>
+    block.type === "tool_use"
+      ? [{ toolUseId: block.id, toolName: block.name, step: stepFor(block.name, block.input, request) }]
+      : [],
   );
 }
 

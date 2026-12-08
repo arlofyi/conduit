@@ -1,5 +1,6 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { LeadView } from "../agents/index";
+import { leadSessions } from "../leadClick";
 import { useStore } from "../store";
 
 /**
@@ -17,6 +18,13 @@ export function LeadPanel({ projectId }: { projectId: string }) {
     (s) => s.projects.find((p) => p.id === projectId)?.sessions.find((x) => x.role === "conductor") ?? null,
   );
   const removeSession = useStore((s) => s.removeSession);
+  // The raw pieces and a memo: a selector that builds a fresh array loops in Zustand v5.
+  const projectSessions = useStore((s) => s.projects.find((p) => p.id === projectId)?.sessions);
+  const live = useStore((s) => s.live);
+  const sessions = useMemo(() => leadSessions(projectSessions ?? [], live), [projectSessions, live]);
+  const selectSession = useStore((s) => s.selectSession);
+  // Selecting a session shows the workspace, which is what closes this view.
+  const openSession = useCallback((sessionId: string) => selectSession(projectId, sessionId), [projectId, selectSession]);
 
   const conductorId = conductor?.id ?? null;
   const removeConductor = useCallback(async () => {
@@ -29,6 +37,8 @@ export function LeadPanel({ projectId }: { projectId: string }) {
       projectName={projectName}
       conductorName={conductor?.name ?? null}
       onRemoveConductor={removeConductor}
+      sessions={sessions}
+      onOpenSession={openSession}
     />
   );
 }

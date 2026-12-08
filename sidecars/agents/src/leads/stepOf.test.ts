@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WakeAccess } from "./runtime";
-import { stepOf } from "./stepOf";
+import { resultsIn, stepAfterResult, stepOf } from "./stepOf";
 
 const oneRepo: WakeAccess = { kind: "repo", roots: ["/work/arlo"], maxReads: 8 };
 const product: WakeAccess = { kind: "repo", roots: ["/work/arlo", "/work/arlo-desktop"], maxReads: 8 };
@@ -60,6 +60,73 @@ describe("a Lead's calls to Conduit", () => {
     expect(stepOf("mcp__conduit-fleet__fleet_send", { id: "s9", text: "..." }, oneRepo)).toMatchObject({
       kind: "message_session",
       label: "s9",
+      sessionId: "s9",
+    });
+  });
+
+  it("keeps no id that is not shaped like one", () => {
+    const step = stepOf("mcp__conduit-fleet__fleet_send", { id: "the auth one", text: "..." }, oneRepo);
+
+    expect(step.sessionId).toBeUndefined();
+  });
+
+  describe("once Conduit has answered", () => {
+    const spawn = "mcp__conduit-fleet__fleet_spawn";
+    const shown = stepOf(spawn, { name: "fix-auth", task: "..." }, oneRepo);
+
+    it("a started session gains Conduit's id and the name Conduit gave it", () => {
+      const answer = JSON.stringify({ id: "a1b2-c3", name: "fix-auth 2", branch: null, worktreePath: null });
+
+      expect(stepAfterResult(spawn, shown, answer)).toEqual({
+        kind: "start_session",
+        subject: "this project",
+        label: "fix-auth 2",
+        sessionId: "a1b2-c3",
+      });
+    });
+
+    it("a refusal in words changes nothing", () => {
+      expect(stepAfterResult(spawn, shown, "worker-cap-reached")).toBeNull();
+      expect(stepAfterResult(spawn, shown, '"text"')).toBeNull();
+      expect(stepAfterResult(spawn, shown, JSON.stringify({ id: "has spaces" }))).toBeNull();
+      expect(stepAfterResult(spawn, shown, JSON.stringify({ name: "no id" }))).toBeNull();
+    });
+
+    it("no other tool's result changes its step", () => {
+      const listed = stepOf("mcp__conduit-fleet__fleet_list", {}, oneRepo);
+
+      expect(stepAfterResult("mcp__conduit-fleet__fleet_list", listed, JSON.stringify({ id: "s1" }))).toBeNull();
+      expect(stepAfterResult("Read", { kind: "read", subject: "a.ts" }, JSON.stringify({ id: "s1" }))).toBeNull();
+    });
+  });
+
+  describe("reading a tool's result out of what the SDK hands back", () => {
+    const user = (content: unknown, parent: string | null = null) => ({
+      type: "user",
+      parent_tool_use_id: parent,
+      message: { role: "user", content },
+    });
+
+    it("joins the text parts of a result", () => {
+      const message = user([
+        { type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: '{"id":' }, { type: "text", text: '"s1"}' }] },
+      ]);
+
+      expect(resultsIn(message)).toEqual([{ toolUseId: "t1", text: '{"id":"s1"}' }]);
+    });
+
+    it("takes a result given as plain text", () => {
+      expect(resultsIn(user([{ type: "tool_result", tool_use_id: "t1", content: "done" }]))).toEqual([
+        { toolUseId: "t1", text: "done" },
+      ]);
+    });
+
+    it("leaves out a failed call, a subagent's result, and anything it does not know", () => {
+      expect(resultsIn(user([{ type: "tool_result", tool_use_id: "t1", is_error: true, content: "no" }]))).toEqual([]);
+      expect(resultsIn(user([{ type: "tool_result", tool_use_id: "t1", content: "x" }], "parent"))).toEqual([]);
+      expect(resultsIn(user("just words"))).toEqual([]);
+      expect(resultsIn({ type: "assistant", parent_tool_use_id: null, message: { content: [] } })).toEqual([]);
+      expect(resultsIn(null)).toEqual([]);
     });
   });
 

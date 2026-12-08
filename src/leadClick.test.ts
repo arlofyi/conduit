@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   leadIsOpen,
   leadProjectOf,
+  leadSessions,
   leadView,
   offersConductor,
   projectNameClick,
@@ -66,5 +67,27 @@ describe("removing a project", () => {
     expect(viewAfterProjectRemoved("now", "p1")).toBe("now");
     expect(viewAfterProjectRemoved("agent:p1", "p1")).toBe("agent:p1");
     expect(viewAfterProjectRemoved(null, "p1")).toBeNull();
+  });
+});
+
+describe("the project's sessions, for the Lead's cards", () => {
+  const sessions = [
+    { id: "a", name: "probe" },
+    { id: "b", name: "fix-auth" },
+    { id: "c", name: "docs", stopped: true },
+    { id: "d", name: "new" },
+  ];
+  const live = { a: { status: "running" }, b: { status: "needsInput" }, c: { status: "running" } };
+
+  it("words each state as the sidebar does", () => {
+    expect(leadSessions(sessions, live).map((s) => s.state)).toEqual(["Working", "Needs you", "Stopped", "Idle"]);
+  });
+
+  it("marks only the one waiting on the person", () => {
+    expect(leadSessions(sessions, live).filter((s) => s.needsYou).map((s) => s.id)).toEqual(["b"]);
+  });
+
+  it("reads an unknown status as idle", () => {
+    expect(leadSessions([{ id: "x", name: "x" }], { x: { status: "who-knows" } })[0]?.state).toBe("Idle");
   });
 });

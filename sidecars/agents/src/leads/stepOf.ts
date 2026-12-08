@@ -45,12 +45,73 @@ function fleetStep(tool: string, text: (key: string) => string): ReplyStep {
     case "fleet_spawn":
       return { kind: "start_session", subject: "this project", label: clip(text("name") || "Worker") };
     case "fleet_send":
-      return { kind: "message_session", subject: "this project", label: clip(text("id")) };
+      // The id is in the call itself. The label stays the id until a screen finds its name.
+      return { kind: "message_session", subject: "this project", label: clip(text("id")), ...sessionIdOf(text("id")) };
     case "fleet_list":
       return { kind: "sessions", subject: "this project" };
     default:
       return { kind: "tool", subject: wordsOf(tool.replace(/^fleet_/, "")) };
   }
+}
+
+/** An id as Conduit writes one: short, with no spaces. Anything else is not kept as an id. */
+const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+function sessionIdOf(value: string): { sessionId?: string } {
+  return SESSION_ID.test(value) ? { sessionId: value } : {};
+}
+
+/**
+ * What a step learns from its tool's result, or null when it learns nothing. Only starting
+ * a session does: Conduit answers `fleet_spawn` with the new session's id and the name it
+ * was given, and neither is known when the call is made. The result is Conduit's JSON; one
+ * that is anything else (a refusal, an error in words) changes nothing.
+ */
+export function stepAfterResult(toolName: string, step: ReplyStep, resultText: string): ReplyStep | null {
+  if (toolName !== `${FLEET_PREFIX}fleet_spawn`) return null;
+
+  let answer: unknown;
+  try {
+    answer = JSON.parse(resultText);
+  } catch {
+    return null;
+  }
+  if (typeof answer !== "object" || answer === null) return null;
+
+  const { id, name } = answer as { id?: unknown; name?: unknown };
+  if (typeof id !== "string" || !SESSION_ID.test(id)) return null;
+  return { ...step, sessionId: id, ...(typeof name === "string" && name.length > 0 ? { label: clip(name) } : {}) };
+}
+
+/**
+ * The results of the lead's own tool calls, as text. The SDK hands them back as a user
+ * message holding `tool_result` blocks. Read loosely on purpose: a shape this does not
+ * know yields nothing, and a step then simply keeps what it had.
+ */
+export function resultsIn(given: unknown): { toolUseId: string; text: string }[] {
+  const message = given as { type?: unknown; parent_tool_use_id?: unknown; message?: { content?: unknown } } | null;
+  // A subagent's results have a parent; only the lead's own calls were shown as steps.
+  if (message?.type !== "user" || (message.parent_tool_use_id ?? null) !== null) return [];
+  const content: unknown = message.message?.content;
+  if (!Array.isArray(content)) return [];
+
+  return content.flatMap((block: unknown) => {
+    const result = block as { type?: unknown; tool_use_id?: unknown; is_error?: unknown; content?: unknown };
+    if (result?.type !== "tool_result" || typeof result.tool_use_id !== "string" || result.is_error === true) return [];
+
+    const text =
+      typeof result.content === "string"
+        ? result.content
+        : Array.isArray(result.content)
+          ? result.content
+              .map((part: unknown) => {
+                const piece = part as { type?: unknown; text?: unknown };
+                return piece?.type === "text" && typeof piece.text === "string" ? piece.text : "";
+              })
+              .join("")
+          : "";
+    return [{ toolUseId: result.tool_use_id, text }];
+  });
 }
 
 /** A service's tool, named the way a person would say it: "mcp__linear__create_issue" is "create issue". */

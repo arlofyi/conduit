@@ -10,6 +10,8 @@ All notable changes to Conduit are documented here. This project uses
   of them finishes or needs you. Private sessions stay out of its sight. macOS, with the
   agents engine; a project that has a Conductor session keeps it, and its Lead then only
   answers questions until you remove the Conductor from the Lead's chat.
+- **Added — session cards in the Lead's chat.** A reply that started a session, or sent one
+  more work, shows a card for it with what it is doing now. Click it to open that session.
 - **Changed — folding a project.** A project is folded and unfolded with its arrow. Where
   the agents engine is available the name opens the Lead; elsewhere it still folds.
 - **Changed — the Conductor option.** The New Session dialog no longer offers a Conductor

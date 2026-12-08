@@ -32,7 +32,9 @@ Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`
 ## A project's Lead
 
 `features/lead/` is Conduit's, not copied from Rooms: `LeadView` (the chat, built from the
-copied header, message stream and composer), `useLead` (asks Conduit for the Lead's two
+copied header, message stream and composer), `StartedSessions` (the cards under a reply
+that started or messaged a session; Rooms' card, opened by Conduit's id and fed through a
+context only `LeadView` provides, so `MessageGroup` draws none anywhere else), `useLead` (asks Conduit for the Lead's two
 addresses, hands them to the engine's `POST /api/leads/open`, opens again when the event
 stream comes back) and `leadState.ts` (pure, tested). Everything Conduit knows arrives as
 props from `src/components/LeadPanel.tsx`; nothing here reads Conduit's store. The two

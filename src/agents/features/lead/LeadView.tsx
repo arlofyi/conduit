@@ -5,6 +5,8 @@ import { Badge, Button, ConfirmModal, ErrorBoundary, Notice, Spinner } from "@ag
 import { Composer } from "@agents/features/conversation/Composer";
 import { ConversationHeader } from "@agents/features/conversation/ConversationHeader";
 import { MessageStream } from "@agents/features/conversation/MessageStream";
+import type { LeadSession } from "./sessionCards";
+import { SessionCardsContext } from "./StartedSessions";
 import { useLead } from "./useLead";
 
 interface LeadViewProps {
@@ -18,6 +20,10 @@ interface LeadViewProps {
   conductorName: string | null;
   /** Removes that Conductor session, through Conduit's own removal. */
   onRemoveConductor: () => Promise<void>;
+  /** The project's sessions as they are now, for the cards under a reply that started one. */
+  sessions: readonly LeadSession[];
+  /** Shows a session's terminal. Conduit closes this view as it does. */
+  onOpenSession: (sessionId: string) => void;
 }
 
 /**
@@ -28,10 +34,19 @@ interface LeadViewProps {
  * Everything Conduit knows comes in as props. Nothing under `src/agents` reads Conduit's
  * store, which is what keeps these screens a readable copy of Rooms'.
  */
-export function LeadView({ projectId, projectName, conductorName, onRemoveConductor }: LeadViewProps) {
+export function LeadView({
+  projectId,
+  projectName,
+  conductorName,
+  onRemoveConductor,
+  sessions,
+  onOpenSession,
+}: LeadViewProps) {
   const { phase, retry } = useLead(projectId, projectName !== null);
+  const cards = useMemo(() => ({ sessions, open: onOpenSession }), [sessions, onOpenSession]);
 
   return (
+    <SessionCardsContext value={cards}>
     <div className="agents-root tw:flex tw:h-full tw:min-w-0 tw:flex-1 tw:flex-col tw:bg-panel tw:text-ui tw:text-bright">
       {phase.kind === "ready" ? (
         <LeadChat
@@ -56,6 +71,7 @@ export function LeadView({ projectId, projectName, conductorName, onRemoveConduc
         </div>
       )}
     </div>
+    </SessionCardsContext>
   );
 }
 

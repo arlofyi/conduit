@@ -491,6 +491,8 @@ export type ConversationEvent =
   | { type: "artifact.created"; artifact: ArtifactRef }
   /** A lead took one more step on the way to a reply that is still being written. */
   | { type: "message.step"; messageId: string; step: ReplyStep }
+  /** A step already shown learned something from its result. `index` is its place among the reply's steps. */
+  | { type: "message.step_changed"; messageId: string; index: number; step: ReplyStep }
   /** How far a lead has got with writing its first brief. Each one replaces the last. Not kept. */
   | { type: "lead.joining"; projectId: string; progress: JoinProgress }
   | {

@@ -204,13 +204,12 @@ is one `query()` that should end. So:
   "Lead"). Tabs: Chat, Notes. No Instructions, Persona or Schedules in the first version.
 - The started-session card the hired-agents work cut at the import comes back for this
   view. Clicking it runs the store's own `selectSession`.
-- **As built (2026-12-08), three things here were not done, each for a reason.** There is
+- **As built (2026-12-09), two things here were not done, each for a reason.** There is
   no Notes tab: the Lead is given no Rooms tools (notes, tracker, docs), only file reads
-  and the fleet tools, so a Notes tab would have nothing behind it. There is no
-  started-session card: a step carries the session's name and not its id (the id is in
-  the tool's result, which the step stream does not see), and opening a session by a name
-  that need not be unique is worse than the plain step line plus the session's own row in
-  the sidebar. The header carries the project's name and a "Lead" badge without the
+  and the fleet tools, so a Notes tab would have nothing behind it. The started-session
+  card IS built, but not as Rooms has it: Rooms finds the session by the name in the
+  step, and a name need not be unique, so here the engine reads the new session's id out
+  of `fleet_spawn`'s result and the card opens by that id. The header carries the project's name and a "Lead" badge without the
   colour, because the copied header takes a title only and the sidebar row beside it
   already carries the colour.
 - When the project has a terminal Conductor: a line above the composer says the Lead can

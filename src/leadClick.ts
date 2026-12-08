@@ -55,3 +55,38 @@ export function offersConductor(leadsAvailable: boolean, askedForConductor: bool
 export function viewAfterProjectRemoved<V extends string>(view: V | null, removedProjectId: string): V | null {
   return leadIsOpen(view, removedProjectId) ? null : view;
 }
+
+/** A session as the Lead's cards need it (the shape `src/agents/features/lead/sessionCards.ts` takes). */
+export interface LeadSessionView {
+  id: string;
+  name: string;
+  state: string;
+  needsYou: boolean;
+}
+
+const STATE_WORD: Record<string, string> = {
+  running: "Working",
+  needsInput: "Needs you",
+  done: "Finished",
+  idle: "Idle",
+};
+
+/**
+ * The project's sessions for the cards under a Lead's reply, with each one's state in the
+ * words the sidebar uses. A stopped session is "Stopped" whatever a stale live entry says,
+ * and one that has never reported is "Idle": the same two rules the sidebar's rollup follows.
+ */
+export function leadSessions(
+  sessions: readonly { id: string; name: string; stopped?: boolean }[],
+  live: Readonly<Record<string, { status?: string } | undefined>>,
+): LeadSessionView[] {
+  return sessions.map((session) => {
+    const status = session.stopped ? "stopped" : (live[session.id]?.status ?? "idle");
+    return {
+      id: session.id,
+      name: session.name,
+      state: status === "stopped" ? "Stopped" : (STATE_WORD[status] ?? "Idle"),
+      needsYou: status === "needsInput",
+    };
+  });
+}

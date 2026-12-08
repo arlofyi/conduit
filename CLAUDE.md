@@ -2910,8 +2910,16 @@ the agents engine (the Claude Agent SDK) and is shown as a chat, not a terminal.
 - **The Conductor is not gone.** It is the orchestrator on Windows and Linux, in a build
   without the engine binary, and in any project that already has one. The New Session
   dialog stops offering it only where a Lead can be opened (`offersConductor`).
-- NOT done: a real Lead turn against a running Conduit has not been run by hand; the
-  started-session card; the Windows and Linux legs of the Rust changes have only CI
+- **A reply's session cards open by Conduit's id, never by name.** Rooms finds a started
+  session by the name the step carries; names are not unique, and a card that opened the
+  wrong terminal is worse than none. The id exists only in `fleet_spawn`'s RESULT, so the
+  engine pairs each tool call with its result (`resultsIn`, `stepAfterResult` in
+  `stepOf.ts`) and sends `step_changed` / `message.step_changed`, which replaces the step
+  in place. A step with no `sessionId` (call refused, not yet answered, an older reply)
+  draws no card (`touchedSessions`). `fleet_send`'s id is in the call itself. The cards
+  get Conduit's sessions through `SessionCardsContext`, provided only by `LeadView`, so a
+  hired agent's chat draws none and `src/agents` still reads no Conduit store.
+- NOT done: the Notes tab; the Windows and Linux legs of the Rust changes have only CI
   behind them.
 - Design: `docs/superpowers/specs/2026-12-08-project-lead-design.md`; plan beside it in
   `docs/superpowers/plans/`.

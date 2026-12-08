@@ -122,6 +122,11 @@ export type WakeEvent =
   | { type: "text"; text: string }
   /** The wake has just decided to look something up: read a file, run a search. */
   | { type: "step"; step: ReplyStep }
+  /**
+   * A step already given learned something from its tool's result: the id of the session it
+   * started. `index` counts this wake's steps from zero, in the order they were given.
+   */
+  | { type: "step_changed"; index: number; step: ReplyStep }
   | { type: "finished" }
   | { type: "stopped" }
   | { type: "failed"; failure: LeadFailure };

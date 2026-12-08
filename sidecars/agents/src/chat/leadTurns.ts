@@ -269,6 +269,19 @@ export function createLeadTurns({ db, ledger, runtime, briefs, accessOf, appTool
           bus.publish(conversationId, { type: "message.step", messageId: reply.id, step: event.step });
           continue;
         }
+        if (event.type === "step_changed") {
+          // Only a step this reply really has. The change is kept with the reply when it is saved.
+          if (event.index >= 0 && event.index < current.steps.length) {
+            current.steps[event.index] = event.step;
+            bus.publish(conversationId, {
+              type: "message.step_changed",
+              messageId: reply.id,
+              index: event.index,
+              step: event.step,
+            });
+          }
+          continue;
+        }
         if (event.type !== "text") {
           outcome = outcomeOf(event);
           continue;
