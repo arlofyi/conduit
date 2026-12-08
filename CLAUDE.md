@@ -1872,7 +1872,8 @@ the store**; the store tells it what exists through `Exists` and `router.setAliv
 - **The table.** `/` home; `/project/:pid` panes; `/project/:pid/s/:sid`;
   `/project/:pid/board`; `/project/:pid/continuity`; `/canvas`; `/rooms/:chatId`; `/now`;
   `/work`; `/docs`; `/agents/:agentId` (a hired agent's or a service's chat);
-  `/lead/:projectId` (a project's Lead). Strict: an unknown path or a trailing slash is
+  `/lead/:projectId` (a project's Lead); `/plugin/:pluginId/:viewId` (a running plugin's
+  page). Strict: an unknown path or a trailing slash is
   home. `resolveRoute` degrades a route whose project, room or session is gone, or whose
   view is switched off (agents off ends both of the last two), to what still exists.
 - **The store MIRRORS the route.** `selectedProjectId`, `selectedRootChatId`, `globalView`,
@@ -1912,7 +1913,7 @@ the store**; the store tells it what exists through `Exists` and `router.setAliv
 - **One page is mounted.** `src/pages/PageSwitch.tsx` is an exhaustive switch over the
   route; `App.tsx` no longer keeps a workspace under `display: none`. Pages: `HomePage`,
   `WorkspacePage` (keyed by `projectId`), `CanvasPage`, `RoomPage`, `NowPage`, `WorkPage`,
-  `DocsPage` (main's `DocsView`), `AgentPage` (`AgentView`), `LeadPage` (`LeadPanel`). The pieces `WorkspaceCenter` used to hold are
+  `DocsPage` (main's `DocsView`), `AgentPage` (`AgentView`), `LeadPage` (`LeadPanel`), `PluginPage`. The pieces `WorkspaceCenter` used to hold are
   `src/components/workspaceParts.tsx`, `TerminalStack.tsx`, `src/placement.ts` and
   `PageRightColumn.tsx`. Pages without terminals sit in an `ErrorBoundary` keyed by route;
   the two terminal pages do not (see "Where diagnostics live").
@@ -2232,6 +2233,52 @@ base class, `host.ts` the loader, `boot.ts` the pure boot rules), wired in
 - **No plugin view may be mounted under `.term-stack`** (the keep-alive rule): remounting
   or reparenting a terminal kills its PTY. Views are a later stage; when they arrive they
   mount beside it.
+- **Seven points add UI, and the built-ins are not registry entries.** Beside `commands`,
+  `src/extensions/points.ts` has `pages`, `sidebarItems`, `rightTabs`, `settingsPages`,
+  `statusItems`, `contextMenuItems` and `themes`, each with a `Plugin.add…` method that
+  returns its disposer to `register`. Every surface draws its own built-ins first, exactly as
+  before (Now/Work/Docs, Files/Changes/History, Terminals/Session/Activity, the three
+  built-in themes, each menu's own items), then the plugin entries after them; Settings
+  inserts plugin pages right after its Plugins section (`withPluginSections`). Converting the
+  built-ins into entries is a later stage, left out so every built-in keeps its order and
+  behaviour exactly. `points.ts`, `registry.ts` and `select.ts` must not import the
+  store or Tauri; registry ids are `<pluginId>:<localId>`.
+- **Every plugin component renders inside `PluginSlot`** (`src/plugins/app/PluginSlot.tsx`:
+  the sidebar icon, a status item, a right-column tab, a Settings page) or, for a page, the
+  `ErrorBoundary` `PageSwitch` keys by route. A throw hides that one component and is
+  reported once per `pluginId:what` (`reportPluginError`); the slot clears when its key
+  changes. A menu entry's `run` is caught the same way (`menuItems.tsx`), and a `when` that
+  throws reads as false (`menuItemsFor`). **Never put `PluginSlot` (or any boundary) around
+  `TerminalsTab`, `WorkspacePage` or `CanvasPage`**: a failed boundary renders null, which
+  unmounts the terminals under it and kills their PTYs (the keep-alive rule).
+- **A plugin page is the `plugin` route, `/plugin/:pluginId/:viewId`**, a cover like Now:
+  `mirrorOf` keeps the last project for the way back. Whether it exists is
+  `Exists.pluginPage`, which the store answers from the registry (`src/router/*` never reads
+  it). A NAVIGATION to an unregistered page goes home. A store change under a plugin page
+  already showing does not re-resolve it: `applyRoute(reapply)` answers `pluginPage` true for
+  the current plugin route, because the registry is not watched and an unrelated change (a
+  project added, a pref flipped) would otherwise send the person home at a random later
+  moment. So a plugin turned off while its page shows leaves the route standing and
+  `PluginPage` says "This page's plugin is not running." with Go back.
+- **A stored tab naming a plugin entry falls back through `activeTabOr`** (`select.ts`,
+  pure): `plugin:<registry id>` is kept only while that entry is registered, else the
+  surface default -- Files (right column top), Terminals (bottom), Agents (Settings). The
+  right column writes the fallback back to the store, so a tab never renders headless.
+- **A plugin theme is composed over a built-in** (`composeTheme`, `src/themes.ts`): only the
+  variables its base defines are taken, so an unknown variable is dropped and applying any
+  other theme afterwards resets everything it set. `data-theme` on the root stays the BASE
+  id (CSS keyed on it, such as the warm-light rule, keeps working) and `data-plugin-theme`
+  carries `plugin:<registry id>` beside it. The stored pref (`plugin:<registry id>`) is
+  never rewritten when its plugin is missing: `resolveActiveTheme` shows the default, and
+  the `subscribeExtensions("themes")` listener applies the plugin theme again once it
+  registers (at boot no plugin is loaded yet, so the default shows until then).
+- **The manual agents follow is `conduit-plugin`'s `skills/conduit-plugins/SKILL.md`**,
+  shipped with every real Claude session's bundled plugin; `examples/plugins/hello-views`
+  is its model and uses every point. `src/plugins/app/skill.test.ts` ties it to
+  `conduit.d.ts`: every API name it shows must be declared there, and every `add…` method and
+  every `AppEventName` must be taught. An agent follows a manual literally, so a change to
+  `conduit.d.ts` updates the manual in the same commit. `e2e/plugin-views.e2e.ts` drives the
+  example in the real window.
 - Design: `docs/superpowers/specs/2026-12-09-app-plugins-design.md`.
 
 ## Where the continuity panels live

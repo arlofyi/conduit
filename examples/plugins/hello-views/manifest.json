@@ -1,0 +1,11 @@
+{
+  "id": "hello-views",
+  "name": "Hello views",
+  "version": "1.0.0",
+  "author": "Conduit",
+  "description": "Adds one of everything a plugin can add: a page with a sidebar row, a right-column tab, a Settings page, a status item, a session menu entry and a theme.",
+  "minAppVersion": "0.59.0",
+  "main": "main.js",
+  "runtime": "app",
+  "apiVersion": 1
+}

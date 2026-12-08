@@ -96,6 +96,12 @@ All notable changes to Conduit are documented here. This project uses
   and keep its own data. Conduit asks before turning one on, and asks again if its files
   change afterwards. Settings -> Plugins has a developer mode that reloads a plugin as you
   edit it, and "Restart without plugins" for when one misbehaves.
+- **Added — plugins can add to the app.** A full-access plugin can now add its own page
+  with a row in the sidebar, a tab in the right column, a page in Settings, an item above
+  the sidebar's footer, entries in the session, project and file menus, and a theme. Each
+  goes away when the plugin is turned off.
+- **Added — ask an agent for a plugin.** Claude sessions started by Conduit carry a manual
+  for writing Conduit plugins. Ask for one and the agent writes the folder; you turn it on.
 - **Fixed — sandboxed plugins' commands.** A sandboxed plugin's commands now appear in the
   palette and run. They were accepted and then ignored.
 - **Added — the graph in Docs.** The button beside the vault's name opens the whole vault
