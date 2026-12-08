@@ -8,7 +8,7 @@
 Not a chat UI. Not a TUI. Conduit embeds genuine agent CLIs — Claude Code, Codex,
 Gemini, Antigravity, OpenCode, Command Code, Hermes Agent, and Conduit Code — in a real PTY per session, and
 lets you arrange those sessions (and real editor tabs) into side-by-side editor groups — with a
-file tree, a Monaco editor, a branch-lane git graph, per-session to-dos driven by agent hooks,
+file tree, a Monaco editor, a branch-lane git graph, as many shells per session as you want,
 a Conductor that can orchestrate the whole fleet, and a phone app to keep an eye on all of it.
 
 ![Conduit on Windows with demo projects: the sidebar, a Claude session read as a conversation, and the right panel](docs/screenshots/desktop.png)
@@ -96,10 +96,11 @@ exactly as they do in a normal terminal.
   `--name <text>`, `--prompt-file <file>`, `--provider`, `--model` and `--effort` choose how it
   starts, so one agent can launch another under conditions it picked. Conduit launches first
   if it isn't running. Install the command from Settings → General.
-- **Branch-lane git graph**, a **Changes** view, and a per-session plain terminal.
+- **Branch-lane git graph** (History), a **Changes** view, and plain shells beside each
+  session: open, name and close as many as you need.
 - **Live status from agent hooks** — status dots (running / done / needs-you),
-  a live to-dos list, a context-window meter on every tab, an Agents tab showing a session's
-  subagents, and native notifications.
+  a context-window meter on every tab, a Session tab showing what a session runs on and
+  the subagents it started, and native notifications.
 - **Root chat (HQ)** — persistent chats above your projects for planning and project
   management, on Claude or Antigravity. They know your registered projects, can read your
   workspace, work GitHub through `gh`, share one memory, keep a private scratchpad, and
@@ -107,7 +108,7 @@ exactly as they do in a normal terminal.
   project. They never write code or run arbitrary commands; the tool policy enforces it, not
   just the prompt.
 - **The Conductor — orchestrate your fleet** — one session per project that you talk
-  to in plain language: it sees every session's live status, to-dos, and branch, can
+  to in plain language: it sees every session's live status and branch, can
   peek at a worker's recent output, and can **spawn**, **send to**, and **stop**
   workers (each isolated in its own git worktree; stopping asks you first). It
   coordinates a capability-aware, cost-conscious fleet across agent types, with

@@ -113,10 +113,6 @@ fn env_num(key: &str) -> Option<u64> {
     std::env::var(key).ok()?.trim().parse().ok()
 }
 
-/// The suffix `tmux::session_name` produces for a session's companion shell, whose Conduit
-/// id is `<session id>::term` and whose `:` are sanitized to `_`.
-const COMPANION_SUFFIX: &str = "__term";
-
 /// Every tmux session belonging to ONE Conduit session — the agent, and the companion shell
 /// if it has one.
 ///
@@ -140,13 +136,13 @@ pub struct SessionGroup {
     pub activity_sec: i64,
 }
 
-/// Split a Conduit tmux session name into its session id and whether it is the companion
-/// shell. `None` for a name that is not ours. Pure.
+/// Split a Conduit tmux session name into its session id and whether it is a companion
+/// shell (`<id>::term` or `<id>::term-<k>`, see `shell_ids`). `None` for a name that is not ours. Pure.
 pub fn split_name(name: &str) -> Option<(&str, bool)> {
     let rest = name.strip_prefix(crate::tmux::PREFIX)?;
-    match rest.strip_suffix(COMPANION_SUFFIX) {
-        Some(id) if !id.is_empty() => Some((id, true)),
-        _ => Some((rest, false)),
+    match crate::shell_ids::owner_of_tmux_rest(rest) {
+        Some((id, _)) => Some((id, true)),
+        None => Some((rest, false)),
     }
 }
 
@@ -568,10 +564,25 @@ mod tests {
     fn a_name_splits_into_its_session_id_and_whether_it_is_the_companion() {
         assert_eq!(split_name("cdt-abc"), Some(("abc", false)));
         assert_eq!(split_name("cdt-abc__term"), Some(("abc", true)));
+        assert_eq!(split_name("cdt-abc__term-k2"), Some(("abc", true)));
         // Not ours.
         assert_eq!(split_name("someone-else"), None);
         // A session whose whole id IS the suffix is the agent, not a headless companion.
         assert_eq!(split_name("cdt-__term"), Some(("__term", false)));
+    }
+
+    #[test]
+    fn an_agent_and_all_its_shells_are_one_group() {
+        let list = vec![
+            s("abc__term-k2", false, 5),
+            s("abc", false, 3),
+            s("abc__term", false, 4),
+        ];
+        let groups = group_sessions(&list);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, "abc");
+        assert_eq!(groups[0].names.len(), 3);
+        assert_eq!(groups[0].names[0], "cdt-abc");
     }
 
     #[test]

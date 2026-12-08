@@ -13,7 +13,7 @@
 //! at the new Channel and nudges the winsize to force a full repaint — so reloading
 //! the window reconnects to the running `claude` instead of orphaning it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -261,6 +261,9 @@ pub struct PtyManager {
     /// `set_keep_agents_in_project` like `persist`; read at spawn, so it applies to the
     /// next session started rather than to one already running.
     keep_in_project: AtomicBool,
+    /// Settings -> Terminal "Short prompt in shells" (`shell_prompt.rs`). Read when a shell
+    /// spawns, so it applies to the next shell started.
+    short_prompt: AtomicBool,
     /// What the person has typed into each session and not yet sent, so a machine write
     /// (`write_machine`) can stay out of a half-written message. See `input_gate`.
     gates: DashMap<String, Mutex<crate::input_gate::Gate>>,
@@ -312,8 +315,25 @@ impl PtyManager {
             lifecycle: Mutex::new(()),
             ide_host: std::sync::OnceLock::new(),
             keep_in_project: AtomicBool::new(true),
+            short_prompt: AtomicBool::new(true),
             gates: DashMap::new(),
         }
+    }
+
+    /// Mirror the frontend's "Short prompt in shells" setting.
+    pub fn set_short_prompt(&self, on: bool) {
+        self.short_prompt.store(on, Ordering::SeqCst);
+    }
+
+    /// What goes directly before `exec <shell> -i -l` for a companion shell: the short
+    /// prompt's environment, or "" when the setting is off or nothing could be prepared.
+    #[cfg(not(windows))]
+    fn shell_prompt_prefix(&self, shell: &str) -> String {
+        if !self.short_prompt.load(Ordering::SeqCst) {
+            return String::new();
+        }
+        let zsh_dir = crate::shell_prompt::write_zsh_dir(&crate::store::data_dir()).ok();
+        crate::shell_prompt::exec_prefix(shell, zsh_dir.as_deref())
     }
 
     /// Mirror the frontend's "Keep Claude in the project folder" setting.
@@ -519,9 +539,10 @@ impl PtyManager {
             let shell = login_shell();
             let inner = if shell_only {
                 format!(
-                    "{sudo}cd {dir} 2>/dev/null; exec {shell} -i -l",
+                    "{sudo}cd {dir} 2>/dev/null; {prompt}exec {shell} -i -l",
                     sudo = companion_sudo_env(&session_id),
                     dir = shell_quote(&working_directory),
+                    prompt = self.shell_prompt_prefix(&shell),
                     shell = shell,
                 )
             } else {
@@ -1103,9 +1124,7 @@ impl PtyManager {
                 return Some(pid);
             }
         }
-        let entry = self.sessions.get(session_id)?;
-        let session = entry.lock().ok()?;
-        session.child.process_id()
+        self.registry_root_pid(session_id)
     }
 
     /// Ids of all currently-running sessions (for the bridge `list` message).
@@ -1182,6 +1201,85 @@ impl PtyManager {
     /// user was promised on their next launch.
     pub fn retire(&self, session_id: &str) {
         self.tear_down(session_id, Teardown::Retire);
+    }
+
+    /// Every shell id of `session`: the first one always, registered ones, and (with tmux)
+    /// ones that only survive in a tmux server from a previous run. Deduplicated.
+    pub fn shell_ids(&self, session: &str) -> Vec<String> {
+        #[cfg(not(windows))]
+        let tmux_names = self
+            .tmux_path()
+            .map(|t| crate::tmux::list_sessions(t))
+            .unwrap_or_default();
+        #[cfg(windows)]
+        let tmux_names: Vec<String> = Vec::new();
+        Self::shells_among(session, &self.session_ids(), &tmux_names)
+    }
+
+    /// `shell_ids` against an already-read registry and list of tmux session names.
+    fn shells_among(session: &str, registry: &[String], tmux_names: &[String]) -> Vec<String> {
+        let own = crate::tmux::session_name(session);
+        let own = own.strip_prefix(crate::tmux::PREFIX).unwrap_or(&own);
+        crate::shell_ids::collect(
+            session,
+            own,
+            registry.iter().map(String::as_str),
+            tmux_names
+                .iter()
+                .filter_map(|n| n.strip_prefix(crate::tmux::PREFIX)),
+        )
+    }
+
+    /// The root pid of every live shell of each of `sessions`, for `busy_sessions`. A shell
+    /// alive only in tmux (from a previous run, never re-attached) is found through its
+    /// pane, the same way `session_root_pid` finds an agent; a shell that is running nowhere
+    /// has no entry. One tmux call answers the whole batch: this runs on the auto-stop timer.
+    pub fn shell_root_pids(&self, sessions: &[String]) -> HashMap<String, Vec<u32>> {
+        #[cfg(not(windows))]
+        let panes = self
+            .tmux_path()
+            .map(|t| crate::tmux::pane_pids(t))
+            .unwrap_or_default();
+        #[cfg(windows)]
+        let panes: HashMap<String, u32> = HashMap::new();
+        let tmux_names: Vec<String> = panes.keys().cloned().collect();
+        let registry = self.session_ids();
+        sessions
+            .iter()
+            .map(|session| {
+                let roots = Self::shells_among(session, &registry, &tmux_names)
+                    .iter()
+                    .filter_map(|id| {
+                        panes
+                            .get(&crate::tmux::session_name(id))
+                            .copied()
+                            .or_else(|| self.registry_root_pid(id))
+                    })
+                    .collect();
+                (session.clone(), roots)
+            })
+            .collect()
+    }
+
+    /// The PTY child's pid for a session registered in this run, ignoring tmux.
+    fn registry_root_pid(&self, session_id: &str) -> Option<u32> {
+        let entry = self.sessions.get(session_id)?;
+        let session = entry.lock().ok()?;
+        session.child.process_id()
+    }
+
+    /// DESTROY every shell of `session` (snapshots deleted, as `kill`).
+    pub fn kill_shells(&self, session: &str) {
+        for id in self.shell_ids(session) {
+            self.kill(&id);
+        }
+    }
+
+    /// RETIRE every shell of `session` (snapshots kept, as `retire`).
+    pub fn retire_shells(&self, session: &str) {
+        for id in self.shell_ids(session) {
+            self.retire(&id);
+        }
     }
 
     /// The one implementation behind `kill` and `retire`. They differ only in the two

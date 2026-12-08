@@ -5,6 +5,33 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Changed — the right column has six tabs.** Files, Changes and History sit on top;
+  Terminals, Session and Activity below. Session holds Model, Subagents (the old Agents tab)
+  and Agent profile as collapsible sections. Activity holds Jobs, Decisions and Messages
+  and appears only while there is something in it. Git is now History, beside Changes.
+- **Changed — the To-dos panel is gone.** It was already unreliable, and keeping it alive
+  meant Claude sessions were started with their own task tools switched off. They get those
+  tools back. The phone's to-do card no longer appears for Claude sessions either.
+- **Fixed — Files, Changes and History follow a worktree the agent enters.** When a session
+  runs `EnterWorktree` (or leaves again), the three panels and the branch bar move to where
+  the agent is working within a few seconds. Your shells stay where they are, so nothing
+  running in them is interrupted.
+- **Added — several shells per session.** Terminals shows a row per shell: add one with
+  "+", rename it by double-clicking, expand or collapse it, close it (you are asked first
+  unless you just made it and nothing is running in it). Shells are cleaned up with their
+  session. On macOS and Linux, with tmux, they and what runs in them survive an app restart;
+  on Windows the list survives and the processes do not.
+- **Added — a short prompt in shells.** The shells beside a session show just the folder
+  (`conduit %`) instead of your user and computer name as well. Only the system's standard
+  prompt is shortened; one you set up yourself is left alone. zsh and bash on macOS; a
+  distribution's own prompt on Linux is not changed. Switch it off under Settings →
+  Terminal.
+- **Fixed — a command running in a session's shell keeps the session alive.** Idle
+  auto-stop only looked at the agent, so a dev server left running in the shell was stopped
+  a few minutes after the agent finished its turn. A shell with something running in it now
+  counts as work in progress.
+- **Fixed — shells come back when a stopped session is started again.** They used to stay
+  on "[process exited]" until the app was restarted.
 - **Added — Docs opens your Obsidian vault.** The Docs view finds the vault Obsidian already
   uses, asks which one when there are several, and offers to create one when there is none.
   Notes stay plain markdown files in your own folder, and Conduit never changes Obsidian's

@@ -173,7 +173,7 @@ export async function deleteSession(
     // remove` runs without --force, refuses ("contains modified or untracked files"), and
     // the session disappears while its worktree stays on disk.
     await invoke("pty_kill", { sessionId }).catch(() => {});
-    await invoke("pty_kill", { sessionId: `${sessionId}::term` }).catch(() => {});
+    await invoke("pty_kill_shells", { sessionId }).catch(() => {});
     const dirty = await worktreeIsDirty(session.worktreePath);
     const msg = dirty
       ? `Also remove its git worktree (${session.branch})?\n\nIt has uncommitted changes that will be permanently lost.`

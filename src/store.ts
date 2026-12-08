@@ -415,14 +415,6 @@ export type { CenterMode } from "./centerViews";
 export type GlobalView = "now" | "work" | "docs" | `agent:${string}`;
 export type PaletteKind = "quickopen" | "search" | "commands";
 export type SessionStatus = "idle" | "running" | "needsInput" | "done";
-export type TodoStatus = "pending" | "in_progress" | "completed";
-
-export interface TodoItem {
-  content: string;
-  status: TodoStatus;
-  /** Present-continuous label from TodoWrite, shown only while in_progress. */
-  activeForm?: string;
-}
 
 /** A one-shot install command for tmux plus its button caption (mirrors Rust
  *  `tmux::InstallHint`). */
@@ -447,7 +439,6 @@ export interface ContextUsage {
 
 export interface LiveState {
   status: SessionStatus;
-  todos: TodoItem[];
   /** Short "what it's doing now" label while running (from PreToolUse). */
   activity?: string;
   /**
@@ -468,7 +459,7 @@ export interface LiveState {
   needsKind?: import("./statusRules").NeedsKind;
 }
 
-const EMPTY_LIVE: LiveState = { status: "idle", todos: [] };
+const EMPTY_LIVE: LiveState = { status: "idle" };
 
 export interface ContextMenuState {
   x: number;
@@ -482,8 +473,8 @@ export interface ContextMenuState {
   productId?: string;
 }
 
-export type TopTab = "files" | "changes" | "todos" | "subagents";
-export type BottomTab = "terminal" | "git" | "model" | "agent" | "decisions" | "messages" | "jobs";
+import type { TopTab, BottomTab } from "./rightTabs";
+export type { TopTab, BottomTab };
 
 // ---- Claude ambient (status + usage) — mirror Rust serde camelCase ----
 export interface StatusComponent { name: string; status: string; }
@@ -921,6 +912,25 @@ function readTerminalRenderer(): TerminalRenderer {
 function writeTerminalRenderer(v: TerminalRenderer): void {
   try {
     localStorage.setItem(TERMINAL_RENDERER_KEY, v);
+  } catch {
+    /* quota — non-fatal */
+  }
+}
+
+// Settings -> Terminal "Short prompt in shells". Default on: absent reads as true, so the
+// switch exists for people who want the system's long prompt back. Rust reads it when a
+// shell spawns (`set_shell_short_prompt`), so a change applies to shells opened afterwards.
+const SHELL_SHORT_PROMPT_KEY = "conduit.shellShortPrompt";
+function readShellShortPrompt(): boolean {
+  try {
+    return localStorage.getItem(SHELL_SHORT_PROMPT_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+function writeShellShortPrompt(v: boolean): void {
+  try {
+    localStorage.setItem(SHELL_SHORT_PROMPT_KEY, v ? "1" : "0");
   } catch {
     /* quota — non-fatal */
   }
@@ -1468,7 +1478,14 @@ interface AppState {
    *  rebuilt by useSessionDirs; never persisted. */
   sessionDirs: Record<string, string>;
   setSessionDir: (sessionId: string, dir: string) => void;
+  clearSessionDir: (sessionId: string) => void;
   pruneSessionDirs: (liveIds: Set<string>) => void;
+  /** Last cwd an agent hook reported per session (raw, unresolved). Runtime only. */
+  observedCwd: Record<string, string>;
+  noteSessionCwd: (sessionId: string, cwd: string) => void;
+  /** Today's resolution (worktree or project root); companion shells read ONLY this. */
+  shellBaseDirs: Record<string, string>;
+  setShellBaseDir: (sessionId: string, dir: string) => void;
 
   // ---- project colours ----
   /** Persisted (per-machine). When true (default), a project without a chosen colour
@@ -1607,6 +1624,8 @@ interface AppState {
    *  only — a pane that can't hold a WebGL context degrades without rewriting this. */
   terminalRenderer: TerminalRenderer;
   setTerminalRenderer: (v: TerminalRenderer) => void;
+  shellShortPrompt: boolean;
+  setShellShortPrompt: (v: boolean) => void;
   /** Persisted. When true (default), sessions run inside tmux and survive quitting the
    *  app — the next launch attaches to the live agent rather than resuming a transcript.
    *  Ignored on a machine without tmux; see `tmuxAvailable`. */
@@ -2015,7 +2034,6 @@ interface AppState {
   markSeen: (id: string) => void;
   /** Apply the Rust stale-working sweep's verdict to the frontend's own `live` map. */
   markStale: (ids: string[]) => void;
-  setTodos: (id: string, todos: TodoItem[]) => void;
   setActivity: (id: string, activity: string | undefined) => void;
   setPermissionMode: (id: string, permissionMode: string | undefined) => void;
   setCompacting: (id: string, compacting: boolean) => void;
@@ -2188,6 +2206,8 @@ export const useStore = create<AppState>((set, get) => {
     agyUsageTracking: false,
     usagePrefs: readUsagePrefs(),
     sessionDirs: {},
+    observedCwd: {},
+    shellBaseDirs: {},
     profiles: [],
     activeProfileId: null,
     windowProfile: { label: "main", profileId: null, isMain: true },
@@ -2216,6 +2236,7 @@ export const useStore = create<AppState>((set, get) => {
     pendingDiffs: [],
     openBehavior: readOpenBehavior(),
     terminalRenderer: readTerminalRenderer(),
+    shellShortPrompt: readShellShortPrompt(),
     persistSessions: readPersistSessions(),
     tmuxAvailable: null,
     tmuxSupported: null,
@@ -2267,7 +2288,7 @@ export const useStore = create<AppState>((set, get) => {
     plugins: [],
 
     topTab: "files",
-    bottomTab: "terminal",
+    bottomTab: "terminals",
     themePref: readStoredPref(),
     activeThemeId: resolveThemeId(readStoredPref(), systemPrefersDark()),
     closedTabs: [],
@@ -2362,6 +2383,9 @@ export const useStore = create<AppState>((set, get) => {
         }
         Object.assign(launchPatch, { launchResume, parkedSessions, launchSessionIds });
         void invoke("set_keep_agents_in_project", { enabled: prefs.keepAgentsInProject }).catch(
+          () => {},
+        );
+        void invoke("set_shell_short_prompt", { enabled: readShellShortPrompt() }).catch(
           () => {},
         );
       }
@@ -4230,6 +4254,12 @@ export const useStore = create<AppState>((set, get) => {
       set({ terminalRenderer: v });
     },
 
+    setShellShortPrompt: (v) => {
+      writeShellShortPrompt(v);
+      set({ shellShortPrompt: v });
+      void invoke("set_shell_short_prompt", { enabled: v }).catch(() => {});
+    },
+
     setPersistSessions: (v) => {
       writePersistSessions(v);
       set({ persistSessions: v });
@@ -4425,10 +4455,6 @@ export const useStore = create<AppState>((set, get) => {
         }
         return changed ? { live } : {};
       }),
-    setTodos: (id, todos) =>
-      set((s) => ({
-        live: { ...s.live, [id]: { ...(s.live[id] ?? EMPTY_LIVE), todos } },
-      })),
     setActivity: (id, activity) =>
       set((s) => ({
         live: { ...s.live, [id]: { ...(s.live[id] ?? EMPTY_LIVE), activity } },
@@ -4658,13 +4684,47 @@ export const useStore = create<AppState>((set, get) => {
           : { sessionDirs: { ...s.sessionDirs, [sessionId]: dir } },
       ),
 
+    noteSessionCwd: (sessionId, cwd) =>
+      set((s) =>
+        s.observedCwd[sessionId] === cwd
+          ? s
+          : { observedCwd: { ...s.observedCwd, [sessionId]: cwd } },
+      ),
+
+    setShellBaseDir: (sessionId, dir) =>
+      set((s) =>
+        s.shellBaseDirs[sessionId] === dir
+          ? s
+          : { shellBaseDirs: { ...s.shellBaseDirs, [sessionId]: dir } },
+      ),
+
+    clearSessionDir: (sessionId) =>
+      set((s) => {
+        if (!(sessionId in s.sessionDirs)) return s;
+        const next = { ...s.sessionDirs };
+        delete next[sessionId];
+        return { sessionDirs: next };
+      }),
+
     pruneSessionDirs: (liveIds) =>
       set((s) => {
-        const stale = Object.keys(s.sessionDirs).filter((id) => !liveIds.has(id));
-        if (!stale.length) return s;
-        const next = { ...s.sessionDirs };
-        for (const id of stale) delete next[id];
-        return { sessionDirs: next };
+        const prune = (m: Record<string, string>) => {
+          const stale = Object.keys(m).filter((id) => !liveIds.has(id));
+          if (!stale.length) return m;
+          const next = { ...m };
+          for (const id of stale) delete next[id];
+          return next;
+        };
+        const sessionDirs = prune(s.sessionDirs);
+        const observedCwd = prune(s.observedCwd);
+        const shellBaseDirs = prune(s.shellBaseDirs);
+        if (
+          sessionDirs === s.sessionDirs &&
+          observedCwd === s.observedCwd &&
+          shellBaseDirs === s.shellBaseDirs
+        )
+          return s;
+        return { sessionDirs, observedCwd, shellBaseDirs };
       }),
 
     refreshAgyUsage: async () => {

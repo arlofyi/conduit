@@ -101,6 +101,8 @@ mod session_budget;
 mod session_files;
 mod session_options;
 mod setup_facts;
+mod shell_ids;
+mod shell_prompt;
 mod status_rules;
 mod store;
 mod subagents;
@@ -991,6 +993,19 @@ fn pty_kill(session_id: String, pty: State<Arc<PtyManager>>) {
     pty.kill(&session_id);
 }
 
+/// Destroy every companion shell of a session (not the agent).
+#[tauri::command(async)]
+fn pty_kill_shells(session_id: String, pty: State<Arc<PtyManager>>) {
+    pty.kill_shells(&session_id);
+}
+
+/// Which worktree of `project_path`'s repository `cwd` is in (its root), or None when
+/// `cwd` is elsewhere. Spawns git, so it runs on the thread pool.
+#[tauri::command(async)]
+fn worktree_root(project_path: String, cwd: String) -> Option<String> {
+    worktree::root_for(&project_path, &cwd)
+}
+
 #[tauri::command]
 fn pty_is_running(session_id: String, pty: State<Arc<PtyManager>>) -> bool {
     pty.has(&session_id)
@@ -1063,6 +1078,10 @@ fn tmux_available(pty: State<Arc<PtyManager>>) -> TmuxInfo {
 /// A Claude session with a subagent still working is busy too. Background subagents run
 /// inside the `claude` process, never in a shell, so the process tree cannot show them --
 /// their own `meta.json` (`subagents::has_running_subagent`) can.
+///
+/// So is a session one of whose shells is running a command. Stopping a session retires
+/// every shell with it, so a dev server in a shell would otherwise die minutes after the
+/// agent's turn ended. A shell at its prompt does not count (`has_running_command`).
 #[tauri::command(async)]
 fn busy_sessions(
     session_ids: Vec<String>,
@@ -1077,10 +1096,14 @@ fn busy_sessions(
     // A job started with `conduit run` is a child of Conduit, not of the agent, so the
     // process-tree check below cannot see it. It is the agent's work all the same.
     let with_jobs = jobs.busy_owners();
+    let shell_roots = pty.shell_root_pids(&session_ids);
     session_ids
         .into_iter()
         .filter(|id| {
             with_jobs.contains(id)
+                || shell_roots
+                    .get(id)
+                    .is_some_and(|roots| crate::agent_activity::any_shell_running(&procs, roots))
                 || pty
                     .session_root_pid(id)
                     .is_some_and(|root| crate::agent_activity::has_background_work(&procs, root))
@@ -1131,6 +1154,13 @@ fn remove_stray_nul_files(store: State<Arc<Store>>) -> usize {
 #[tauri::command]
 fn set_keep_agents_in_project(enabled: bool, pty: State<Arc<PtyManager>>) {
     pty.set_keep_in_project(enabled);
+}
+
+/// Push Settings -> Terminal "Short prompt in shells" down to the PTY manager. Called at
+/// boot and on toggle; applies to shells started afterwards.
+#[tauri::command]
+fn set_shell_short_prompt(enabled: bool, pty: State<Arc<PtyManager>>) {
+    pty.set_short_prompt(enabled);
 }
 
 /// Push the frontend's `persistSessions` setting down to the PTY manager. Called at boot
@@ -1336,12 +1366,12 @@ fn remove_cli_shim() -> Result<cli_shim::ShimStatus, String> {
     cli_shim::remove()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn remove_project(id: String, store: State<Arc<Store>>, pty: State<Arc<PtyManager>>) {
     if let Some(p) = store.list().into_iter().find(|p| p.id == id) {
         for s in p.sessions {
             pty.kill(&s.id);
-            pty.kill(&format!("{}::term", s.id));
+            pty.kill_shells(&s.id);
         }
     }
     store.remove_project(&id);
@@ -2828,7 +2858,7 @@ fn remove_session(
     fleet.news.forget(&session_id);
     jobs.kill_owned_by(&session_id);
     pty.kill(&session_id);
-    pty.kill(&format!("{session_id}::term"));
+    pty.kill_shells(&session_id);
     // A Hermes session owns a generated overlay directory under the data dir. Deleting the
     // session without it would leave one directory per session ever created. Unconditional
     // (and ignoring failure) because it is a cheap no-op for every other agent.
@@ -2864,7 +2894,7 @@ fn idle_stop_targets(
 /// restore-on-open path leaves it alone. The transcript, worktree and session record are
 /// untouched -- the next spawn resumes the conversation (`claude --resume <id>`, agy
 /// `--conversation=<id>`). Idempotent: stopping an already-stopped session is a no-op.
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_session(
     session_id: String,
     store: State<Arc<Store>>,
@@ -2885,7 +2915,7 @@ pub(crate) fn retire_session(
     // `retire`, never `kill`: the session is coming back, so its scrollback snapshot has to
     // outlive the teardown. `kill` means destroy and deletes it.
     pty.retire(session_id);
-    pty.retire(&format!("{session_id}::term"));
+    pty.retire_shells(session_id);
     // The status mirror is hook-driven; with the agent gone no hook will ever clear a
     // stale "running", which would keep the quit guard warning about a dead process.
     fleet.set_running(session_id, false);
@@ -2923,7 +2953,7 @@ fn toggle_session_auto_approve(session_id: String, store: State<Arc<Store>>) -> 
 
 /// Stop every idle session in one project. Returns the ids actually stopped, so the UI can
 /// report a count instead of guessing.
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_idle_sessions(
     project_id: String,
     store: State<Arc<Store>>,
@@ -2942,7 +2972,7 @@ fn stop_idle_sessions(
     for id in &targets {
         // Same contract as stop_session: retire, don't destroy.
         pty.retire(id);
-        pty.retire(&format!("{id}::term"));
+        pty.retire_shells(id);
         fleet.set_running(id, false);
         store.set_session_agent_state(id, Some("idle"));
         store.set_session_stopped(id, true);
@@ -4187,6 +4217,8 @@ pub fn run() {
             pty_write,
             pty_resize,
             pty_kill,
+            pty_kill_shells,
+            worktree_root,
             stop_session,
             start_session,
             set_session_keep_running,
@@ -4210,6 +4242,7 @@ pub fn run() {
             adopt_claude_conversation,
             set_session_persistence,
             set_keep_agents_in_project,
+            set_shell_short_prompt,
             remove_stray_nul_files,
             busy_sessions,
             jobs_list,
