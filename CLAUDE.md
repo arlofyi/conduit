@@ -1112,7 +1112,8 @@ argument decides who answers. The contract text is in the conduit-code repo
   `conduit-code`. Tests that need "not installed" set `PATH` to the system's own
   directories, because a developer machine may really have `conduit-code`.
 - The Windows half (`conduit.cmd`) follows the same rule but has only been compiled and
-  text-checked, never run. The marker went to `conduit-cli-shim-v5`.
+  text-checked, never run. The marker went to `conduit-cli-shim-v5`, then `v6` when the
+  token left curl's arguments (see "Where the local trust boundary lives").
 
 ## Where the agent manual lives
 
@@ -2937,8 +2938,30 @@ now wants proof that the caller can read this user's data directory.
   agent's address survives a Conduit restart; the config files that hold one are written
   0600. An agent started by a build from before this has an address with no key and loses
   its fleet tools until its session is restarted.
-- **`/hook` refuses any request with `Origin`** like every other route on that server. It
-  stays otherwise unauthenticated on purpose (display data, provenance-gated by session id).
+- **`/hook` refuses any request with `Origin`** like every other route on that server, and
+  a session proves its posts with a key: `CONDUIT_HOOK_KEY` =
+  `url_key::key(HOOK, session id)`, exported beside `CONDUIT_SESSION_ID` (the export line
+  AND `cmd.env`) and sent as `&key=`. A session id is not a secret (it is in the agent's
+  command line, which every user can list). The rule is `hooks::hook_post_admitted`: a keyed
+  post is taken; an unkeyed one never carries `result` or `note` and never sets the
+  conversation a session resumes; and once a session has shown its key in this run, an
+  unkeyed post for it is dropped. The middle state exists because a session started by an
+  older build lives on in tmux with no key, and Conduit Code posts from its own binary. A
+  NEW sender of hook posts must add `&key=`, or its posts stop counting the moment the
+  session's own hooks fire. Conduit's screen watcher uses its own scope (`HOOK_INTERNAL`),
+  which is admitted but proves nothing about the session's environment. `/ask` and
+  `/permission` are not keyed.
+- **The hook server's accept loop never reads a request body.** tiny_http reads a body
+  over 1024 bytes on demand with no deadline, so one client that sent headers and stopped
+  froze every route (measured). The loop only routes: `/open`, `/job`, `/sudo`, `/ask`,
+  `/permission` and `/lead-news` each run on their own thread, and a hook post goes through
+  `hand_over_post` to ONE worker thread that keeps hook handling in order. Do not add
+  `as_reader()` to the loop, and authenticate before reading (`handle_open` and
+  `handle_job` do). Not bounded: threads held by stalled `/open` or `/job` connections.
+- **A token never rides a command's arguments.** The shim gives curl its
+  `X-Conduit-Token` header through `-K -` (standard input). `tests/cli_jobs.rs` watches the
+  process list during a `conduit wait`. The Windows shim still uses `-H`; Windows does not
+  show one user's command lines to another.
 - **A secret file is CREATED 0600, never written and then narrowed**: `machines::write_private`
   (temp file opened with the mode, then renamed). `cli-token` used to be `fs::write` then
   `set_permissions`.

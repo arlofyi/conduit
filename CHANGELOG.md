@@ -8,6 +8,21 @@ All notable changes to Conduit are documented here. This project uses
 - **Added — agents and services on Windows and Linux.** Hired agents, their schedules and
   connected services now come with Conduit on all three systems. On Windows, an unsigned
   build is stopped by Smart App Control where that is switched on.
+- **Fixed — another user of this computer could run commands through the `conduit` command.**
+  The command passed Conduit's access token to `curl` as an argument, where anyone on the
+  computer could read it from the process list while a `conduit wait` or `conduit run` was
+  going, and then start jobs as you. The token now goes to `curl` on its standard input.
+  Reinstall the command from Settings to get the new one (it will read as outdated).
+- **Fixed — one stalled connection froze status, questions and the `conduit` command.** A
+  program that opened a connection to Conduit, sent part of a request and then nothing
+  stopped every status update, question card, permission card and `conduit` call until it
+  let go. Requests are now read off the thread that accepts them.
+- **Fixed — a session's status and results could be faked by anything that knew its id.** A
+  session id is visible in the process list. Sessions now prove their reports with a key
+  only they are given; a report without it can no longer file a worker's result or note or
+  change which conversation a session resumes, and is ignored entirely once the session has
+  shown its key. Sessions already running when you update keep working as before until
+  they are restarted.
 - **Added — the graph in Docs.** The button beside the vault's name opens the whole vault
   as a graph in a tab: every note, the notes that are linked to but not written yet, and
   (when switched on) tags and attachments. Drag to move around, scroll or pinch to zoom,
