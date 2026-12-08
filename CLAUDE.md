@@ -519,9 +519,15 @@ Conduit adds is making a connected service usable by the coding agents.
   every agent whenever the engine is slow to start.
 - **An address is only handed out while the engine is on its home port** (8559): agents
   store it, and one given out on another port breaks at the next start.
-- NOT done yet: private sessions are not kept from a service (`claude mcp add -s user`
-  reaches every session); services as chats in the sidebar (part 2); the live check of
-  streaming against a real service.
+- **A private Claude session may not CALL a service** (`agent::service_denies` ->
+  `--disallowedTools mcp__<name>` in `build_script`/`build_script_win`). The servers are
+  registered user-scope, so every session lists them; a private one (`silo || local_only`)
+  is denied their tools rather than not told they exist. The frontend names which rows
+  are services (`mcpServices` on `pty_spawn`); Rust decides whether the session is private.
+  Claude only: no other agent has a measured way to deny a server, so a private Codex,
+  Gemini, Command Code or Hermes session CAN still call a service switched on for it.
+- NOT done yet: services as chats in the sidebar (part 2); the live check of streaming
+  against a real service; the private rule for agents other than Claude.
 - Design: `docs/superpowers/specs/2026-12-08-services-design.md`.
 
 ## Where the sidebar's order and products live

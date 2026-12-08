@@ -414,6 +414,9 @@ impl PtyManager {
         // exactly that file's servers. Set only when the session has its own MCP allowlist
         // (Feature C); false keeps the pre-allowlist inheritance behavior.
         strict_mcp: bool,
+        // MCP servers this session must not call (`--disallowedTools mcp__<name>`): the
+        // connected services, for a private session. Empty for everyone else.
+        denied_mcp: Vec<String>,
         // IDE announce: this session's own WS/MCP server port (None = not announcing).
         // POSIX rides build_script's export line (the tmux boundary); Windows rides
         // cmd.env (no tmux there).
@@ -498,6 +501,7 @@ impl PtyManager {
                     effort.as_deref(),
                     resume_token.as_deref(),
                     strict_mcp,
+                    &denied_mcp,
                 );
                 // Never pass `inner` itself: a quoted argument inside it does not survive
                 // cmd's re-parse (see `write_spawn_script`). Route through a generated
@@ -562,6 +566,7 @@ impl PtyManager {
                     effort.as_deref(),
                     resume_token.as_deref(),
                     strict_mcp,
+                    &denied_mcp,
                     ide_port,
                 );
                 // The fallback PATH rides the same line, so an agent that detection found in
@@ -1780,6 +1785,8 @@ fn build_script(
     effort: Option<&str>,
     resume_token: Option<&str>,
     strict_mcp: bool,
+    // Servers the session may not call; see `spawn`. Claude only: the flag is its own.
+    denied_mcp: &[String],
     // IDE announce (2026-09-23 spec): the session's own WS/MCP server port. Rides the
     // export line because that is the ONLY per-session env channel that crosses the
     // tmux server boundary — `cmd.env` reaches the tmux CLIENT, and the server keeps
@@ -1809,6 +1816,15 @@ fn build_script(
         if strict_mcp {
             flags.push_str(" --strict-mcp-config");
         }
+    }
+    // A private session must not send its work to a hosted service. The servers stay
+    // listed (they are registered for every session of the user), but no tool of theirs
+    // can be called. Its own flag, apart from `--mcp-config`: it applies with or without one.
+    if !denied_mcp.is_empty() && adapter.id() == crate::agent::AgentId::Claude {
+        flags.push_str(&format!(
+            " --disallowedTools {}",
+            shell_quote(&denied_mcp.join(" "))
+        ));
     }
     // Continuity (Node-gated, board-enabled Claude sessions only): the bundled plugin
     // dir, resolved by `continuity::continuity_asset_dir`. None (continuity off) leaves
@@ -1981,6 +1997,8 @@ fn build_script_win(
     effort: Option<&str>,
     resume_token: Option<&str>,
     strict_mcp: bool,
+    // Servers the session may not call; see `spawn`. Claude only: the flag is its own.
+    denied_mcp: &[String],
 ) -> String {
     let mut flags = String::new();
     if adapter.id() == crate::agent::AgentId::Codex {
@@ -2003,6 +2021,13 @@ fn build_script_win(
         if strict_mcp {
             flags.push_str(" --strict-mcp-config");
         }
+    }
+    // See build_script: a private session may not call a connected service.
+    if !denied_mcp.is_empty() && adapter.id() == crate::agent::AgentId::Claude {
+        flags.push_str(&format!(
+            " --disallowedTools {}",
+            quote_arg(&denied_mcp.join(" "))
+        ));
     }
     // Continuity: same additive shape as the POSIX `build_script` above, cmd-quoted.
     if let Some(dir) = plugin_dir {
@@ -2253,6 +2278,7 @@ mod tests {
             None,
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             None,  // ide_port
         );
         assert!(script.contains("export CONDUIT_SESSION_ID='sid-1' CONDUIT_HOOK_PORT=7777"));
@@ -2349,6 +2375,7 @@ mod tests {
             None,
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             Some(61234),
         );
         let endpoint = shell_quote(&crate::hooks::endpoint_file_path().to_string_lossy());
@@ -2359,6 +2386,87 @@ mod tests {
     }
 
     #[cfg(not(windows))]
+    #[test]
+    fn build_script_keeps_a_private_session_from_calling_a_service() {
+        let denied = vec!["mcp__sentry".to_string(), "mcp__linear".to_string()];
+        let script = build_script(
+            &crate::agent::ClaudeAdapter,
+            "sid-1",
+            7777,
+            "/repo",
+            "/bin/zsh",
+            None,
+            None,
+            None, // mcp_config: the deny stands with no config at all
+            None, // plugin_dir
+            &[],  // extra_plugin_dirs
+            None,
+            None,
+            None, // prompt_file
+            None,
+            None,
+            None,
+            None,
+            false, // strict_mcp
+            &denied,
+            None, // ide_port
+        );
+        assert!(
+            script.contains("--disallowedTools 'mcp__sentry mcp__linear'"),
+            "{script}"
+        );
+
+        // Nothing denied: the flag is not there at all.
+        let script = build_script(
+            &crate::agent::ClaudeAdapter,
+            "sid-1",
+            7777,
+            "/repo",
+            "/bin/zsh",
+            None,
+            None,
+            None, // mcp_config: the deny stands with no config at all
+            None, // plugin_dir
+            &[],  // extra_plugin_dirs
+            None,
+            None,
+            None, // prompt_file
+            None,
+            None,
+            None,
+            None,
+            false, // strict_mcp
+            &[],
+            None, // ide_port
+        );
+        assert!(!script.contains("--disallowedTools"), "{script}");
+
+        // Claude's own flag: another agent's command line must never grow it.
+        let script = build_script(
+            &crate::agent::CodexAdapter,
+            "sid-1",
+            7777,
+            "/repo",
+            "/bin/zsh",
+            None,
+            None,
+            None, // mcp_config: the deny stands with no config at all
+            None, // plugin_dir
+            &[],  // extra_plugin_dirs
+            None,
+            None,
+            None, // prompt_file
+            None,
+            None,
+            None,
+            None,
+            false, // strict_mcp
+            &denied,
+            None, // ide_port
+        );
+        assert!(!script.contains("--disallowedTools"), "{script}");
+    }
+
     #[test]
     fn build_script_appends_strict_mcp_config_when_set() {
         let script = build_script(
@@ -2380,6 +2488,7 @@ mod tests {
             None,
             None,
             true, // strict_mcp
+            &[],  // denied_mcp
             None, // ide_port
         );
         assert!(script.contains("--mcp-config '/cfg/mcp.json'"));
@@ -2410,6 +2519,7 @@ mod tests {
             None,
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             None,  // ide_port
         );
         assert!(script.contains("--mcp-config '/cfg/mcp.json'"));
@@ -2439,6 +2549,7 @@ mod tests {
             None,                     // effort
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             None,  // ide_port
         );
         assert!(script.contains("--settings '/cfg/hooks.json'"), "{script}");
@@ -2544,6 +2655,7 @@ mod tests {
                 None,
                 None,
                 false, // strict_mcp
+                &[],   // denied_mcp
                 None,  // ide_port
             )
         };
@@ -2628,6 +2740,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
             None,
         );
         assert!(script.len() < 1024, "{} bytes: {script}", script.len());
@@ -2681,6 +2794,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
             None,
         );
         let path = format!(
@@ -2999,6 +3113,7 @@ mod tests {
             None,
             None,
             true, // strict_mcp
+            &[],  // denied_mcp
         );
         assert!(script.contains("--strict-mcp-config"), "{script}");
     }
@@ -3056,6 +3171,7 @@ mod tests {
             Some("high"),
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             None,  // ide_port
         );
         assert!(script.contains("--model 'claude-opus-4-8'"), "{script}");
@@ -3084,6 +3200,7 @@ mod tests {
             Some("high"),
             None,
             false,
+            &[], // denied_mcp
             None,
         );
         // The per-launch hook overrides lead and the pin follows them; the retry after
@@ -3177,6 +3294,7 @@ mod tests {
             None,
             None,
             false, // strict_mcp
+            &[],   // denied_mcp
             None,  // ide_port
         );
         assert!(
@@ -3204,6 +3322,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
             None,
         );
         assert!(!without_plugin.contains("--plugin-dir"), "{without_plugin}");

@@ -60,6 +60,31 @@ pub struct McpServer {
     pub env: Vec<(String, String)>, // [(K, V)]
 }
 
+/// The `--disallowedTools` entries that keep a PRIVATE Claude session from calling a
+/// connected service: `mcp__<name>` denies every tool of that server.
+///
+/// A service is hosted by someone else, and a private session (`silo || local_only`) is
+/// one whose work must not leave this computer. The services are registered for every
+/// session of the user (`claude mcp add -s user`), so the session is told not to call
+/// them rather than not told they exist. Claude only: this is Claude's flag, and no other
+/// agent has a measured equivalent. A name that is not plainly a name is dropped, so
+/// nothing a user typed can become a second flag.
+pub fn service_denies(is_claude: bool, private: bool, service_names: &[String]) -> Vec<String> {
+    if !is_claude || !private {
+        return Vec::new();
+    }
+    service_names
+        .iter()
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+        .map(|name| format!("mcp__{name}"))
+        .collect()
+}
+
 /// Build a `--mcp-config` document for ONE session's allowlist. Emits the standard
 /// `{"mcpServers": {...}}` shape: stdio servers as `{command, args, env}`, http servers as
 /// `{"type": "http", "url": ...}`. `fleet_block` is `fleet::mcp_config_json`'s output for a
@@ -2236,6 +2261,29 @@ mod tool_home_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_private_claude_session_may_not_call_a_connected_service() {
+        let names = vec!["sentry".to_string(), "linear-2".to_string()];
+        assert_eq!(
+            service_denies(true, true, &names),
+            vec!["mcp__sentry".to_string(), "mcp__linear-2".to_string()]
+        );
+        // Not private, or not Claude: nothing is denied.
+        assert!(service_denies(true, false, &names).is_empty());
+        assert!(service_denies(false, true, &names).is_empty());
+        // A name that could be read as more than a name is dropped, never passed on.
+        let odd = vec![
+            "ok".to_string(),
+            "a b".to_string(),
+            "x --flag".to_string(),
+            String::new(),
+        ];
+        assert_eq!(
+            service_denies(true, true, &odd),
+            vec!["mcp__ok".to_string()]
+        );
+    }
 
     /// The directory every npm-installed agent CLI lands in — a USER PATH entry, and the
     /// one a service-launched process never sees.
