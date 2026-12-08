@@ -909,3 +909,26 @@ export function conduitLeadSystemPrompt(
     `## Your brief\nThis is everything you know about your project before you look at the repo.\n\n${brief ?? NO_BRIEF}`,
   ].join("\n\n");
 }
+
+/**
+ * For a Lead woken by Conduit with news of its sessions. `reports` are Conduit's own
+ * words for each, already inside <conduit-fleet> tags. The conversation comes first so
+ * the Lead knows what the work was for; nothing here is the person speaking now.
+ */
+export function workerNewsPrompt(project: Project, reports: readonly string[], history: readonly Message[]): string {
+  const transcript = history
+    .filter((message) => message.authorKind !== "system" && message.body.trim().length > 0)
+    .map((message) => `${message.authorKind === "user" ? "You" : project.handle}: ${message.body}`)
+    .join("\n\n");
+
+  return (
+    `The conversation so far, oldest first. "You" is the person. "${project.handle}" is you.\n\n` +
+    `${transcript || "(Nothing has been said yet.)"}\n\n` +
+    "Nobody has written to you just now. Conduit woke you with this news of sessions you started or messaged:\n\n" +
+    `${reports.join("\n\n")}\n\n` +
+    "Look at what each one did before you speak of it (fleet_results, then fleet_peek if that says too little). " +
+    "Then tell the person, briefly: what is done, what failed and why, and what needs them. " +
+    "If the work calls for a next step you were already asked for, take it. Do not start work nobody asked for. " +
+    "If the last message from You is still unanswered, answer it too."
+  );
+}

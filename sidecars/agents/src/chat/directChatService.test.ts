@@ -280,5 +280,58 @@ describe("direct chat", () => {
       expect(requests[1]!.appTools).toHaveLength(1);
       expect(requests[1]!.systemPrompt).not.toContain("conduit-fleet");
     });
+
+    const news = (seq: number, name: string) => ({
+      seq,
+      workerId: name,
+      workerName: name,
+      kind: "finished" as const,
+      text: `<conduit-fleet>\nworker "${name}" finished its turn\n</conduit-fleet>`,
+    });
+
+    it("writes a line for each piece of news and wakes the Lead once with all of it", async () => {
+      const { service, requests } = setupLead([BRIEF, [{ type: "text", text: "Both passed." }, { type: "finished" }]], {});
+
+      await service.report(chat, project, [news(1, "fix-auth"), news(2, "docs")]);
+
+      const wake = requests[1]!;
+      expect(wake.reason).toBe("worker_news");
+      expect(wake.prompt).toContain('worker "fix-auth" finished its turn');
+      expect(wake.prompt).toContain('worker "docs" finished its turn');
+      expect(wake.prompt).toContain("Nobody has written to you just now.");
+      expect(wake.outside?.name).toBe("conduit-fleet");
+      expect(requests).toHaveLength(2);
+
+      const shown = service.messages(chat).map((message) => [message.authorKind, message.body]);
+      expect(shown).toEqual([
+        ["system", "fix-auth finished."],
+        ["system", "docs finished."],
+        ["lead", "Both passed."],
+      ]);
+      expect(service.isBusy(chat)).toBe(false);
+    });
+
+    it("keeps the lines but wakes nobody when the chat is not a Lead's", async () => {
+      const { service, requests } = setupLead([], null);
+
+      await service.report(chat, project, [news(1, "fix-auth")]);
+
+      expect(requests).toEqual([]);
+      expect(service.messages(chat).map((message) => message.body)).toEqual(["fix-auth finished."]);
+    });
+
+    it("answers the next message as a message, not as news again", async () => {
+      const { service, requests } = setupLead(
+        [BRIEF, [{ type: "text", text: "Done." }, { type: "finished" }], [{ type: "text", text: "Yes." }, { type: "finished" }]],
+        {},
+      );
+
+      await service.report(chat, project, [news(1, "fix-auth")]);
+      service.send(chat, project, "Did it pass?");
+      await settled(service);
+
+      expect(requests.map((request) => request.reason)).toEqual(["refresh_brief", "worker_news", "direct"]);
+      expect(requests[2]!.prompt).not.toContain("<conduit-fleet>");
+    });
   });
 });

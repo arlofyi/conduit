@@ -3,6 +3,9 @@ import { createConversationBus } from "./chat/conversationBus";
 import { createDirectChatService } from "./chat/directChatService";
 import { readConduitProjects } from "./conduit/readProjects";
 import { createLeadLinks, createLeadOf } from "./leads/conduitLead";
+import { createLeadNewsPoller, fetchNews } from "./leads/leadNews";
+import { listDirectChats } from "./store/directChats";
+import { getProject } from "./store/projects";
 import { createLeadTurns } from "./chat/leadTurns";
 import { conduitSessionStarter, SESSION_NAME_MAX_LENGTH } from "./conduit/startSession";
 import { routes, taskKey, YOU } from "@rooms/shared";
@@ -171,6 +174,26 @@ async function main(): Promise<void> {
     ? createLeadOf({ links: leadLinks, conduitProjects: () => readConduitProjects(config.conduitDataDir).catch(() => []) })
     : undefined;
   const directChats = createDirectChatService({ db, bus, turns, leadOf });
+
+  // News of the sessions a Lead is driving, asked of Conduit (leads/leadNews.ts).
+  const leadChat = (projectId: string) => {
+    const project = getProject(db, projectId);
+    const chat = listDirectChats(db).find((candidate) => candidate.projectId === projectId);
+    return project && chat ? { project, chat } : null;
+  };
+  const leadNews = createLeadNewsPoller({
+    links: leadLinks,
+    fetchNews,
+    isBusy: (projectId) => {
+      const lead = leadChat(projectId);
+      return lead ? directChats.isBusy(lead.chat) : false;
+    },
+    wake: async (projectId, items) => {
+      const lead = leadChat(projectId);
+      if (lead) await directChats.report(lead.chat, lead.project, items);
+    },
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  });
   const personas = createPersonas({
     db,
     ledger,
@@ -188,7 +211,7 @@ async function main(): Promise<void> {
   if (!config.embedded) void warmGate(gate, gateName);
 
   const token = newToken();
-  const app = createApp({ config, db, ledger, runtime, bus, directChats, channels, personas, connectors, work, docs, scheduler, memory, browser, settings, sessions, hosted, live, terminalStreams: createTerminalStreams(live), leadLinks, watchLeadNews: () => undefined, token, toolsToken: hostFiles.toolsToken });
+  const app = createApp({ config, db, ledger, runtime, bus, directChats, channels, personas, connectors, work, docs, scheduler, memory, browser, settings, sessions, hosted, live, terminalStreams: createTerminalStreams(live), leadLinks, watchLeadNews: (projectId) => leadNews.watch(projectId), token, toolsToken: hostFiles.toolsToken });
   const server = await listen(app, config.port);
 
   writeRuntimeFile(config.dataDir, { port: config.port, token, pid: process.pid });
@@ -197,6 +220,7 @@ async function main(): Promise<void> {
   const shutdown = () => {
     stopWatching();
     stopSchedules();
+    leadNews.stop();
     stopRemembering();
     void browser.stop();
     clearInterval(idleCheck);
