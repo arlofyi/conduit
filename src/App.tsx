@@ -44,11 +44,8 @@ import { useSessionStarter } from "./hooks/useSessionStarter";
 import { useSessionContext } from "./hooks/useSessionContext";
 import { getLastFocusedEditor } from "./monaco/setup";
 import { Sidebar } from "./components/Sidebar";
-import { RootChatView } from "./components/RootChatView";
-import { NowView } from "./components/NowView";
-import { StubView } from "./components/StubView";
-import { WorkspaceCenter } from "./components/WorkspaceCenter";
-import { RightColumn } from "./components/RightColumn";
+import { PageSwitch } from "./pages/PageSwitch";
+import { useRoute } from "./router/useRoute";
 import { Onboarding } from "./components/Onboarding";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { TmuxNotice } from "./components/TmuxNotice";
@@ -138,17 +135,12 @@ export default function App() {
   useSessionContext();
   const projects = useStore((s) => s.projects);
   const selectedProjectId = useStore((s) => s.selectedProjectId);
-  const home = useStore((s) => s.homeDir);
   const load = useStore((s) => s.load);
   const loadAgents = useStore((s) => s.loadAgents);
   const agentSetupComplete = useStore((s) => s.agentSetupComplete);
   const telemetryOptOut = useStore((s) => s.telemetryOptOut);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
-  const rightCollapsed = useStore((s) => s.rightCollapsed);
-  const rootChatActive = useStore((s) => s.selectedRootChatId !== null);
-  const globalView = useStore((s) => s.globalView);
-  // A root chat and a global view (Now / Work / Docs) cover the workspace the same way.
-  const coverActive = rootChatActive || globalView !== null;
+  const route = useRoute();
   const showSettings = useStore((s) => s.showSettings);
   const settingsTab = useStore((s) => s.settingsTab);
   const setShowSettings = useStore((s) => s.setShowSettings);
@@ -1196,39 +1188,8 @@ export default function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
-  // Resizable right column (persisted).
-  const MIN_W = 260;
-  const MAX_W = 720;
-  const [rightWidth, setRightWidth] = useState<number>(() => {
-    const saved = Number(localStorage.getItem("conduit.rightWidth"));
-    return saved >= MIN_W && saved <= MAX_W ? saved : 340;
-  });
-  const widthRef = useRef(rightWidth);
-  const [dragging, setDragging] = useState(false);
-
-  const startResize = (e: React.MouseEvent) => {
-    e.preventDefault();
-    setDragging(true);
-    const onMove = (ev: MouseEvent) => {
-      const w = Math.min(MAX_W, Math.max(MIN_W, window.innerWidth - ev.clientX));
-      widthRef.current = w;
-      setRightWidth(w);
-    };
-    const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      setDragging(false);
-      localStorage.setItem("conduit.rightWidth", String(widthRef.current));
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-  };
-
-  // Resizable sidebar (persisted). Mirrors the right-column resizer above.
+  // Resizable sidebar (persisted). The right column's resizer belongs to the page that
+  // shows it (`PageRightColumn`).
   const SB_MIN = 200;
   const SB_MAX = 420;
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -1274,53 +1235,10 @@ export default function App() {
           onMouseDown={startSidebarResize}
         />
       )}
-      <div
-        className="detail"
-        style={{ ["--right-w" as string]: `${rightWidth}px` }}
-      >
-        {/* Root chat swap is CSS-only: the terminal workspace (and the keep-alive
-            shell in RightColumn below) stays mounted under display:none while the
-            chat layer shows — unmounting either would kill live PTYs. */}
-        <div style={coverActive ? { display: "none" } : { display: "contents" }}>
-          <WorkspaceCenter
-            projects={projects}
-            projectId={selectedProjectId}
-            home={home}
-          />
-        </div>
-        {rootChatActive && (
-          <ErrorBoundary name="root-chat">
-            <RootChatView />
-          </ErrorBoundary>
-        )}
-        {!rootChatActive && globalView !== null && (
-          <ErrorBoundary name="global-view">
-            {globalView === "now" ? (
-              <NowView />
-            ) : (
-              <StubView name={globalView === "work" ? "Work" : "Docs"} />
-            )}
-          </ErrorBoundary>
-        )}
-        {!rightCollapsed && !coverActive && (
-          <div
-            className={`resizer ${dragging ? "dragging" : ""}`}
-            onMouseDown={startResize}
-          />
-        )}
-        {/* RightColumn hosts a keep-alive shell TerminalView — never conditionally
-            unmount it (kills the PTY). display:contents makes this wrapper
-            layout-transparent when expanded, and display:none hides it (still
-            mounted) when collapsed or while a root chat is showing. */}
-        <div
-          style={
-            rightCollapsed || coverActive
-              ? { display: "none" }
-              : { display: "contents" }
-          }
-        >
-          <RightColumn projects={projects} projectId={selectedProjectId} />
-        </div>
+      {/* Exactly one page, chosen by the route (src/pages/PageSwitch.tsx). Each page owns
+          its center and, where it has one, its right column. */}
+      <div className="detail">
+        <PageSwitch route={route} />
       </div>
       <UpdateNotice />
       <TmuxNotice />

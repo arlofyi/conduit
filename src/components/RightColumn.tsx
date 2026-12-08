@@ -57,9 +57,9 @@ export function RightColumn({
   projects: Project[];
   projectId: string | null;
   /**
-   * Which companion shells this column mounts. `"all"` (the live shell in `App.tsx`): one
-   * for every session of every project, kept mounted for good. `"project"` (the routed
-   * `WorkspacePage`, one column per project visit): only this project's sessions and the
+   * Which companion shells this column mounts. `"all"`: one for every session of every
+   * project (no caller since the shell became pages). `"project"` (`PageRightColumn`, one
+   * column per page visit): only this project's sessions and the
    * sessions borrowed into its layout, each mounted the first time its shell is shown
    * during this visit and then kept.
    */
@@ -267,9 +267,9 @@ export function RightColumn({
     ? `worktree · ${selected.session.branch ?? "session"}`
     : branch ?? "no branch";
 
-  // All sessions' plain shells stay mounted (keep-alive). Stable id order, decoupled
-  // from sidebar order — a sidebar drag-reorder must not make React physically move
-  // these nodes (same reasoning as WorkspaceCenter's term-stack).
+  // A mounted shell stays mounted while this column is. Stable id order, decoupled from
+  // sidebar order — a sidebar drag-reorder must not make React physically move these
+  // nodes (same reasoning as TerminalStack).
   const allSessions = projects
     .flatMap((p) => p.sessions.map((s) => ({ session: s, project: p })))
     .sort((a, b) => a.session.id.localeCompare(b.session.id));

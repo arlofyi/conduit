@@ -1676,8 +1676,8 @@ interface AppState {
   /** Persisted. When true, the sidebar (and its resizer) is hidden. */
   sidebarCollapsed: boolean;
   toggleSidebar: () => void;
-  /** Persisted. When true, the right panel is hidden (kept mounted — it holds a
-   *  keep-alive shell terminal; never conditionally unmount it). */
+  /** Persisted. When true, the right panel is hidden. While its page is mounted the column
+   *  stays mounted under CSS (`PageRightColumn`): it holds the companion shells. */
   rightCollapsed: boolean;
   toggleRight: () => void;
   /** Non-persisted ephemeral UI: Settings dialog, hosted at the App root so it still
@@ -3394,9 +3394,9 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     requestSessionStart: async (projectId, sessionId) => {
-      // `launchResume` is the one flag both the lazy mount (WorkspaceCenter) and the eager
-      // spawn (Terminal.tsx) read for a session in ANY project, selected or not. Setting
-      // it mounts the terminal and lets it spawn where it sits; nothing is selected.
+      // `launchResume` is the flag `useSessionStarter` (App) reads for a session in ANY
+      // project, selected or not: it starts the session with no terminal mounted, where
+      // it sits; nothing is selected or navigated.
       set((s) => ({ launchResume: { ...s.launchResume, [sessionId]: true } }));
       get().unparkSession(sessionId);
       await get().startSession(projectId, sessionId);
@@ -4969,7 +4969,7 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     // The canvas is one global board; a secondary window mounts only its own profile's
-    // projects (see mountedInWindow/allSessions in WorkspaceCenter.tsx), so opening it
+    // projects (see mountedInWindow in CanvasPage.tsx), so opening it
     // there would show a board that can place nothing from another profile. This is the
     // ONE choke point every entry point routes through (the header toggle, ⇧⌘C in
     // App.tsx, the command palette) — gating only the button would leave the keyboard

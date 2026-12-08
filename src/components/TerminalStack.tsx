@@ -18,10 +18,12 @@ export interface StackEntry {
 /**
  * The `.term-stack`: one keyed `TerminalView` per session, placed by CSS alone.
  *
- * Shared by the live `WorkspaceCenter` and the routed pages, which differ only in the
- * sessions they hand in, the placement function and the chrome around the stack.
+ * Shared by the routed pages (`WorkspacePage`, `CanvasPage`), which differ only in the
+ * sessions they hand in, the placement function and the chrome around the stack. The stack
+ * lives and dies with its page: leaving the page unmounts every terminal in it, which
+ * detaches it (the session keeps running) -- see `TerminalView`.
  *
- * Keep-alive inside the stack is unchanged from when it lived in `WorkspaceCenter`:
+ * Inside the stack, for as long as the page is mounted:
  * - Rendered in stable id ORDER, decoupled from sidebar/tab/node order. Layout is pure CSS
  *   (absolute positioning), so DOM order is visually irrelevant; if it followed the sidebar,
  *   a drag-reorder there would make React physically move every terminal node (detach +
@@ -33,8 +35,8 @@ export interface StackEntry {
  *   siblings.
  *
  * `wanted` decides "first needed" and is asked only until the terminal is mounted. Absent,
- * it is "placed visible". The live shell passes its own wider rule (launch resume,
- * created this run, launch mode "project").
+ * it is "placed visible", which is what both pages use: sessions that must run with no
+ * terminal mounted are started by `useSessionStarter`, not by mounting one here.
  *
  * `children` render AFTER the terminals, inside the same `.term-stack` div (the editor
  * panes, placeholders and drop overlays that share the stack's coordinate space).

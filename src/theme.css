@@ -793,7 +793,7 @@ button {
 /* ---- Foreign borrowed tab (multi-window profiles) ----
    Same absolute left/width geometry as .code-pane, sized by the group's own column, but
    no visible/hidden toggle: it holds no PTY (unlike the terminals in .term-stack beside
-   it), so WorkspaceCenter mounts/unmounts it freely with the tab's own foreign-ness. */
+   it), so the page mounts/unmounts it freely with the tab's own foreign-ness. */
 .foreign-session-tab {
   position: absolute;
   top: 0;
@@ -901,7 +901,7 @@ button {
    TRANSLATE -- but never its scale. The underlay is DOM and SVG, which a transform
    renders as vectors; the stack holds rasterized glyph atlases, which a transform would
    resample into blur. So the stack translates only and its children are sized in the
-   plane's own pixels by placeSession (WorkspaceCenter.tsx). z-index puts it above the
+   plane's own pixels by placeCanvasSession (placement.ts). z-index puts it above the
    frames.
 
    pointer-events is the load-bearing line. .term-stack is full-bleed (inset: 0), so
@@ -1197,7 +1197,7 @@ button {
 }
 
 /* ---- Attention rail + edge pips ------------------------------------------------------
-   Both are mounted by WorkspaceCenter as SIBLINGS of .term-stack, never inside
+   Both are mounted by CanvasPage as SIBLINGS of .term-stack, never inside
    .canvas-underlay -- see CanvasRail.tsx's own doc comment for why nesting them in the
    underlay's stacking context (z-index 1) would trap them behind every terminal
    (.term-stack.canvas-mode, z-index 2). The rail is a cross-project QUEUE filtered to

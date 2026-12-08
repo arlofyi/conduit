@@ -632,7 +632,7 @@ function ColorSwatches({
  * among its projects; beneath it are the ones with something going on, and the rest wait
  * behind one line.
  *
- * It holds ProjectBlocks, which hold no terminals (those live in WorkspaceCenter), so a
+ * It holds ProjectBlocks, which hold no terminals (those live in the pages), so a
  * project moving in or out of a product rebuilds sidebar rows and nothing else.
  */
 function ProductBlock({ entry }: { entry: ProductEntry<Project, Product> }) {

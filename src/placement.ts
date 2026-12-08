@@ -1,10 +1,10 @@
 // src/placement.ts — where a terminal sits in the stack, for panes and for the canvas.
 // Pure: type-only imports from store/React/TerminalStack, so vitest runs it in a node env.
 //
-// Moved out of WorkspaceCenter's `placeSession` unchanged, as two functions instead of one
-// that branched on canvas mode, so the live WorkspaceCenter and the routed pages place
-// terminals by the same arithmetic. WorkspaceCenter still checks canvas mode FIRST: the
-// canvas is global and must place nodes with no project (and so no layout) selected.
+// Moved out of the old WorkspaceCenter's `placeSession` unchanged, as two functions instead
+// of one that branched on canvas mode: `WorkspacePage` places panes, `CanvasPage` places
+// nodes. The canvas is global and must place nodes with no project (and so no layout)
+// selected, which is why `placeCanvasSession` takes no layout.
 import type { CSSProperties } from "react";
 import type { ProjectLayout } from "./store";
 import type { CanvasNode } from "./canvas";

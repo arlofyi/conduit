@@ -25,12 +25,14 @@ interface State {
  * Catches render-time errors so one bad component can't blank the whole app, and logs them
  * locally (`log_frontend_error`).
  *
- * KEEP-ALIVE RULE: a panel boundary must never wrap a terminal (`.term-stack` in
- * WorkspaceCenter, the companion shell in RightColumn). "Reload panel" remounts its
- * children, and remounting an xterm kills the PTY under it. Place boundaries around
- * overlays and panes that are siblings of the terminal stack, never above it. The `app`
- * boundary at the root is the exception: by the time it trips, React has already
- * unmounted the whole tree.
+ * A panel boundary must never wrap a terminal (the `.term-stack` in `WorkspacePage` and
+ * `CanvasPage`, the companion shells in RightColumn), nor those pages themselves.
+ * "Reload panel" remounts its children: the session survives (unmounting a terminal only
+ * detaches it), but every terminal on the page is torn down and re-attached mid-turn,
+ * losing focus, selection and anything drawn over it. Place boundaries around overlays and
+ * panes that are siblings of the terminal stack, never above it. The `app` boundary at the
+ * root is the exception: by the time it trips, React has already unmounted the whole tree,
+ * and its Reload reloads the window.
  */
 export class ErrorBoundary extends Component<Props, State> {
   state: State = { report: null, generation: 0, copied: false };

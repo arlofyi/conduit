@@ -1,7 +1,7 @@
 // Profiles pure logic (MVP, 2026-08-27): named sidebar workspaces. The active profile
 // filters which projects and root chats the SIDEBAR shows — it is a visibility filter,
-// never an isolation boundary. WorkspaceCenter/RightColumn must keep the full projects
-// array (filtering there would unmount TerminalViews and kill PTYs).
+// never an isolation boundary. The pages and RightColumn must keep the full projects
+// array (filtering there would unmount TerminalViews on the page in front).
 
 /** Mirrors the Rust serde struct (camelCase). */
 export interface Profile {

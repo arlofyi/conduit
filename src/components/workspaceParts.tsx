@@ -1,8 +1,8 @@
-// Pane and canvas chrome shared by the live WorkspaceCenter and the routed pages
-// (src/pages/WorkspacePage.tsx, src/pages/CanvasPage.tsx). Moved out of WorkspaceCenter
-// unchanged: the tab strips, the group dividers and their drag-to-resize, the tab drag /
-// sidebar-drag state behind drag-to-split, the tab context menu, the in-stack pane layers
-// (editor panes, foreign-profile placeholders, drop zones) and the canvas chrome strip.
+// Pane and canvas chrome shared by the routed pages (src/pages/WorkspacePage.tsx,
+// src/pages/CanvasPage.tsx). Moved out of the old WorkspaceCenter unchanged: the tab
+// strips, the group dividers and their drag-to-resize, the tab drag / sidebar-drag state
+// behind drag-to-split, the tab context menu, the in-stack pane layers (editor panes,
+// foreign-profile placeholders, drop zones) and the canvas chrome strip.
 // Nothing here mounts or places a terminal; that is TerminalStack.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -334,7 +334,8 @@ export function PaneStackLayers({
   projects: Project[];
   pane: PaneGeom;
   drag: PaneDrag;
-  /** The live WorkspaceCenter keeps its editor panes mounted under the canvas. */
+  /** Editor panes stay mounted but hidden under the canvas. `WorkspacePage` passes false;
+   *  nothing passes true since the canvas became its own page. */
   canvasMode: boolean;
 }) {
   const moveTab = useStore((s) => s.moveTab);
@@ -824,7 +825,7 @@ export function GroupTabStrip({
  * The canvas's own open/close toggle, in the header. Shared between `GroupTabStrip` (used
  * both for a normal pane's header, where it is the discovery affordance, and for the
  * canvas-mode strip itself, where it is the close affordance) and the bare bar
- * `WorkspaceCenter` renders in canvas mode when no project is selected — one definition so
+ * `CanvasPage` renders when there is no last project — one definition so
  * the two can never say different things or read different state.
  *
  * Named "Canvas" deliberately, not "Board": the adjacent per-project button already owns

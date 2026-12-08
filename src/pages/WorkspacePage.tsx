@@ -11,7 +11,7 @@ import { mountedInWindow } from "../profiles";
 import { entryFocus, workspaceSessionIds } from "../pageSessions";
 import { placePaneSession } from "../placement";
 import { TerminalStack, type StackEntry } from "../components/TerminalStack";
-import { RightColumn } from "../components/RightColumn";
+import { PageRightColumn } from "../components/PageRightColumn";
 import {
   EmptyState,
   GroupDividers,
@@ -24,18 +24,18 @@ import {
   usePaneGeometry,
   useTabMenu,
 } from "../components/workspaceParts";
-import { useRightColumnWidth } from "../hooks/useRightColumnWidth";
 
 /**
  * One project's workspace: its panes, their terminals, its editor panes, the task board or
  * Continuity view by `mode`, and the right column. The route is `/project/<projectId>`
  * (+ `/s/<sessionId>`, `/board`, `/continuity`).
  *
- * Meant to be keyed by project id, so a project change is a real unmount and mount.
- * Inside the page the keep-alive rule is unchanged: terminals are placed by CSS in stable
- * id order and a hidden one stays mounted. Only the sessions with a tab in this layout
- * (borrowed ones included) get a terminal, each mounted the first time it is placed
- * visible during this visit. NOT wired into App yet; the live shell is WorkspaceCenter.
+ * Keyed by project id in `PageSwitch`, so a project change is a real unmount and mount;
+ * a change of mode or session within the project is not. Inside the page terminals are
+ * placed by CSS in stable id order and a hidden one stays mounted for the rest of the
+ * visit. Only the sessions with a tab in this layout (borrowed ones included) get a
+ * terminal, each mounted the first time it is placed visible during this visit. Leaving
+ * the page detaches them; the sessions keep running.
  */
 export function WorkspacePage({
   projectId,
@@ -48,7 +48,6 @@ export function WorkspacePage({
 }) {
   const projects = useStore((s) => s.projects);
   const home = useStore((s) => s.homeDir);
-  const rightCollapsed = useStore((s) => s.rightCollapsed);
   const profiles = useStore((s) => s.profiles);
   const windowProfile = useStore((s) => s.windowProfile);
   const knownProfileIds = useMemo(() => new Set(profiles.map((p) => p.id)), [profiles]);
@@ -59,7 +58,6 @@ export function WorkspacePage({
   const drag = usePaneDrag();
   const { tabMenu, setTabMenu, onTabContext } = useTabMenu();
   const wsRef = useRef<HTMLDivElement>(null);
-  const right = useRightColumnWidth();
 
   const activeProject = projects.find((p) => p.id === projectId) ?? null;
 
@@ -104,7 +102,7 @@ export function WorkspacePage({
   const mixed = !!layout && isMixedLayout(layout, projectId);
 
   return (
-    <div style={{ display: "contents", ["--right-w" as string]: `${right.width}px` }}>
+    <>
       <div className="center">
         <div className="workspace" ref={wsRef} {...drag.workspaceDragProps}>
           {layout && activeProject && (
@@ -155,17 +153,7 @@ export function WorkspacePage({
         </div>
       </div>
 
-      {!rightCollapsed && (
-        <div
-          className={`resizer ${right.dragging ? "dragging" : ""}`}
-          onMouseDown={right.startResize}
-        />
-      )}
-      {/* The column holds keep-alive companion shells: collapsing hides it with CSS and
-          never unmounts it. */}
-      <div style={rightCollapsed ? { display: "none" } : { display: "contents" }}>
-        <RightColumn projects={projects} projectId={projectId} shellScope="project" />
-      </div>
-    </div>
+      <PageRightColumn projectId={projectId} />
+    </>
   );
 }

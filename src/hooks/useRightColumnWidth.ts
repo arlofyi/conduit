@@ -5,9 +5,9 @@ const MAX_W = 720;
 const KEY = "conduit.rightWidth";
 
 /**
- * The right column's width and its drag-to-resize, persisted under the same key the live
- * shell in `App.tsx` uses (its own copy goes when the shell switches to pages), so the
- * routed `WorkspacePage` opens at the width the user last set.
+ * The right column's width and its drag-to-resize, persisted (`conduit.rightWidth`), so each
+ * page's column (`PageRightColumn`) opens at the width the user last set. Read once per
+ * mount; only one page, and so one column, is mounted at a time.
  */
 export function useRightColumnWidth() {
   const [width, setWidth] = useState<number>(() => {
