@@ -2900,6 +2900,13 @@ the agents engine (the Claude Agent SDK) and is shown as a chat, not a terminal.
   `globalView`, so every rule for those applies (CSS cover, terminals stay mounted, any
   action that shows the workspace clears it). Removing the project, or switching agents
   off, closes it.
+- **`openLead` selects the project as well as showing the view, and that is load-bearing.**
+  A session the Lead starts arrives as `fleet-spawn`, and `Terminal.tsx`'s eager spawn is
+  gated on `projectId === selectedProjectId` (the same gate root chat's `approvalFocus`
+  exists for). With the project selected the worker starts behind the cover at fallback
+  size and is refit when shown. If the person moves to another project while a Lead turn
+  is running, a session it starts then waits until its project is opened, exactly as a
+  Conductor's does.
 - **The Conductor is not gone.** It is the orchestrator on Windows and Linux, in a build
   without the engine binary, and in any project that already has one. The New Session
   dialog stops offering it only where a Lead can be opened (`offersConductor`).
