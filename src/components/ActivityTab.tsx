@@ -24,9 +24,13 @@ export function ActivityTab({
   feedAvailable: boolean;
   onOpenRow: (r: ContinuityRow) => void;
 }) {
-  const [chosen, setChosen] = useState<ActivitySegment | null>(null);
+  // What is on screen, not only what was last clicked: fed back into `pickSegment` so a
+  // segment appearing ahead of it (the first job starting) does not switch the view under
+  // the reader. It changes on a click, or when the segment shown stops existing.
+  const [showing, setShowing] = useState<ActivitySegment | null>(null);
   const segments = activitySegments(jobs.length, feedAvailable);
-  const segment = pickSegment(chosen, segments);
+  const segment = pickSegment(showing, segments);
+  if (segment !== showing) setShowing(segment);
   if (!segment) return null;
 
   return (
@@ -38,7 +42,7 @@ export function ActivityTab({
             role="tab"
             aria-selected={s === segment}
             className={`seg-btn ${s === segment ? "active" : ""}`}
-            onClick={() => setChosen(s)}
+            onClick={() => setShowing(s)}
           >
             {LABELS[s]}
           </button>

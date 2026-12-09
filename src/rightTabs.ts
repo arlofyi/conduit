@@ -44,7 +44,13 @@ export function activitySegments(jobCount: number, feedAvailable: boolean): Acti
   return out;
 }
 
-/** Keep the current segment while it exists; otherwise the first available (or none). */
+/**
+ * Keep the current segment while it exists; otherwise the first available (or none).
+ *
+ * `current` must be the segment ON SCREEN, not only the last one clicked: the Activity tab
+ * used to pass null until a click, so the first job starting while Decisions was being read
+ * made Jobs the first available and switched the view by itself.
+ */
 export function pickSegment(
   current: ActivitySegment | null,
   available: ActivitySegment[],
