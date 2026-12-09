@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — the phone's update card cut its own instructions short.** A message such as
+  "Allow Conduit to install apps on the page that just opened, then come back and tap
+  Update again" was one truncated line. It is now shown in full. "Check now" no longer
+  forgets a finished download: "Open the installer again" stays for that build.
 - **Fixed — tapping "needs you" in the phone's "Since ..." line could show nothing.** The
   line counts every profile and the list shows one. When the session that needs you is in
   another profile, the tap now shows all profiles.
