@@ -1,12 +1,15 @@
 import {
+  absorbNativeErrors,
   bump,
   cleanDetail,
   countersReport,
   emptyCounters,
   errorDetail,
+  errorsReport,
   formatLine,
   LOG_MAX_BYTES,
   MAX_DETAIL,
+  nativeErrorsSince,
   parseCounters,
   RECENT_ERRORS,
   recordError,
@@ -197,5 +200,52 @@ describe("counters", () => {
     const r = countersReport(bump(startRun(emptyCounters(), 0), "connects"), 0);
     expect(r).toContain("connects");
     expect(r).toContain("last error never");
+  });
+});
+
+describe("native errors", () => {
+  // The shape of a real phone's native.log (0.60.1, 2026-12-08), trimmed.
+  const NATIVE = [
+    "2026-12-08T06:42:10.945Z WARN  bgwatch link.failed: SocketException: Software caused connection abort",
+    "2026-12-08T06:38:50.067Z ERROR native uncaught: thread main -- ClassCastException: java.lang.String cannot be cast to java.lang.Double @ n.b:1096",
+    "2026-12-08T07:33:58.702Z ERROR native uncaught: thread main -- ClassCastException: java.lang.String cannot be cast to com.facebook.react.bridge.ReadableArray",
+    "2026-12-08T07:43:53.206Z INFO  bgwatch link.recovered",
+    "",
+  ].join("\n");
+
+  it("reads only ERROR lines, oldest first, after the cursor", () => {
+    const all = nativeErrorsSince(NATIVE, 0);
+    expect(all.map((e) => e.event)).toEqual(["uncaught", "uncaught"]);
+    expect(all[1].detail).toContain("ReadableArray");
+    expect(all[0].at).toBeLessThan(all[1].at);
+    expect(nativeErrorsSince(NATIVE, all[0].at)).toHaveLength(1);
+    expect(nativeErrorsSince("garbage\nERROR x", 0)).toEqual([]);
+  });
+
+  it("counts a native crash once, so the header stops saying 'never'", () => {
+    const c0 = emptyCounters(1);
+    const c1 = absorbNativeErrors(c0, NATIVE);
+    expect(c1.run.errorsLogged).toBe(2);
+    expect(c1.lastErrorAt).toBe(Date.parse("2026-12-08T07:33:58.702Z"));
+    expect(c1.recentErrors[0].detail).toContain("ReadableArray");
+    expect(countersReport(c1, 2)).not.toContain("last error never");
+    const c2 = absorbNativeErrors(c1, NATIVE);
+    expect(c2).toBe(c1);
+    // the cursor survives the counters file
+    expect(parseCounters(JSON.stringify(c1)).nativeSeenAt).toBe(c1.nativeSeenAt);
+    expect(parseCounters(JSON.stringify({ ...c1, nativeSeenAt: "x" })).nativeSeenAt).toBe(0);
+  });
+
+  it("keeps recent errors newest first when a crash is older than a JS error", () => {
+    const js = recordError(emptyCounters(1), { at: Date.parse("2026-12-09T00:00:00Z"), level: "error", source: "js", event: "fatal", detail: "" });
+    const c = absorbNativeErrors(js, NATIVE);
+    expect(c.recentErrors.map((e) => e.source)).toEqual(["js", "native", "native"]);
+    expect(c.lastErrorAt).toBe(Date.parse("2026-12-09T00:00:00Z"));
+  });
+
+  it("puts the errors at the top of a report", () => {
+    expect(errorsReport(emptyCounters(1))).toContain("(none)");
+    const r = errorsReport(absorbNativeErrors(emptyCounters(1), NATIVE));
+    expect(r.split("\n")[1]).toContain("ReadableArray");
   });
 });

@@ -144,8 +144,9 @@ All notable changes to Conduit are documented here. This project uses
   session id is visible in the process list. Sessions now prove their reports with a key
   only they are given; a report without it can no longer file a worker's result or note or
   change which conversation a session resumes, and is ignored entirely once the session has
-  shown its key. Sessions already running when you update keep working as before until
-  they are restarted.
+  shown its key. **Restart sessions that were running when you updated:** until then their
+  status still shows, but a fleet worker's result or note is not filed and Claude sessions
+  lose the fleet tools.
 - **Added — full-access plugins.** A plugin folder can now ask to run as part of Conduit
   instead of in the sandbox. It can add commands to the palette, react to what sessions do
   and keep its own data. Conduit asks before turning one on, and asks again if its files
@@ -347,6 +348,21 @@ All notable changes to Conduit are documented here. This project uses
   conversation: the history stays visible, and the next message continues where the room
   left off. Existing rooms are copied on launch. A room whose transcript was already deleted
   before this version cannot be recovered. Antigravity rooms are unchanged.
+
+## 0.60.2 — 2026-12-09
+
+- **Fixed — The Android app still closed when a Markdown file was opened.** 0.60.1 fixed one
+  iPhone-only setting in the formatted preview; a second one stopped the app the same way.
+  Both are now iPhone-only, and a test checks every setting the preview passes against what
+  Android accepts, so this class of crash fails the build instead of reaching a phone.
+- **Changed — Tapping a file outside the session's folder says so.** The phone opens only files
+  inside the folder a session works in. A path outside it, such as one in your home folder,
+  used to answer "This can't be opened from the phone"; it now names the path and the reason.
+- **Changed — Phone crashes show up in Settings → Diagnostics.** A crash in Android's native
+  code was written to the log, but "Last error" kept saying "Never" and the crash sat in the
+  middle of the shared file. The next start now counts it, it appears under recent errors, and
+  a shared log opens with the app version and a list of recent errors. The log also notes when
+  a document preview opens and when a file link is refused, so a crash shows what led to it.
 
 ## 0.60.1 — 2026-12-08
 
