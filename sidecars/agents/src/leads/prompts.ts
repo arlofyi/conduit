@@ -856,6 +856,32 @@ export const LEAD_FLEET_TOOLS = [
   "task_get",
 ] as const;
 
+const BROWSER_RULES = `
+## Your browser
+- You have a browser of your own in the app: browser_open, browser_read, browser_click and browser_type. The person can see this browser beside the chat, and watches what you do there.
+- When you are asked to check, look at, review, read or open a site or a page, open it with browser_open, never with WebFetch. The browser gives you the page as it renders, with what its scripts load, and lets you follow its links and work its forms. Follow the links that matter before you judge a whole site.
+- WebSearch is still how you find pages. Use WebFetch only when browser_open could not open the page.
+- The browser gives you a page's text, links and fields, not a picture of it. Say so when asked about how something looks.
+`.trim();
+
+/**
+ * Adds the browser's rules to a system prompt, for a turn that was given the browser's
+ * tools and for no other. In the prompt and not only in the tools' descriptions: an agent
+ * that knows WebFetch reaches for it by habit, and never reads what another tool says of
+ * itself (seen twice, 2026-12-09).
+ */
+export function withBrowser(systemPrompt: string, tools: readonly { name: string }[]): string {
+  return tools.some((tool) => tool.name === "browser_open") ? `${systemPrompt}\n\n${BROWSER_RULES}` : systemPrompt;
+}
+
+/** The app's own tools a Conduit Lead's turn is given (chat/leadTurns.ts). The prompt names exactly these. */
+export const LEAD_APP_TOOLS = ["write_artifact"] as const;
+
+const LEAD_PAGES = `
+## Showing the person something
+- To show the person something better seen than read (a plan laid out, options side by side, a diagram), write a page with write_artifact. They open it beside this chat. Say in a line what it shows. A page is for the person to look at: it does no work and changes nothing.
+`.trim();
+
 const WHERE_CONDUIT = `
 ## Where you are
 You are in Conduit, a desktop app where one person runs several coding agents side by side. Each agent works in a session: a terminal on this project's repo, usually on a branch and folder of its own. The person can open any session and watch or type into it.
@@ -905,6 +931,7 @@ export function conduitLeadSystemPrompt(
     VOICE,
     WHERE_CONDUIT,
     LEAD_CAN_DO,
+    LEAD_PAGES,
     LEAD_NEWS,
     ...(state.orchestrating ? [] : [CONDUCTOR_RUNS_IT]),
     `## Your brief\nThis is everything you know about your project before you look at the repo.\n\n${brief ?? NO_BRIEF}`,

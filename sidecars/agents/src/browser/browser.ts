@@ -1,3 +1,4 @@
+import { BrowserNotSetUp } from "./availability";
 import { join } from "node:path";
 import {
   BROWSER_VIEW,
@@ -29,6 +30,10 @@ export interface InAppBrowser {
   input(tabId: string, input: BrowserInput): Promise<void>;
   /** Sets how big pages are drawn, and whether anyone is looking. */
   view(width: number, height: number, watching: boolean, dark: boolean): Promise<void>;
+  /** Said by a window while an agent's chat is on show in it, whether or not the browser is open there yet. */
+  show(shown: boolean): void;
+  /** True while a window has the browser open: the person will see what an agent does there. */
+  watched(): boolean;
   /** What an agent does with it. Each call is one agent's, named so the app can say who is driving. */
   as(agentId: string): AgentBrowser;
   stop(): Promise<void>;
@@ -78,6 +83,8 @@ export function createInAppBrowser({ dataDir, notice }: Deps): InAppBrowser {
 
   let size = { width: 1024, height: 720 };
   let watching = false;
+  /** An agent's chat is on show in a window. Unlike `watching`, true before there is a page to film. */
+  let shown = false;
   let dark = true;
   /** The film of the tab on show. Null when nothing is being filmed. */
   let film: { tabId: string; session: CDPSession } | null = null;
@@ -102,7 +109,7 @@ export function createInAppBrowser({ dataDir, notice }: Deps): InAppBrowser {
         channel: "chrome",
         headless: true,
         viewport: size,
-        // A page that asks to save a file gets nowhere. Nothing an agent browses lands on this Mac.
+        // A page that asks to save a file gets nowhere. Nothing an agent browses lands on this computer.
         acceptDownloads: false,
       })
       .then((launched) => {
@@ -122,8 +129,10 @@ export function createInAppBrowser({ dataDir, notice }: Deps): InAppBrowser {
       })
       .catch((cause: unknown) => {
         starting = null;
+        // The driver is missing or will not load. That is not Chrome's doing, and has its own way out.
+        if (cause instanceof BrowserNotSetUp) throw cause;
         throw new BrowserRefused(
-          `The browser could not be started. It needs Google Chrome installed on this Mac. ${cause instanceof Error ? cause.message.split("\n")[0] : ""}`.trim(),
+          `The browser could not be started. It needs Google Chrome installed on this computer. ${cause instanceof Error ? cause.message.split("\n")[0] : ""}`.trim(),
         );
       });
 
@@ -322,6 +331,12 @@ export function createInAppBrowser({ dataDir, notice }: Deps): InAppBrowser {
       }
     },
 
+    show(now) {
+      shown = now;
+    },
+
+    watched: () => shown || watching,
+
     async view(width, height, nowWatching, nowDark) {
       size = {
         width: Math.round(Math.min(Math.max(width, BROWSER_VIEW.minWidth), BROWSER_VIEW.maxWidth)),
@@ -340,7 +355,7 @@ export function createInAppBrowser({ dataDir, notice }: Deps): InAppBrowser {
         open: (url) =>
           driving(agentId, async (page, tabId) => {
             const address = webAddress(url);
-            if (isThisMac(address)) throw new BrowserRefused("An agent may not open addresses on this Mac or on the local network.");
+            if (isThisMac(address)) throw new BrowserRefused("An agent may not open addresses on this computer or on the local network.");
 
             notice({ type: "browser.pointer", tabId, x: Math.round(size.width / 2), y: 24, action: "Opening" });
             await go(page, tabId, { url: address });

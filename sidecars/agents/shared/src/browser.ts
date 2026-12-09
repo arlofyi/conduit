@@ -63,6 +63,19 @@ export interface BrowserViewRequest {
   dark: boolean;
 }
 
+/**
+ * Whether the browser can be used on this computer. It needs Google Chrome, and the
+ * library that drives it, which Conduit installs when asked. Asked fresh every time.
+ */
+export interface BrowserAvailability {
+  chrome: boolean;
+  /** True only when the installed library is the version this engine wants. */
+  library: boolean;
+  /** What is installed, when it is not what is wanted: an older one, after an update of the app. */
+  libraryVersion: string | null;
+  wantedVersion: string;
+}
+
 export const BROWSER_VIEW = { minWidth: 320, minHeight: 240, maxWidth: 2560, maxHeight: 1600 } as const;
 
 export const browserRoutes = {
@@ -73,4 +86,6 @@ export const browserRoutes = {
   navigate: (tabId: string) => `${API_PREFIX}/browser/tabs/${tabId}/navigate`,
   input: (tabId: string) => `${API_PREFIX}/browser/tabs/${tabId}/input`,
   view: () => `${API_PREFIX}/browser/view`,
+  availability: () => `${API_PREFIX}/browser/availability`,
+  shown: () => `${API_PREFIX}/browser/shown`,
 } as const;

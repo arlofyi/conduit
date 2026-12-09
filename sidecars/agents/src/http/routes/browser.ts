@@ -1,6 +1,7 @@
-import { BROWSER_VIEW, browserRoutes, type BrowserInput, type BrowserResponse, type NavigateRequest } from "@rooms/shared";
+import { BROWSER_VIEW, browserRoutes, type BrowserAvailability, type BrowserInput, type BrowserResponse, type NavigateRequest } from "@rooms/shared";
 import { Hono } from "hono";
 import { z } from "zod";
+import { BROWSER_NOT_SET_UP, BrowserNotSetUp, browserReady } from "../../browser/availability";
 import { BrowserRefused } from "../../browser/browser";
 import type { AppContext } from "../context";
 import { HttpError, invalid } from "../errors";
@@ -41,6 +42,7 @@ export function inAppBrowserRoutes(ctx: AppContext): Hono {
     try {
       await work();
     } catch (error) {
+      if (error instanceof BrowserNotSetUp) throw new HttpError("browser_unavailable", BROWSER_NOT_SET_UP);
       if (error instanceof BrowserRefused) throw new HttpError("conflict", error.message);
       throw error;
     }
@@ -50,6 +52,21 @@ export function inAppBrowserRoutes(ctx: AppContext): Hono {
     const parsed = schema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) throw invalid(expected);
     return parsed.data;
+  }
+
+  // Always answered: it is how the window learns what to offer.
+  app.get(browserRoutes.availability(), (c) => c.json<BrowserAvailability>(ctx.browserAvailability()));
+
+  // Everything else exists only while Chrome and its driver are both here. Asked on
+  // every call, so installing or removing either takes effect at once.
+  //
+  // Named by path, both of them. This app is mounted at the root of the whole one, where
+  // a gate with no path closes every route mounted after it: settings, tasks, every chat.
+  for (const path of [browserRoutes.browser(), `${browserRoutes.browser()}/*`]) {
+    app.use(path, async (_c, next) => {
+      if (!browserReady(ctx.browserAvailability())) throw new HttpError("browser_unavailable", BROWSER_NOT_SET_UP);
+      await next();
+    });
   }
 
   app.get(browserRoutes.browser(), (c) => c.json<BrowserResponse>(answer()));
@@ -79,6 +96,14 @@ export function inAppBrowserRoutes(ctx: AppContext): Hono {
   app.post(browserRoutes.input(":tabId"), async (c) => {
     const input = await body(c.req.raw, inputBody, "That is not something the browser can be told.");
     await attempt(() => browser.input(c.req.param("tabId") ?? "", input));
+    return c.body(null, 204);
+  });
+
+  // The window opened or closed the browser's dock. An agent asked to look at a page
+  // while it is open uses the browser, where the person sees it, and not a fetch out of sight.
+  app.post(browserRoutes.shown(), async (c) => {
+    const { shown } = await body(c.req.raw, z.object({ shown: z.boolean() }), "Expected { shown }.");
+    browser.show(shown);
     return c.body(null, 204);
   });
 

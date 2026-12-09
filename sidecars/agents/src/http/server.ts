@@ -8,7 +8,9 @@ import type { AppContext } from "./context";
 import { HttpError } from "./errors";
 import { agentRoutes } from "./routes/agents";
 import { leadRoutes } from "./routes/leads";
+import { artifactPageRoutes } from "./routes/artifactPages";
 import { artifactRoutes } from "./routes/artifacts";
+import { getArtifact } from "../store/artifacts";
 import { connectorRoutes } from "./routes/connectors";
 import { docRoutes } from "./routes/docs";
 import { appRoutes } from "./routes/app";
@@ -48,7 +50,7 @@ export function createApp(ctx: AppContext): Hono {
   // The built app's webview is a different origin from 127.0.0.1, so it needs CORS.
   app.use(cors({ origin: ctx.config.allowedOrigins, allowHeaders: ["content-type", TOKEN_HEADER], allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"] }));
 
-  // Inside Conduit, what reaches a session, a terminal or the browser does not exist.
+  // Inside Conduit, what reaches a session or a terminal does not exist.
   // Before the token check on purpose: these paths are closed to everyone, so there is
   // nothing for a token to open and no reason to say whether one was right.
   if (ctx.config.embedded) {
@@ -62,6 +64,10 @@ export function createApp(ctx: AppContext): Hono {
   // token check on purpose: an agent cannot send the sidecar's token, so this route has
   // its own door (a key in the address, any Origin refused; see passThrough.ts).
   app.route("/", passThroughRoutes({ secret: ctx.passThroughSecret, target: (id) => ctx.connectors.target(id) }));
+
+  // An agent's page, for the frame Conduit shows it in. Before the token check for the
+  // same reason: a frame cannot send the token. Its door is in routes/artifactPages.ts.
+  app.route("/", artifactPageRoutes({ secret: ctx.pageSecret, find: (id) => getArtifact(ctx.db, id) }));
 
   app.use(async (c, next) => {
     const origin = c.req.header("origin");

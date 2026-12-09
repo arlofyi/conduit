@@ -30,7 +30,12 @@ const SECRET_FILE = "mcp-key";
 
 /** The secret the keys are derived from. Made once, 0600 from the start, never narrowed afterwards. */
 export function loadPassThroughSecret(dataDir: string): string {
-  const path = join(dataDir, SECRET_FILE);
+  return loadKeyFile(dataDir, SECRET_FILE);
+}
+
+/** One secret in one file of the data folder: read if it is whole, made otherwise. */
+export function loadKeyFile(dataDir: string, name: string): string {
+  const path = join(dataDir, name);
   if (existsSync(path)) {
     const kept = readFileSync(path, "utf8").trim();
     if (/^[0-9a-f]{64}$/.test(kept)) return kept;

@@ -62,7 +62,7 @@ function setup(scripts: WakeEvent[][]): { service: DirectChatService; requests: 
   const { runtime, requests } = scriptedRuntime(scripts);
   const bus = createConversationBus();
   bus.subscribe((event) => "conversationId" in event && events.push(event));
-  const turns = createLeadTurns({ db, ledger, runtime, briefs: createBriefs({ db, ledger, runtime }), accessOf: accessWithoutConnectors(db), appTools: { for: () => [] }, bus });
+  const turns = createLeadTurns({ db, ledger, runtime, briefs: createBriefs({ db, ledger, runtime }), accessOf: accessWithoutConnectors(db), appTools: { for: () => [], artifactOnly: () => [] }, bus });
   return { service: createDirectChatService({ db, bus, turns }), requests };
 }
 
@@ -228,8 +228,11 @@ describe("direct chat", () => {
         runtime,
         briefs: createBriefs({ db, ledger, runtime }),
         accessOf: accessWithoutConnectors(db),
-        // A tool Rooms would offer. A Lead must not be given it.
-        appTools: { for: () => [{ name: "list_tasks", description: "", input: {}, step: () => ({ kind: "tasks", subject: "" }), run: async () => "" }] },
+        // A tool Rooms would offer. A Lead must not be given it. The one it keeps is writing a page.
+        appTools: {
+          for: () => [{ name: "list_tasks", description: "", input: {}, step: () => ({ kind: "tasks", subject: "" }), run: async () => "" }],
+          artifactOnly: () => [{ name: "write_artifact", description: "", input: {}, step: () => ({ kind: "artifact", subject: "" }), run: async () => "" }],
+        },
         bus,
       });
       const service = createDirectChatService({
@@ -254,7 +257,7 @@ describe("direct chat", () => {
       expect(turn.outside).toEqual({ name: "conduit-fleet", url: fleetUrl, maxCalls: 30 });
       expect(turn.access).toMatchObject({ kind: "repo", maxReads: 40, denied: ["/r/.claude/worktrees/secret"] });
       expect(turn.limits).toEqual({ effort: "thorough", firstTextTimeoutMs: 180_000 });
-      expect(turn.appTools).toEqual([]);
+      expect(turn.appTools?.map((tool) => tool.name)).toEqual(["write_artifact"]);
       expect(turn.systemPrompt).toContain("You are the Lead for Arlo");
       expect(turn.systemPrompt).toContain("fleet_spawn");
       expect(turn.systemPrompt).toContain("## Purpose\nA test.");

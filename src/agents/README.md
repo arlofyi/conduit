@@ -27,6 +27,12 @@ Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`
 | `agents.css` carries the part of Tailwind's base reset the components assume, scoped to `.agents-root` | Conduit runs Tailwind without its reset; unscoped it would restyle the whole app. `.agents-root` is also on `DIALOG_SURFACE` and `POPOVER_SURFACE`, which are drawn in a portal |
 | The Hire dialog says what an agent can do HERE | Inside Conduit an agent has no leads to ask and reads no repo (see `sidecars/agents/README.md`) |
 | `Avatar` centres its letter with grid, not flex | Conduit's WebKit drew the letter bottom-left in a small flex box (measured) |
+| `features/artifact/PageDock.tsx` loads its frame from the engine (`pageUrl`, checked by `pageFrame.ts`) instead of filling it from a string; `lib/sealArtifact.ts` is no longer called by it | A frame filled from a string takes on the window's own policy, and Conduit's allows no inline script. The engine seals and serves the page (`sidecars/agents`, `routes/artifactPages.ts`). `src/iframe.seam.test.ts` keeps this the app's only frame |
+| `features/dock/Dock.tsx` has `ChatWithDock`, and the dock is mounted inside `AgentView` and `LeadView`, not in a shell; `dockWidth.ts` holds the drag arithmetic; the width key is `conduit.dock.width` | Beside the workspace or the canvas a dock would change the box every terminal is fitted to |
+| `features/browser/`: `BrowserPane.tsx`, `BrowserSetup.tsx`, `setupRows.ts`, `installer.ts`, `BrowserButton.tsx` are new; `BrowserDock` takes `onUnavailable`; `useBrowser(ready)` and `useBrowserAvailability` in `api/queries.ts`; `lib/openOutside.ts` copied back | Conduit ships neither Chrome nor the library that drives it. The dock asks the engine which are here and shows the browser or what to set up; a refused call (`browser_unavailable`) is believed at once. The globe button is in the chat's header because Conduit has no shell bar for it |
+| `lib/serial.ts`, `setBrowserShown` in `api/browserLive.ts`, sent from `features/dock/Dock.tsx` | While an agent's chat is on show the engine is told so, in order, and the agent then opens pages in the browser instead of fetching them out of sight |
+| `features/dock/toggleEvent.ts`; the key is Option+Command+B (Ctrl+Alt+B elsewhere), decided in `src/browserKey.ts` | Rooms' Shift+Command+B is Conduit's task board |
+| `browser-driven` is a `tw:` utility in `tokens.css`, still under reduced motion | It was a utility in Rooms' `app.css`, which is not copied |
 | Four DOM tests name `happy-dom` themselves | Rooms' suite runs in happy-dom; Conduit's default is node |
 
 ## A project's Lead
@@ -53,8 +59,8 @@ its key and is never shown. Design: `docs/superpowers/specs/2026-12-08-services-
 ## Cut
 
 Not copied, with a comment where each was cut: the services tab in an agent's pane, the product dialog,
-started-session cards, artifact cards and the dock, task and doc links, rooms, the in-app
-browser, Rooms' own shell, settings and theme picker.
+started-session cards, task and doc links, rooms,
+Rooms' own shell, settings and theme picker.
 
 ## Two things that will bite
 

@@ -60,6 +60,12 @@ export interface AppTool {
   step(input: Record<string, unknown>): ReplyStep;
   /** Does it, and returns what the speaker is told. */
   run(input: Record<string, unknown>): Promise<string>;
+  /**
+   * Set when, for this turn, this tool should be used in place of a built-in one. The
+   * first call to that one is answered with `say` instead of running (repoGuard.ts,
+   * `preferring`); a second call goes through, in case this tool could not do the job.
+   */
+  instead?: { of: string; say: string };
 }
 
 /** How many calls to app tools a wake may make when someone is waiting on its reply. */

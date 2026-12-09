@@ -208,6 +208,29 @@ export function allowingOutside(guard: ToolGuard, server: string, maxCalls: numb
   };
 }
 
+// ---- One tool in place of another, for a turn ----
+
+/**
+ * Sends the first call to each of `preferred` elsewhere, once. A tool's description can
+ * say "use me and not WebFetch" and go unread: the model reaches for the tool it knows.
+ * This is the same request made where it cannot be missed. Only once, because the other
+ * tool may not manage that page, and then the choice is the agent's again. It never
+ * allows anything the guard it wraps refuses.
+ */
+export function preferring(guard: ToolGuard, preferred: readonly { of: string; say: string }[]): ToolGuard {
+  const waiting = new Map(preferred.map(({ of, say }) => [of, say]));
+
+  return {
+    check(toolName, toolInput) {
+      const say = waiting.get(toolName);
+      if (say === undefined) return guard.check(toolName, toolInput);
+
+      waiting.delete(toolName);
+      return deny(say);
+    },
+  };
+}
+
 // ---- Hired agents: the web, and nothing on this machine ----
 
 export const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;

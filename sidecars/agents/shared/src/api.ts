@@ -399,6 +399,8 @@ export interface ArtifactsResponse {
 
 export interface ArtifactResponse {
   artifact: Artifact;
+  /** Where the page is served for a frame: a loopback address carrying the page's own key. Never shown. */
+  pageUrl: string;
 }
 
 // ---- Products ----
@@ -461,6 +463,8 @@ export type ApiErrorCode =
   | "invalid_request"
   | "unauthorized"
   | "conflict"
+  /** The browser inside the app has no Chrome or no driver library here. The window offers to set it up. */
+  | "browser_unavailable"
   | "internal";
 
 export interface ApiErrorBody {

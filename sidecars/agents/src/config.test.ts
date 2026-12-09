@@ -41,10 +41,10 @@ describe("the sidecar's settings", () => {
 
 describe("what is closed inside Conduit", () => {
   it("closes sessions, terminals and the browser, whole path segments only", () => {
-    for (const path of ["/api/sessions", "/api/sessions/s1/terminal", "/api/session-tools/x", "/api/browser", "/api/browser/open"]) {
+    for (const path of ["/api/sessions", "/api/sessions/s1/terminal", "/api/session-tools/x"]) {
       expect(isBlockedWhenEmbedded(path), path).toBe(true);
     }
-    for (const path of ["/api/agents", "/api/schedules", "/api/conversations/c1/messages", "/api/events", "/api/projects", "/api/sessionsX", "/api/browsers"]) {
+    for (const path of ["/api/agents", "/api/schedules", "/api/conversations/c1/messages", "/api/events", "/api/projects", "/api/sessionsX", "/api/browser", "/api/browser/tabs"]) {
       expect(isBlockedWhenEmbedded(path), path).toBe(false);
     }
     expect(EMBEDDED_BLOCKED_PATHS.length).toBeGreaterThan(0);

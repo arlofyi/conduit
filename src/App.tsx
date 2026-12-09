@@ -1,3 +1,5 @@
+import { browserKey } from "./browserKey";
+import { TOGGLE_BROWSER_DOCK } from "./agents/features/dock/toggleEvent";
 import { useEffect, useRef, useState, useCallback } from "react";
 import type { SessionMoved } from "./appControl";
 import { listen } from "@tauri-apps/api/event";
@@ -304,6 +306,16 @@ export default function App() {
         const st = useStore.getState();
         if (pk.kind === "split") st.splitActiveTab(r.projectId, pk.side);
         else st.focusPaneToward(r.projectId, pk.side);
+        return;
+      }
+      // ⌥⌘B (Ctrl+Alt+B elsewhere): the in-app browser beside the chat on show. Only a
+      // chat page listens (agents/features/dock/Dock.tsx); on any other page the key is left alone.
+      if (browserKey(e, isMacPlatform(navigator.platform || navigator.userAgent))) {
+        const r = router.current();
+        if (r.name !== "agent" && r.name !== "lead") return;
+        e.preventDefault();
+        e.stopPropagation();
+        window.dispatchEvent(new Event(TOGGLE_BROWSER_DOCK));
         return;
       }
       // ⇧⌘B: toggle the task board overlay for the selected project (no native menu

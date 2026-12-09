@@ -584,8 +584,10 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   differs: a missing row is `undefined` in Node and `null` in Bun. Two test runs must both
   be green: `pnpm test` (Node, real module) and
   `bunx --bun vitest run --config vitest.bun.config.ts` (Bun, the stand-in).
-- **Embedded, nothing reaches a session, a terminal, a repo or the browser**: the tools
-  (`appTools.ts` `embedded`), the routes (`isBlockedWhenEmbedded`) and their timers. Rooms'
+- **Embedded, nothing reaches a session, a terminal or a repo**: the tools
+  (`appTools.ts` `embedded`), the routes (`isBlockedWhenEmbedded`) and their timers. (The
+  in-app browser is open here, behind its own gate: see "Where artifacts and the in-app
+  browser live".) Rooms'
   agents drive tmux on Conduit's own socket and have leads read repos; neither passes the
   input gate or the private-session rules. To give an agent one of these back, route it
   through Conduit's own doors (`write_machine`, `session_is_private`), not around them.
@@ -623,7 +625,8 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   `playwright-core` finds its files through `__dirname`, which Bun fixes to the BUILD
   machine's folder; the engine then stopped at start on every other machine, and every
   test passed because every test ran where it was built (CI too: it runs what it just
-  built). `build.ts` now leaves the library out (`runtime/noBrowser.ts`) and
+  built). `build.ts` now leaves the library out (`runtime/browserLib.ts`, which loads it
+  from the data folder instead) and
   `assertStandsAlone` fails the build if the output contains the build folder's path.
   Never "fix" that check by excluding a path: leave the offending library out instead.
 - **Windows blocks an unsigned engine.** Smart App Control refused the `.exe` ("An
@@ -669,6 +672,77 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   `src/agents/tokens.css` is imported LAST in `src/tailwind.css`: the `initial` resets
   there clear any token defined before them, which then silently makes no CSS.
 - Design: `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
+
+## Where artifacts and the in-app browser live
+
+Two things from Rooms that open in a dock at the right of a chat: a page an agent wrote
+(an artifact), and a browser the person and a hired agent share. Engine:
+`routes/artifactPages.ts`, `browser/availability.ts`, `runtime/browserLib.ts`. Window:
+`src/agents/features/{dock,artifact,browser}/`, `src/browserKey.ts`, `src/browserSetup.ts`.
+Rust: `browser_lib.rs`.
+
+- **The dock belongs to a chat page and to nothing else** (`ChatWithDock` in `AgentView`
+  and `LeadView`). Never mount it beside the workspace or the canvas: it would change the
+  box every terminal is fitted to. The key is Option+Command+B (Ctrl+Alt+B elsewhere),
+  decided in `browserKey.ts`; Rooms' Shift+Command+B is the task board here. `App.tsx`
+  sends a window event only on an `agent` or `lead` route.
+- **A page is loaded from the engine, never from a string.** Rooms fills the frame with
+  `srcdoc`; such a frame takes on the window's own policy, and Conduit's allows no inline
+  script, so every page's scripts would be blocked. The engine serves the page at
+  `/api/artifact-pages/<id>?key=…` with the sealing policy as a HEADER (`PAGE_POLICY`:
+  no connections, forms or images from the network; scripts only inline or from three
+  CDNs, styles and fonts from Google's) and as a meta tag first in the document. A page's
+  script can still navigate its own frame to another port on this computer (a blind GET;
+  the window's `frame-src` cannot name one port).
+- **That route is mounted BEFORE the engine's token check** (a frame cannot send a
+  header) and has its own door: a key derived per artifact from
+  `<engine data dir>/artifact-page-key`, any `Origin` refused first, and one answer for
+  a wrong key and an unknown id. The keyed address (`pageUrl`) is never logged.
+- **`frame-src` is `http://127.0.0.1:*`, and `PageDock.tsx` holds the app's only frame.**
+  `src/iframe.seam.test.ts` fails on a second `<iframe` anywhere in `src/`, on a frame
+  that is not `sandbox="allow-scripts"` alone, and on any other `frame-src`. `frameSrc`
+  (`pageFrame.ts`) accepts only the engine's own page route on 127.0.0.1.
+- **A project's Lead may write a page and nothing else of the app's own**
+  (`appTools.artifactOnly`, `LEAD_APP_TOOLS`; its prompt test names exactly that). The
+  browser's four tools go to hired agents only.
+- **Conduit ships neither Chrome nor the library that drives it.** `playwright-core`
+  cannot be compiled into the engine (see "Where the agents engine lives"), so
+  `browser_lib.rs` downloads the registry's tarball for ONE pinned version with `curl`,
+  refuses it unless it hashes to `SHA512_HEX`, and unpacks it with the system `tar` into
+  `<dataDir>/agents/browser-lib/<version>/package`. The file `current` names the version;
+  it is written LAST and removed FIRST, so the engine never loads half a library. No npm,
+  no Node. Tests hold the hash to the engine lockfile's `integrity` and the version to
+  `WANTED_VERSION` and `package.json`: bumping one means bumping all four.
+- **The browser is on exactly while Chrome and the wanted library are both here, asked
+  on every call** (`availability.ts`; never cached, so installing needs no restart).
+  Otherwise the browser's routes answer `browser_unavailable` (404) and a hired agent is
+  not offered the tools. `GET /api/browser/availability` always answers. The dock believes
+  a refusal at once, over an answer from a moment ago (`browserDockShows`).
+- **An agent with the browser is told to use it, in three places, because one was not
+  enough.** A line in `browser_open`'s description went unread twice (2026-12-09): an
+  agent that knows WebFetch reaches for it by habit. So `withBrowser` (`prompts.ts`,
+  applied in `leadTurns.ts`, the one place a turn's prompt and tools meet) adds a "Your
+  browser" section to the system prompt of any turn given the browser's tools; and while
+  an agent's chat is on show (`POST /api/browser/shown`, sent in order by
+  `setBrowserShown` from `Dock.tsx`), `preferring` (`repoGuard.ts`) answers the turn's
+  FIRST WebFetch with "open it with browser_open". Only the first: a deny with no way
+  through would strand the agent on a page headless Chrome cannot open.
+- **`chromePaths.json` is read by the engine and by Rust** (`include_str!`), so the
+  welcome, Settings and the engine agree on where Chrome is looked for. Chrome is found,
+  never installed. A place under an unset Windows variable is left out, never looked for
+  without its root.
+- **`current` is a name, never a path**, on both sides (`installedVersion`,
+  `installed_version`): the loader `require`s what it names.
+- **Three places say what is missing, from two modules.** The welcome row and Settings →
+  General use `src/browserSetup.ts` / `welcome/setupRows.ts`; the dock uses
+  `agents/features/browser/setupRows.ts`, because `src/agents` imports nothing of
+  Conduit's. Change the wording in both.
+- **Verified by running a debug build on macOS (2026-12-09):** the driver's download and
+  install, `playwright-core` loaded from disk inside the Bun-compiled engine driving
+  Chrome, and `assertStandsAlone` with the loader. **NOT verified:** an artifact page
+  drawing in its frame under the real policy (`tauri dev` applies none); `tar` and
+  everything else on Windows and Linux.
+- Design: `docs/superpowers/specs/2026-12-09-artifacts-and-browser-design.md`.
 
 ## Where services live
 
@@ -3787,7 +3861,8 @@ now wants proof that the caller can read this user's data directory.
   only an OS sandbox separates them, and Conduit does not provide one. These checks are for
   other users, sandboxed apps, and anything that only has a port number.
 - **The webview has a content security policy** (`tauri.conf.json`). No inline or remote
-  script; `blob:` is allowed for scripts and workers because the plugin sandbox builds its
+  script; frames only from this computer's loopback, for the one frame the app has (see
+  "Where artifacts and the in-app browser live"); `blob:` is allowed for scripts and workers because the plugin sandbox builds its
   worker that way. `dangerousDisableAssetCspModification: ["style-src"]` is required: Tauri
   otherwise adds a nonce to `style-src`, which makes browsers ignore `'unsafe-inline'`, and
   React, Monaco and xterm all set inline styles. A blocked load is logged locally

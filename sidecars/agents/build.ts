@@ -62,8 +62,8 @@ async function compile(triple: string, outfile: string): Promise<void> {
         name: "node-sqlite-on-bun",
         setup(build) {
           build.onResolve({ filter: /^node:sqlite$/ }, () => ({ path: resolve(here, "runtime/sqlite.ts") }));
-          // Left out, not compiled in: see runtime/noBrowser.ts for why it cannot be.
-          build.onResolve({ filter: /^playwright-core$/ }, () => ({ path: resolve(here, "runtime/noBrowser.ts") }));
+          // Left out, not compiled in, and loaded from the data folder instead: see runtime/browserLib.ts.
+          build.onResolve({ filter: /^playwright-core$/ }, () => ({ path: resolve(here, "runtime/browserLib.ts") }));
         },
       },
     ],
@@ -91,7 +91,7 @@ function assertStandsAlone(outfile: string): void {
     if (at === -1) continue;
     const around = built.subarray(Math.max(0, at - 60), at + spelling.length + 140).toString("latin1").replace(/[^\x20-\x7e]+/g, " ");
     console.error(`The binary names the folder it was built in, so it would only run here:\n  ...${around}...`);
-    console.error("Something compiled in finds its own files by path. Leave it out of the build (see runtime/noBrowser.ts).");
+    console.error("Something compiled in finds its own files by path. Leave it out of the build (see runtime/browserLib.ts).");
     process.exit(1);
   }
 }

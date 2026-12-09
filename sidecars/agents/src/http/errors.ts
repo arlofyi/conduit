@@ -6,6 +6,7 @@ const STATUS: Record<ApiErrorCode, ContentfulStatusCode> = {
   unauthorized: 401,
   not_found: 404,
   conflict: 409,
+  browser_unavailable: 404,
   internal: 500,
 };
 

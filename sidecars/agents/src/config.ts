@@ -46,7 +46,7 @@ export interface Config {
 }
 
 /** Route prefixes that answer "not found" when embedded. Whole path segments only. */
-export const EMBEDDED_BLOCKED_PATHS = ["/api/sessions", "/api/session-tools", "/api/browser"] as const;
+export const EMBEDDED_BLOCKED_PATHS = ["/api/sessions", "/api/session-tools"] as const;
 
 export function isBlockedWhenEmbedded(path: string): boolean {
   return EMBEDDED_BLOCKED_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));

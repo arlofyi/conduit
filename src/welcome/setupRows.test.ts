@@ -149,3 +149,44 @@ describe("the step's title and lead", () => {
     );
   });
 });
+
+describe("the in-app browser's row", () => {
+  const browser = (chrome: boolean, libraryVersion: string | null) => ({
+    chrome,
+    library: libraryVersion === "2",
+    libraryVersion,
+    wantedVersion: "2",
+  });
+  const rowFor = (b: ReturnType<typeof browser> | undefined) =>
+    setupRows({ ...base, browser: b }, null).optional.find((r) => r.id === "browser");
+
+  it("is left out when Conduit did not say (an older build's facts)", () => {
+    expect(rowFor(undefined)).toBeUndefined();
+  });
+
+  it("is optional, and ready with Chrome and the driver", () => {
+    expect(setupRows({ ...base, browser: browser(true, "2") }, null).needed.map((r) => r.id)).not.toContain("browser");
+    expect(rowFor(browser(true, "2"))).toMatchObject({ state: "ready", found: "Ready", fix: [], without: null });
+  });
+
+  it("offers Conduit's own install for the driver, with no line to paste", () => {
+    const row = rowFor(browser(true, null))!;
+    expect(row.state).toBe("missing");
+    expect(row.fix).toEqual([{ say: "Conduit downloads a small driver that runs Chrome for your agents.", install: "browser" }]);
+    expect(row.without).toBe("Without it agents cannot browse the web beside their chat.");
+  });
+
+  it("says an older driver needs an update", () => {
+    const row = rowFor(browser(true, "1"))!;
+    expect(row.state).toBe("partial");
+    expect(row.fix[0]).toEqual({ say: "The driver here is older than this version of Conduit needs. Install the new one:", install: "browser" });
+  });
+
+  it("sends you to Chrome's page when Chrome is missing", () => {
+    const row = rowFor(browser(false, "2"))!;
+    expect(row.state).toBe("partial");
+    expect(row.fix).toEqual([{ say: "It uses the Google Chrome on this computer, and found none.", link: { label: "Get Chrome", url: "https://www.google.com/chrome/" } }]);
+
+    expect(rowFor(browser(false, null))!.fix.map((s) => s.install ?? s.link?.label)).toEqual(["browser", "Get Chrome"]);
+  });
+});

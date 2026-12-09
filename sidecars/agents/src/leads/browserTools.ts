@@ -14,7 +14,10 @@ import type { AppTool } from "./runtime";
  * sign-ins and none of yours: an agent is signed in only where you signed
  * that browser in yourself.
  */
-export function browserTools(browser: Pick<InAppBrowser, "as">, speaker: Project): AppTool[] {
+export function browserTools(browser: Pick<InAppBrowser, "as"> & Partial<Pick<InAppBrowser, "watched">>, speaker: Project): AppTool[] {
+  // Asked as the turn begins. With this agent's chat on show, the
+  // person expects to see where the agent goes: a page fetched out of sight is not that.
+  const onShow = browser.watched?.() ?? false;
   const mine = browser.as(speaker.id);
   const element = z.number().int().min(1).describe("The number the page's last reading gave the element.");
 
@@ -22,9 +25,20 @@ export function browserTools(browser: Pick<InAppBrowser, "as">, speaker: Project
     {
       name: "browser_open",
       description:
+        (onShow
+          ? "The person is at this chat right now and watches the browser beside it. To read or look at a web page, use this and not WebFetch, so they see what you see. "
+          : "") +
         "Open a web page in the app's browser and read it. Use it when a page has to be seen as a person sees it, or worked: clicked, filled in, signed into. " +
         "For looking something up, the web search you already have is quicker. The person can see this browser and may be watching.",
       input: { url: z.string().min(1).describe("The address to open: example.com/pricing.") },
+      ...(onShow
+        ? {
+            instead: {
+              of: "WebFetch",
+              say: "The person is at this chat and watches the browser beside it. Open that page with browser_open so they see it. If the browser cannot open it, use WebFetch again.",
+            },
+          }
+        : {}),
       step: ({ url }) => ({ kind: "web_page", subject: String(url) }),
       run: async ({ url }) => describeReading(await mine.open(String(url))),
     },

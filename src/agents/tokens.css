@@ -126,3 +126,25 @@
   flex-shrink: 0;
   -webkit-app-region: drag;
 }
+
+/* The edge of the browser's page while an agent is driving it (features/browser/BrowserView.tsx). */
+@utility browser-driven {
+  box-shadow:
+    inset 0 0 0 2px var(--accent),
+    inset 0 0 44px 2px color-mix(in srgb, var(--accent) 38%, transparent);
+  animation: browser-driven 2.4s ease-in-out infinite;
+}
+
+@keyframes browser-driven {
+  50% {
+    box-shadow:
+      inset 0 0 0 2px var(--accent),
+      inset 0 0 22px 0 color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tw\:browser-driven {
+    animation: none;
+  }
+}

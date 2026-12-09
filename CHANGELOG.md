@@ -5,6 +5,19 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — pages from your agents.** A hired agent, a connected service or a project's
+  Lead can answer with a page: a plan laid out, options side by side, a diagram. A card
+  under the reply opens it in a panel beside the chat, which you can widen, fill the
+  window with, or step through when there are several. A page is sealed: it cannot send
+  anything out or read anything on your computer, and may load scripts and fonts only from
+  a short list of public libraries.
+- **Added — a browser beside the chat.** Open it with the globe button in a chat's header
+  or ⌥⌘B (Ctrl+Alt+B on Windows and Linux). Browse there yourself, or ask a hired agent
+  to: you see its cursor move and can take over at any moment. It keeps its own sign-ins,
+  apart from yours. It runs the Google Chrome on your computer through a small driver
+  that Conduit downloads when you ask, from the welcome, Settings → General, or the panel
+  itself; until both are there, the panel says what is missing.
+
 - **Added — plugins can run in the background.** A full-access plugin can keep one program
   of its own running for as long as it is on and Conduit is open. It belongs to no single
   window, so closing a window does not stop it. The approval dialog shows the program and

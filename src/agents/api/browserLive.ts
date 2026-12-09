@@ -1,3 +1,4 @@
+import { serial } from "@agents/lib/serial";
 import { browserRoutes, type BrowserInput, type BrowserNotice, type BrowserResponse, type NavigateRequest, type PointerAction } from "@rooms/shared";
 import { useSyncExternalStore } from "react";
 import type { ScopedMutator } from "swr";
@@ -81,6 +82,18 @@ export function browserActions(mutate: ScopedMutator) {
 /** Something done over the picture of the page. Nothing waits on it: by the time one failed, the next has been sent. */
 export function sendBrowserInput(tabId: string, input: BrowserInput): void {
   void sendJson<void>("POST", browserRoutes.input(tabId), input).catch(() => undefined);
+}
+
+const inOrder = serial();
+
+/**
+ * Says an agent's chat is on show here, or no longer is. While one is, the person is
+ * there to watch, and an agent asked about a page opens it in the browser, not out of
+ * sight. One at a time: going from one chat to another says "no" then "yes", and the
+ * two must land in that order.
+ */
+export function setBrowserShown(shown: boolean): void {
+  void inOrder(() => sendJson<void>("POST", browserRoutes.shown(), { shown }));
 }
 
 export function setBrowserView(width: number, height: number, watching: boolean): void {
