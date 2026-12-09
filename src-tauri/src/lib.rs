@@ -604,12 +604,18 @@ fn pty_spawn(
     // at approval, never the live folder -- and, unless the session is private or has its
     // own MCP allowlist, its MCP servers. Delivered like app control, never strict. A
     // plugin that cannot be read contributes nothing; nothing here fails the spawn.
-    let plugin_contributors =
-        if !shell_only && (is_claude_session || agent == crate::agent::AgentId::CommandCode) {
-            plugin_agent::contributors(&store)
-        } else {
-            Vec::new()
-        };
+    // Command Code reads plugins only when its block will be written: the same condition as
+    // the worktree `.mcp.json` below (a worktree it does not take as a flag, with fleet MCP).
+    let command_code_gets_block = agent == crate::agent::AgentId::CommandCode
+        && worktree_name.is_some()
+        && !adapter.supports_worktree()
+        && gets_fleet_mcp
+        && adapter.project_mcp_config_rel_path().is_some();
+    let plugin_contributors = if !shell_only && (is_claude_session || command_code_gets_block) {
+        plugin_agent::contributors(&store)
+    } else {
+        Vec::new()
+    };
     let plugin_block = plugin_agent::mcp_block(
         &plugin_contributors,
         store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id),

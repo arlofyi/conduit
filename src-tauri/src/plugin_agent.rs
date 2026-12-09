@@ -24,6 +24,8 @@ pub struct Contributor {
     pub id: String,
     pub has_skills: bool,
     pub servers: BTreeMap<String, McpServerContribution>,
+    /// The plugin's live folder, for `${pluginDir}` in a stdio server. Never logged.
+    pub dir: PathBuf,
 }
 
 /// Every plugin that passes `may_run` right now (none in a no-plugins launch).
@@ -70,6 +72,7 @@ fn contributors_in(
                 id: rec.id.clone(),
                 has_skills: !m.contributes.skills.is_empty(),
                 servers: m.contributes.mcp_servers,
+                dir: std::path::absolute(&dir).unwrap_or(dir),
             })
         })
         .collect()
@@ -91,7 +94,9 @@ pub fn plugin_dirs(
 }
 
 /// `plugin_dirs` over the real snapshots (`<dataDir>/plugin-agent/<id>/`), as
-/// strings for `--plugin-dir`.
+/// strings for `--plugin-dir`. A snapshot being swapped at this very moment
+/// (`write_snapshot_in` renames the old one aside first) can make one spawn miss
+/// that plugin's skills; the next spawn has them.
 pub fn session_plugin_dirs(contributors: &[Contributor]) -> Vec<String> {
     plugin_dirs(contributors, Path::is_dir, &base_dir())
         .into_iter()
@@ -99,9 +104,16 @@ pub fn session_plugin_dirs(contributors: &[Contributor]) -> Vec<String> {
         .collect()
 }
 
-/// PURE. `conduit-plugin-<id>-<name>`.
+/// PURE. `plugin-<id with '.' as '_'>_<name>`. `_` is in neither the id grammar nor
+/// the server-name grammar, so the last `_` splits id from name and two plugins can
+/// never share a key; the `plugin-` prefix keeps it off every Conduit server name.
 pub fn server_key(plugin_id: &str, name: &str) -> String {
-    format!("conduit-plugin-{plugin_id}-{name}")
+    format!("plugin-{}_{name}", plugin_id.replace('.', "_"))
+}
+
+/// PURE. Every `${pluginDir}` in `s` replaced by `dir`, verbatim.
+pub fn expand_plugin_dir(s: &str, dir: &Path) -> String {
+    s.replace("${pluginDir}", &dir.to_string_lossy())
 }
 
 /// PURE. The `{"mcpServers": {...}}` block for a session, or None when there is
@@ -116,19 +128,28 @@ pub fn mcp_block(contributors: &[Contributor], private: bool, strict: bool) -> O
             let v = if s.command.is_empty() {
                 serde_json::json!({ "type": "http", "url": s.url })
             } else {
+                let x = |v: &str| expand_plugin_dir(v, &c.dir);
                 let mut o = serde_json::Map::new();
-                o.insert("command".into(), s.command.clone().into());
+                o.insert("command".into(), x(&s.command).into());
                 if !s.args.is_empty() {
-                    o.insert("args".into(), serde_json::json!(s.args));
+                    let args: Vec<String> = s.args.iter().map(|a| x(a)).collect();
+                    o.insert("args".into(), serde_json::json!(args));
                 }
                 if !s.env.is_empty() {
-                    o.insert("env".into(), serde_json::json!(s.env));
+                    let env: BTreeMap<&String, String> =
+                        s.env.iter().map(|(k, v)| (k, x(v))).collect();
+                    o.insert("env".into(), serde_json::json!(env));
                 }
                 serde_json::Value::Object(o)
             };
-            // Ids and names may both hold `-`, so `foo`+`bar-x` and `foo-bar`+`x` share a
-            // key. The first keeps it: one plugin never replaces another's server.
-            servers.entry(server_key(&c.id, name)).or_insert(v);
+            let key = server_key(&c.id, name);
+            // An id with `..` (valid) would give `__`, which Claude reads as the
+            // separator in `mcp__<server>__<tool>`: such a plugin offers no servers.
+            if key.contains("__") {
+                continue;
+            }
+            let fresh = servers.insert(key, v).is_none();
+            debug_assert!(fresh, "two plugin servers share a key");
         }
     }
     if servers.is_empty() {
@@ -352,22 +373,44 @@ mod tests {
                 .iter()
                 .map(|(n, s)| (n.to_string(), s.clone()))
                 .collect(),
+            dir: PathBuf::from(format!("/plugins/{id}")),
         }
     }
 
     #[test]
     fn server_keys_are_namespaced() {
-        assert_eq!(server_key("linear", "api"), "conduit-plugin-linear-api");
-        for reserved in [
-            "conduit-app",
-            "conduit-fleet",
-            "conduit-root",
-            "conduit-machines",
-            "conduit-docs",
-        ] {
-            // Every key carries the prefix, which no built-in server name has.
-            assert!(!reserved.starts_with("conduit-plugin-"));
-            assert_ne!(server_key("app", "x"), reserved);
+        assert_eq!(server_key("linear", "api"), "plugin-linear_api");
+        assert_eq!(server_key("com.acme", "api"), "plugin-com_acme_api");
+    }
+
+    const CONDUIT_SERVERS: &[&str] = &[
+        "conduit-app",
+        "conduit-fleet",
+        "conduit-root",
+        "conduit-machines",
+        "conduit-docs",
+        "conduit-plugins",
+    ];
+
+    #[test]
+    fn keys_never_hit_a_conduit_server_and_are_distinct() {
+        let pairs = [
+            ("a.b", "c"),
+            ("a", "b-c"),
+            ("a-b", "c"),
+            ("conduit", "app"),
+            ("conduit-app", "x"),
+            ("com.acme.tools", "api-2"),
+            ("x9", "0"),
+            ("app", "fleet"),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for (id, name) in pairs {
+            assert!(crate::plugins::is_valid_id(id) && crate::plugins::is_mcp_server_name(name));
+            let k = server_key(id, name);
+            assert!(!CONDUIT_SERVERS.contains(&k.as_str()), "{k}");
+            assert!(!k.contains("__") && !k.contains('.'), "{k}");
+            assert!(seen.insert(k.clone()), "duplicate key {k}");
         }
     }
 
@@ -401,13 +444,13 @@ mod tests {
         let got: serde_json::Value = serde_json::from_str(&block).unwrap();
         let want = serde_json::json!({
             "mcpServers": {
-                "conduit-plugin-linear-api": {
+                "plugin-linear_api": {
                     "command": "node",
                     "args": ["srv.js", "--x"],
                     "env": {"TOKEN": "t"}
                 },
-                "conduit-plugin-linear-bare": {"command": "bin"},
-                "conduit-plugin-web-remote": {"type": "http", "url": "https://e.com/mcp"}
+                "plugin-linear_bare": {"command": "bin"},
+                "plugin-web_remote": {"type": "http", "url": "https://e.com/mcp"}
             }
         });
         assert_eq!(got, want);
@@ -421,16 +464,64 @@ mod tests {
     }
 
     #[test]
-    fn a_colliding_key_is_never_replaced_by_a_later_plugin() {
+    fn plugins_whose_old_keys_collided_both_keep_their_server() {
         let cs = vec![
             contributor("foo", false, &[("bar-x", stdio("first", &[], &[]))]),
             contributor("foo-bar", false, &[("x", stdio("second", &[], &[]))]),
         ];
         let v: serde_json::Value =
             serde_json::from_str(&mcp_block(&cs, false, false).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["plugin-foo_bar-x"]["command"], "first");
+        assert_eq!(v["mcpServers"]["plugin-foo-bar_x"]["command"], "second");
+        assert_eq!(v["mcpServers"].as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_id_with_a_double_dot_offers_no_servers() {
+        let cs = vec![contributor("a..b", false, &[("s", stdio("x", &[], &[]))])];
+        assert!(mcp_block(&cs, false, false).is_none());
+    }
+
+    #[test]
+    fn plugin_dir_is_expanded() {
+        let d = Path::new("/Users/me/My Plugins/acme");
+        assert_eq!(expand_plugin_dir("node", d), "node");
         assert_eq!(
-            v["mcpServers"]["conduit-plugin-foo-bar-x"]["command"],
-            "first"
+            expand_plugin_dir("${pluginDir}/srv.js", d),
+            "/Users/me/My Plugins/acme/srv.js"
+        );
+        assert_eq!(
+            expand_plugin_dir("${pluginDir}:${pluginDir}", d),
+            "/Users/me/My Plugins/acme:/Users/me/My Plugins/acme"
+        );
+    }
+
+    #[test]
+    fn a_stdio_server_names_its_own_folder_but_a_url_is_left_alone() {
+        let cs = vec![contributor(
+            "acme",
+            false,
+            &[
+                (
+                    "local",
+                    stdio(
+                        "${pluginDir}/bin/srv",
+                        &["--root", "${pluginDir}"],
+                        &[("HOME_OF", "${pluginDir}/data")],
+                    ),
+                ),
+                ("remote", http("https://e.com/${pluginDir}")),
+            ],
+        )];
+        let v: serde_json::Value =
+            serde_json::from_str(&mcp_block(&cs, false, false).unwrap()).unwrap();
+        let l = &v["mcpServers"]["plugin-acme_local"];
+        assert_eq!(l["command"], "/plugins/acme/bin/srv");
+        assert_eq!(l["args"], serde_json::json!(["--root", "/plugins/acme"]));
+        assert_eq!(l["env"]["HOME_OF"], "/plugins/acme/data");
+        assert_eq!(
+            v["mcpServers"]["plugin-acme_remote"]["url"],
+            "https://e.com/${pluginDir}"
         );
     }
 
@@ -510,6 +601,7 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].id, "good");
         assert!(!got[0].has_skills);
+        assert_eq!(got[0].dir, plugins.join("good"));
         assert_eq!(got[0].servers.keys().collect::<Vec<_>>(), vec!["api"]);
 
         assert!(contributors_in(&plugins, &records, true).is_empty());
