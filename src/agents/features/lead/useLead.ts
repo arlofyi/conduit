@@ -80,3 +80,19 @@ export function useLead(projectId: string, projectExists: boolean): { phase: Lea
 
   return { phase: leadPhase({ projectExists, addresses, opened }), retry };
 }
+
+/**
+ * Hands the engine a project's Lead addresses once, outside the Lead's own page: the Work
+ * view does this before it hands a task to a Lead, since the engine can only run a Lead's
+ * turn after it. The same two calls as the hook above, and the addresses are kept nowhere.
+ * Rejects with words fit for the screen.
+ */
+export async function openLeadLink(projectId: string): Promise<void> {
+  try {
+    const given = await invoke<LeadAddresses>("lead_endpoint", { projectId });
+    const body: OpenLeadRequest = { projectId, fleetUrl: given.fleetUrl, newsUrl: given.newsUrl };
+    await sendJson<OpenLeadResponse>("POST", LEAD_OPEN_ROUTE, body);
+  } catch (cause) {
+    throw new Error(failureWords(cause));
+  }
+}

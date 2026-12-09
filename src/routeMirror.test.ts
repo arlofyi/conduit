@@ -97,6 +97,12 @@ describe("mirrorOf", () => {
     });
   });
 
+  it("Work with a task open mirrors as Work: the open task lives in the route alone", () => {
+    const prev = base({ selectedRootChatId: "c1" });
+    expect(mirrorOf({ name: "work", taskId: "task_1" }, prev)).toEqual(mirrorOf({ name: "work" }, prev));
+    expect(mirrorOf({ name: "work", taskId: "task_1" }, prev).globalView).toBe("work");
+  });
+
   it.each(["now", "work", "docs"] as const)("%s keeps the last project and clears the room", (v) => {
     const prev = base({ selectedRootChatId: "c1", canvasOpen: true });
     expect(mirrorOf({ name: v }, prev)).toEqual({

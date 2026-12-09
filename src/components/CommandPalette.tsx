@@ -101,6 +101,20 @@ function buildCommands(close: () => void): Command[] {
     });
   }
 
+  // --- Work, the task tracker. Offered whatever page shows: both go to the Work page, which
+  // says so itself when agents are switched off.
+  act("go-work", "Go to Work", () => st.openGlobalView("work"), { section: "View", hint: "tasks" });
+  act(
+    "work-new-task",
+    "Work: new task",
+    () => {
+      // The Work page opens its quick-add box when it sees this (components/WorkPanel.tsx).
+      st.sendCommand({ kind: "new-task" });
+      st.openGlobalView("work");
+    },
+    { section: "View", hint: "task" },
+  );
+
   // --- Project lifecycle.
   act("new-project", "New project…", () => st.setNewProjectDialog("create"), {
     section: "Project",

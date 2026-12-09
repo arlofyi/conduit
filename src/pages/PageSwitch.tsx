@@ -65,7 +65,7 @@ export function PageSwitch({ route }: { route: Route }) {
     case "work":
       return (
         <ErrorBoundary key="work" name="work">
-          <WorkPage />
+          <WorkPage taskId={route.taskId ?? null} />
         </ErrorBoundary>
       );
     case "docs":

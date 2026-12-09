@@ -9,7 +9,9 @@ export type Route =
   | { name: "canvas" }
   | { name: "room"; chatId: string }
   | { name: "now" }
-  | { name: "work" }
+  /** The task tracker. `taskId` is the task open in front of the board (`/work/t/<taskId>`).
+   *  Whether that task exists is the page's to say: the list arrives from the agents engine. */
+  | { name: "work"; taskId?: string }
   | { name: "docs" }
   | { name: "agent"; agentId: string }
   | { name: "lead"; projectId: string }
@@ -29,8 +31,11 @@ export function parseRoute(path: string): Route {
     const seg = raw.map(decodeURIComponent);
     const [head, a, b, c] = seg;
     switch (head) {
-      case "canvas": case "now": case "work": case "docs":
+      case "canvas": case "now": case "docs":
         return seg.length === 1 ? { name: head } : HOME;
+      case "work":
+        if (seg.length === 1) return { name: "work" };
+        return seg.length === 3 && a === "t" ? { name: "work", taskId: b } : HOME;
       case "rooms":
         return seg.length === 2 ? { name: "room", chatId: a } : HOME;
       case "agents":
@@ -60,7 +65,8 @@ export function formatRoute(r: Route): string {
   const e = encodeURIComponent;
   switch (r.name) {
     case "home": return "/";
-    case "canvas": case "now": case "work": case "docs": return "/" + r.name;
+    case "canvas": case "now": case "docs": return "/" + r.name;
+    case "work": return r.taskId ? `/work/t/${e(r.taskId)}` : "/work";
     case "room": return `/rooms/${e(r.chatId)}`;
     case "agent": return `/agents/${e(r.agentId)}`;
     case "lead": return `/lead/${e(r.projectId)}`;
@@ -79,6 +85,7 @@ export function sameRoute(a: Route, b: Route): boolean {
     return a.projectId === b.projectId && a.mode === b.mode
       && (a.mode === "panes" ? a.sessionId : undefined) === (b.mode === "panes" ? b.sessionId : undefined);
   if (a.name === "room" && b.name === "room") return a.chatId === b.chatId;
+  if (a.name === "work" && b.name === "work") return a.taskId === b.taskId;
   if (a.name === "agent" && b.name === "agent") return a.agentId === b.agentId;
   if (a.name === "lead" && b.name === "lead") return a.projectId === b.projectId;
   if (a.name === "plugin" && b.name === "plugin")

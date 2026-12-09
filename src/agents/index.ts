@@ -8,6 +8,10 @@
  *   useHireAgent     opens the Hire dialog, for the host's own "+"
  *   useLeadsAvailable  the engine answered, so a project's Lead can be opened
  *   LeadView         one project's Lead: its chat
+ *   WorkView         the task tracker. Give it a WorkHostContext (features/work/host.ts)
+ *   useMyOpenTasks   the open tasks that are with you, most pressing first, for the
+ *                    sidebar's count and the Now page. Empty with agents off; never throws.
+ *   useTaskSessions  the sessions open tasks point at, and how to report one finished
  *
  * The CSS these need is pulled in by src/tailwind.css (./tokens.css), not from here, so
  * its place in the cascade does not depend on which module is evaluated first.
@@ -20,3 +24,7 @@ export { LeadView } from "./features/lead/LeadView";
 // Services: connecting one (the catalogue, sign-in), and the connected ones as the MCP page needs them.
 export { ConnectDialog } from "./features/connector/ConnectDialog";
 export { disconnectService, useConnectedServices, type ConnectedServiceView } from "./features/connector/useConnectedServices";
+// Work: the task tracker, what it asks of Conduit, and what Conduit reads of it elsewhere.
+export { WorkView } from "./features/work/WorkView";
+export { WorkHostContext, type HostProject, type TaskSession, type WorkHost } from "./features/work/host";
+export { useMyOpenTasks, useTaskSessions } from "./features/work/outside";
