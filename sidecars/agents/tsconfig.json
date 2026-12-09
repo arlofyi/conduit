@@ -11,6 +11,8 @@
     "exactOptionalPropertyTypes": false,
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
+    // browser/chromePaths.json is read here and by Conduit's Rust, so it stays JSON.
+    "resolveJsonModule": true,
     "skipLibCheck": true,
     "noEmit": true,
     "types": ["node"],

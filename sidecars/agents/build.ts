@@ -62,8 +62,8 @@ async function compile(triple: string, outfile: string): Promise<void> {
         name: "node-sqlite-on-bun",
         setup(build) {
           build.onResolve({ filter: /^node:sqlite$/ }, () => ({ path: resolve(here, "runtime/sqlite.ts") }));
-          // Left out, not compiled in: see runtime/noBrowser.ts for why it cannot be.
-          build.onResolve({ filter: /^playwright-core$/ }, () => ({ path: resolve(here, "runtime/noBrowser.ts") }));
+          // Left out, not compiled in, and loaded from the data folder instead: see runtime/browserLib.ts.
+          build.onResolve({ filter: /^playwright-core$/ }, () => ({ path: resolve(here, "runtime/browserLib.ts") }));
         },
       },
     ],

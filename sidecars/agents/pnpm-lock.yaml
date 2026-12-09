@@ -30,7 +30,7 @@ importers:
         specifier: link:./vendor/open-graph-memory
         version: link:vendor/open-graph-memory
       playwright-core:
-        specifier: ^1.65.1
+        specifier: 1.65.2
         version: 1.65.2
       zod:
         specifier: ^4.0.0

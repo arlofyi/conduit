@@ -1,0 +1,9 @@
+{
+  "darwin": ["/Applications/Google Chrome.app", "~/Applications/Google Chrome.app"],
+  "win32": [
+    "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe",
+    "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe",
+    "%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe"
+  ],
+  "linux": ["/opt/google/chrome/chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"]
+}

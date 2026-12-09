@@ -1,6 +1,7 @@
-import { BROWSER_VIEW, browserRoutes, type BrowserInput, type BrowserResponse, type NavigateRequest } from "@rooms/shared";
+import { BROWSER_VIEW, browserRoutes, type BrowserAvailability, type BrowserInput, type BrowserResponse, type NavigateRequest } from "@rooms/shared";
 import { Hono } from "hono";
 import { z } from "zod";
+import { BROWSER_NOT_SET_UP, browserReady } from "../../browser/availability";
 import { BrowserRefused } from "../../browser/browser";
 import type { AppContext } from "../context";
 import { HttpError, invalid } from "../errors";
@@ -51,6 +52,16 @@ export function inAppBrowserRoutes(ctx: AppContext): Hono {
     if (!parsed.success) throw invalid(expected);
     return parsed.data;
   }
+
+  // Always answered: it is how the window learns what to offer.
+  app.get(browserRoutes.availability(), (c) => c.json<BrowserAvailability>(ctx.browserAvailability()));
+
+  // Everything else exists only while Chrome and its driver are both here. Asked on
+  // every call, so installing or removing either takes effect at once.
+  app.use(async (_c, next) => {
+    if (!browserReady(ctx.browserAvailability())) throw new HttpError("browser_unavailable", BROWSER_NOT_SET_UP);
+    await next();
+  });
 
   app.get(browserRoutes.browser(), (c) => c.json<BrowserResponse>(answer()));
 

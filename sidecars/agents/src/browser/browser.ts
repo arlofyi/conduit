@@ -123,7 +123,7 @@ export function createInAppBrowser({ dataDir, notice }: Deps): InAppBrowser {
       .catch((cause: unknown) => {
         starting = null;
         throw new BrowserRefused(
-          `The browser could not be started. It needs Google Chrome installed on this Mac. ${cause instanceof Error ? cause.message.split("\n")[0] : ""}`.trim(),
+          `The browser could not be started. It needs Google Chrome installed on this computer. ${cause instanceof Error ? cause.message.split("\n")[0] : ""}`.trim(),
         );
       });
 

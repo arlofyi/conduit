@@ -103,6 +103,8 @@ interface Deps {
   memory: Pick<AgentMemory, "heard" | "recall" | "history">;
   /** The browser inside the app (browser/browser.ts). Left out, nobody is offered it. */
   browser?: Pick<InAppBrowser, "as">;
+  /** Whether that browser can be used right now. Asked as each turn begins. Left out, it always can. */
+  browserAvailable?: () => boolean;
   /**
    * Running inside Conduit (config.ts `embedded`). Nobody is then offered a tool that
    * reaches a session or a project's repo: listing, starting, messaging or reading a
@@ -152,6 +154,7 @@ export function createAppTools({
   docs,
   memory,
   browser,
+  browserAvailable,
   embedded = false,
   vault,
 }: Deps): AppTools {
@@ -563,7 +566,7 @@ export function createAppTools({
       const own = embedded ? [] : speaker.kind === "project" ? [listSessions(speaker)] : everything(speaker);
       const remembering = speaker.kind === "hired" ? [saveNotesTool(speaker), ...memoryTools(speaker)] : [];
       // A hired agent works across everything and already has the web. A project's lead reads its repo.
-      const browsing = speaker.kind === "hired" && browser ? browserTools(browser, speaker) : [];
+      const browsing = speaker.kind === "hired" && browser && (browserAvailable?.() ?? true) ? browserTools(browser, speaker) : [];
       const forSessions = embedded ? [] : [startSessionTool(speaker, reply), messageSessionTool(speaker, reply), readSessionTool(speaker)];
 
       return [...own, ...remembering, ...browsing, ...forSessions, ...taskTools(db, work, speaker), ...(vault ? vault.toolsFor(speaker) : docTools(db, docs, work, speaker)), ...attached].map(answeringRefusals);

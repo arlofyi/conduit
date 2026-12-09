@@ -1,5 +1,5 @@
 import type { InAppBrowser } from "../browser/browser";
-import type { Project } from "@rooms/shared";
+import type { BrowserAvailability, Project } from "@rooms/shared";
 import type { ChannelService } from "../chat/channelService";
 import type { ConversationBus } from "../chat/conversationBus";
 import type { DirectChatService } from "../chat/directChatService";
@@ -45,6 +45,8 @@ export interface AppContext {
   memory: AgentMemory;
   /** The browser inside the app (browser/browser.ts). */
   browser: InAppBrowser;
+  /** Whether that browser can be used here, asked fresh each time (browser/availability.ts). */
+  browserAvailability: () => BrowserAvailability;
   settings: SettingsStore;
   /** Every session, in Rooms and in Conduit. */
   sessions: Sessions;

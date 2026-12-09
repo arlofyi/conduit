@@ -23,7 +23,7 @@ import { allowingAppTools, createWebGuard } from "./repoGuard";
 import type { AppTool, LeadRuntime, WakeRequest } from "./runtime";
 import { createWork } from "../work/work";
 
-function setup(embedded = false) {
+function setup(embedded = false, browserAvailable?: boolean) {
   const db = openMemoryDb();
   const ledger = createSqliteLedger(db);
   const requests: WakeRequest[] = [];
@@ -121,6 +121,8 @@ function setup(embedded = false) {
     work,
     docs: createDocs({ db, bus }),
     embedded,
+    // A browser that is only ever asked who is driving. Offered or not is what is under test.
+    ...(browserAvailable === undefined ? {} : { browser: { as: () => ({}) as never }, browserAvailable: () => browserAvailable }),
   });
   const { agent } = hireAgent(db, "Strategist", "Think ahead.");
 
@@ -168,6 +170,22 @@ describe("inside Conduit", () => {
     const { appTools, agent } = setup(true);
     const reply = { conversationId: "c1", messageId: "m1" };
     expect(names(appTools.for(agent, reply))).toContain("write_artifact");
+  });
+
+  const BROWSER = ["browser_click", "browser_open", "browser_read", "browser_type"];
+
+  it("gives a hired agent the browser while it can be used, and takes it away when it cannot", () => {
+    const withIt = setup(true, true);
+    expect(names(withIt.appTools.for(withIt.agent)).filter((name) => name.startsWith("browser_"))).toEqual(BROWSER);
+
+    const without = setup(true, false);
+    expect(names(without.appTools.for(without.agent)).filter((name) => name.startsWith("browser_"))).toEqual([]);
+  });
+
+  it("gives the browser to nobody but a hired agent", () => {
+    const { appTools, db } = setup(true, true);
+    expect(names(appTools.for(getProject(db, "p1")!)).filter((name) => name.startsWith("browser_"))).toEqual([]);
+    expect(names(appTools.artifactOnly(getProject(db, "p1")!, { conversationId: "c1", messageId: "m1" }))).toEqual(["write_artifact"]);
   });
 
   it("gives a project's lead none of them either", () => {

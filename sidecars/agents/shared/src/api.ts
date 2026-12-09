@@ -463,6 +463,8 @@ export type ApiErrorCode =
   | "invalid_request"
   | "unauthorized"
   | "conflict"
+  /** The browser inside the app has no Chrome or no driver library here. The window offers to set it up. */
+  | "browser_unavailable"
   | "internal";
 
 export interface ApiErrorBody {

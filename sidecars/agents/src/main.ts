@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { createChannelService } from "./chat/channelService";
 import { createVaultDocs } from "./conduit/vaultDocs";
 import { createConversationBus } from "./chat/conversationBus";
@@ -12,6 +13,7 @@ import { conduitSessionStarter, SESSION_NAME_MAX_LENGTH } from "./conduit/startS
 import { routes, taskKey, YOU } from "@rooms/shared";
 import { loadConfig } from "./config";
 import { openInBrowser } from "./openInBrowser";
+import { availabilityHere, browserReady } from "./browser/availability";
 import { createInAppBrowser } from "./browser/browser";
 import { createConnectors } from "./connectors/connectors";
 import { loadPassThroughSecret } from "./connectors/passThrough";
@@ -136,8 +138,12 @@ async function main(): Promise<void> {
   });
   const stopRemembering = memory.start();
 
-  // Making it starts nothing; a browser only opens when a tool or a route asks. Inside
-  // Conduit neither can: the tools are not offered (below) and the routes are closed.
+  // Making it starts nothing; a browser only opens when a tool or a route asks, and
+  // neither does unless Chrome and its driver library are both on this computer.
+  const browserLibDir = join(config.dataDir, "browser-lib");
+  // Where the compiled engine loads the library from (runtime/browserLib.ts).
+  process.env.CONDUIT_BROWSER_LIB ??= browserLibDir;
+  const browserAvailability = () => availabilityHere(browserLibDir);
   const browser = createInAppBrowser({ dataDir: config.dataDir, notice: bus.notice });
 
   const appTools = createAppTools({
@@ -152,7 +158,8 @@ async function main(): Promise<void> {
     work,
     docs,
     memory,
-    browser: config.embedded ? undefined : browser,
+    browser,
+    browserAvailable: () => browserReady(browserAvailability()),
     embedded: config.embedded,
     vault: config.embedded ? createVaultDocs(config.conduitDataDir) : undefined,
   });
@@ -215,7 +222,7 @@ async function main(): Promise<void> {
   if (!config.embedded) void warmGate(gate, gateName);
 
   const token = newToken();
-  const app = createApp({ passThroughSecret: loadPassThroughSecret(config.dataDir), pageSecret: loadPageSecret(config.dataDir), config, db, ledger, runtime, bus, directChats, channels, personas, connectors, work, docs, scheduler, memory, browser, settings, sessions, hosted, live, terminalStreams: createTerminalStreams(live), leadLinks, watchLeadNews: (projectId) => leadNews.watch(projectId), token, toolsToken: hostFiles.toolsToken });
+  const app = createApp({ passThroughSecret: loadPassThroughSecret(config.dataDir), pageSecret: loadPageSecret(config.dataDir), config, db, ledger, runtime, bus, directChats, channels, personas, connectors, work, docs, scheduler, memory, browser, browserAvailability, settings, sessions, hosted, live, terminalStreams: createTerminalStreams(live), leadLinks, watchLeadNews: (projectId) => leadNews.watch(projectId), token, toolsToken: hostFiles.toolsToken });
   const server = await listen(app, config.port);
 
   writeRuntimeFile(config.dataDir, { port: config.port, token, pid: process.pid });
