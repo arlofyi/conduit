@@ -77,6 +77,7 @@ mod phone_fs;
 mod phone_usage;
 mod plugin_agent;
 mod plugin_app;
+pub mod plugin_mcp;
 mod plugin_native;
 mod plugin_net;
 mod plugin_proc;
@@ -616,11 +617,22 @@ fn pty_spawn(
     } else {
         Vec::new()
     };
-    let plugin_block = plugin_agent::mcp_block(
-        &plugin_contributors,
-        store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id),
-        strict_mcp,
-    );
+    let plugin_private =
+        store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id);
+    let plugin_block = plugin_agent::mcp_block(&plugin_contributors, plugin_private, strict_mcp);
+    // The plugin-tools server (`plugin_mcp`) rides the same block, under the same rules,
+    // and only when some plugin may run: with none, the spawn is exactly as before. Each
+    // call is checked again when it is made. Never added to `--allowedTools`.
+    let plugin_tools_block = (!plugin_contributors.is_empty()
+        && !plugin_private
+        && !strict_mcp
+        && app_control::caller_for(&store.list(), &session_id).is_some())
+    .then(|| plugin_mcp::mcp_config_json(&session_id))
+    .flatten();
+    let plugin_block = match (plugin_block, plugin_tools_block) {
+        (Some(servers), Some(tools)) => Some(crate::agent::add_mcp_block(Some(&servers), &tools)),
+        (servers, tools) => servers.or(tools),
+    };
     let mcp_config_path = match (&plugin_block, is_claude_session) {
         (Some(block), true) => {
             let existing = mcp_config_path
@@ -4048,6 +4060,7 @@ pub fn run() {
         .manage(Arc::new(crate::fleet::FleetState::default()))
         .manage(Arc::new(crate::jobs::Jobs::default()))
         .manage(Arc::new(plugin_proc::PluginProcs::new()))
+        .manage(Arc::new(plugin_mcp::Tools::new()))
         .manage(Arc::new(
             machines::Machines::load(&crate::store::data_dir()),
         ))
@@ -4428,6 +4441,37 @@ pub fn run() {
                 ));
             }
 
+            {
+                // Plugin tools: agents call tools approved plugins register, answered by
+                // the MAIN window. Which plugins may run reads their bundles from disk, so
+                // the answer is kept for two seconds.
+                let app_for_tools = app.handle().clone();
+                let store_for_allowed = store.clone();
+                let memo = plugin_mcp::Memo::new(std::time::Duration::from_secs(2));
+                let store_for_callers = store.clone();
+                plugin_mcp::start(plugin_mcp::Ctx {
+                    tools: app.state::<Arc<plugin_mcp::Tools>>().inner().clone(),
+                    allowed: Arc::new(move || {
+                        memo.get(|| {
+                            plugin_agent::contributors(&store_for_allowed)
+                                .into_iter()
+                                .map(|c| c.id)
+                                .collect()
+                        })
+                    }),
+                    is_caller: Arc::new(move |session| {
+                        app_control::caller_for(&store_for_callers.list(), session).is_some()
+                    }),
+                    emit: Arc::new(move |payload| {
+                        app_for_tools.get_webview_window("main").is_some()
+                            && app_for_tools
+                                .emit_to("main", plugin_mcp::EVENT, payload)
+                                .is_ok()
+                    }),
+                    call_timeout: std::time::Duration::from_secs(plugin_mcp::CALL_SECS),
+                });
+            }
+
             let proposals = app.state::<Arc<proposals::Proposals>>().inner().clone();
             root_mcp::start(
                 app.handle().clone(),
@@ -4745,6 +4789,9 @@ pub fn run() {
             plugin_net::plugin_secret_set,
             plugin_net::plugin_secret_get,
             plugin_net::plugin_secret_delete,
+            plugin_mcp::plugin_tools_set,
+            plugin_mcp::plugin_tools_clear,
+            plugin_mcp::plugin_tool_result,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Conduit")
