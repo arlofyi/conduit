@@ -111,7 +111,7 @@ import {
   type ViewPrefs,
 } from "./centerViews";
 import type * as Monaco from "monaco-editor";
-import type { AnySettingsTab } from "./settingsNav";
+import { FIRST_SETTINGS_TAB, type AnySettingsTab } from "./settingsNav";
 import { runtimeOf, type PluginDescriptor, type PluginPermission } from "./plugins/types";
 import { pluginHost } from "./plugins/host";
 import { appPluginHost } from "./plugins/app/host";
@@ -2656,7 +2656,7 @@ export const useStore = create<AppState>((set, get) => {
     sidebarCollapsed: readSidebarCollapsed(),
     rightCollapsed: readRightCollapsed(),
     showSettings: false,
-    settingsTab: "agents",
+    settingsTab: FIRST_SETTINGS_TAB,
     newProjectDialog: null,
     menu: null,
     editingSessionId: null,

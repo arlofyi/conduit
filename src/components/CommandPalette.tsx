@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { type Command, rankCommands } from "../commands";
 import { activeGroup, findSession, liveState, useStore } from "../store";
-import type { SettingsTab } from "./Settings";
+import { paletteSettingsRows } from "../settingsNav";
 import { list as listExtensions } from "../extensions/registry";
 import { router } from "../router/history";
 import { pageKindOf } from "../shortcutScope";
@@ -24,21 +24,6 @@ interface TranscriptHit {
   cwd: string;
   updatedAt: number;
 }
-
-/** Settings pages worth a direct row — the ones people go to on purpose. */
-const SETTINGS_PAGES: Array<[SettingsTab, string]> = [
-  ["general", "General"],
-  ["terminal", "Terminal"],
-  ["accounts", "Accounts"],
-  ["agents", "Agents"],
-  ["usage", "Usage display"],
-  ["orchestration", "Orchestration"],
-  ["formatting", "Formatting"],
-  ["mcp", "MCP"],
-  ["localmodels", "Local models"],
-  ["endpoints", "Model endpoints"],
-  ["security", "Security"],
-];
 
 /**
  * Every action the palette offers, in the order it shows them when nothing is typed.
@@ -202,10 +187,10 @@ function buildCommands(close: () => void): Command[] {
   act("view-zoom-reset", "Reset zoom", () => st.setFontZoom(0), { section: "View" });
 
   // --- Settings pages.
-  for (const [tab, label] of SETTINGS_PAGES) {
+  for (const { tab, label } of paletteSettingsRows()) {
     act(
       `settings:${tab}`,
-      `Settings: ${label}`,
+      label,
       () => {
         st.setSettingsTab(tab);
         st.setShowSettings(true);

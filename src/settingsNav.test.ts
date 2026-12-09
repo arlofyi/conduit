@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { SECTIONS, groupSections, matchSections, sectionLabel, withPluginSections } from "./settingsNav";
+import {
+  FIRST_SETTINGS_TAB,
+  SECTIONS,
+  groupSections,
+  matchSections,
+  paletteSettingsRows,
+  sectionLabel,
+  withPluginSections,
+} from "./settingsNav";
 
 const ids = (typed: string) => matchSections(typed).map((s) => s.id);
 
@@ -71,5 +79,36 @@ describe("settings nav", () => {
 
   it("an empty label falls back to the registry id", () => {
     expect(withPluginSections([{ id: "a:g", label: " ", keywords: "" }]).find((s) => s.id === "plugin:a:g")?.label).toBe("a:g");
+  });
+});
+
+describe("words that are on the pages", () => {
+  it("finds the short prompt, and no font control that is not there", () => {
+    expect(ids("prompt")).toContain("terminal");
+    expect(ids("zsh")).toEqual(["terminal"]);
+    expect(ids("font")).toEqual([]);
+  });
+
+  it("finds launch and sudo under Sessions", () => {
+    expect(ids("launch")).toContain("sessions");
+    expect(ids("sudo")).toEqual(["sessions"]);
+  });
+
+  it("finds the welcome and the markdown preview under General", () => {
+    expect(ids("welcome")).toEqual(["general"]);
+    expect(ids("first steps")).toEqual(["general"]);
+    expect(ids("markdown preview")).toEqual(["general"]);
+  });
+});
+
+describe("the palette's Settings rows", () => {
+  it("are every section, in nav order", () => {
+    const rows = paletteSettingsRows();
+    expect(rows.map((r) => r.tab)).toEqual(SECTIONS.map((s) => s.id));
+    expect(rows.find((r) => r.tab === "machines")?.label).toBe("Settings: Machines");
+  });
+
+  it("opens on the first page in the nav", () => {
+    expect(FIRST_SETTINGS_TAB).toBe(SECTIONS[0].id);
   });
 });

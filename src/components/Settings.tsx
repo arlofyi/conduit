@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { CloseIcon, SearchIcon } from "./Icons";
 import {
+  FIRST_SETTINGS_TAB,
   SECTIONS,
   groupSections,
   matchSections,
@@ -8,6 +9,7 @@ import {
   type AnySettingsTab,
   type SettingsSection,
 } from "../settingsNav";
+import { useStore } from "../store";
 import { usePoint } from "../extensions/usePoint";
 import { activeTabOr } from "../extensions/select";
 import { PluginSlot } from "../plugins/app/PluginSlot";
@@ -48,13 +50,25 @@ export function Settings({
   onClose: () => void;
   initialTab?: AnySettingsTab;
 }) {
-  const [tabState, setTab] = useState<AnySettingsTab>(initialTab ?? "agents");
+  const [tabState, setTabState] = useState<AnySettingsTab>(initialTab ?? FIRST_SETTINGS_TAB);
+  // The store remembers the page, so closing and reopening Settings comes back to the
+  // page that was showing. It used to remember only pages opened by a command, and the
+  // sidebar's clicks were forgotten.
+  const rememberTab = useStore((s) => s.setSettingsTab);
+  const setTab = (id: AnySettingsTab) => {
+    setTabState(id);
+    rememberTab(id);
+  };
+  // A command that names a page while Settings is already open (Conduit -> About).
+  useEffect(() => {
+    if (initialTab) setTabState(initialTab);
+  }, [initialTab]);
   const pages = usePoint("settingsPages");
   const sections = useMemo(() => withPluginSections(pages), [pages]);
   // A stored tab naming a plugin page that is gone falls back to the default.
-  const tab = activeTabOr(tabState, SECTIONS.map((s) => s.id), pages, "agents") as AnySettingsTab;
+  const tab = activeTabOr(tabState, SECTIONS.map((s) => s.id), pages, FIRST_SETTINGS_TAB) as AnySettingsTab;
   useEffect(() => {
-    if (tab !== tabState) setTab(tab);
+    if (tab !== tabState) setTabState(tab);
   }, [tab, tabState]);
   const pluginPage = tab.startsWith("plugin:")
     ? pages.find((p) => `plugin:${p.id}` === tab)
@@ -186,9 +200,9 @@ export function Settings({
                   Point an agent at the endpoint of your choice — a local server (Ollama, LM
                   Studio, vLLM, llama.cpp, OpenWebUI), OpenRouter, or any other
                   OpenAI-compatible URL. This is the default every new session on that agent
-                  inherits; a single session's model and reasoning are set from the Model tab
-                  beside Git. API keys are held in memory for this run only and never written
-                  to disk.
+                  inherits; a single session's model and reasoning are set in the right
+                  column, under Session, in its Model section. API keys are held in memory
+                  for this run only and never written to disk.
                 </p>
                 <EndpointsPanel />
               </>

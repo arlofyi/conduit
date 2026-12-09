@@ -45,19 +45,21 @@ export const SECTIONS: readonly SettingsSection[] = [
     label: "General",
     group: null,
     keywords:
-      "startup launch reopen last project ide diagnostics typescript cargo language server completion hover definition rust tmux persist rich session view chat continuity canvas board project colors profile windows workspace folder cli command conduit shim hired agents services engine schedules switch off",
+      "startup launch reopen last project welcome show again first steps now ide diagnostics typescript cargo language server completion hover definition rust tmux persist keep running quit markdown preview rich session view chat continuity canvas task board project colors profile windows workspace root folder cli command conduit shim hired agents services engine schedules switch off",
   },
   {
     id: "sessions",
     label: "Sessions",
     group: null,
-    keywords: "start stop resume idle auto-stop hibernate keep running restore park",
+    keywords:
+      "start launch stop resume idle auto-stop minutes waiting hibernate keep running restore park project folder worktree nul files sudo password root linux",
   },
   {
     id: "terminal",
     label: "Terminal",
     group: null,
-    keywords: "renderer webgl canvas gpu font draw",
+    // No "font": there is no font control here (text size is View -> Zoom).
+    keywords: "renderer webgl canvas gpu draw short prompt shell shells zsh bash",
   },
   {
     id: "agents",
@@ -176,6 +178,18 @@ export function withPluginSections(
   }
   return out;
 }
+
+/**
+ * The command palette's "Settings: ..." rows: one per section, from the same list the nav
+ * draws, so a new Settings page cannot be left out of the palette. (It used to be a second,
+ * hand-kept list of 11 of the 20.)
+ */
+export function paletteSettingsRows(): { tab: SettingsTab; label: string }[] {
+  return SECTIONS.map((s) => ({ tab: s.id, label: `Settings: ${s.label}` }));
+}
+
+/** The page Settings opens on the first time: the first one in the nav. */
+export const FIRST_SETTINGS_TAB: SettingsTab = "general";
 
 export const sectionLabel = (id: SettingsTab): string =>
   SECTIONS.find((s) => s.id === id)?.label ?? "Settings";
