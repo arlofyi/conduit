@@ -170,9 +170,16 @@ mod tests {
 
     #[test]
     fn the_newest_items_are_kept_and_numbered_by_their_place() {
-        let text = (0..5).map(|i| said(&format!("m{i}"))).collect::<Vec<_>>().join("\n");
+        let text = (0..5)
+            .map(|i| said(&format!("m{i}")))
+            .collect::<Vec<_>>()
+            .join("\n");
         let tail = tail_from_text(&text, false, 2);
-        let texts: Vec<&str> = tail.items.iter().filter_map(|i| i["text"].as_str()).collect();
+        let texts: Vec<&str> = tail
+            .items
+            .iter()
+            .filter_map(|i| i["text"].as_str())
+            .collect();
         assert_eq!(texts, ["m3", "m4"]);
         assert_eq!(tail.items[0]["seq"], 3);
         assert_eq!(tail.items[1]["seq"], 4);
@@ -189,7 +196,11 @@ mod tests {
         // here on purpose, to prove it is dropped by position and not by a parse failure.
         let text = [said("torn"), said("whole")].join("\n");
         let tail = tail_from_text(&text, true, 10);
-        let texts: Vec<&str> = tail.items.iter().filter_map(|i| i["text"].as_str()).collect();
+        let texts: Vec<&str> = tail
+            .items
+            .iter()
+            .filter_map(|i| i["text"].as_str())
+            .collect();
         assert_eq!(texts, ["whole"]);
         assert!(tail.earlier);
     }
@@ -200,7 +211,10 @@ mod tests {
             .map(|i| said(&format!("m{i}")))
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(tail_from_text(&text, false, usize::MAX).items.len(), TAIL_ITEMS_MAX);
+        assert_eq!(
+            tail_from_text(&text, false, usize::MAX).items.len(),
+            TAIL_ITEMS_MAX
+        );
 
         let long = "é".repeat(SAID_MAX_CHARS + 50);
         let tail = tail_from_text(&said(&long), false, 0);
@@ -225,7 +239,10 @@ mod tests {
         let (text, cut) = read_tail(&path).unwrap();
         assert!(cut);
         assert_eq!(text.len() as u64, TAIL_CAP);
-        assert_eq!(tail_from_text(&text, cut, 1).said.as_deref(), Some("the end"));
+        assert_eq!(
+            tail_from_text(&text, cut, 1).said.as_deref(),
+            Some("the end")
+        );
 
         std::fs::write(&path, said("short")).unwrap();
         let (text, cut) = read_tail(&path).unwrap();
