@@ -21,6 +21,7 @@ import {
   READ_TOOLS,
   serviceToolName,
   WEB_TOOLS,
+  preferring,
   type ToolGuard,
 } from "./repoGuard";
 import { resultsIn, stepAfterResult, stepOf } from "./stepOf";
@@ -225,7 +226,12 @@ export function sessionOptions(request: WakeRequest, abort: AbortController, cla
   const appToolCalls = request.appToolCalls ?? APP_TOOL_CALLS;
   const outside = request.outside;
   const appGuard = allowingAppTools(sandbox.guard, appToolNames, appToolCalls);
-  const guard = outside ? allowingOutside(appGuard, outside.name, outside.maxCalls) : appGuard;
+  const allowed = outside ? allowingOutside(appGuard, outside.name, outside.maxCalls) : appGuard;
+  // The browser, while the person has it open, in place of a page fetched out of sight.
+  const guard = preferring(
+    allowed,
+    appTools.flatMap((appTool) => (appTool.instead ? [appTool.instead] : [])),
+  );
 
   return {
     ...(claudePath ? { pathToClaudeCodeExecutable: claudePath } : {}),

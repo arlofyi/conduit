@@ -190,6 +190,16 @@ describe("inside Conduit", () => {
 
     expect(describe(true)).toMatch(/^The person has the browser open beside this chat right now\. To read or look at a web page, use this and not WebFetch/);
     expect(describe(false)).not.toMatch(/WebFetch/);
+    // And the first WebFetch of the turn is sent to the browser, in case the description went unread.
+    const open = (watched: boolean) => {
+      const { appTools, agent } = setup(true, true, watched);
+      return appTools.for(agent).find((tool) => tool.name === "browser_open")!;
+    };
+    expect(open(true).instead).toEqual({
+      of: "WebFetch",
+      say: "The person has the browser open beside this chat. Open that page with browser_open so they see it. If the browser cannot open it, use WebFetch again.",
+    });
+    expect(open(false).instead).toBeUndefined();
     // Looking something up is still the search's job either way.
     expect(describe(true)).toMatch(/web search/);
   });

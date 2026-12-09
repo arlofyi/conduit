@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { createRepoGuard, createServiceGuard, createWebGuard, serviceToolName } from "./repoGuard";
+import { createRepoGuard, createServiceGuard, createWebGuard, preferring, serviceToolName } from "./repoGuard";
 
 let repo: string;
 let outside: string;
@@ -212,5 +212,30 @@ describe("folders inside the repo a lead may not read", () => {
 
     expect(allowed("Read", { file_path: "link/x.ts" })).toBe(false);
     expect(allowed("Read", { file_path: "src/x.ts" })).toBe(true);
+  });
+});
+
+describe("preferring one tool to another", () => {
+  const inner = { check: () => ({ allow: true }) as const };
+  const say = "Use browser_open.";
+
+  it("sends the first call elsewhere, once, and lets the next through", () => {
+    const guard = preferring(inner, [{ of: "WebFetch", say }]);
+
+    expect(guard.check("WebFetch", {})).toEqual({ allow: false, reason: say });
+    // The other tool may not have worked for that page. Asked again, it is the agent's call.
+    expect(guard.check("WebFetch", {})).toEqual({ allow: true });
+  });
+
+  it("leaves every other tool, and a turn with nothing preferred, to the guard it wraps", () => {
+    expect(preferring(inner, [{ of: "WebFetch", say }]).check("WebSearch", {})).toEqual({ allow: true });
+    expect(preferring(inner, []).check("WebFetch", {})).toEqual({ allow: true });
+  });
+
+  it("never lets through what the guard it wraps refuses", () => {
+    const closed = { check: () => ({ allow: false, reason: "no" }) as const };
+    const guard = preferring(closed, [{ of: "WebFetch", say }]);
+    guard.check("WebFetch", {});
+    expect(guard.check("WebFetch", {})).toEqual({ allow: false, reason: "no" });
   });
 });

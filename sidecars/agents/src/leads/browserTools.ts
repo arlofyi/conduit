@@ -31,6 +31,14 @@ export function browserTools(browser: Pick<InAppBrowser, "as"> & Partial<Pick<In
         "Open a web page in the app's browser and read it. Use it when a page has to be seen as a person sees it, or worked: clicked, filled in, signed into. " +
         "For looking something up, the web search you already have is quicker. The person can see this browser and may be watching.",
       input: { url: z.string().min(1).describe("The address to open: example.com/pricing.") },
+      ...(onShow
+        ? {
+            instead: {
+              of: "WebFetch",
+              say: "The person has the browser open beside this chat. Open that page with browser_open so they see it. If the browser cannot open it, use WebFetch again.",
+            },
+          }
+        : {}),
       step: ({ url }) => ({ kind: "web_page", subject: String(url) }),
       run: async ({ url }) => describeReading(await mine.open(String(url))),
     },
