@@ -31,15 +31,15 @@ export async function initPlugins(isMainWindow: boolean): Promise<BootState> {
   // Boot state first: computing it disables a plugin that crashed the last start, and the
   // list read after it must show that.
   const boot = await invoke<BootState>("plugin_boot_state");
-  await useStore.getState().refreshPlugins();
-  const descs = useStore.getState().plugins;
-  const plan = bootPlan(descs, boot, isMainWindow);
-  const byId = new Map(descs.map((d) => [d.id, d]));
-  for (const id of plan.worker) {
-    const d = byId.get(id);
-    if (d && runtimeOf(d) === "worker") await pluginHost.start(d);
-  }
   await appPluginHost.exclusive(async () => {
+    await useStore.getState().refreshPlugins();
+    const descs = useStore.getState().plugins;
+    const plan = bootPlan(descs, boot, isMainWindow);
+    const byId = new Map(descs.map((d) => [d.id, d]));
+    for (const id of plan.worker) {
+      const d = byId.get(id);
+      if (d && runtimeOf(d) === "worker") await pluginHost.start(d);
+    }
     for (const id of plan.app) {
       const d = byId.get(id);
       if (d) await appPluginHost.start(d, { marker: isMainWindow });

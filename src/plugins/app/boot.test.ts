@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalState, bootPlan, canApprove, rowState, devWatchList, movedWhileRunning, reconcile, serialQueue } from "./boot";
+import { approvalState, bootPlan, canApprove, rowState, devWatchList, movedWhileRunning, reconcile, serialQueue, latestOnly } from "./boot";
 import type { PluginDescriptor, PluginRecord } from "../types";
 
 const ok = { safeMode: false, crashed: null };
@@ -199,5 +199,16 @@ describe("serialQueue", () => {
     await Promise.all([turnOff, sync]);
     expect(started).toEqual([]);
     expect([...running]).toEqual([]);
+  });
+});
+
+describe("latestOnly", () => {
+  it("only the newest call is latest", () => {
+    const g = latestOnly();
+    const a = g.next();
+    expect(g.isLatest(a)).toBe(true);
+    const b = g.next();
+    expect(g.isLatest(a)).toBe(false);
+    expect(g.isLatest(b)).toBe(true);
   });
 });

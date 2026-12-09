@@ -260,3 +260,24 @@ export async function runOnload(
     });
   return Promise.race([done, slow]);
 }
+
+/** Runs `onunload`, bounded: a throw or rejection is `{ error }`, one still pending after
+ *  `timeoutMs` is "slow" (the caller carries on; a late settle changes nothing). */
+export async function runOnunload(
+  p: Plugin,
+  timeoutMs: number,
+): Promise<"done" | "slow" | { error: unknown }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<"slow">((resolve) => { timer = setTimeout(() => resolve("slow"), timeoutMs); });
+  const done = Promise.resolve()
+    .then(() => p.onunload())
+    .then(
+      () => "done" as const,
+      (error: unknown) => ({ error }),
+    )
+    .then((r) => {
+      clearTimeout(timer);
+      return r;
+    });
+  return Promise.race([done, slow]);
+}

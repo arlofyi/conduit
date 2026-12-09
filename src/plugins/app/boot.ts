@@ -118,3 +118,10 @@ export function serialQueue(): <T>(fn: () => Promise<T>) => Promise<T> {
     return run;
   };
 }
+
+/** Keeps only the newest of several overlapping async reads: take `next()` before the call,
+ *  and apply the reply only if `isLatest(n)` when it lands. */
+export function latestOnly(): { next(): number; isLatest(n: number): boolean } {
+  let gen = 0;
+  return { next: () => ++gen, isLatest: (n) => n === gen };
+}

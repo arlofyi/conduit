@@ -110,7 +110,10 @@ import type { AnySettingsTab } from "./settingsNav";
 import { runtimeOf, type PluginDescriptor, type PluginPermission } from "./plugins/types";
 import { pluginHost } from "./plugins/host";
 import { appPluginHost } from "./plugins/app/host";
-import type { BootState } from "./plugins/app/boot";
+import { latestOnly, type BootState } from "./plugins/app/boot";
+
+/** Newest `list_plugins` read wins; an older reply landing late is dropped. */
+const pluginListGen = latestOnly();
 import { feedSession, syncAppPlugins } from "./plugins";
 import {
   DEFAULT_FORMAT_CONFIG,
@@ -3432,8 +3435,9 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     refreshPlugins: async () => {
+      const n = pluginListGen.next();
       const plugins = await invoke<PluginDescriptor[]>("list_plugins");
-      set({ plugins });
+      if (pluginListGen.isLatest(n)) set({ plugins });
     },
     // Worker plugins only: an app plugin is enabled by `approveAppPlugin`.
     enablePlugin: async (id, grants, version) => {

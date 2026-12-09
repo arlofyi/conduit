@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { list, resetForTests } from "../../extensions/registry";
 import { AppEvents } from "./events";
-import { Plugin, disposeAll, runOnload, type PluginApp } from "./plugin";
+import { Plugin, disposeAll, runOnload, runOnunload, type PluginApp } from "./plugin";
 
 const m = { id: "hello", name: "Hello", version: "1.0.0" };
 function fakeApp(): PluginApp {
@@ -182,5 +182,36 @@ describe("Plugin extension points", () => {
     vars["--accent"] = "#0f0";
     vars["--panel-bg"] = "#000";
     expect(list("themes")[0].cssVars).toEqual({ "--accent": "#f00" });
+  });
+});
+
+describe("runOnunload", () => {
+  it("is done when onunload finishes", async () => {
+    expect(await runOnunload(new Plugin(fakeApp(), m), 10_000)).toBe("done");
+  });
+  it("reports a throw as an error", async () => {
+    const err = new Error("boom");
+    class Bad extends Plugin { onunload() { throw err; } }
+    expect(await runOnunload(new Bad(fakeApp(), m), 10_000)).toEqual({ error: err });
+  });
+  it("is slow when onunload never settles", async () => {
+    class Hung extends Plugin { onunload() { return new Promise<void>(() => {}); } }
+    expect(await runOnunload(new Hung(fakeApp(), m), 5)).toBe("slow");
+  });
+  it("a rejection after slow is swallowed", async () => {
+    let reject!: (e: unknown) => void;
+    class Late extends Plugin { onunload() { return new Promise<void>((_, rj) => { reject = rj; }); } }
+    const seen: unknown[] = [];
+    const on = (e: unknown) => { seen.push(e); };
+    const proc = (globalThis as unknown as { process: { on(e: string, f: (x: unknown) => void): void; off(e: string, f: (x: unknown) => void): void } }).process;
+    proc.on("unhandledRejection", on);
+    try {
+      expect(await runOnunload(new Late(fakeApp(), m), 5)).toBe("slow");
+      reject(new Error("late"));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(seen).toEqual([]);
+    } finally {
+      proc.off("unhandledRejection", on);
+    }
   });
 });

@@ -8,12 +8,16 @@ import { reportError } from "../../reportError";
 import { clearSlotReports } from "../../extensions/select";
 import { runtimeOf, type PluginDescriptor } from "../types";
 import { buildApp, pluginRequire, procRouter, type PluginLife } from "./api";
-import { Plugin, disposeAll, runOnload } from "./plugin";
+import { Plugin, disposeAll, runOnload, runOnunload } from "./plugin";
 import { serialQueue } from "./boot";
 import { pickExport, wrapSource } from "./requireShim";
 
 /** How long `onload` may take before the plugin is counted as running anyway. */
 export const ONLOAD_TIMEOUT_MS = 10_000;
+
+/** How long `onunload` may take before stopping carries on without it. Stops share one
+ *  queue, so a hung `onunload` must not hold every later start and stop. */
+export const ONUNLOAD_TIMEOUT_MS = 10_000;
 
 export const NOT_A_PLUGIN = "main.js must export a class that extends Plugin";
 
@@ -171,11 +175,9 @@ class AppPluginHostImpl {
     this.attempted.delete(id);
     e.dead = true;
     e.life.stopped = true;
-    try {
-      await e.plugin.onunload();
-    } catch (err) {
-      reportPluginError(id, "onunload failed", err);
-    }
+    const unloaded = await runOnunload(e.plugin, ONUNLOAD_TIMEOUT_MS);
+    if (unloaded === "slow") reportPluginError(id, "onunload did not finish in 10 s", "timed out");
+    else if (typeof unloaded === "object") reportPluginError(id, "onunload failed", unloaded.error);
     disposeAll(e.plugin);
     await this.killOwnProcesses(id);
     e.style?.remove();
