@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useStore } from "../store";
-import { addRequest, cardHint, cardTitle, mergeSnapshot, removeRequest, type SudoRequest } from "../sudo";
+import { addRequest, cardHint, cardTitle, mergeSnapshot, passwordMayTakeFocus, removeRequest, type SudoRequest } from "../sudo";
 
 /**
  * A session's `sudo` waiting to be unlocked (Linux: "sudo for sessions", `sudo_relay.rs`).
@@ -63,6 +63,15 @@ function SudoCard({ req, sessionName }: { req: SudoRequest; sessionName: string 
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const pwRef = useRef<HTMLInputElement | null>(null);
+
+  // Not `autoFocus`: the card appears by itself, and must not take the keyboard from a
+  // terminal or a field the person is typing in (sudo.ts passwordMayTakeFocus).
+  useEffect(() => {
+    const el = document.activeElement as HTMLElement | null;
+    const active = el && el !== document.body ? { tag: el.tagName, editable: el.isContentEditable } : null;
+    if (passwordMayTakeFocus(active)) pwRef.current?.focus();
+  }, []);
 
   const answer = async (allow: boolean) => {
     if (inFlight.current) return;
@@ -104,7 +113,7 @@ function SudoCard({ req, sessionName }: { req: SudoRequest; sessionName: string 
           type="password"
           className="ui-input sudo-card-pw"
           autoComplete="off"
-          autoFocus
+          ref={pwRef}
           spellCheck={false}
           placeholder="Your password"
           aria-label="Your password for sudo"

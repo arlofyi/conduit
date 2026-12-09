@@ -373,6 +373,16 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — a machine open to all projects is not shown as unused.** In Settings → Machines,
   the access badge of a machine open to every project was dimmed like one no project can
   use.
+- **Fixed — a sudo card no longer takes the keyboard from what you are typing.** On Linux,
+  the card asking for your password appeared with its field focused. If you were typing to
+  an agent, the rest of your text went into the field and Enter sent it to sudo as a
+  password attempt. The field now takes focus only when you are not typing anywhere else.
+- **Fixed — a question with several parts can go back a step.** A question card with more
+  than one part moved on as soon as you picked an answer, with no way to change it. It now
+  has Back.
+- **Fixed — a decision or message opened from Activity closes with Esc and shows a readable
+  time.** The detail window in the right column's Activity tab ignored Esc and printed the
+  raw timestamp.
 
 ## 0.60.1 — 2026-12-08
 

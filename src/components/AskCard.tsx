@@ -402,11 +402,18 @@ export function AskCard({
                 >
                   Answer in terminal ↗
                 </button>
+                {page > 0 && (
+                  // An earlier pick advanced by itself; without a way back a slip could only
+                  // be undone by giving the whole question to the terminal.
+                  <button type="button" className="ask-card-link" disabled={busy} onClick={() => goTo(page - 1)}>
+                    Back
+                  </button>
+                )}
                 <span className="ask-card-grow" />
                 {footerRight}
               </div>
               {state === "error" && (
-                <div className="ask-card-note">Couldn't send — try again or answer in the terminal.</div>
+                <div className="ask-card-note">Couldn't send. Try again, or answer in the terminal.</div>
               )}
             </>
           )}

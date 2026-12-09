@@ -149,7 +149,7 @@ export function PermissionCard({ perm, sessionName }: { perm: PendingPermission;
                 </button>
               </div>
               {state === "error" && (
-                <div className="ask-card-note">Couldn't send — try again or answer in the terminal.</div>
+                <div className="ask-card-note">Couldn't send. Try again, or answer in the terminal.</div>
               )}
             </>
           )}
