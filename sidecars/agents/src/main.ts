@@ -1,5 +1,6 @@
 import { createChannelService } from "./chat/channelService";
 import { createVaultDocs } from "./conduit/vaultDocs";
+import { setPromptsHost } from "./leads/prompts";
 import { createConversationBus } from "./chat/conversationBus";
 import { createDirectChatService } from "./chat/directChatService";
 import { readConduitProjects } from "./conduit/readProjects";
@@ -13,6 +14,7 @@ import { routes, YOU } from "@rooms/shared";
 import { loadConfig } from "./config";
 import { openInBrowser } from "./openInBrowser";
 import { createInAppBrowser } from "./browser/browser";
+import { hostWords } from "./conduit/hostWords";
 import { createConnectors } from "./connectors/connectors";
 import { loadPassThroughSecret } from "./connectors/passThrough";
 import { createSecrets } from "./connectors/secrets";
@@ -73,8 +75,11 @@ async function main(): Promise<void> {
     // A service sends your browser back here once you have signed in. It never leaves this Mac.
     redirectUrl: `http://127.0.0.1:${config.port}${routes.connectorSignedIn()}`,
     connectorOf: (connectorId) => getConnector(db, connectorId),
+    appName: hostWords(config.embedded).app,
   });
-  const connectors = createConnectors({ db, ledger, secrets, signIns, readTools, openInBrowser });
+  // What agents are told follows where they run (leads/prompts.ts).
+  setPromptsHost(config.embedded);
+  const connectors = createConnectors({ db, ledger, secrets, signIns, readTools, openInBrowser, words: hostWords(config.embedded) });
   const accessOf = createAccessOf(db, connectors);
 
   // The watcher needs the turns, and the turns need the tools that arm the watcher. So the tools are

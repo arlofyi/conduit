@@ -18,6 +18,13 @@ export interface ConnectedService {
   handle: string;
   /** The full pass-through address, key included. */
   url: string;
+  /**
+   * False for a service the engine says cannot work now (its last check failed). It keeps
+   * a row it already has, so it can still be disconnected and comes back by itself when
+   * the service answers again; it is never given a NEW row, because a row is what an
+   * agent is switched on from. Absent reads as true.
+   */
+  usable?: boolean;
 }
 
 export interface ServiceSyncPlan {
@@ -54,6 +61,7 @@ export function serviceSync(registry: readonly McpServer[], services: readonly C
 
   for (const service of services) {
     if (present.has(service.connectorId)) continue;
+    if (service.usable === false) continue;
     const name = freeName(service.handle, taken);
     taken.add(name);
     plan.add.push({ name, transport: "http", url: service.url, serviceId: service.connectorId });

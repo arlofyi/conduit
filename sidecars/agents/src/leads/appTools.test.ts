@@ -21,6 +21,7 @@ import { createAccessOf } from "./access";
 import { createBriefs } from "./briefs";
 import { allowingAppTools, createWebGuard } from "./repoGuard";
 import type { AppTool, LeadRuntime, WakeRequest } from "./runtime";
+import { EMBEDDED_HIRED_TOOLS } from "./prompts";
 import { createWork } from "../work/work";
 
 function setup(embedded = false) {
@@ -164,10 +165,19 @@ describe("inside Conduit", () => {
     expect(names(appTools.for(agent))).toEqual([...DOCS, ...TRACKER, "history", "recall", "save_notes"].sort());
   });
 
-  it("still lets it attach a page to its reply", () => {
+  it("offers exactly the tools its prompt there names (prompts.ts EMBEDDED_HIRED_TOOLS)", () => {
     const { appTools, agent } = setup(true);
     const reply = { conversationId: "c1", messageId: "m1" };
-    expect(names(appTools.for(agent, reply))).toContain("write_artifact");
+    expect(names(appTools.for(agent, reply))).toEqual([...EMBEDDED_HIRED_TOOLS].sort());
+  });
+
+  it("offers nobody a page to write: Conduit has no screen that shows one", async () => {
+    const { appTools, agent, connectors } = setup(true);
+    const reply = { conversationId: "c1", messageId: "m1" };
+    const { agent: service } = await connectors.connect({ catalogId: "context7" });
+
+    expect(names(appTools.for(agent, reply))).not.toContain("write_artifact");
+    expect(names(appTools.for(service, reply))).toEqual([]);
   });
 
   it("gives a project's lead none of them either", () => {

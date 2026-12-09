@@ -1353,3 +1353,10 @@ button.docs-mode:hover {
 .docs-cm .cm-docs-table p {
   margin: 0;
 }
+
+/* A search hit found in Reading mode: the block it is in, marked for a moment. */
+.docs-hit-flash {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-radius: 3px;
+  transition: background 0.4s ease-out;
+}

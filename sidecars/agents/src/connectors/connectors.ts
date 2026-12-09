@@ -15,6 +15,7 @@ import { CATALOG, catalogEntry } from "./catalog";
 import type { Secrets } from "./secrets";
 import { NotSignedIn, transportOf, type ReadTools } from "./service";
 import { NeedsSignIn, type SignIns } from "./signIn";
+import { hostWords, type HostWords } from "../conduit/hostWords";
 import { wordsOf } from "./words";
 
 /**
@@ -73,9 +74,11 @@ interface Deps {
   signIns: SignIns;
   readTools: ReadTools;
   openInBrowser: (page: URL) => void;
+  /** What the app around this is called, and where a sign-in is done in it. Rooms' own when absent. */
+  words?: HostWords;
 }
 
-export function createConnectors({ db, ledger, secrets, signIns, readTools, openInBrowser }: Deps): Connectors {
+export function createConnectors({ db, ledger, secrets, signIns, readTools, openInBrowser, words = hostWords(false) }: Deps): Connectors {
   function require(connectorId: string): { agent: Project; connector: Connector } {
     const agent = getProject(db, connectorId);
     const connector = getConnector(db, connectorId);
@@ -149,7 +152,7 @@ export function createConnectors({ db, ledger, secrets, signIns, readTools, open
       console.error(`[sidecar] could not start signing in to ${agent.handle}:`, error);
       saveConnectorState(db, connectorId, {
         status: "failed",
-        problem: `${agent.displayName} would not let Rooms start a sign-in. It may only allow apps it has approved.`,
+        problem: `${agent.displayName} would not let ${words.app} start a sign-in. It may only allow apps it has approved.`,
       });
     }
 
@@ -224,7 +227,7 @@ export function createConnectors({ db, ledger, secrets, signIns, readTools, open
         headers = await signIns.headersFor(connector);
       } catch {
         saveConnectorState(db, project.id, { status: "needs_sign_in", problem: null });
-        throw new ConnectorNotReady(`${project.displayName} needs you to sign in again. Open it from the sidebar to do that.`);
+        throw new ConnectorNotReady(`${project.displayName} needs you to sign in again. ${words.signInAgain}`);
       }
 
       const tools = may === "change" ? connector.tools : connector.tools.filter((tool) => tool.readOnly);

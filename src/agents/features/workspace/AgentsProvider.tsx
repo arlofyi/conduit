@@ -6,6 +6,7 @@ import { useDirectChats, useProjects } from "@agents/api/queries";
 import { conversationOpened } from "@agents/api/unread";
 import { useWorkspaceEvents } from "@agents/api/workspaceEvents";
 import { HireDialog } from "@agents/features/agent/HireDialog";
+import { useProseClicks } from "@agents/lib/useProseClicks";
 import { WorkspaceContext, type Contact, type Workspace } from "./useWorkspace";
 import type { View } from "./view";
 
@@ -90,6 +91,8 @@ function Loaded({ selectedAgentId, onOpenAgent, enabled, children }: AgentsProvi
   const projects = useProjects();
   const directChats = useDirectChats();
   const connection = useWorkspaceEvents(enabled);
+  // Links and "Copy" buttons inside text an agent wrote. Once, for the whole window.
+  useProseClicks();
 
   // Switched on (or off) while running: everything read so far is for the other state.
   const { mutate: refetch } = useSWRConfig();

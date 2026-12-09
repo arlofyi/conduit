@@ -87,8 +87,9 @@ function ConnectFlow({ onClose, onConnected }: Omit<ConnectDialogProps, "open">)
     <div className="tw:flex tw:min-h-0 tw:flex-col">
       <div className="tw:flex tw:flex-col tw:gap-3 tw:px-[22px] tw:pb-3">
         <p className="tw:text-note tw:leading-normal tw:text-mid">
-          A connected service joins your rooms like a lead. Ask it what is going on there, or to do something, and
-          it works through the service's own tools. Every one here is run by the company behind it.
+          A connected service gets a chat of its own in the sidebar. Ask it what is going on there, or to do
+          something, and it works through the service's own tools. Your coding agents can be given the same tools in
+          Settings, under MCP servers. Every one here is run by the company behind it.
         </p>
 
         <label className="tw:flex tw:h-[30px] tw:items-center tw:gap-2 tw:rounded-control tw:border tw:border-line tw:bg-sidebar tw:px-2 tw:transition-colors tw:duration-[120ms] tw:focus-within:border-accent tw:hover:border-accent-line">

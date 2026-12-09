@@ -378,6 +378,72 @@ All notable changes to Conduit are documented here. This project uses
   the session's turn ends the task moves to In review with a note. A private session is
   shown only as "a private session".
 - **Added — a count beside Work.** The sidebar shows how many open tasks are with you.
+- **Fixed — Copy and links in agent replies.** The Copy button on a code block in a hired
+  agent's, a service's or a Lead's reply now copies the block (and says so if it could not).
+  A link in a reply opens in your browser; no link there can move Conduit's own window any
+  more.
+- **Fixed — a service in trouble stays on the MCP page.** A connected service whose check
+  failed used to vanish from Settings → MCP servers, and its only Disconnect button went
+  with it. It now stays as a row that says why it is not working, with Check again and
+  Disconnect. A connected service that has no row (the engine is off its usual port) is
+  listed too.
+- **Fixed — signing in to a service again.** A service that needs you to sign in again now
+  has a Sign in button on its row in Settings → MCP servers; the message that sent you to
+  the sidebar, where there was none, now names that page. No agent can be switched on for a
+  service while it cannot answer.
+- **Fixed — disconnecting a service asks first.** The ✕ on a service's row now says what is
+  forgotten and how many agents lose it before anything is disconnected.
+- **Fixed — a connected service reaches your agents without opening Settings.** A service
+  connected from the sidebar was only added to the MCP list, and a disconnected one only
+  taken out of your agents, once Settings → MCP servers was opened. Both now happen as soon
+  as the service changes.
+- **Fixed — Open plugins folder opens it.** Settings → Plugins: the button now shows the
+  plugins folder in your file manager, and the page shows the folder's path with a Copy path
+  button and says how a plugin is installed.
+- **Fixed — removing a plugin asks first.** Remove now names the folder that will be deleted
+  and waits for your answer, and warns when the plugin is in developer mode. A removal, or
+  any other action on that page, that fails now says why on the page.
+- **Fixed — a plugin command that fails says so.** A plugin's command that throws or fails
+  after it was picked from the command palette or run by its hotkey now shows a line naming
+  the command, instead of doing nothing.
+- **Fixed — you are told when an agent changes a note, wherever you are.** The line saying
+  an agent created or changed a note only appeared while the Docs page was open. It now
+  appears on any page, with an Open button that shows the note in Docs, and the list of
+  agent changes in Settings → Docs updates while that page is open.
+- **Fixed — a search result in Docs opens at its line.** Clicking a matched line in Docs
+  search now goes to that line: the editor selects it in Live Preview and Source, and
+  Reading mode scrolls to the paragraph that holds it (or the heading above it) and marks it
+  for a moment. A note that is already open is shown in its own tab, not a second one.
+- **Fixed — a hired agent is told what it can do in Conduit.** A hired agent and a connected
+  service were still briefed as if they were in Conduit Rooms: told to start sessions, ask a
+  project's lead and make pages with tools they do not have here. They are now told what
+  they have: the web, their notes and memory, the task tracker, and your notes when Settings
+  → Docs lets hired agents in. The page-writing tool is no longer offered, because no screen
+  showed what it made.
+- **Fixed — wording left over from Conduit Rooms.** Sentences in the Agents screens that
+  spoke of rooms, tagging, asking a lead or "this Mac" now say what is true in Conduit, on
+  all three systems. A failed reply from a hired agent or a service no longer says "The lead
+  could not start", and a service's own sign-in page names Conduit.
+- **Fixed — what memory needs is said plainly.** The Hire dialog promised every agent a
+  memory. An agent's memory needs Ollama running on this computer; without it nothing new is
+  remembered. The dialog and the Memory tab now say so.
+- **Fixed — a chat says when it lost the agents engine.** If the agents engine stopped while
+  an agent, a service or a Lead was replying, the reply just stopped. The chat now says it
+  lost touch and is reconnecting. A reply that finished while the connection was down is
+  marked unread in the sidebar when it comes back.
+- **Fixed — a machine open to all projects is not shown as unused.** In Settings → Machines,
+  the access badge of a machine open to every project was dimmed like one no project can
+  use.
+- **Fixed — a sudo card no longer takes the keyboard from what you are typing.** On Linux,
+  the card asking for your password appeared with its field focused. If you were typing to
+  an agent, the rest of your text went into the field and Enter sent it to sudo as a
+  password attempt. The field now takes focus only when you are not typing anywhere else.
+- **Fixed — a question with several parts can go back a step.** A question card with more
+  than one part moved on as soon as you picked an answer, with no way to change it. It now
+  has Back.
+- **Fixed — a decision or message opened from Activity closes with Esc and shows a readable
+  time.** The detail window in the right column's Activity tab ignored Esc and printed the
+  raw timestamp.
 
 ## 0.60.1 — 2026-12-08
 

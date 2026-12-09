@@ -24,10 +24,10 @@ export { AgentView } from "./features/conversation/AgentView";
 export { LeadView } from "./features/lead/LeadView";
 // Services: connecting one (the catalogue, sign-in), and the connected ones as the MCP page needs them.
 export { ConnectDialog } from "./features/connector/ConnectDialog";
-export { disconnectService, useConnectedServices, type ConnectedServiceView } from "./features/connector/useConnectedServices";
 // Work: the task tracker, what it asks of Conduit, and what Conduit reads of it elsewhere.
 export { WorkView } from "./features/work/WorkView";
 export { WorkHostContext, type HostProject, type TaskSession, type WorkHost } from "./features/work/host";
 export { useMyOpenTasks, useMyOpenTasksOrUnknown, useTaskSessions } from "./features/work/outside";
 // Schedules, for the Now page's "Up next". Only when the engine has answered.
 export { useAgentSchedules, type AgentSchedules } from "./features/schedule/useAgentSchedules";
+export { checkService, disconnectService, signInService, useConnectedServices, type ConnectedServiceView } from "./features/connector/useConnectedServices";

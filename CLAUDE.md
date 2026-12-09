@@ -475,6 +475,10 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   (`findInline`), the index's own scanner, never from the markdown parser, so screen and
   index cannot disagree. Block widgets (images) must come from a `StateField`, which has no
   viewport; it recomputes only when an edit touches a line containing `![`.
+- **A search hit opens at its line** (`open(path, null, { line })`, `openLine`, 0-based as
+  `vault_search` gives it; `src/docs/lineTarget.ts`, pure). The editor selects the line;
+  Reading mode has no line numbers, so it finds the drawn block holding the line's words,
+  else the heading above. Every place that clears `openHeading` clears `openLine` too.
 - **One editor per TAB, kept mounted and hidden by CSS** (`NotePane.tsx`), and one tab per
   note (`tabs.ts openInTab` focuses a tab already showing it). Two editors on one file
   would each read the other's save as an outside change.
@@ -555,6 +559,11 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   a file.
 - After a write the server refreshes the index and emits `vault-changed` (the open note
   follows as for any outside change) and `docs-agent-wrote` (the toast).
+- **`docs-agent-wrote` is heard in `App.tsx`, main window only, never on the Docs page.**
+  An agent mostly writes while the person is elsewhere. The toast's Open goes through
+  `docsStore.openFromOutside`, which loads the vault first: the first `load` puts the saved
+  tabs in place and would replace a note opened before it. Settings → Docs listens for the
+  same event to refresh its list (`lastDiff` only moves while Docs is open).
 - **Hired agents reach it from the sidecar, by file.** The server writes
   `<dataDir>/docs-endpoint.json` (0600: the engine's address with its key, and the
   `hiredAgents` level) when it binds and whenever the switches change
@@ -668,6 +677,21 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   `copy-code`, `is-*` are plain CSS from `src/agents/agents.css` and are NOT.** And
   `src/agents/tokens.css` is imported LAST in `src/tailwind.css`: the `initial` resets
   there clear any token defined before them, which then silently makes no CSS.
+- **What a hired agent is told follows the tools it is offered.** `prompts.ts` has an
+  embedded text (`setPromptsHost`, called once in `main.ts`) and `EMBEDDED_HIRED_TOOLS`;
+  `embeddedPrompts.test.ts` and one test in `appTools.test.ts` hold the two together in
+  both directions. Giving an embedded agent a tool, or taking one away, means changing
+  that list and the text in the same commit. `write_artifact` is not offered embedded:
+  no screen shows a page.
+- **The engine's own sentences are reworded where they are drawn** (`src/agents/lib/
+  conduitWords.ts`: "The lead could not start." reads "The agent could not start."), so
+  the engine stays Rooms' text. Its test reads the engine's source and fails when a
+  sentence on the left is gone. Words the engine itself puts on a screen or a browser
+  page come from `sidecars/agents/src/conduit/hostWords.ts`.
+- **A link in a reply never navigates the window.** `useProseClicks` (mounted once in
+  `AgentsProvider`) prevents every anchor click under `.agents-root` and opens http(s)
+  through `open_external` (`lib/proseLink.ts`). Conduit's routes are in the address
+  hash, so a followed `#heading` link would change the page.
 - Design: `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
 
 ## Where services live
@@ -705,6 +729,15 @@ Conduit adds is making a connected service usable by the coding agents.
   a hired agent; `AgentsProvider` lists both kinds and each section takes its own). A
   service row has no menu and its chat has no Schedules/Persona buttons: those ask the
   engine for a hired agent's, and disconnecting lives in ONE place, the MCP page.
+- **The sync is `useServiceSync` (`src/hooks/useServiceSync.ts`), mounted in `App.tsx`
+  beside `AgentsProvider`, not on the Settings page.** It used to run only while
+  Settings → MCP servers was open, so a service connected from the sidebar reached no
+  coding agent until that page was visited. It does nothing while the engine is off.
+- **A service that cannot work keeps its row and gets no NEW one** (`ConnectedService.usable`
+  in `serviceSync`; the row's words and button are `src/serviceRows.ts`, pure, tested). A
+  failed check or an expired sign-in must stay listed: that page holds the only Sign in,
+  Check again and Disconnect. A service with no row at all is drawn from the engine's list
+  (`unlistedServices`), without switches. Disconnect asks first (`disconnectQuestion`).
 - NOT done yet: the live check of streaming against a real service; the private rule for
   agents other than Claude; the service-details tab in the pane.
 - Design: `docs/superpowers/specs/2026-12-08-services-design.md`.
@@ -1716,6 +1749,13 @@ wraps every page except the two that hold terminals (workspace and canvas) for t
 reason. UI: Settings -> About -> Diagnostics (`diagnostics` command; its `report` is
 pre-redacted). The phone keeps its own local log (see `mobile/README.md`); the two never
 exchange logs.
+
+## Where toasts with a button live
+
+`Toast.action` (`{ label, run }`, third argument of `pushToast`), drawn by `Toasts.tsx`.
+A toast with one stays 9 s, not 4 (`src/toastLife.ts`). `run` is called after the toast is
+dismissed and is not caught: keep it to a navigation or a store call. One action only; a
+toast is not a dialog.
 
 ## Where file links and viewers live
 

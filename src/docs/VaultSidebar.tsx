@@ -128,7 +128,7 @@ function SearchTab() {
             {folderOf(h.path) !== "" && <span className="docs-hit-folder">{folderOf(h.path)}</span>}
           </button>
           {h.lines.map((l) => (
-            <button key={l.line} className="docs-hit-line" onClick={() => open(h.path)}>
+            <button key={l.line} className="docs-hit-line" onClick={() => open(h.path, null, { line: l.line })}>
               {l.text}
             </button>
           ))}

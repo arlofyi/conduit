@@ -47,8 +47,9 @@ export function InstructionsTab({ agent, onDismissed }: InstructionsTabProps) {
       <p className="tw:select-text tw:whitespace-pre-wrap tw:text-body tw:leading-[1.6] tw:text-bright">{data.hired.instructions}</p>
 
       <p className="tw:text-note tw:leading-normal tw:text-dim">
-        {agent.displayName} belongs to no project. It knows every project through that project's brief, asks their
-        leads, keeps the board and the docs, and can search the web. It cannot open or change a file itself.
+        {agent.displayName} belongs to no project. It can search the web, keeps tasks in the tracker, and reads or
+        writes your notes if Settings, under Docs, lets hired agents in. It cannot open or change a file in a
+        project, and cannot start or reach a session.
       </p>
 
       <DismissAgent agent={agent} onDismissed={onDismissed} />
@@ -154,7 +155,7 @@ function DismissAgent({ agent, onDismissed }: { agent: Project; onDismissed: () 
             </>
           }
         >
-          {agent.displayName} leaves the sidebar and every room. What it said stays.
+          {agent.displayName} leaves the sidebar, and its chat goes with it. You can hire another under the same name later.
         </Notice>
       ) : (
         <Button variant="danger" className="tw:self-start" onClick={() => setConfirming(true)}>

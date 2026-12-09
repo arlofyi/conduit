@@ -53,6 +53,9 @@ import { navKey } from "./navKey";
 import { paneKey } from "./paneKey";
 // "./agents/index", not "./agents": that name is src/agents.ts, the agent CLI list.
 import { AgentsProvider } from "./agents/index";
+import { ServiceSync } from "./hooks/useServiceSync";
+import { writeLine } from "./docs/agentAccess";
+import { useDocsStore } from "./docs/docsStore";
 import { Welcome } from "./welcome/Welcome";
 import { WorkSessionBridge } from "./components/WorkSessionBridge";
 import { UpdateNotice } from "./components/UpdateNotice";
@@ -1028,6 +1031,28 @@ export default function App() {
     };
   }, []);
 
+  // An agent changed a note in the vault (docs_mcp.rs). Heard here, not on the Docs page:
+  // an agent mostly writes while the person is in a project, and two of the three kinds of
+  // caller write with nobody watching. The toast's button opens the note in Docs.
+  useEffect(() => {
+    const un = listen<{ who: string; tool: string; path: string }>("docs-agent-wrote", ({ payload }) => {
+      const st = useStore.getState();
+      if (!st.windowProfile.isMain) return;
+      st.pushToast(`${writeLine(payload)}. Settings → Docs can put the earlier text back.`, "info", {
+        label: "Open",
+        run: () => {
+          void useDocsStore
+            .getState()
+            .openFromOutside(payload.path)
+            .then(() => useStore.getState().openGlobalView("docs"));
+        },
+      });
+    });
+    return () => {
+      void un.then((f) => f());
+    };
+  }, []);
+
   // App control: an agent operating Conduit through the `conduit-app` MCP server. Rust
   // made the change; the main window brings what it owns into line and tells the person.
   useEffect(() => {
@@ -1322,6 +1347,8 @@ export default function App() {
       <AgentsProvider selectedAgentId={openAgentId} onOpenAgent={openAgent} enabled={agentsEnabled}>
       {/* Draws nothing. Reports a finished session to the task it works on. */}
       <WorkSessionBridge />
+      {/* Connected services <-> the MCP list. Always mounted, draws nothing. */}
+      <ServiceSync />
       {!sidebarCollapsed && <Sidebar />}
       {!welcomedAt && <Welcome />}
       {!sidebarCollapsed && (
