@@ -63,7 +63,7 @@ import { chatDrafts, diffDrafts } from "./drafts";
 import { mergeSlices } from "./storeSync";
 import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
-import { AGENTS, type AgentId, type AgentInfo, DEFAULT_AGENT, type McpServer } from "./agents";
+import { AGENTS, type AgentId, type AgentInfo, DEFAULT_AGENT, agentForNewSession, type McpServer } from "./agents";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { updateErrorText } from "./updateMessages";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -3589,7 +3589,9 @@ export const useStore = create<AppState>((set, get) => {
       const project = get().projects.find((p) => p.id === projectId);
       const name = opts?.name?.trim() || `Session ${(project?.sessions.length ?? 0) + 1}`;
       const useWorktree = opts?.useWorktree ?? false;
-      const agent = opts?.agent ?? DEFAULT_AGENT;
+      // The person's own default (Settings -> Agents), not the built-in one: Cmd+T, the
+      // palette and the canvas all arrive here with no agent named.
+      const agent = opts?.agent ?? agentForNewSession(get().defaultAgent, get().agents);
       const role = opts?.role ?? "worker";
       // null = inherit every MCP server the agent would load anyway. NOT the same as a
       // list naming them all: that turns on strict mode, which also drops the repo's own

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { isGitRepo, useStore, type SessionRole } from "../store";
-import { AGENTS, agentMeta, type AgentId } from "../agents";
+import { AGENTS, agentForNewSession, agentMeta, type AgentId } from "../agents";
 import { AgentGlyph } from "./AgentGlyph";
 import { Dropdown } from "./Dropdown";
 import { pickTarget, type TaskKind } from "../routing";
@@ -85,12 +85,9 @@ export function NewSessionDialog({
 
   // Pre-select the default if it's installed, else the first installed agent.
   useEffect(() => {
-    if (!detected) return;
-    const ready = new Set(detected.filter((a) => a.found).map((a) => a.id));
-    if (!ready.has(defaultAgent)) {
-      const first = detected.find((a) => a.found);
-      if (first) setAgent(first.id);
-    }
+    // One rule with `addSession` (`agentForNewSession`), so the dialog and Cmd+T agree.
+    const pick = agentForNewSession(defaultAgent, detected);
+    if (pick !== defaultAgent) setAgent(pick);
   }, [detected, defaultAgent]);
 
   useEffect(() => {
