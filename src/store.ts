@@ -110,10 +110,7 @@ import type { AnySettingsTab } from "./settingsNav";
 import { runtimeOf, type PluginDescriptor, type PluginPermission } from "./plugins/types";
 import { pluginHost } from "./plugins/host";
 import { appPluginHost } from "./plugins/app/host";
-import { latestOnly, type BootState } from "./plugins/app/boot";
-
-/** Newest `list_plugins` read wins; an older reply landing late is dropped. */
-const pluginListGen = latestOnly();
+import { latestWins, type BootState } from "./plugins/app/boot";
 import { feedSession, syncAppPlugins } from "./plugins";
 import {
   DEFAULT_FORMAT_CONFIG,
@@ -2014,7 +2011,7 @@ interface AppState {
 
   // Plugins
   plugins: PluginDescriptor[];
-  refreshPlugins: () => Promise<void>;
+  refreshPlugins: () => Promise<PluginDescriptor[]>;
   enablePlugin: (id: string, grants: PluginPermission[], version: string) => Promise<void>;
   disablePlugin: (id: string) => Promise<void>;
   removePlugin: (id: string) => Promise<void>;
@@ -2344,6 +2341,9 @@ interface AppState {
 
 /** Stop a plugin through the host its runtime names. An id with no descriptor is stopped
  *  in both: each host treats an id it is not running as a no-op. */
+/** Newest `list_plugins` read wins; every refresh resolves with it once it has landed. */
+const refreshLatest = latestWins<PluginDescriptor[]>();
+
 async function stopPluginById(plugins: PluginDescriptor[], id: string): Promise<void> {
   const desc = plugins.find((p) => p.id === id);
   if (!desc || runtimeOf(desc) === "worker") pluginHost.stop(id);
@@ -3434,17 +3434,14 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
 
-    refreshPlugins: async () => {
-      const n = pluginListGen.next();
-      const plugins = await invoke<PluginDescriptor[]>("list_plugins");
-      if (pluginListGen.isLatest(n)) set({ plugins });
-    },
+    refreshPlugins: () =>
+      refreshLatest(() => invoke<PluginDescriptor[]>("list_plugins"), (plugins) => set({ plugins })),
     // Worker plugins only: an app plugin is enabled by `approveAppPlugin`.
     enablePlugin: async (id, grants, version) => {
       await invoke("set_plugin_grants", { id, permissions: grants, consentedVersion: version });
       await invoke("set_plugin_enabled", { id, enabled: true });
-      await get().refreshPlugins();
-      const desc = get().plugins.find((p) => p.id === id);
+      const fresh = await get().refreshPlugins();
+      const desc = fresh.find((p) => p.id === id);
       if (desc && runtimeOf(desc) === "worker") await pluginHost.start(desc);
       announcePluginsChanged(get().windowProfile.label);
     },
@@ -3472,8 +3469,8 @@ export const useStore = create<AppState>((set, get) => {
       if (!before || runtimeOf(before) !== "app") throw new Error(`${id} is not an app plugin`);
       await appPluginHost.exclusive(async () => {
         await invoke("approve_app_plugin", { id, expectedHash: before.contentHash });
-        await get().refreshPlugins();
-        const desc = get().plugins.find((p) => p.id === id);
+        const fresh = await get().refreshPlugins();
+        const desc = fresh.find((p) => p.id === id);
         if (desc) {
           // A plugin already running (re-approved after an edit, or running in developer mode)
           // would keep its OLD code under the new approval: stop it, then load the new files.

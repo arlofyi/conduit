@@ -119,9 +119,26 @@ export function serialQueue(): <T>(fn: () => Promise<T>) => Promise<T> {
   };
 }
 
-/** Keeps only the newest of several overlapping async reads: take `next()` before the call,
- *  and apply the reply only if `isLatest(n)` when it lands. */
-export function latestOnly(): { next(): number; isLatest(n: number): boolean } {
+/**
+ * Overlapping async reads of one thing: only the newest read is applied, and EVERY caller
+ * resolves with the newest value, only after it was applied. An older reply that lands
+ * late is dropped and waits for the newest call instead of returning at once. A rejected
+ * read rejects its own awaiters (and any older call waiting on it); the next call starts
+ * clean because it replaces the remembered latest.
+ */
+export function latestWins<T>(): (read: () => Promise<T>, apply: (v: T) => void) => Promise<T> {
   let gen = 0;
-  return { next: () => ++gen, isLatest: (n) => n === gen };
+  let latest: Promise<T> | null = null;
+  return (read, apply) => {
+    const n = ++gen;
+    const result: Promise<T> = read().then((v) => {
+      if (n === gen) {
+        apply(v);
+        return v;
+      }
+      return latest as Promise<T>;
+    });
+    latest = result;
+    return result;
+  };
 }

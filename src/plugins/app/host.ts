@@ -176,7 +176,7 @@ class AppPluginHostImpl {
     e.dead = true;
     e.life.stopped = true;
     const unloaded = await runOnunload(e.plugin, ONUNLOAD_TIMEOUT_MS);
-    if (unloaded === "slow") reportPluginError(id, "onunload did not finish in 10 s", "timed out");
+    if (unloaded === "slow") reportPluginError(id, `onunload did not finish in ${ONUNLOAD_TIMEOUT_MS / 1000} s`, "timed out");
     else if (typeof unloaded === "object") reportPluginError(id, "onunload failed", unloaded.error);
     disposeAll(e.plugin);
     await this.killOwnProcesses(id);

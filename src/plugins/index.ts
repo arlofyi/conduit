@@ -32,8 +32,7 @@ export async function initPlugins(isMainWindow: boolean): Promise<BootState> {
   // list read after it must show that.
   const boot = await invoke<BootState>("plugin_boot_state");
   await appPluginHost.exclusive(async () => {
-    await useStore.getState().refreshPlugins();
-    const descs = useStore.getState().plugins;
+    const descs = await useStore.getState().refreshPlugins();
     const plan = bootPlan(descs, boot, isMainWindow);
     const byId = new Map(descs.map((d) => [d.id, d]));
     for (const id of plan.worker) {
@@ -141,11 +140,9 @@ async function syncOnce(): Promise<void> {
   try {
     const boot = useStore.getState().pluginBoot;
     if (!boot) return;
-    await useStore.getState().refreshPlugins();
-    const st = useStore.getState();
-    const descs = st.plugins;
+    const descs = await useStore.getState().refreshPlugins();
     const running = appPluginHost.runningIds();
-    const plan = bootPlan(descs, boot, st.windowProfile.isMain);
+    const plan = bootPlan(descs, boot, useStore.getState().windowProfile.isMain);
     const moved = movedWhileRunning(running, descs, (id) => appPluginHost.loadedHash(id));
     const { stop, start } = reconcile(running, plan, moved);
     for (const id of stop) {
@@ -219,8 +216,8 @@ async function devTick(): Promise<void> {
         if (hash === appPluginHost.loadedHash(id)) continue;
         await appPluginHost.exclusive(async () => {
           await appPluginHost.stop(id); // an errored plugin is not running: only its error clears
-          await useStore.getState().refreshPlugins();
-          const desc = useStore.getState().plugins.find((p) => p.id === id);
+          const fresh = await useStore.getState().refreshPlugins();
+          const desc = fresh.find((p) => p.id === id);
           if (desc && runtimeOf(desc) === "app" && desc.record?.enabled) {
             await appPluginHost.start(desc, { marker: useStore.getState().windowProfile.isMain });
           }
