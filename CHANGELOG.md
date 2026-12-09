@@ -358,6 +358,23 @@ All notable changes to Conduit are documented here. This project uses
   conversation: the history stays visible, and the next message continues where the room
   left off. Existing rooms are copied on launch. A room whose transcript was already deleted
   before this version cannot be recovered. Antigravity rooms are unchanged.
+- **Added — the Work page.** Work in the sidebar is now a task tracker for you and your
+  agents: a board you drag cards across or a list, grouped by state, project, owner or
+  priority, with search, filters, subtasks, labels, due dates, comments and each task's
+  history. Press C (or use "Work: new task" in the command palette) and write a task in
+  one line, for example `Fix login redirect !high @me due:fri +auth`. Press ? on the page
+  for its keys. An open task has its own address, so Back, Forward and a reload keep it.
+  The page needs Agents switched on (Settings → General) and says so when they are off.
+- **Added — tasks your agents can see and make.** A hired agent or a project's Lead can be
+  given a task, and the tasks agents make while they work appear on the page as they are
+  made. "Hand to" tells the agent or Lead the task is with to take it on now, and offers
+  its chat. A Lead can start sessions for the task; the task itself stays yours to move.
+- **Added — start a session on a task.** A task on a project has "Start a session": Conduit
+  opens a new session in that project with the task as its brief. The card then shows what
+  that session is doing (working, needs you, done), the task opens the session, and when
+  the session's turn ends the task moves to In review with a note. A private session is
+  shown only as "a private session".
+- **Added — a count beside Work.** The sidebar shows how many open tasks are with you.
 
 ## 0.60.2 — 2026-12-09
 

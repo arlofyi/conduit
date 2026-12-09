@@ -808,12 +808,87 @@ only draws it. Products are stored in Rust (`Store.products`, `Project.product_i
 - **Now / Work / Docs are routes** (`/now`, `/work`, `/docs`), each its own page
   (`NowPage`, `WorkPage`, `DocsPage`) that replaces the workspace instead of covering it.
   `globalView` is only the store's mirror of the route. Leaving one is a navigation, via
-  `coverExit` (see "Where routing lives"). Work is a stub; Docs is the vault view
-  (see "Where Docs lives").
+  `coverExit` (see "Where routing lives"). Work is the task tracker (see "Where Work
+  lives"); Docs is the vault view (see "Where Docs lives").
 - `useVisibleProjects` is the one profile filter for the sidebar, the Now view and the
   number beside Now. Products are not sent to the phone and have no agent tools.
 - Design: `docs/superpowers/specs/2026-12-08-sidebar-attention-design.md`,
   `2026-12-08-sidebar-products-design.md`.
+
+## Where Work lives
+
+The `/work` page is Conduit Rooms' task tracker. The screens are `src/agents/features/work/`
+(copied; `src/agents/README.md` lists what differs), the engine side is
+`sidecars/agents/src/work` with its routes under `/api/tasks`, and Conduit's half is
+`src/components/WorkPanel.tsx`, `WorkSessionBridge.tsx` and `src/workSessions.ts`.
+
+- **Everything Conduit tells the tracker goes through ONE context** (`WorkHostContext`,
+  `features/work/host.ts`), built by `WorkPanel`: the projects this window shows, what a
+  session is doing, the open task, starting a session, every navigation. Nothing under
+  `src/agents` reads the store. A new Conduit fact the tracker needs is a field there.
+- **The open task is the route** (`/work/t/<taskId>`, `Route` `work.taskId`). Opening a task
+  pushes; J and K replace (`openTask(id, { step: true })`), so Back leaves the task instead
+  of walking back through every one stepped over. The mirror ignores `taskId`. `WorkPage`
+  is not keyed by it: a key would remount the board on every step. A task id that is not
+  in the list draws the board with a notice; `resolveRoute` cannot check it, the list
+  arrives from the engine.
+- **`/work` is never resolved away with agents off**, unlike `agent` and `lead` routes. The
+  sidebar entry stays and the page says why it is empty (`conduitWork.ts workGate`: off >
+  tasks in hand > failed > loading). Off is named before a failed read on purpose: with the
+  switch off every read fails at once, and "could not be loaded" is the wrong sentence for
+  a choice the person made.
+- **Work has its own people list; `contacts` is not widened** (`conduitWork.ts peopleFrom`).
+  `AgentsProvider`'s contacts list only hired agents and services because the sidebar's two
+  sections are drawn from it. Work reads the engine's whole project list and shows a
+  Conduit project under CONDUIT's name and colour from the host, so a rename or recolour
+  shows at once. A project the profile hides is not offered, its tasks are not listed or
+  counted (`tasksInProfile`), and its Lead reads "A Lead in another profile".
+- **The engine mirrors Conduit's projects only when `GET /api/projects` is read.** A project
+  added since is unknown to it and it refuses that id, so `usePeople` reads the list again
+  when the host shows a project the engine lacks (once per set of projects, never a loop).
+- **The window starts a task's session, not the engine** (`WorkProvider` `act.startSession`):
+  `GET /api/tasks/:id/brief`, then the store's own `addSession` with the brief as the
+  prompt, then `POST /api/tasks/:id/attach-session` with the new id (read back by diffing
+  the project's sessions, `newSessionId`, because `addSession` answers nothing). Rooms'
+  `POST /tasks/:id/session` goes through the CLI door and learns no id, so the task was
+  never tied to its session. `addSession` navigates to the session, so the page unmounts
+  mid-action; the attach still runs because it holds nothing of the page.
+- **A session on a card is `known`, `private` or `gone`** (`workSessions.ts workSessionOf`).
+  Private (`silo || localOnly`), or in a project the profile hides: no name, no state, no
+  link. Gone is an ordinary answer, not an error: removing a session must not break the
+  task that points at it. The status words are the sidebar's.
+- **`WorkSessionBridge` reports a finished turn, and is mounted in `App.tsx`, never in a
+  page.** Rooms' watcher that calls `work.sessionFinished` is off when embedded. The bridge
+  compares two snapshots of `live` and posts `POST /api/tasks/session-finished` for a
+  running-to-done change of a session an open task points at (`finishedToReport`): a
+  re-render reports nothing, a session already done at launch is not a finish, never a
+  private session, never with agents off, main window only. A turn that flips done,
+  running, done reports twice; the engine acts only on a task still In progress.
+- **A hand-off to a project goes to its Lead, and needs the Lead's link.** The engine
+  refuses it in words until Conduit has posted that project's addresses (`work.ts`
+  `conduitLead.linked`), so the window calls `openLeadLink` first (`useLead.ts`). The
+  Lead's turn has the fleet server and NO tracker tools (`conduitLeadTaskPrompt` says so
+  to the Lead, `TaskActions` says so to the person). Do not word either as if the Lead
+  moves the task.
+- **The three embedded-only routes are in `tasks.ts` behind `ctx.config.embedded`** and are
+  rows in `sidecars/agents/README.md`'s table. `session-finished` is registered after
+  `/tasks/:taskId`; Hono matches it because the methods and segment counts differ, and a
+  test covers both the embedded and the plain case.
+- **Work's keys take no modifier and Conduit's all do**, so the two sets cannot meet. The
+  view's handler also stands down under Conduit's covers, which are plain divs:
+  `useWorkKeys.ts OVERLAYS` names them by class (`.dialog-overlay`, `.modal-backdrop`,
+  `.diff-review-overlay`, `.welcome`, and Settings by `.settings-nav-item`), and
+  `overlays.test.ts` pins the list against the markup. A new Conduit overlay needs a
+  selector there, or typing C behind it opens quick add.
+- **`useMyOpenTasks(hiddenProjectIds)`** (`features/work/outside.ts`, exported from
+  `src/agents/index.ts`) is the one answer to "what is with me": overdue, then due, then by
+  priority. The sidebar's number and the Now page read it. It answers an empty list while
+  a read is failing (agents off, no engine), never a stale one and never a throw.
+- "Work: new task" in the palette sends the `new-task` app command and navigates; the Work
+  page consumes it, and drops it when there is no tracker to add to.
+- Not copied: task threads and @mentions in comments (later than the pinned Rooms commit).
+- E2E: `e2e/work.e2e.ts` runs the real flow when the app has an engine binary and asserts
+  the "no engine" page when it has none.
 
 ## Where the usage meter's semantics live
 
@@ -1945,7 +2020,7 @@ the store**; the store tells it what exists through `Exists` and `router.setAliv
 
 - **The table.** `/` home; `/project/:pid` panes; `/project/:pid/s/:sid`;
   `/project/:pid/board`; `/project/:pid/continuity`; `/canvas`; `/rooms/:chatId`; `/now`;
-  `/work`; `/docs`; `/agents/:agentId` (a hired agent's or a service's chat);
+  `/work` and `/work/t/:taskId` (the tracker, with one task open); `/docs`; `/agents/:agentId` (a hired agent's or a service's chat);
   `/lead/:projectId` (a project's Lead); `/plugin/:pluginId/:viewId` (a running plugin's
   page). Strict: an unknown path or a trailing slash is
   home. `resolveRoute` degrades a route whose project, room or session is gone, or whose

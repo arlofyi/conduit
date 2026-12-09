@@ -9,8 +9,8 @@ import { createLeadNewsPoller, fetchNews } from "./leads/leadNews";
 import { listDirectChats } from "./store/directChats";
 import { getProject } from "./store/projects";
 import { createLeadTurns } from "./chat/leadTurns";
-import { conduitSessionStarter, SESSION_NAME_MAX_LENGTH } from "./conduit/startSession";
-import { routes, taskKey, YOU } from "@rooms/shared";
+import { conduitSessionStarter } from "./conduit/startSession";
+import { routes, YOU } from "@rooms/shared";
 import { loadConfig } from "./config";
 import { openInBrowser } from "./openInBrowser";
 import { availabilityHere, browserReady } from "./browser/availability";
@@ -50,7 +50,7 @@ import { getConnector } from "./store/connectors";
 import { openDb } from "./store/db";
 import { getHiredAgent } from "./store/hiredAgents";
 import { closeInterruptedMessages } from "./store/messages";
-import { createWork } from "./work/work";
+import { createWork, sessionNameOf } from "./work/work";
 
 /**
  * The sidecar: the Node process behind the desktop app. It owns the database,
@@ -108,6 +108,13 @@ async function main(): Promise<void> {
     settings: settings.read,
   });
 
+  // Inside Conduit a project's chat is its Lead's once Conduit has handed over that
+  // project's addresses (POST /leads/open). Outside it there are none, so this is never one.
+  const leadLinks = createLeadLinks();
+  const leadOf = config.embedded
+    ? createLeadOf({ links: leadLinks, conduitProjects: () => readConduitProjects(config.conduitDataDir).catch(() => []) })
+    : undefined;
+
   // The tracker hands tasks to agents through the turns, which are made further down.
   const work = createWork({
     db,
@@ -117,13 +124,15 @@ async function main(): Promise<void> {
     startTaskSession: async (task, project, brief) => {
       const started = await sessions.start({
         project,
-        name: `${taskKey(task)} ${task.title}`.slice(0, SESSION_NAME_MAX_LENGTH),
+        name: sessionNameOf(task),
         brief,
         ownBranch: true,
         startedBy: YOU,
       });
       return started.id;
     },
+    // Inside Conduit a task handed to a project goes to its Lead, through Conduit's fleet server.
+    conduitLead: leadOf ? { linked: (projectId) => leadLinks.get(projectId) !== null, of: leadOf } : undefined,
   });
 
   const docs = createDocs({ db, bus });
@@ -178,12 +187,6 @@ async function main(): Promise<void> {
   const scheduler = createScheduler({ db, bus, turns });
   const stopSchedules = scheduler.start();
 
-  // Inside Conduit a project's chat is its Lead's once Conduit has handed over that
-  // project's addresses (POST /leads/open). Outside it there are none, so this is never one.
-  const leadLinks = createLeadLinks();
-  const leadOf = config.embedded
-    ? createLeadOf({ links: leadLinks, conduitProjects: () => readConduitProjects(config.conduitDataDir).catch(() => []) })
-    : undefined;
   const directChats = createDirectChatService({ db, bus, turns, leadOf });
 
   // News of the sessions a Lead is driving, asked of Conduit (leads/leadNews.ts).

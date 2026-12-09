@@ -127,7 +127,32 @@ export const workRoutes = {
   taskHandOff: (taskId: string) => `${API_PREFIX}/tasks/${taskId}/hand-off`,
   /** Starts a session on the task's project, with the task as its brief. */
   taskSession: (taskId: string) => `${API_PREFIX}/tasks/${taskId}/session`,
+  /** Inside Conduit only. What a session started on the task is called and told. */
+  taskBrief: (taskId: string) => `${API_PREFIX}/tasks/${taskId}/brief`,
+  /** Inside Conduit only. Ties the task to a session Conduit's window started for it. */
+  taskAttachSession: (taskId: string) => `${API_PREFIX}/tasks/${taskId}/attach-session`,
+  /** Inside Conduit only. A session finished its turn: the task it works on is ready to look at. */
+  sessionFinished: () => `${API_PREFIX}/tasks/session-finished`,
 } as const;
+
+/** What Conduit's window starts a task's session with. */
+export interface TaskBriefResponse {
+  /** The session's name: the task's key and title. */
+  name: string;
+  /** The first message the session is given. */
+  brief: string;
+  /** The project the session runs in. Conduit's own id for it. */
+  projectId: string;
+}
+
+export interface AttachSessionRequest {
+  /** Conduit's id for the session. */
+  sessionId: string;
+}
+
+export interface SessionFinishedRequest {
+  sessionId: string;
+}
 
 /** A task without its description, which is what a board, a list or a search needs of it. */
 export type TaskRef = Omit<Task, "body">;
