@@ -5,6 +5,11 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — what a session reported back to its orchestrator could only be read by agents.**
+  The Activity tab has a Fleet section once a session has reported: the brief each
+  started session was given, the result it handed back with its outcome and files (click
+  a file to open it, click the name to open the session), and the notes between sharing
+  sessions. It is kept for the current run of Conduit and says so.
 - **Fixed — "Share in project" did not say when it takes hold or which sessions share.**
   The menu item says it applies on the next start, a message after the change offers to
   restart a session that is between turns, and a sharing session carries a "shared" mark

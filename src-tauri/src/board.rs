@@ -144,6 +144,15 @@ impl BoardState {
             .unwrap_or_default()
     }
 
+    /// The newest `limit` records of one project, oldest first, for the person's own
+    /// screen (the Activity tab's Fleet segment). Not trust-filtered: the reader is the
+    /// person at this computer, who can already open every one of these sessions.
+    pub fn recent(&self, project_id: &str, limit: usize) -> Vec<BoardRecord> {
+        let all = self.query(project_id, None);
+        let skip = all.len().saturating_sub(limit);
+        all.into_iter().skip(skip).collect()
+    }
+
     /// Note records on one channel within one project, oldest first, optionally only
     /// those strictly after `since` (a record id). Backs `fleet_inbox` (SPEC-F). NOT
     /// trust-filtered, same rule as `query` -- the caller applies `can_read`.
@@ -176,6 +185,23 @@ impl BoardState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_answers_the_newest_records_of_one_project_oldest_first() {
+        let board = BoardState::default();
+        for n in 0..5 {
+            board.append(BoardRecord::note("w", "p1", "general", &format!("n{n}")));
+        }
+        board.append(BoardRecord::note("x", "p2", "general", "other project"));
+        let got = board.recent("p1", 3);
+        let texts: Vec<&str> = got
+            .iter()
+            .map(|r| r.payload["text"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(texts, vec!["n2", "n3", "n4"]);
+        assert_eq!(board.recent("p1", 50).len(), 5);
+        assert!(board.recent("nobody", 3).is_empty());
+    }
 
     #[test]
     fn append_and_query_round_trip() {

@@ -5613,6 +5613,33 @@ input[type="number"]:focus {
 .continuity-meta { flex: none; color: var(--text-dim); font-size: 11px; white-space: nowrap; }
 
 /* ---- Jobs (`conduit run`): a list over the selected job's output ---- */
+/* Activity > Fleet: what sessions reported to each other. */
+.fleet-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.fleet-list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
+.fleet-row { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.fleet-row-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.fleet-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); flex: none; }
+.fleet-who {
+  background: none; border: none; padding: 0; margin: 0; font: inherit; font-size: 12px;
+  color: var(--text-bright); cursor: pointer; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.fleet-who:hover { text-decoration: underline; }
+.fleet-who:focus-visible, .fleet-path:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.fleet-who.gone { color: var(--text-dim); cursor: default; text-decoration: none; }
+.fleet-age { margin-left: auto; font-size: 11px; color: var(--text-dim); flex: none; }
+.fleet-text { margin-top: 4px; font-size: 12px; line-height: 1.45; color: var(--text-mid); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.fleet-result .fleet-text { color: var(--text-bright); }
+.fleet-paths { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; align-items: center; }
+.fleet-paths .fleet-age { margin-left: 0; }
+.fleet-path {
+  background: color-mix(in srgb, var(--text-dim) 12%, transparent); border: none; border-radius: 4px;
+  padding: 1px 6px; font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px;
+  color: var(--text-mid); cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fleet-path:hover:not(:disabled) { color: var(--text-bright); }
+.fleet-path:disabled { cursor: default; opacity: 0.6; }
+.fleet-foot { flex: none; margin: 0; padding: 6px 12px; font-size: 11px; color: var(--text-dim); border-top: 1px solid var(--border); }
 .jobs-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .jobs-list { flex: none; max-height: 45%; overflow-y: auto; border-bottom: 1px solid var(--border); }
 .job-row {

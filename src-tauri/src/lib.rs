@@ -2648,6 +2648,20 @@ fn reorder_session(
     store.reorder_session(&project_id, &session_id, to_index);
 }
 
+/// How many fleet records the Activity tab is handed for one project.
+const FLEET_BOARD_SHOWN: usize = 200;
+
+/// What a project's sessions reported to each other this run: the brief each started
+/// session was given, each result handed back (`fleet_result`) and the notes between
+/// sharing sessions (`fleet_note`). Agents could read these; no screen could.
+#[tauri::command]
+fn fleet_board(
+    project_id: String,
+    board: State<Arc<crate::board::BoardState>>,
+) -> Vec<crate::board::BoardRecord> {
+    board.recent(&project_id, FLEET_BOARD_SHOWN)
+}
+
 /// The limits the fleet server enforces, for Settings → Orchestration. The numbers are
 /// the constants themselves, so the page cannot show a limit other than the one in force.
 #[tauri::command]
@@ -4802,6 +4816,7 @@ pub fn run() {
             reorder_session,
             conductor_confirm_response,
             fleet_limits,
+            fleet_board,
             set_project_layout,
             list_accounts,
             accounts_missing,

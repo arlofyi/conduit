@@ -1,25 +1,30 @@
 import { useState } from "react";
 import { JobsPanel } from "./JobsPanel";
+import { FleetPanel } from "./FleetPanel";
+import type { FleetRecord } from "../fleetBoard";
 import { DecisionsPanel, MessagesPanel, type ContinuityRow } from "./ContinuityPanels";
 import type { Job } from "../jobs";
 import { activitySegments, pickSegment, type ActivitySegment } from "../rightTabs";
 
 const LABELS: Record<ActivitySegment, string> = {
   jobs: "Jobs",
+  fleet: "Fleet",
   decisions: "Decisions",
   messages: "Messages",
 };
 
-/** Jobs, decisions and messages behind one segmented control. */
+/** Jobs, what sessions reported, decisions and messages behind one segmented control. */
 export function ActivityTab({
   projectId,
   jobs,
+  fleet,
   sessionNames,
   feedAvailable,
   onOpenRow,
 }: {
   projectId: string;
   jobs: Job[];
+  fleet: FleetRecord[];
   sessionNames: Record<string, string>;
   feedAvailable: boolean;
   onOpenRow: (r: ContinuityRow) => void;
@@ -28,7 +33,7 @@ export function ActivityTab({
   // segment appearing ahead of it (the first job starting) does not switch the view under
   // the reader. It changes on a click, or when the segment shown stops existing.
   const [showing, setShowing] = useState<ActivitySegment | null>(null);
-  const segments = activitySegments(jobs.length, feedAvailable);
+  const segments = activitySegments(jobs.length, feedAvailable, fleet.length);
   const segment = pickSegment(showing, segments);
   if (segment !== showing) setShowing(segment);
   if (!segment) return null;
@@ -50,6 +55,9 @@ export function ActivityTab({
       </div>
       <div className="activity-body">
         {segment === "jobs" && <JobsPanel jobs={jobs} sessionNames={sessionNames} />}
+        {segment === "fleet" && (
+          <FleetPanel projectId={projectId} records={fleet} sessionNames={sessionNames} />
+        )}
         {segment === "decisions" && (
           <DecisionsPanel
             projectId={projectId}
