@@ -1,4 +1,4 @@
-import { fallbackPath, notFoundText } from "./fileOpen";
+import { fallbackPath, notFoundText, openFailedText } from "./fileOpen";
 
 describe("fallbackPath", () => {
   it("tries a relative path as written, with its line", () => {
@@ -14,5 +14,18 @@ describe("fallbackPath", () => {
   });
   it("words a miss", () => {
     expect(notFoundText("a.ts")).toContain("a.ts");
+  });
+});
+
+describe("openFailedText", () => {
+  it("names a path outside the session's folder instead of a generic refusal", () => {
+    expect(openFailedText("~/run/updates/a.md", "not available")).toContain("outside this session's folder");
+    expect(openFailedText("/etc/hosts", "not available")).toContain("/etc/hosts");
+    expect(openFailedText("C:\\x\\a.md", "not available")).toContain("outside");
+  });
+  it("keeps the other answers", () => {
+    expect(openFailedText("a.ts", "not found")).toBe(notFoundText("a.ts"));
+    expect(openFailedText("a.ts", "not available")).toBe("This can't be opened from the phone.");
+    expect(openFailedText("a.ts", "too large")).toBe("Too large to open on the phone.");
   });
 });
