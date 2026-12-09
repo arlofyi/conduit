@@ -58,13 +58,18 @@ export function UpdateCard() {
         <Row first title="Version" value={`${u.installed.version} (build ${u.installed.build})`} />
         <Row
           title={status}
-          subtitle={u.error ?? undefined}
           right={busy ? <ActivityIndicator color={p.accent} /> : undefined}
           value={busy ? undefined : "Check now"}
           tone={busy ? undefined : "accent"}
           disabled={busy}
           onPress={() => void u.check()}
         />
+        {u.error ? (
+          // Its own block: a row's subtitle is one line, and these say what to do next.
+          <Text accessibilityRole="alert" style={{ paddingHorizontal: 14, paddingBottom: 10, color: p.red, fontSize: TYPE.footnote, lineHeight: 18 }}>
+            {u.error}
+          </Text>
+        ) : null}
         {r ? (
           <>
             <View style={{ paddingHorizontal: 16, paddingVertical: 10, gap: 4 }}>

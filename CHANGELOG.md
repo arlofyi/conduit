@@ -5,6 +5,57 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — every diagram in a document on the phone was saved under the last one's name.**
+  Each is now "diagram 1", "diagram 2" and so on. A document whose diagram library did not
+  load says so under each diagram instead of showing bare code.
+- **Fixed — the phone's update card cut its own instructions short.** A message such as
+  "Allow Conduit to install apps on the page that just opened, then come back and tap
+  Update again" was one truncated line. It is now shown in full. "Check now" no longer
+  forgets a finished download: "Open the installer again" stays for that build.
+- **Fixed — tapping "needs you" in the phone's "Since ..." line could show nothing.** The
+  line counts every profile and the list shows one. When the session that needs you is in
+  another profile, the tap now shows all profiles.
+- **Fixed — a general chat's settings sheet on the phone dropped edits made while not connected.**
+  Closing the sheet asked "Discard your changes?" only when Save could work, so with the
+  link down it closed without asking. It now asks whenever there are unsaved changes, and
+  says under Save why it is off. The new-chat sheet says "Not connected" instead of
+  showing "Starting the chat…" with a spinner that could not finish.
+- **Added — forget any paired computer from the phone's Connect screen.** Each computer in
+  "Paired with this phone" has its own Forget, so one that is gone for good can be removed
+  without switching to it first.
+- **Fixed — the pairing QR stayed on screen after a phone had scanned it.** A code works
+  once, so a second phone scanning the same picture was refused. Settings → Mobile now
+  takes the code down the moment it is scanned, says which phone scanned it and what to do
+  next, and then how the pairing ended, with "Pair another phone" for a new code.
+- **Fixed — the phone's new-session sheet offered projects from other profiles.** The
+  Sessions list shows one profile; its "+" sheet listed every profile's projects, so a
+  session started in one of them did not appear in the list you went back to. The sheet now
+  offers the same profile's projects, and says so when the profile has none.
+- **Fixed — pictures in a chat on the phone could not be opened.** An image in a session
+  chat or a general chat was a cropped square with no tap. Tapping it now opens it full
+  screen, where it can be zoomed, saved and shared.
+- **Fixed — a sudo request on the phone could cover the whole app with nothing to press.**
+  The request stayed over every screen after the connection dropped, when neither button
+  could work, and Android's back button meant Deny. It is now shown only while connected
+  and comes back when the connection does; "Not now" (and back) sets it aside without
+  answering, and a "sudo request waiting" chip brings it back.
+- **Fixed — the phone said "Interrupted by you" when nothing was sent.** With the link to
+  your computer down, Interrupt in a session's sheet wrote the interruption into the chat
+  and showed the session as idle while the agent kept working. It now records an interrupt
+  only when it went out, and the row is off, with the reason, while not connected.
+- **Fixed — Compact, Clear and a command's Run vanished when the phone was not connected.**
+  The session sheet closed as if the command had been sent. Those rows are now off while
+  not connected, and a command that could not be sent keeps the sheet open and says so. A
+  message whose send fails keeps its text and attachments in the composer, and a new
+  session that could not be requested says "Not connected" at once instead of "it may have
+  started" twelve seconds later.
+- **Fixed — the session sheet on the phone went stale while open.** Interrupt stayed after
+  the turn ended, and Compact and Clear were missing for a session opened before the list
+  had loaded. The sheet now follows the session as it changes.
+- **Added — Start, Restart and Delete in the phone's session sheet.** A stopped session can
+  be started from its sheet, a running one restarted (which is how a changed model, effort
+  or account is applied to a session that is mid-turn), and a session deleted without going
+  back to the list. Delete keeps the conversation and any worktree on your computer.
 - **Fixed — the `conduit` command could not be updated or removed.** A command installed
   by Conduit 0.57 to 0.60 was read as someone else's file, so Settings showed it as not
   installed and both Install and Remove refused with "already exists and was not written

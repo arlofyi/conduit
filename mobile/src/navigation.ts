@@ -35,7 +35,7 @@ export type RootStackParamList = {
    * `projectId`/`name`/`branch` let it hand a command back to the chat. */
   QuickActions: {
     sessionId: string;
-    running: boolean;
+    /** the agent as the chat knew it when the sheet opened; the sheet prefers the live list's */
     agent: string;
     projectId?: string;
     name?: string;

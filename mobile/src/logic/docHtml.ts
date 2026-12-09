@@ -246,12 +246,17 @@ window.__conduit={
  image:function(src,url){var l=document.querySelectorAll('img[data-local-src]');for(var i=0;i<l.length;i++){if(l[i].getAttribute('data-local-src')===src){if(url){l[i].src=url;}else{l[i].className='img-missing';l[i].outerHTML='<span class="img-missing">['+(l[i].alt||src).replace(/[<>&"]/g,'')+']</span>';}}}}
 };
 function drawDiagrams(){
- if(!window.mermaid)return;
+ var blocks=document.querySelectorAll('pre>code.language-mermaid');
+ if(!window.mermaid){
+  // The library did not load: say so under each fence instead of leaving bare code.
+  Array.prototype.forEach.call(blocks,function(code){var pre=code.parentNode;var note=document.createElement('div');note.className='mermaid-error';note.textContent='Diagram not drawn: the diagram library did not load on this phone.';pre.parentNode.insertBefore(note,pre.nextSibling);});
+  return;
+ }
  try{window.mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:${JSON.stringify(t.dark ? "dark" : "default")},htmlLabels:false,flowchart:{htmlLabels:false}});}catch(e){}
- var blocks=document.querySelectorAll('pre>code.language-mermaid');var n=0;
- Array.prototype.forEach.call(blocks,function(code){var pre=code.parentNode;var id='m'+(++n);
+ var n=0;
+ Array.prototype.forEach.call(blocks,function(code){var pre=code.parentNode;var k=++n;var id='m'+k;
   window.mermaid.render(id,code.textContent).then(function(r){
-   var fig=document.createElement('figure');fig.className='mermaid-diagram';fig.setAttribute('data-name','diagram '+n);fig.innerHTML=r.svg;
+   var fig=document.createElement('figure');fig.className='mermaid-diagram';fig.setAttribute('data-name','diagram '+k);fig.innerHTML=r.svg;
    var hint=document.createElement('div');hint.className='tap-hint';hint.textContent='Tap the diagram to zoom or save it';
    pre.parentNode.replaceChild(fig,pre);fig.parentNode.insertBefore(hint,fig.nextSibling);
   }).catch(function(err){var d=document.getElementById('d'+id);if(d)d.remove();var note=document.createElement('div');note.className='mermaid-error';note.textContent='Diagram not drawn: '+String(err&&err.message||err).split('\\n')[0];pre.parentNode.insertBefore(note,pre.nextSibling);});
