@@ -4,6 +4,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import { Button, SettingRow } from "./ui";
+import { Dropdown } from "./Dropdown";
+import { LSP_PREFS, LSP_PREF_LABEL, type LspPref } from "../lsp/lspModel";
 
 /** Mirrors `cli_shim::ShimStatus` (serde camelCase). */
 type ShimStatus = {
@@ -46,6 +48,8 @@ export function GeneralSettings() {
   const setAgentsEnabled = useStore((s) => s.setAgentsEnabled);
   const autoProjectColors = useStore((s) => s.autoProjectColors);
   const setAutoProjectColors = useStore((s) => s.setAutoProjectColors);
+  const lspPref = useStore((s) => s.lspPref);
+  const setLspPref = useStore((s) => s.setLspPref);
   const profileWindowMode = useStore((s) => s.profileWindowMode);
   const setProfileWindowMode = useStore((s) => s.setProfileWindowMode);
   const probeTmux = useStore((s) => s.probeTmux);
@@ -171,6 +175,20 @@ export function GeneralSettings() {
         checked={agentsEnabled}
         onChange={setAgentsEnabled}
         detail="Agents you hire, their schedules, and the services you connect all run on Conduit's agents engine. Off = the engine is stopped and never started: the Agents and Services sections leave the sidebar, schedules stop, and a service switched on for a coding agent stops answering until this is back on. Nothing is deleted."
+      />
+
+      <SettingRow
+        id="language-servers"
+        title="Language servers in the editor"
+        detail="Completion, hover, go to definition and errors as you type, for TypeScript, JavaScript and Rust. A language server is a program from the project or your computer, and it runs code the project names (TypeScript plugins, Rust build scripts), like opening the folder in another editor. Conduit installs none."
+        trailing={
+          <Dropdown
+            className="dd-settings"
+            value={lspPref}
+            onChange={(v) => setLspPref(v as LspPref)}
+            options={LSP_PREFS.map((p) => ({ value: p, label: LSP_PREF_LABEL[p] }))}
+          />
+        }
       />
 
       <SettingRow

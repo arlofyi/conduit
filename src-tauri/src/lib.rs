@@ -105,12 +105,12 @@ mod vault_paths;
 mod vault_scan;
 mod vault_watch;
 // tmux is the only source of a rendered screen, and tmux is not a Windows thing.
+mod lsp_host;
 #[cfg(not(windows))]
 mod screen_rules;
 #[cfg(not(windows))]
 mod screen_watch;
 mod scrollback;
-mod search;
 #[cfg_attr(windows, allow(dead_code))]
 mod session_budget;
 mod session_files;
@@ -128,6 +128,7 @@ mod sudo_relay;
 mod tailscale;
 mod tasks;
 mod telemetry;
+mod text_search;
 #[cfg_attr(windows, allow(dead_code))]
 mod tmux;
 mod transcript;
@@ -3399,6 +3400,51 @@ fn git_diff_hunks(dir: String, path: String) -> Result<Vec<git::Hunk>, String> {
     git::diff_hunks(&dir, &path)
 }
 
+/// The editor opened a file of a language a server exists for. `(async)`: a cold server
+/// takes seconds to start. Called only after the person allowed language servers for the
+/// project: a server runs code the repository names.
+#[tauri::command(async)]
+fn lsp_open(
+    project: String,
+    path: String,
+    language: String,
+    text: String,
+    host: State<Arc<lsp_host::LspHost>>,
+) -> lsp_host::Status {
+    host.inner().open(&project, &path, &language, &text)
+}
+
+#[tauri::command(async)]
+fn lsp_change(
+    path: String,
+    version: i64,
+    text: String,
+    host: State<Arc<lsp_host::LspHost>>,
+) -> Result<(), String> {
+    host.change(&path, version, &text)
+}
+
+#[tauri::command(async)]
+fn lsp_close(path: String, host: State<Arc<lsp_host::LspHost>>) {
+    host.close(&path)
+}
+
+#[tauri::command(async)]
+fn lsp_request(
+    path: String,
+    method: String,
+    params: serde_json::Value,
+    host: State<Arc<lsp_host::LspHost>>,
+) -> Result<serde_json::Value, String> {
+    host.request(&path, &method, params)
+}
+
+/// Who last changed one line. Asked for by the person, never polled.
+#[tauri::command(async)]
+fn git_blame_line(dir: String, path: String, line: u32) -> Result<git::Blame, String> {
+    git::blame_line(&dir, &path, line)
+}
+
 /// Quick Open corpus: `git ls-files` in a repo, bounded walk elsewhere.
 #[tauri::command(async)]
 fn list_project_files(dir: String) -> Vec<String> {
@@ -3408,10 +3454,54 @@ fn list_project_files(dir: String) -> Vec<String> {
     }
 }
 
-/// Find in Files. `(async)`: a cold rg over a big tree can take a second.
+/// Search across a project's files (the Search tab). `overrides` are the window's edited
+/// buffers by absolute path; `id` lets a newer search end this one.
 #[tauri::command(async)]
-fn search_content(dir: String, query: String) -> Result<search::SearchResult, String> {
-    search::search(&dir, &query)
+fn text_search(
+    window: tauri::Window,
+    dir: String,
+    query: text_search::Query,
+    replacement: Option<String>,
+    overrides: std::collections::HashMap<String, String>,
+    id: u64,
+) -> Result<text_search::Outcome, String> {
+    text_search::search(
+        &dir,
+        &query,
+        replacement.as_deref(),
+        &overrides,
+        window.label(),
+        id,
+    )
+}
+
+#[tauri::command(async)]
+fn text_replace_in_files(
+    dir: String,
+    query: text_search::Query,
+    replacement: String,
+    targets: Vec<text_search::Target>,
+) -> Result<Vec<text_search::Replaced>, String> {
+    text_search::replace_in_files(&dir, &query, &replacement, &targets)
+}
+
+/// The same replace, on text the window holds (an open buffer). Returns the new text and
+/// the number of matches replaced.
+#[tauri::command(async)]
+fn text_replace_in_text(
+    text: String,
+    query: text_search::Query,
+    replacement: String,
+    only: Option<usize>,
+) -> Result<(String, usize), String> {
+    let re = text_search::build_regex(&query)?;
+    Ok(text_search::replace_text(
+        &text,
+        &re,
+        &replacement,
+        query.regex,
+        only,
+    ))
 }
 
 // ---- Git (mutating — confirm-guarded in the UI) --------------------------------
@@ -3607,6 +3697,7 @@ fn quit_app(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     app.state::<Arc<jobs::Jobs>>().kill_all();
     app.state::<Arc<plugin_proc::PluginProcs>>().kill_all_now();
     plugin_service::stop_all_for_quit(&app);
+    app.state::<Arc<lsp_host::LspHost>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.exit(0);
 }
@@ -3624,6 +3715,7 @@ fn prepare_for_update(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     app.state::<Arc<jobs::Jobs>>().kill_all();
     app.state::<Arc<plugin_proc::PluginProcs>>().kill_all_now();
     plugin_service::stop_all_for_quit(&app);
+    app.state::<Arc<lsp_host::LspHost>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.state::<Arc<machines::Machines>>().shut_down();
     app.state::<Arc<agents_host::AgentsHost>>().stop();
@@ -4068,6 +4160,7 @@ pub fn run() {
         .manage(Arc::new(crate::jobs::Jobs::default()))
         .manage(Arc::new(plugin_proc::PluginProcs::new()))
         .manage(Arc::new(plugin_mcp::Tools::new()))
+        .manage(Arc::new(crate::lsp_host::LspHost::default()))
         .manage(Arc::new(
             machines::Machines::load(&crate::store::data_dir()),
         ))
@@ -4156,6 +4249,14 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            {
+                // A language server's news (diagnostics, "it stopped") goes to every window.
+                let handle = app.handle().clone();
+                app.state::<Arc<lsp_host::LspHost>>()
+                    .set_sink(Arc::new(move |name, payload| {
+                        let _ = handle.emit(name, payload);
+                    }));
+            }
             let fleet = app.state::<Arc<crate::fleet::FleetState>>().inner().clone();
             let board = app.state::<Arc<crate::board::BoardState>>().inner().clone();
             let hook_state = app.state::<Arc<HookState>>().inner().clone();
@@ -4655,11 +4756,18 @@ pub fn run() {
             git_graph,
             git_show_head,
             git_diff_hunks,
+            git_blame_line,
+            lsp_open,
+            lsp_change,
+            lsp_close,
+            lsp_request,
             git_discard_file,
             create_project_dir,
             clone_project_repo,
             list_project_files,
-            search_content,
+            text_search,
+            text_replace_in_files,
+            text_replace_in_text,
             format_content,
             resolve_prettier_options,
             hotexit_save,
@@ -4826,6 +4934,7 @@ pub fn run() {
                     .state::<Arc<plugin_proc::PluginProcs>>()
                     .kill_all_now();
                 plugin_service::stop_all_for_quit(app_handle);
+                app_handle.state::<Arc<lsp_host::LspHost>>().kill_all();
                 app_handle.state::<Arc<machines::Machines>>().shut_down();
                 app_handle.state::<Arc<agents_host::AgentsHost>>().stop();
                 app_handle

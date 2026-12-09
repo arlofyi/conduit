@@ -2135,6 +2135,104 @@ the buffers themselves are `src/monaco/registry.ts`.
 - **Large-file options are set on every model attach, both ways** (`isLargeFile`): one
   editor instance swaps models, so reduced options would stick to the next small file.
 
+## Where search and replace live
+
+`text_search.rs` (engine) + `src/searchModel.ts` (the tab's rules, pure) +
+`SearchPanel.tsx` (the right column's Search tab).
+
+- **One engine finds, previews and replaces.** The old `search.rs` shelled out to rg, git
+  grep or grep, three dialects; a replace computed by a fourth could not match what any of
+  them listed. A test rebuilds the replaced text from the hits' own `replaced` strings and
+  compares it with `replace_text`. Do not add a second matcher (Monaco's `findMatches`
+  included) for open files: they go through `text_replace_in_text`.
+- **A plain-text replacement is never expanded.** Only a regular expression search reads
+  `$1`; otherwise "$1.00" is typed text.
+- **A disk replace carries the stat the SEARCH read** and goes through
+  `write_file_checked`; a file that changed since is `SKIP_CHANGED`, never overwritten.
+  A target path with `..` or an absolute path is refused: it must be one this module listed.
+- **An open file is replaced through its buffer** (one undo step). One that was clean is
+  then saved; one with unsaved edits is left dirty. Edited buffers are sent to the search
+  as `overrides`, so the list shows the text the person sees.
+- **Cancellation is per window** (`claim`/`is_current`, keyed by window label). One id for
+  the whole app let a search in one window end another's.
+- **Never searched, so never rewritten:** not UTF-8, a NUL in the first 8 KB, over
+  `MAX_FILE_BYTES`. Files come from `git ls-files` (gitignore honoured), else the bounded
+  walk Quick Open uses.
+- **"Replace All" is off when the list was cut short** (`canReplaceAll`): it acts on the
+  listed files, and a truncated list is not "all".
+- The tab unmounts when another top tab shows; its query and results are kept per project
+  for the run (`kept` in `SearchPanel.tsx`).
+- Measured on this repository (debug build, 1,397 files): 45 to 110 ms a search.
+
+## Where the editor's outline and change tools live
+
+`src/symbols.ts` and `src/editorChanges.ts` (both pure, tested); `CodeEditorPane.tsx`
+draws them; `git.rs` supplies hunks and blame.
+
+- **The outline is a line scan, not a parser** (`symbolsOf`): one pattern list per
+  language, nesting by indentation. It feeds the breadcrumb and, through
+  `registerDocumentSymbolProvider` in `monaco/setup.ts`, Monaco's own Go to Symbol. A
+  language with no patterns gets nothing, and a file over `LARGE_FILE_LINES` is not
+  scanned. A language server (stage 5) replaces it per language; do not grow the patterns
+  toward a parser.
+- **Hunks describe the SAVED file** (`git diff -U0 HEAD`, read when the buffer is clean).
+  So the change tools refuse a dirty buffer: line numbers would be off. `Hunk.removed`
+  carries HEAD's lines; `revertEdit` turns one hunk into one buffer edit, and a test
+  applies each edit to text rather than checking its numbers.
+- **A revert is an edit plus `saveFile(path, { auto: true })`**: the auto flag skips
+  format-on-save, which would change lines the person did not ask about. The save is what
+  makes the stripes read again.
+- **The before-text is a Monaco view zone and takes no clicks** (zones sit under the text
+  layer), so the buttons are in `.change-bar` above the editor.
+- **Blame is one line, asked for** (`git blame --porcelain -L n,n` through `git::command`).
+  Never on a timer, and never for a dirty buffer.
+
+## Where language servers live
+
+`lsp_host.rs` (the host) + `src/lsp/lspModel.ts` (rules, pure, tested) +
+`src/lsp/lspClient.ts` (Monaco's providers). TypeScript, JavaScript and Rust.
+
+- **A server runs code the repository names** (tsconfig plugins, build scripts), which is
+  more than `git::hardened_args` allows a git read. So nothing starts one except the
+  person: `lspDecision` (the per-machine pref `conduit.languageServers`, default `ask`,
+  and a yes per project in `conduit.lspProjects`) must say `start` before the window
+  calls `lsp_open`. Opening or reading a file never starts a server. A cancel at the
+  question stores nothing: a stored "no" would hide the only way back.
+- **Servers are never bundled or installed.** `find_server` looks in the project's
+  `node_modules/.bin` (root up to the project folder), then the PATH plus
+  `agent::fallback_dirs`. A missing one is `Status { state: "missing" }` with the install
+  line, shown as a chip. The child gets that same PATH: a server written in JavaScript
+  starts through `env node`, and a GUI app's PATH has no node.
+- **TypeScript 7 is its own server** (`tsc --lsp --stdio`) and ships no `tsserver.js`;
+  `typescript-language-server` exits at `initialize` with it (measured, 7.0.2). A project
+  whose TypeScript has no `tsserver.js` is served by its own `tsc`.
+- **That server only answers when asked for errors** (`textDocument/diagnostic`); others
+  push `publishDiagnostics`. `Status.pull_diagnostics` says which, and the client does
+  both. A change adding a server must check which it does.
+- **One server per (kind, root)**, root = nearest folder with a marker file between the
+  file and the project folder, never above it. Started under `starting` (one start at a
+  time), stopped when its last file closes, killed on quit and before an update
+  (`kill_all` beside jobs').
+- **The framing is by hand** (`frame`, `Framer`), no client library. Reading a server is
+  its own thread; every command is `(async)`. `close_inherited_fds` runs before exec for
+  the reason in "Where jobs live".
+- **`lsp_request` takes a list** (`ALLOWED_METHODS`): it is a pass-through to a program.
+  The window never builds or parses a file address: Rust sets `textDocument.uri` and
+  `localize` adds `path` beside every `uri` in an answer.
+- **The host takes a sink, not an `AppHandle`**, so its test runs a stand-in server (a
+  shell script) through start, a request, a pushed diagnostic and stop.
+- **An answer for older text is dropped** (`ask` compares the model's version), and
+  pending edits are sent before any request (`flush`). The whole text is sent on a
+  change: always valid, whatever sync kind the server prefers.
+- **One source of errors per file.** Where a server runs, its markers (`conduit-lsp`) are
+  drawn and `useIdeBridge` draws none (`lspOwns`). Claude's `getDiagnostics` still reads
+  the checker cache: its baseline rules were measured against that.
+- **Word-based suggestions are off** (`wordBasedSuggestions: "off"`): the completion list
+  exists only to show a server's answers, so a file without a server types as before.
+- NOT built: rename, find references, code actions, formatting through the server,
+  workspace symbols. Windows and Linux compile the host; nothing there has run a server.
+  rust-analyzer has not been run here (the rustup component is not installed).
+
 ## Where the pane grid lives
 
 A project's panes are a tree of splits (`src/grid.ts`, pure, tested), so a pane can be split

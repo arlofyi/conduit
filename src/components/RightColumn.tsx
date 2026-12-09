@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SearchPanel } from "./SearchPanel";
 import { invoke } from "@tauri-apps/api/core";
 import {
   useStore,
@@ -297,6 +298,11 @@ export function RightColumn({
             active={topTab === "history"}
             onClick={() => setTopTab("history")}
           />
+          <PanelTab
+            label="Search"
+            active={topTab === "search"}
+            onClick={() => setTopTab("search")}
+          />
           {topPluginTabs.map((t) => (
             <PanelTab
               key={t.id}
@@ -329,6 +335,8 @@ export function RightColumn({
               dir={workingDirectory}
               onDiscarded={refreshGit}
             />
+          ) : topTab === "search" ? (
+            <SearchPanel key={projectId} projectId={projectId} dir={workingDirectory} />
           ) : topTab === "history" ? (
             <div className="git-host">
               <GitGraph commits={graph} />

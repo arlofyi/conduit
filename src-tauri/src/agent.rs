@@ -2125,6 +2125,19 @@ pub fn fallback_bin_dirs(
 /// agent -- detection, install, MCP and the session spawn itself -- so a binary detection
 /// finds is also one a session can start.
 #[cfg(not(windows))]
+/// The same folders as a list: where a program installed for the user usually is. Used to
+/// find a language server and to give it a PATH that has `node` on it.
+pub fn fallback_dirs() -> Vec<PathBuf> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let mut nvm: Vec<PathBuf> = std::fs::read_dir(home.join(".nvm/versions/node"))
+        .map(|rd| rd.flatten().map(|e| e.path().join("bin")).collect())
+        .unwrap_or_default();
+    nvm.sort();
+    fallback_bin_dirs(&home, &nvm, |p| p.is_dir())
+}
+
 pub fn posix_path_fallback() -> String {
     let Some(home) = dirs::home_dir() else {
         return String::new();
