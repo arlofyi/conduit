@@ -14,6 +14,8 @@ export interface ToolSpec { name: string; description: string; inputSchema: obje
 const NAME = /^[a-z][a-z0-9_]{0,47}$/;
 const DESCRIPTION_MAX = 2048;
 const SCHEMA_MAX = 16 * 1024;
+/** Rust's `MAX_TOOLS_PER_PLUGIN` (tied by a test). */
+export const MAX_TOOLS = 32;
 
 /** What agents see: `mcp__<server>__<tool>`, with the server named after the plugin id. */
 export const FULL_NAME_MAX = 64;
@@ -34,7 +36,7 @@ export function checkTool(t: unknown): ToolDef {
     bad("name", "1 to 48 characters: a lowercase letter, then lowercase letters, digits or single `_` (no `__`)");
   }
   if (typeof a.description !== "string" || a.description === "" || bytes(a.description) > DESCRIPTION_MAX
-    || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(a.description)) {
+    || /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(a.description)) {
     bad("description", `a string of 1 to ${DESCRIPTION_MAX} bytes, with no control characters but newline and tab`);
   }
   if (typeof a.run !== "function") bad("run", "a function");

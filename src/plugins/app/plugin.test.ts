@@ -242,6 +242,15 @@ describe("runOnunload", () => {
     expect(app.setTools).not.toHaveBeenCalled();
   });
 
+  it("accepts 32 tools and throws on the 33rd, keeping the first 32", () => {
+    const app = fakeApp();
+    const p = new Plugin(app, m);
+    for (let i = 0; i < 32; i++) p.addTool({ name: `t${i}`, description: "d", run: () => "" });
+    expect(() => p.addTool({ name: "extra", description: "d", run: () => "" })).toThrow(/addTool: .*32/);
+    const last = (app.setTools as unknown as { mock: { calls: { name: string }[][][] } }).mock.calls.at(-1)![0];
+    expect(last).toHaveLength(32);
+  });
+
   it("a tool whose full name passes 64 characters is a TypeError naming addTool", () => {
     const p = new Plugin(fakeApp(), { id: "a".repeat(30), name: "N", version: "1" });
     expect(() => p.addTool({ name: "b".repeat(30), description: "d", run: () => "" })).toThrow(/addTool: .*64/);

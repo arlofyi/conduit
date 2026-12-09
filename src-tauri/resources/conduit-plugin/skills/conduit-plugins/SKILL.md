@@ -209,7 +209,9 @@ plugin). The approval dialog lists what you give them.
 - **Skills are part of what the person approves.** Conduit pins approval to your manifest,
   `main.js`, styles and every declared `SKILL.md`: change one and the plugin stops and asks
   again. A copy of the approved skills is what sessions read, never your live folder, so an
-  edit you make afterwards reaches no session until the person approves it. Skills reach
+  edit you make afterwards reaches no session until the person approves it. (In developer
+  mode the copy is rewritten from your live files on every start: the same deliberate
+  bypass developer mode is everywhere else.) Skills reach
   sessions started after the approval, not ones already running. Only Claude sessions get
   them.
 - `contributes.mcpServers` maps a name (lowercase letters, digits and `-`, up to 32
@@ -245,7 +247,9 @@ this.addTool({
 - Agents see the tool as `mcp__conduit-plugins__<id with . and - as _>__<tool>`, for
   example `mcp__conduit-plugins__hello_agents__greet`. That whole name must fit the
   limit below, so a long plugin id leaves little room for the tool's name.
-- A description may not contain control characters other than newline and tab.
+- A description may not contain control characters (C0 or C1) other than newline and tab.
+- `addTool` applies the same rules Conduit applies when an agent lists tools, so a bad
+  definition fails in `onload` rather than later.
 - Tools are served by the main window: they work only while the main window is open and
   your plugin is running there.
 - A tool must not assume the person is watching: no dialogs, no waiting on a click. It can
@@ -258,12 +262,16 @@ this.addTool({
 - **Skills per plugin:** 32.
 - **One SKILL.md:** 256 KiB.
 - **MCP servers per plugin:** 8.
-- **Tools per plugin:** 32.
+- **Tools per plugin:** 32 (`addTool` throws on the 33rd).
+- **Tool name length:** 48 characters.
+- **Tool description:** 2 KiB.
+- **Tool input schema:** 16 KiB.
 - **Tool arguments:** 256 KiB.
 - **Tool result:** 256 KiB (a longer one is cut).
 - **Time for a tool to answer:** 120 s.
 - **Full tool name:** 64 characters.
-- **Waiting calls per session:** 8 (64 across all sessions; more are refused).
+- **Waiting calls per session:** 8; more are refused.
+- **Waiting calls overall:** 64.
 
 ## Events
 

@@ -4,7 +4,7 @@ import type { MenuTarget, RightTabProps } from "../../extensions/points";
 import type { AppEvents } from "./events";
 import { usableHotkey } from "./hotkeys";
 import { PLUGIN_ID } from "../../router/routes";
-import { FULL_NAME_MAX, checkTool, fullToolName, toSpec, type ToolDef, type ToolSpec } from "./tools";
+import { FULL_NAME_MAX, MAX_TOOLS, checkTool, fullToolName, toSpec, type ToolDef, type ToolSpec } from "./tools";
 
 export interface PluginApp {
   events: AppEvents;
@@ -230,6 +230,7 @@ export class Plugin {
     let tools = toolsOf.get(this);
     if (!tools) { tools = new Map(); toolsOf.set(this, tools); }
     if (tools.has(def.name)) throw new Error(`addTool: a tool named "${def.name}" is already added`);
+    if (tools.size >= MAX_TOOLS) throw new TypeError(`addTool: a plugin may add at most ${MAX_TOOLS} tools`);
     const map = tools;
     map.set(def.name, def);
     const send = () => this.app.setTools([...map.values()].map(toSpec));

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error node builtins are deliberately untyped here (see store.seam.test.ts).
 import { readFileSync } from "node:fs";
+import { MAX_TOOLS, FULL_NAME_MAX } from "./tools";
 
 /**
  * The plugin-writing manual (`conduit-plugins` skill) is read by an agent that follows it
@@ -275,7 +276,7 @@ describe("the conduit-plugins manual, agents part", () => {
     expect(agents).toContain("`addTool`");
     const codeSpans = inlineSpans(splitFences(agents).prose).join(" ");
     for (const k of ["contributes", "skills", "mcpServers", "command", "args", "env", "url", "${pluginDir}"]) {
-      expect(codeSpans, k).toContain(k);
+      expect(codeSpans, k).toMatch(new RegExp(`(?:^|[^\\w])${k.replace(/[$.{}]/g, "\\$&")}(?:$|[^\\w])`));
     }
     // The manifest type in Rust accepts exactly these keys.
     const rs = read(RUST.plugins);
@@ -301,6 +302,10 @@ describe("the conduit-plugins manual, agents part", () => {
       ["Time for a tool to answer", "mcp", "CALL_SECS"],
       ["Full tool name", "mcp", "MAX_FULL_TOOL_NAME"],
       ["Waiting calls per session", "mcp", "MAX_CALLS_PER_SESSION"],
+      ["Tool name length", "mcp", "MAX_TOOL_NAME_CHARS"],
+      ["Tool description", "mcp", "MAX_DESCRIPTION_BYTES"],
+      ["Tool input schema", "mcp", "MAX_SCHEMA_BYTES"],
+      ["Waiting calls overall", "mcp", "MAX_CALLS"],
     ];
     const lines = agents.split("\n").filter((l) => l.startsWith("- **") && /:\*\*/.test(l));
     for (const [label, file, constant] of pinned) {
@@ -309,7 +314,18 @@ describe("the conduit-plugins manual, agents part", () => {
       const want = rustConst(src[file], constant);
       expect(lineValue(line!.slice(`- **${label}:**`.length)), label).toBe(constant === "CALL_SECS" ? want * 1000 : want);
     }
+    // Skill and server name lengths are literals in `name_ok(s, N)` in plugins.rs.
+    expect(src.plugins).toMatch(/is_skill_name[\s\S]*?name_ok\(s, 64\)/);
+    expect(src.plugins).toMatch(/is_mcp_server_name[\s\S]*?name_ok\(s, 32\)/);
+    expect(agents).toContain("up to 64\n  characters");
+    expect(agents).toContain("up to 32\n  characters");
     const unpinned = lines.filter((l) => !pinned.some(([label]) => l.startsWith(`- **${label}:**`)));
     expect(unpinned).toEqual([]);
+  });
+
+  it("ties the frontend's limits to Rust's", () => {
+    const mcp = read(RUST.mcp);
+    expect(MAX_TOOLS).toBe(rustConst(mcp, "MAX_TOOLS_PER_PLUGIN"));
+    expect(FULL_NAME_MAX).toBe(rustConst(mcp, "MAX_FULL_TOOL_NAME"));
   });
 });

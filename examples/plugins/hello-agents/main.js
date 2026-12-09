@@ -10,7 +10,7 @@ module.exports = class HelloAgents extends Plugin {
       inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
       run: (args) => `Hello, ${String((args && args.name) || "there")}, from a plugin`,
     });
-    // addTool throws on a bad definition, so reaching this line means the tool is registered.
-    this.app.toast("Hello agents: tool ready");
+    // addTool throws on a bad definition, so reaching this line means onload ran past it.
+    this.addCommand({ id: "tool-ready", label: "Hello agents: tool ready", run: () => {} });
   }
 };

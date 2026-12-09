@@ -77,6 +77,21 @@ async function openPluginsPage(): Promise<void> {
   await waitFor(async () => (await text(".plugins-list")).length === 1, "the Plugins page never rendered");
 }
 
+async function openPalette(query: string): Promise<void> {
+  await browser.execute(() => (window as any).__TAURI__.event.emit("menu", "command-palette"));
+  await $(".palette").waitForExist({ timeout: 15_000 });
+  await setReactInput(".palette-input", query);
+  await browser.pause(300);
+}
+
+async function paletteLabels(query: string): Promise<string[]> {
+  await openPalette(query);
+  const labels = await text(".palette-row .palette-file");
+  await browser.keys("Escape");
+  await waitFor(async () => (await text(".palette")).length === 0, "the palette did not close");
+  return labels;
+}
+
 async function closeSettings(): Promise<void> {
   await browser.keys("Escape");
   await waitFor(async () => (await text(".settings-nav-item")).length === 0, "Settings did not close");
@@ -127,16 +142,14 @@ describe("a plugin that equips agents", function () {
     expect(await click(".plugin-consent .ui-btn", "Turn on")).toBe(true);
     await waitFor(async () => (await text(".plugin-consent")).length === 0, "the dialog did not close");
     await waitFor(switchOn, "the plugin did not switch on");
-    // The tool is registered once addTool returned: the example says so in a toast.
-    await waitFor(
-      async () => (await text(".toast")).some((t) => t.includes("Hello agents: tool ready")),
-      "the tool-ready toast never appeared",
-    );
+    // addTool did not throw: the example adds this command only after it, so it being in
+    // the palette proves the plugin's onload ran past addTool (not that agents can call it).
+    await closeSettings();
+    await waitFor(async () => (await paletteLabels(NAME)).includes("Hello agents: tool ready"), "the tool-ready command is not in the palette");
     await waitFor(async () => existsSync(snapshotSkill()), "the skill snapshot was never written", 15_000);
     expect(readFileSync(snapshotSkill(), "utf8")).toBe(original);
     const manifest = JSON.parse(readFileSync(join(snapshotDir(), ".claude-plugin", "plugin.json"), "utf8"));
     expect(manifest.name).toBe("conduit-plugin-hello-agents");
-    await closeSettings();
   });
 
   it("stops and asks again when a skill changes, and sessions keep the approved copy", async () => {

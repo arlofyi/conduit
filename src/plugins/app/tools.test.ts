@@ -11,6 +11,15 @@ function bad(over: Record<string, unknown>, field: string): void {
   expect((err as Error).message).toContain(field);
 }
 
+describe("checkTool control characters", () => {
+  it("refuses C1 controls in a description, as Rust's is_control does", () => {
+    for (const c of ["\u0080", "\u0085", "\u009f"]) {
+      expect(() => checkTool({ name: "a", description: `x${c}y`, run: () => "" })).toThrow(/description/);
+    }
+    expect(() => checkTool({ name: "a", description: "x\ny\tz", run: () => "" })).not.toThrow();
+  });
+});
+
 describe("checkTool", () => {
   it("enforces the name, description and schema limits", () => {
     expect(checkTool(good).name).toBe("word_count");

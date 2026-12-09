@@ -1290,7 +1290,7 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
   peer, separate from the auth-failure limit: a hang-up still put a prompt in front of the
   human. `discover` answers only a phone on the same Tailscale user as this Mac.
 - **Port range 8455..=8474**, persisted if free. It ends at 8474 because fleet MCP starts at
-  8475 (see the root-chat section for the full carve-up of 8423..=8516).
+  8475 (see the root-chat section for the full carve-up of 8423..=8600).
 - Secrets rule applies: no token, nonce or QR secret is logged; types holding a plaintext secret or
   token (`ClientMsg`) hand-write `Debug` and print them as `<redacted>`; the rest never derive it.
 - **What leaves the Mac is a whitelist.** The `projects` frame is built by `bridge_view.rs`
@@ -1760,7 +1760,7 @@ protocol is UNDOCUMENTED and was pinned empirically against claude 2.1.267 — t
 
 Root chat (HQ) reaches Conduit through a SECOND in-app MCP server, `root_mcp.rs`, on
 `/mcp?rootchat=<chat-id>` (`start` binds the first free port in 8496..=8516, clear of the
-hook server's 8423..=8443, the mobile bridge's 8455..=8474, and fleet's own 8475..=8495;
+hook server's 8423..=8443, docs 8444..=8454, the mobile bridge's 8455..=8474, and fleet's own 8475..=8495;
 the machines server takes 8517..=8537, app control 8538..=8558, the agents engine 8559..=8579, plugin tools 8580..=8600).
 It is deliberately not part of `fleet_mcp.rs`: every fleet tool is project-scoped by
 construction, root chat is global, and teaching one authorizer both shapes is what
@@ -2446,13 +2446,17 @@ the constants by `skill.test.ts`.
   `<dataDir>/plugin-agent/<id>/` (`.claude-plugin/plugin.json`, `skills/<name>/SKILL.md`),
   built in a sibling directory and swapped in under one lock. The live folder is writable by
   every agent, so reading it at session start would hand them an unapproved skill; the
-  snapshot is exactly the approved bytes. It is passed as an extra `--plugin-dir`, and
-  removed with no skills or when the plugin is off.
+  snapshot is the approved bytes. The one exception is developer mode: `read_app_plugin`
+  rewrites the snapshot from the live files on every start, so it follows unapproved files
+  there, the same deliberate bypass developer mode is everywhere else. It is passed as an
+  extra `--plugin-dir`, but not once the plugin is off or unapproved (`contributors`
+  filters on enabled + `may_run`); it is deleted on uninstall or when a write has no skills.
 - **Delivery is at `pty_spawn`, BELOW the re-attach check** (`PtyManager::reattach` returns
   first for a live session): it is spawn setup and is not idempotent. Claude sessions, and Command Code only
   where its worktree `.mcp.json` is written (never the shared project root); a running session never gains or loses
   a contribution. Private sessions (`silo || local_only`) get skills but NO servers and not
-  the tools server; a session with its own MCP list (strict) gets neither.
+  the tools server; a session with its own MCP list (strict) gets neither. The tools server is added only when
+  some plugin contributes at spawn and the session is one `app_control::caller_for` admits.
 - **A delivered server is named `plugin-<id with every "." as "_">_<name>`.** A server name
   has no `_` (its grammar is `[a-z0-9-]`), so the last `_` splits id from name and two
   plugins cannot share a key; the prefix keeps it off every Conduit server name. A plugin
@@ -2481,7 +2485,8 @@ the constants by `skill.test.ts`.
   `mcp__conduit-plugins__<id with "." and "-" as "_">__<tool>` and must be at most 64
   characters (`MAX_FULL_TOOL_NAME`); a tool name may not contain `__` (it splits plugin from
   tool), and a description may not carry control characters other than newline and tab.
-  `addTool` refuses what Rust would, so a bad definition fails in `onload`.
+  `addTool` applies the same rules (including the 32-tool cap and C1 controls), so a bad
+  definition fails in `onload`; Rust decides again on its side.
 - **A change to the tool list reaches a RUNNING agent only when it next lists its tools**;
   nothing is pushed to it.
 - **Unverified:** a live `claude` accepting these server and tool names and loading the
