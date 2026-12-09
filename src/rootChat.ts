@@ -2,6 +2,8 @@
 // stream (root-chat-item events) and history replay (root_chat_history) produce items
 // via the same transcript::parse_line, so the frontend has exactly one item type.
 
+import type { ChatScope } from "./rootChatOptions";
+
 export type ChatItem =
   | { kind: "bubble"; role: "user" | "assistant"; text: string }
   | { kind: "event"; event: string; label: string; mono?: string | null }
@@ -20,6 +22,8 @@ export interface RootChat {
   effort?: string;
   research?: boolean;
   mcps?: string[];
+  /** Which projects it is about; absent/null = every project. */
+  scope?: ChatScope | null;
 }
 
 /** The header's one-line summary of a chat's non-default options ("" when all default). */

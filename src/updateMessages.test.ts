@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { updateErrorText } from "./updateMessages";
+import { aboutUpdateStatus, updateErrorText } from "./updateMessages";
 import { autoThemeLabel, desktopOs, revealLabel, shiftShortcut } from "./platform";
 
 const LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)";
@@ -38,7 +38,8 @@ describe("updateErrorText", () => {
   });
 
   it("passes any other Linux error through", () => {
-    expect(updateErrorText("network unreachable", LINUX)).toBe("network unreachable");
+    // Not a network error: those are worded (see below). Anything unrecognised is kept.
+    expect(updateErrorText("signature did not verify", LINUX)).toBe("signature did not verify");
   });
 });
 
@@ -47,5 +48,61 @@ describe("shiftShortcut", () => {
     expect(shiftShortcut(desktopOs(MAC), "K")).toBe("⇧⌘K");
     expect(shiftShortcut(desktopOs(LINUX), "K")).toBe("Ctrl+Shift+K");
     expect(shiftShortcut(desktopOs(WIN), "B")).toBe("Ctrl+Shift+B");
+  });
+});
+
+describe("updateErrorText", () => {
+  it("says the server was not reached instead of printing the transport error", () => {
+    const text = updateErrorText(
+      "error sending request for url (https://github.com/x/releases/latest/download/latest.json)",
+      MAC,
+    );
+    expect(text).toBe("Could not reach the update server. Check the connection and try again.");
+  });
+
+  it("leaves an error it has no words for as it is", () => {
+    expect(updateErrorText("signature mismatch", MAC)).toBe("signature mismatch");
+  });
+});
+
+describe("aboutUpdateStatus", () => {
+  const at = (n: number) => `T${n}`;
+
+  it("does not claim to be up to date before any check", () => {
+    const text = aboutUpdateStatus("idle", null, null, { kind: "never" }, at);
+    expect(text).toBe("Not checked yet since Conduit started.");
+    expect(text).not.toMatch(/up to date/i);
+  });
+
+  it("says up to date only after a check that found nothing newer, with the time", () => {
+    expect(aboutUpdateStatus("idle", null, null, { kind: "current", at: 7 }, at)).toBe(
+      "You're up to date. Checked at T7.",
+    );
+  });
+
+  it("says a failed check failed, and why", () => {
+    const text = aboutUpdateStatus(
+      "idle",
+      null,
+      null,
+      { kind: "failed", reason: "Could not reach the update server.", at: 9 },
+      at,
+    );
+    expect(text).toBe("The last check, at T9, failed: Could not reach the update server.");
+    expect(text).not.toMatch(/up to date/i);
+  });
+
+  it("keeps naming a version that was put off with Later", () => {
+    const text = aboutUpdateStatus("idle", null, null, { kind: "postponed", version: "0.60.0", at: 1 }, at);
+    expect(text).toContain("0.60.0");
+    expect(text).not.toMatch(/up to date/i);
+  });
+
+  it("lets a live phase speak before the last result", () => {
+    const last = { kind: "current", at: 1 } as const;
+    expect(aboutUpdateStatus("checking", null, null, last, at)).toBe("Checking…");
+    expect(aboutUpdateStatus("downloading", "0.60.0", null, last, at)).toBe("Downloading…");
+    expect(aboutUpdateStatus("available", "0.60.0", null, last, at)).toBe("Conduit 0.60.0 is available.");
+    expect(aboutUpdateStatus("error", "0.60.0", "disk full", last, at)).toBe("Update failed: disk full");
   });
 });

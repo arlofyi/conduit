@@ -21,9 +21,11 @@ import {
 } from "./themes";
 import type { TerminalRenderer } from "./terminalRenderer";
 import { initialRoute, lastRouteWrite, savedRoutePath, type OpenBehavior } from "./startup";
+import { projectOfSavedPath } from "./homeOffer";
 import { router } from "./router/history";
 import { sessionInFront } from "./inFront";
 import {
+  parseRoute,
   resolveRoute,
   sameRoute,
   type Exists,
@@ -37,12 +39,14 @@ import {
   followActiveTab,
   isWorkspaceRoute,
   mirrorOf,
+  centerModeOf,
   projectModeOf,
   projectRoute,
   routeOfGlobalView,
   sameMirror,
   type Mirror,
 } from "./routeMirror";
+import { pageKindOf, shortcutAction } from "./shortcutScope";
 import { parseAutoSaveMode, saveRefusal, type AutoSaveMode } from "./autoSave";
 import { parseLspChoices, parseLspPref, type LspChoice, type LspPref } from "./lsp/lspModel";
 import { insertTabAt, joinGroup, openBeside, repairLayout } from "./layout";
@@ -63,10 +67,10 @@ import { chatDrafts, diffDrafts } from "./drafts";
 import { mergeSlices } from "./storeSync";
 import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
-import { AGENTS, type AgentId, type AgentInfo, DEFAULT_AGENT, type McpServer } from "./agents";
+import { AGENTS, type AgentId, type AgentInfo, DEFAULT_AGENT, agentForNewSession, type McpServer } from "./agents";
 import { likeDefaults, mcpStateFrom, readJson } from "./storedShape";
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { updateErrorText } from "./updateMessages";
+import { updateErrorText, type LastUpdateCheck } from "./updateMessages";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
@@ -84,6 +88,7 @@ import {
 } from "./layout";
 import { cleanupEdits } from "./trim";
 import { appendItem, type ChatItem, type RootChat } from "./rootChat";
+import type { ChatScope } from "./rootChatOptions";
 import {
   addDecision,
   approvalFocus,
@@ -91,7 +96,7 @@ import {
   type PendingDecision,
 } from "./rootProposals";
 import { projectsNeedingRoutes, type RoutesByProject } from "./pendingDecisionRouting";
-import { inProfile, mountedInWindow, type Profile, type WindowProfile } from "./profiles";
+import { inProfile, mountedInWindow, profileNameProblem, type Profile, type WindowProfile } from "./profiles";
 import { type CanvasState, adoptBoard, canvasFromStored, emptyCanvas, migrateNotes, parseCanvas } from "./canvas";
 import type { ContinuityFeed } from "./continuityFeed";
 import {
@@ -107,7 +112,8 @@ import {
   type ViewPrefs,
 } from "./centerViews";
 import type * as Monaco from "monaco-editor";
-import type { AnySettingsTab } from "./settingsNav";
+import { FIRST_SETTINGS_TAB, type AnySettingsTab } from "./settingsNav";
+import { sensitiveTrust } from "./newSessionOptions";
 import { runtimeOf, type PluginDescriptor, type PluginPermission } from "./plugins/types";
 import { pluginHost } from "./plugins/host";
 import { appPluginHost } from "./plugins/app/host";
@@ -1732,6 +1738,13 @@ interface AppState {
   activeProfileId: string | null;
   /** Create a profile and switch to it. */
   addProfile: (name: string) => Promise<void>;
+  /** The person's own "Move to project" (Rust `move_session_to_project`, the `session_move`
+   *  tool's rules). Resolves to Rust's refusal, or null when it moved. */
+  moveSessionToProject: (sessionId: string, toProjectId: string) => Promise<string | null>;
+  /** Rename a profile. Resolves to why it was not renamed, or null. */
+  renameProfile: (id: string, name: string) => Promise<string | null>;
+  /** Delete a profile. Its projects and rooms fall back to Default (Rust `remove_profile`). */
+  removeProfile: (id: string) => Promise<boolean>;
   /** Switch profiles (null = Default), repairing selection so the workspace never
    *  shows a project the sidebar hides. */
   setActiveProfile: (id: string | null) => Promise<void>;
@@ -1773,11 +1786,22 @@ interface AppState {
   /** Persisted. Spawn cwd for root chats; empty = home directory. */
   workspaceRoot: string;
   loadRootChats: () => Promise<void>;
-  addRootChat: () => Promise<void>;
+  /** A new room. `agent` ("claude" | "antigravity") is fixed for the room's life. */
+  addRootChat: (agent?: string) => Promise<void>;
+  /** Model / effort / deep research / MCP servers, checked by Rust as a phone's are.
+   *  Resolves to the refusal's words, or null when it was stored. */
+  setRootChatSettings: (
+    id: string,
+    patch: { model?: string; effort?: string; research?: boolean; mcps?: string[] },
+  ) => Promise<string | null>;
+  /** Which projects the room is about; null = every project. */
+  setRootChatScope: (id: string, scope: ChatScope | null) => Promise<boolean>;
   renameRootChat: (id: string, name: string) => Promise<void>;
   removeRootChat: (id: string) => Promise<void>;
   openRootChat: (id: string) => Promise<void>;
   closeRootChat: () => void;
+  /** Leave the page showing when it is not a project's panes (see the action). */
+  leavePage: () => void;
   sendRootChat: (id: string, text: string) => Promise<void>;
   stopRootChat: (id: string) => Promise<void>;
   setWorkspaceRoot: (v: string) => void;
@@ -1915,6 +1939,8 @@ interface AppState {
   updatePhase: UpdatePhase;
   updateProgress: number; // 0..1 while downloading
   updateError: string | null;
+  /** What the last check in this run found (About says it; see `aboutUpdateStatus`). */
+  lastUpdateCheck: LastUpdateCheck;
   /** Check for updates. `manual` = user-initiated (surface "up to date" and ignore skip). */
   checkForUpdates: (opts?: { manual?: boolean }) => Promise<void>;
   /** Download + install the pending update, then relaunch. */
@@ -1944,6 +1970,9 @@ interface AppState {
   stateLoaded: boolean;
   /** A request for a dialog another component owns (the sidebar's add-project picker, a
    *  project's New Session dialog). Runtime only: the owner consumes it and clears it. */
+  /** The project most recently on screen in this run, seeded at launch from the launch
+   *  memory. Not a selection: Home reads it to offer the way back (`homeOffer.ts`). */
+  lastProjectId: string | null;
   pendingCommand: AppCommand | null;
   sendCommand: (command: AppCommand) => void;
   clearCommand: () => void;
@@ -2093,7 +2122,7 @@ interface AppState {
 
   addProject: (path: string) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
-  addSession: (projectId: string, opts?: { name?: string; useWorktree?: boolean; worktreeSlug?: string | null; prompt?: string | null; agent?: AgentId; role?: SessionRole; account?: string | null; mcpServers?: string[] | null; agentTeams?: boolean; model?: string | null; provider?: string | null }) => Promise<void>;
+  addSession: (projectId: string, opts?: { name?: string; useWorktree?: boolean; worktreeSlug?: string | null; prompt?: string | null; agent?: AgentId; role?: SessionRole; account?: string | null; mcpServers?: string[] | null; agentTeams?: boolean; model?: string | null; provider?: string | null; effort?: string | null; sensitive?: boolean }) => Promise<void>;
   renameSession: (projectId: string, sessionId: string, name: string) => Promise<void>;
   /** Rename a project's display label only (not the directory on disk). */
   renameProject: (projectId: string, name: string) => Promise<void>;
@@ -2669,6 +2698,7 @@ export const useStore = create<AppState>((set, get) => {
     updatePhase: "idle",
     updateProgress: 0,
     updateError: null,
+    lastUpdateCheck: { kind: "never" },
     agyUsageByAccount: {},
     agyUsageTracking: false,
     usagePrefs: readUsagePrefs(),
@@ -2716,7 +2746,7 @@ export const useStore = create<AppState>((set, get) => {
     sidebarCollapsed: readSidebarCollapsed(),
     rightCollapsed: readRightCollapsed(),
     showSettings: false,
-    settingsTab: "agents",
+    settingsTab: FIRST_SETTINGS_TAB,
     newProjectDialog: null,
     menu: null,
     editingSessionId: null,
@@ -2746,6 +2776,7 @@ export const useStore = create<AppState>((set, get) => {
     welcomedAt: _initWelcome.welcomedAt,
     firstStepsHidden: _initWelcome.firstStepsHidden,
     stateLoaded: false,
+    lastProjectId: null,
     pendingCommand: null,
     sendCommand: (command) => set({ pendingCommand: command }),
     clearCommand: () => set({ pendingCommand: null }),
@@ -2899,6 +2930,14 @@ export const useStore = create<AppState>((set, get) => {
         // left off".
         let launch: Route;
         if (wp.isMain) {
+          // Read before the launch route is applied: landing on home forgets the memory,
+          // and Home is exactly where "open the project you were in" is offered.
+          set({
+            lastProjectId: projectOfSavedPath(
+              savedRoutePath(readLastRoute(), readLastProject()),
+              parseRoute,
+            ),
+          });
           launch = initialRoute(
             savedRoutePath(readLastRoute(), readLastProject()),
             get().openBehavior,
@@ -3106,6 +3145,43 @@ export const useStore = create<AppState>((set, get) => {
       if (!WINDOWED) await get().setActiveProfile(profile.id);
     },
 
+    moveSessionToProject: async (sessionId, toProjectId) => {
+      try {
+        await invoke("move_session_to_project", { sessionId, projectId: toProjectId });
+      } catch (e) {
+        return String(e);
+      }
+      // Rust also emits `session-moved`, which the main window answers the same way; this
+      // call is what makes the move show at once in the window it was asked from.
+      await get().sessionMoved(sessionId, toProjectId);
+      return null;
+    },
+
+    renameProfile: async (id, name) => {
+      const problem = profileNameProblem(name, get().profiles, id);
+      if (problem) return problem;
+      const clean = name.trim();
+      const ok = await invoke<boolean>("rename_profile", { id, name: clean }).catch(() => false);
+      if (!ok) return "The profile could not be renamed.";
+      set((s) => ({ profiles: s.profiles.map((p) => (p.id === id ? { ...p, name: clean } : p)) }));
+      return null;
+    },
+
+    removeProfile: async (id) => {
+      const ok = await invoke<boolean>("remove_profile", { id }).catch(() => false);
+      if (!ok) return false;
+      // Rust has moved its projects and rooms to Default and cleared the active profile
+      // if it was this one. Take all of that back rather than guessing it here. (A window
+      // that was opened FOR this profile is destroyed by Rust before this line matters.)
+      const wasActive = get().activeProfileId === id;
+      set((s) => ({ profiles: s.profiles.filter((p) => p.id !== id) }));
+      await Promise.all([get().mergeSyncedSlices(), get().loadRootChats()]);
+      // Switch mode: this window was filtering by it. Default, with the usual selection
+      // repair, so the page never stays on a project the sidebar no longer lists.
+      if (wasActive) await get().setActiveProfile(null);
+      return true;
+    },
+
     setActiveProfile: async (id) => {
       const ok = await invoke<boolean>("set_active_profile", { id }).catch(() => false);
       if (!ok) return;
@@ -3280,7 +3356,16 @@ export const useStore = create<AppState>((set, get) => {
       set({ privateMode: on });
     },
     setSessionTrust: async (sessionId, trust) => {
-      await invoke("set_session_trust", { sessionId, trust }).catch(() => {});
+      // A failed write must not show as applied: "sensitive" that Rust never stored would
+      // read as protected here while phones and other agents could still see the session.
+      const ok = await invoke("set_session_trust", { sessionId, trust }).then(
+        () => true,
+        () => false,
+      );
+      if (!ok) {
+        get().pushToast("That could not be saved. The session's marks are unchanged.", "error");
+        return;
+      }
       set((s) => ({
         projects: s.projects.map((p) => ({
           ...p,
@@ -3446,11 +3531,13 @@ export const useStore = create<AppState>((set, get) => {
       const at = new Date().toISOString();
       try {
         localStorage.setItem(WELCOMED_KEY, at);
-        localStorage.removeItem(FIRST_STEPS_HIDDEN_KEY);
       } catch {
         /* still left for this run */
       }
-      set({ welcomedAt: at, firstStepsHidden: false });
+      // The first-steps choice is left alone. It used to be cleared here, so "Show it
+      // again" brought the list back for someone who had put it away. On a first run the
+      // flag is already unset, so there was never anything for the clear to do but that.
+      set({ welcomedAt: at });
     },
     showWelcomeAgain: () => {
       try {
@@ -3678,7 +3765,9 @@ export const useStore = create<AppState>((set, get) => {
       const project = get().projects.find((p) => p.id === projectId);
       const name = opts?.name?.trim() || `Session ${(project?.sessions.length ?? 0) + 1}`;
       const useWorktree = opts?.useWorktree ?? false;
-      const agent = opts?.agent ?? DEFAULT_AGENT;
+      // The person's own default (Settings -> Agents), not the built-in one: Cmd+T, the
+      // palette and the canvas all arrive here with no agent named.
+      const agent = opts?.agent ?? agentForNewSession(get().defaultAgent, get().agents);
       const role = opts?.role ?? "worker";
       // null = inherit every MCP server the agent would load anyway. NOT the same as a
       // list naming them all: that turns on strict mode, which also drops the repo's own
@@ -3703,6 +3792,32 @@ export const useStore = create<AppState>((set, get) => {
         await invoke("set_session_account", { sessionId: session.id, accountId: opts.account }).catch(
           () => {},
         );
+      }
+      // Effort and "sensitive" are stored here, BEFORE the session reaches the project list:
+      // its terminal spawns once it is listed, and a spawn reads both once (effort becomes a
+      // flag; a private session is denied services and hidden from phones from its first line).
+      const effort = opts?.effort?.trim() || null;
+      if (effort) {
+        const ok = await invoke("set_session_effort", { sessionId: session.id, effort }).then(
+          () => true,
+          () => false,
+        );
+        if (ok) session.effort = effort;
+      }
+      if (opts?.sensitive) {
+        const trust = sensitiveTrust(session.effort ?? null);
+        const ok = await invoke("set_session_trust", { sessionId: session.id, trust }).then(
+          () => true,
+          () => false,
+        );
+        if (ok) {
+          Object.assign(session, { clearance: trust.clearance, silo: true, localOnly: true });
+        } else {
+          // Never start a session the person asked to be private as an ordinary one.
+          await invoke("remove_session", { projectId, sessionId: session.id }).catch(() => {});
+          get().pushToast("The session could not be marked sensitive, so it was not started.", "error");
+          return;
+        }
       }
       set((s) => ({
         projects: s.projects.map((p) =>
@@ -3950,9 +4065,10 @@ export const useStore = create<AppState>((set, get) => {
       set({ rootChats: chats });
     },
 
-    addRootChat: async () => {
+    addRootChat: async (agent) => {
       const chat = await invoke<RootChat>("add_root_chat", {
         profileId: stampProfileId(),
+        agent: agent ?? null,
       }).catch(() => null);
       if (!chat) return;
       set((st) => ({
@@ -3960,6 +4076,35 @@ export const useStore = create<AppState>((set, get) => {
         rootChatItems: { ...st.rootChatItems, [chat.id]: [] },
       }));
       go({ name: "room", chatId: chat.id });
+    },
+
+    setRootChatSettings: async (id, patch) => {
+      try {
+        // Rust answers with the stored chat, so what shows is what the next turn runs on.
+        const chat = await invoke<RootChat>("set_root_chat_settings", {
+          chatId: id,
+          model: patch.model ?? null,
+          effort: patch.effort ?? null,
+          research: patch.research ?? null,
+          mcps: patch.mcps ?? null,
+        });
+        set((st) => ({ rootChats: st.rootChats.map((c) => (c.id === id ? chat : c)) }));
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    },
+
+    setRootChatScope: async (id, scope) => {
+      const ok = await invoke<boolean>("set_root_chat_scope", { chatId: id, scope }).catch(
+        () => false,
+      );
+      if (ok) {
+        set((st) => ({
+          rootChats: st.rootChats.map((c) => (c.id === id ? { ...c, scope } : c)),
+        }));
+      }
+      return ok;
     },
 
     renameRootChat: async (id, name) => {
@@ -4005,6 +4150,18 @@ export const useStore = create<AppState>((set, get) => {
     // Leaves a room, a Now/Work/Docs view, an agent's chat, a Lead or a plugin's page for
     // the workspace under it (else home), as clearing both cover fields did before routes.
     // It never closed the canvas, and still does not.
+    // "Close what is on screen" for a page that is not a project's panes (Cmd+W there):
+    // a cover goes back to the workspace under it, the canvas to the last project, a
+    // board or Continuity view to its project's panes. Home and panes: nothing to leave.
+    leavePage: () => {
+      const here = router.current();
+      const kind = pageKindOf(here);
+      if (kind === "cover" || kind === "lead") go(leaveCover());
+      else if (kind === "canvas") go(canvasExit());
+      else if (here.name === "project" && kind === "projectView")
+        go(routeToProject(here.projectId, "panes"));
+    },
+
     closeRootChat: () => {
       const here = router.current().name;
       if (
@@ -4517,8 +4674,12 @@ export const useStore = create<AppState>((set, get) => {
       await Promise.all(Object.keys(s.dirty).map((p) => s.saveFile(p)));
     },
 
+    // Both tab switches act on the tabs in front, so only on a panes page
+    // (`shortcutScope.ts`). Under a room or Now, `selectedProjectId` is the LAST project:
+    // switching its tab there cleared a needs-you mark and unparked a session unseen.
     cycleTab: (delta) => {
       const s = get();
+      if (shortcutAction(pageKindOf(router.current()), "cycle-tab").do !== "run") return;
       if (!s.selectedProjectId) return;
       const g = activeGroup(s.layouts[s.selectedProjectId]);
       if (!g) return;
@@ -4529,6 +4690,7 @@ export const useStore = create<AppState>((set, get) => {
 
     activateTabAt: (index) => {
       const s = get();
+      if (shortcutAction(pageKindOf(router.current()), "tab-digit").do !== "run") return;
       if (!s.selectedProjectId) return;
       const g = activeGroup(s.layouts[s.selectedProjectId]);
       if (!g) return;
@@ -5273,7 +5435,11 @@ export const useStore = create<AppState>((set, get) => {
         if (!update) {
           void pendingUpdate?.close();
           pendingUpdate = null;
-          set({ updateInfo: null, updatePhase: "idle" });
+          set({
+            updateInfo: null,
+            updatePhase: "idle",
+            lastUpdateCheck: { kind: "current", at: Date.now() },
+          });
           return;
         }
         // Respect a prior "Later" unless this is a manual check.
@@ -5289,7 +5455,14 @@ export const useStore = create<AppState>((set, get) => {
         pendingUpdate = null;
         if (!shouldNotify) {
           void update.close();
-          set({ updateInfo: null, updatePhase: "idle" });
+          // A newer version exists and stays quiet because of an earlier "Later" (or
+          // because it is not newer than the skipped one): About must not call that
+          // "up to date".
+          set({
+            updateInfo: null,
+            updatePhase: "idle",
+            lastUpdateCheck: { kind: "postponed", version: update.version, at: Date.now() },
+          });
           return;
         }
         pendingUpdate = update;
@@ -5305,10 +5478,23 @@ export const useStore = create<AppState>((set, get) => {
       } catch (e) {
         // Fail open. A background check that errors leaves any existing pending
         // update untouched and stays quiet; only a manual check surfaces the error.
+        // Either way the failure is recorded, so About can say the check failed instead
+        // of resting on "up to date".
+        const reason = updateErrorText(e, navigator.userAgent);
+        const lastUpdateCheck: LastUpdateCheck = { kind: "failed", reason, at: Date.now() };
         if (manual) {
-          set({ updatePhase: "error", updateError: updateErrorText(e, navigator.userAgent) });
+          // The `error` phase is for a failed INSTALL (the notice offers Retry). A failed
+          // check goes back to where it was: an update still in hand stays installable,
+          // and with none About words the failure from `lastUpdateCheck`.
+          set({
+            updatePhase: get().updateInfo && pendingUpdate ? "available" : "idle",
+            updateError: null,
+            lastUpdateCheck,
+          });
         } else if (get().updatePhase === "checking") {
-          set({ updatePhase: "idle" });
+          set({ updatePhase: "idle", lastUpdateCheck });
+        } else {
+          set({ lastUpdateCheck });
         }
       }
     },
@@ -5344,7 +5530,8 @@ export const useStore = create<AppState>((set, get) => {
         // already closed the app by now). The notice copy warns before the user clicks.
         await relaunch();
       } catch (e) {
-        set({ updatePhase: "error", updateError: String(e) });
+        // The same wording as a failed check (`updateErrorText`), not the raw error.
+        set({ updatePhase: "error", updateError: updateErrorText(e, navigator.userAgent) });
       }
     },
 
@@ -5353,7 +5540,12 @@ export const useStore = create<AppState>((set, get) => {
       if (v) localStorage.setItem(SKIPPED_VERSION_KEY, v);
       void pendingUpdate?.close();
       pendingUpdate = null;
-      set({ updateInfo: null, updatePhase: "idle" });
+      set({
+        updateInfo: null,
+        updatePhase: "idle",
+        // "Later" is not "up to date": About keeps saying the version is there.
+        ...(v ? { lastUpdateCheck: { kind: "postponed" as const, version: v, at: Date.now() } } : {}),
+      });
     },
 
     connectPlanUsage: async (accountId) => {
@@ -5606,7 +5798,14 @@ export const useStore = create<AppState>((set, get) => {
         return { canvas: next };
       }),
     toggleCenterMode: (projectId, target = "board") => {
-      const cur = get().centerMode[projectId] ?? "terminals";
+      // "Current" is what is on SCREEN. From a page that is not this project's (its Lead,
+      // a palette row under a room) the stored mode may already be `target`, and toggling
+      // that would open the panes when the person asked for the board.
+      const here = router.current();
+      const cur =
+        here.name === "project" && here.projectId === projectId
+          ? centerModeOf(here.mode)
+          : "terminals";
       get().setCenterMode(projectId, toggledMode(cur, target, prefsOf()));
     },
     setBoard: (projectId, snapshot) =>
@@ -5746,6 +5945,10 @@ function applyRoute(reapply = false): void {
 
 router.subscribe(() => {
   applyRoute();
+  // The project last on screen, for Home's "Open <project>" (not a mirror field).
+  const shown = router.current();
+  if (shown.name === "project" && useStore.getState().lastProjectId !== shown.projectId)
+    useStore.setState({ lastProjectId: shown.projectId });
   // Remember where we are for the next launch. Main window only: a secondary window
   // restores from its own pinned profile and never reads this memory, and letting it
   // write would clobber main's memory with whatever the secondary happened to show.

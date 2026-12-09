@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
+import { REPO_RELEASES_LATEST as REPO_RELEASES } from "../links";
 
-const REPO_RELEASES = "https://github.com/uziiuzair/conduit/releases/latest";
 
 function openReleaseNotes() {
   void invoke("open_external", { url: REPO_RELEASES }).catch(() => {});

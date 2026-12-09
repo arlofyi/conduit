@@ -4,6 +4,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { useStore } from "../store";
 import { Button, ButtonRow, SettingsSection } from "./ui";
 import { COUNTER_LABELS, displayPath, formatUptime } from "../diagnostics";
+import { REPO_SLUG, REPO_URL } from "../links";
+import { aboutUpdateStatus } from "../updateMessages";
 
 /** `diag::diagnostics` (diag.rs). Everything here is local; `report` is pre-redacted. */
 interface DiagnosticsView {
@@ -19,7 +21,6 @@ interface DiagnosticsView {
   report: string;
 }
 
-const REPO_URL = "https://github.com/uziiuzair/conduit";
 const SITE_URL = "https://arlo.fyi";
 
 function openExternal(url: string) {
@@ -51,15 +52,13 @@ export function AboutPanel() {
     </a>
   );
 
-  // Status text for the manual check. "available"/"downloading" are handled by the
-  // global UpdateNotice; here we cover checking / up-to-date / error.
-  const status = (): string => {
-    if (phase === "checking") return "Checking…";
-    if (phase === "downloading") return "Downloading…";
-    if (phase === "available" && info) return `Update available: ${info.version}`;
-    if (phase === "error") return error ? `Update failed: ${error}` : "Update failed";
-    return version ? "You're up to date." : "";
-  };
+  // What the last check found, in its own words for each case (`aboutUpdateStatus`):
+  // never checked, checked and current, failed and why, or a version put off with Later.
+  const last = useStore((s) => s.lastUpdateCheck);
+  const status = (): string =>
+    aboutUpdateStatus(phase, info?.version ?? null, error, last, (at) =>
+      new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
+    );
 
   return (
     <div className="about-panel">
@@ -87,7 +86,7 @@ export function AboutPanel() {
           <span className="about-update-status">{status()}</span>
         </dd>
         <dt>Source</dt>
-        <dd>{link(REPO_URL, "github.com/uziiuzair/conduit")}</dd>
+        <dd>{link(REPO_URL, `github.com/${REPO_SLUG}`)}</dd>
         <dt>License</dt>
         <dd>MIT</dd>
         <dt>Includes</dt>

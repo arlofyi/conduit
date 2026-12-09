@@ -513,31 +513,7 @@ pub(crate) fn dispatch(
                 return Err(why);
             }
             let is_claude = s.agent == crate::agent::AgentId::Claude;
-            let before = is_claude
-                .then(|| crate::pty::session_projects_dir(&ctx.store, &s.id))
-                .flatten();
-            let conversation = ctx.store.claude_conversation_id(&s.id);
-            if ctx.store.move_session(&s.id, &to.id).is_none() {
-                return Err("That session could not be moved.".into());
-            }
-            let mut carried = false;
-            if is_claude {
-                // Resolved again: the destination project may put it on another account.
-                let after = crate::pty::session_projects_dir(&ctx.store, &s.id);
-                if let (Some(before), Some(after)) = (before, after) {
-                    match rules::carry_conversation(&before, &after, &to.path, &conversation) {
-                        Ok(done) => carried = done,
-                        Err(e) => {
-                            // Nothing moves if the conversation cannot come along.
-                            ctx.store.move_session(&s.id, &from.id);
-                            return Err(format!(
-                                "Not moved: its conversation could not be copied to the new folder ({}).",
-                                e.kind()
-                            ));
-                        }
-                    }
-                }
-            }
+            let carried = move_with_conversation(&ctx.store, from, s, to)?;
             (ctx.emit)(
                 "session-moved",
                 json!({ "sessionId": s.id, "fromProjectId": from.id, "toProjectId": to.id }),
@@ -878,6 +854,46 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
         other => error_envelope(id, -32601, &format!("method not found: {other}")),
     };
     let _ = request.respond(json_response(reply));
+}
+
+/// Move a session's record to another project and carry its Claude conversation to the
+/// destination folder. ONE body for the `session_move` tool and the desktop's
+/// `move_session_to_project` command. The caller has already asked `rules::move_refusal`.
+/// `Ok(true)` when a transcript was copied; on a failed copy the record is moved back and
+/// nothing has changed.
+pub fn move_with_conversation(
+    store: &Store,
+    from: &Project,
+    s: &Session,
+    to: &Project,
+) -> Result<bool, String> {
+    let is_claude = s.agent == crate::agent::AgentId::Claude;
+    let before = is_claude
+        .then(|| crate::pty::session_projects_dir(store, &s.id))
+        .flatten();
+    let conversation = store.claude_conversation_id(&s.id);
+    if store.move_session(&s.id, &to.id).is_none() {
+        return Err("That session could not be moved.".into());
+    }
+    if !is_claude {
+        return Ok(false);
+    }
+    // Resolved again: the destination project may put it on another account.
+    let after = crate::pty::session_projects_dir(store, &s.id);
+    let (Some(before), Some(after)) = (before, after) else {
+        return Ok(false);
+    };
+    match rules::carry_conversation(&before, &after, &to.path, &conversation) {
+        Ok(done) => Ok(done),
+        Err(e) => {
+            // Nothing moves if the conversation cannot come along.
+            store.move_session(&s.id, &from.id);
+            Err(format!(
+                "Not moved: its conversation could not be copied to the new folder ({}).",
+                e.kind()
+            ))
+        }
+    }
 }
 
 #[cfg(test)]

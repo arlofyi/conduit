@@ -126,6 +126,18 @@ export function McpMatrix() {
     setFormOpen(false);
   };
 
+  // Removing a server takes it out of every agent it was switched on for, and its
+  // definition (command, address, environment) is not kept anywhere to put back.
+  const removeServer = async (name: string) => {
+    const on = (mcpEnabled[name] ?? []).length;
+    const ok = await confirmDialog(
+      `Remove the MCP server "${name}"?\n\n${
+        on > 0 ? `It is taken out of ${on === 1 ? "1 agent" : `${on} agents`}. ` : ""
+      }Its command or address is not kept: to use it again you add it again.`,
+    );
+    if (ok) await removeMcpServer(name);
+  };
+
   // ---- Services: connected in the agents engine, listed here as servers ----
   // The list is kept in step by `useServiceSync` (always mounted, App.tsx); this page only
   // draws it. What each row says and offers is `serviceRows.ts`.
@@ -316,7 +328,7 @@ export function McpMatrix() {
                 onClick={() =>
                   void (server.serviceId
                     ? serviceDo(server.serviceId, server.name, "disconnect")
-                    : removeMcpServer(server.name))
+                    : removeServer(server.name))
                 }
               >
                 ✕

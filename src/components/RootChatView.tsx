@@ -4,6 +4,7 @@ import { canSend, chatOptionsLabel, greeting, isRenderable, relativeTime, type C
 import { inProfile } from "../profiles";
 import { renderMarkdown } from "../markdown";
 import { ArrowUpIcon, ChatBubbleIcon } from "./Icons";
+import { RoomOptionsChip } from "./RootChatOptions";
 
 /** The root-level chat surface, styled after Arlo's vault chat: a fresh chat opens
  *  as a centered home (greeting, hero composer, recent chats), and becomes a thread
@@ -182,7 +183,9 @@ function Composer({ chatId, hero = false }: { chatId: string; hero?: boolean }) 
       />
       <div className="hq-composer-foot">
         <div className="hq-composer-meta">
-          <span className="hq-chip">read-only · claude</span>
+          {/* Names the room's real agent, and opens what the room can be set to. `hero`
+              is the empty room, the only one whose agent can still be changed. */}
+          <RoomOptionsChip chatId={chatId} empty={hero} />
           <span className="hq-hint">Enter to send · Shift+Enter for newline</span>
         </div>
         {running ? (

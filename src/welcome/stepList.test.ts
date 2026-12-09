@@ -23,6 +23,20 @@ describe("firstSteps", () => {
     ]);
   });
 
+  it("leaves the Conductor step out where the dialog does not offer one", () => {
+    expect(firstSteps({ ...none, conductorNotOffered: true }).map((s) => s.id)).toEqual([
+      "project",
+      "session",
+      "room",
+      "agent",
+    ]);
+  });
+
+  it("keeps a Conductor step that is already done, wherever it is", () => {
+    const steps = firstSteps({ ...none, projects: 1, conductors: 1, conductorNotOffered: true });
+    expect(steps.find((s) => s.id === "conductor")?.done).toBe(true);
+  });
+
   it("with no project, sessions and conductors wait and the project is next", () => {
     const steps = firstSteps(none);
     expect(steps.filter((s) => s.waiting).map((s) => s.id)).toEqual(["session", "conductor"]);

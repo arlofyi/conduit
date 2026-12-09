@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "../confirmDialog";
+import { moveRefusal, moveTargets } from "../sessionMove";
 import { menuItemsFor } from "../extensions/select";
 import { PluginMenuItems } from "../plugins/app/menuItems";
 import { invoke } from "@tauri-apps/api/core";
@@ -22,7 +23,7 @@ import {
   type Session,
 } from "../store";
 import type { RootChat as RootChatMeta } from "../rootChat";
-import { inProfile } from "../profiles";
+import { inProfile, profileNameProblem, profileRemovalPrompt } from "../profiles";
 import { useVisibleProjects } from "../hooks/useVisibleProjects";
 import {
   arrangeSidebar,
@@ -584,8 +585,14 @@ function ProfileBar() {
   const windowProfile = useStore((s) => s.windowProfile);
   const setActiveProfile = useStore((s) => s.setActiveProfile);
   const addProfile = useStore((s) => s.addProfile);
-  const [creating, setCreating] = useState(false);
+  const renameProfile = useStore((s) => s.renameProfile);
+  const removeProfile = useStore((s) => s.removeProfile);
+  const pushToast = useStore((s) => s.pushToast);
+  // "new" and "rename" both swap the dropdown for one text field.
+  const [editing, setEditing] = useState<null | "new" | "rename">(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const done = useRef(false);
+  const barRef = useRef<HTMLDivElement>(null);
 
   // In window mode the dropdown reflects THIS window's own pinned profile, never the
   // (main-only) `activeProfileId` -- a secondary window's `activeProfileId` is just
@@ -594,30 +601,74 @@ function ProfileBar() {
   // before this feature existed.
   const selected = WINDOWED ? windowProfile.profileId : activeProfileId;
   // A dangling id (its profile was removed under us) renders as Default.
-  const value = profiles.some((p) => p.id === selected) ? selected! : "";
+  const current = profiles.find((p) => p.id === selected) ?? null;
+  const value = current ? current.id : "";
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!barRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   const commit = (name: string) => {
     if (done.current) return;
     done.current = true;
-    setCreating(false);
-    if (name.trim()) void addProfile(name);
+    const mode = editing;
+    setEditing(null);
+    if (!name.trim()) return;
+    if (mode === "new") {
+      const problem = profileNameProblem(name, profiles, null);
+      if (problem) return pushToast(problem, "error");
+      void addProfile(name);
+    } else if (mode === "rename" && current && name.trim() !== current.name) {
+      void renameProfile(current.id, name).then((problem) => {
+        if (problem) pushToast(problem, "error");
+      });
+    }
+  };
+
+  const remove = async () => {
+    setMenuOpen(false);
+    if (!current) return;
+    const st = useStore.getState();
+    const known = new Set(st.profiles.map((p) => p.id));
+    const projects = st.projects.filter((p) => inProfile(p.profileId, current.id, known)).length;
+    const rooms = st.rootChats.filter((c) => inProfile(c.profileId, current.id, known)).length;
+    // Where this is being asked from decides what happens to THIS window (Rust
+    // `remove_profile`): a window opened for the profile is closed, the main one stays.
+    const here = !WINDOWED ? "switch" : windowProfile.isMain ? "main" : "own";
+    if (!(await confirmDialog(profileRemovalPrompt(current.name, projects, rooms, here)))) return;
+    if (!(await removeProfile(current.id))) pushToast("The profile could not be deleted.", "error");
   };
 
   return (
-    <div className="profile-bar">
-      {creating ? (
+    <div className="profile-bar" ref={barRef}>
+      {editing ? (
         <input
           className="profile-new-input"
           placeholder="Profile name"
+          defaultValue={editing === "rename" ? (current?.name ?? "") : ""}
+          aria-label={editing === "rename" ? "Rename profile" : "New profile name"}
           autoFocus
           spellCheck={false}
+          onFocus={(e) => e.currentTarget.select()}
           onKeyDown={(e) => {
             e.stopPropagation();
             if (e.key === "Enter") commit(e.currentTarget.value);
             else if (e.key === "Escape") {
               e.preventDefault();
               done.current = true;
-              setCreating(false);
+              setEditing(null);
             }
           }}
           onBlur={(e) => commit(e.currentTarget.value)}
@@ -642,12 +693,46 @@ function ProfileBar() {
           }}
         />
       )}
+      {/* Rename and delete act on the profile this window shows. Default is built in:
+          it is where a deleted profile's projects go, so it has neither. */}
+      {!editing && (
+        <button
+          className="profile-add-btn"
+          title={current ? `Rename or delete "${current.name}"` : "Default is built in: it cannot be renamed or deleted"}
+          aria-label="Profile actions"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          disabled={!current}
+          onClick={() => setMenuOpen((v) => !v)}
+        >
+          <EllipsisIcon size={12} />
+        </button>
+      )}
+      {menuOpen && current && (
+        <div className="context-menu profile-menu" role="menu">
+          <button
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              done.current = false;
+              setEditing("rename");
+            }}
+          >
+            Rename
+          </button>
+          <button role="menuitem" className="danger" onClick={() => void remove()}>
+            Delete profile
+          </button>
+        </div>
+      )}
       <button
         className="profile-add-btn"
-        title={creating ? "Cancel" : "New profile"}
+        title={editing ? "Cancel" : "New profile"}
         onClick={() => {
-          done.current = false;
-          setCreating((v) => !v);
+          setMenuOpen(false);
+          // Cancel must not be read as "commit" by the field's blur.
+          done.current = !!editing;
+          setEditing((v) => (v ? null : "new"));
         }}
       >
         <PlusIcon size={12} />
@@ -1535,6 +1620,9 @@ function SessionContextMenu() {
   const pushToast = useStore((s) => s.pushToast);
   const live = useStore((s) => s.live);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const moveSessionToProject = useStore((s) => s.moveSessionToProject);
+  const shownProjects = useVisibleProjects();
   const products = useStore((s) => s.products);
   const setProductColor = useStore((s) => s.setProductColor);
   const removeProduct = useStore((s) => s.removeProduct);
@@ -1544,6 +1632,7 @@ function SessionContextMenu() {
   // Reset the inline account expander whenever the menu target changes.
   useEffect(() => {
     setAccountOpen(false);
+    setMoveOpen(false);
   }, [menu?.sessionId]);
 
   useEffect(() => {
@@ -1649,6 +1738,17 @@ function SessionContextMenu() {
             closeMenu();
           }}
         />
+        {/* The way to the project's own page. Where a Lead is available the name opens
+            the Lead, and a project with no session row had no click that showed its panes. */}
+        <button
+          onClick={() => {
+            useStore.getState().selectProject(menu.projectId);
+            closeMenu();
+          }}
+          title="Show this project's panes"
+        >
+          Open project
+        </button>
         <button onClick={() => startProjectRename(menu.projectId)}>Rename</button>
         {boardEnabled && (
           <button
@@ -1953,6 +2053,45 @@ function SessionContextMenu() {
           )}
         </>
       )}
+      {menuSession &&
+        (() => {
+          // Same rules as the agents' `session_move` tool; Rust decides again at the call.
+          const why = moveRefusal(menuSession);
+          const from = findSession(projects, sid)?.project;
+          const targets = from ? moveTargets(shownProjects, from.id) : [];
+          const off = why ?? (targets.length === 0 ? "There is no other project to move it to." : null);
+          return (
+            <>
+              <button
+                disabled={!!off}
+                title={off ?? "Move this session, with its conversation, to another project"}
+                onClick={() => setMoveOpen((v) => !v)}
+              >
+                Move to project {moveOpen ? "▾" : "▸"}
+              </button>
+              {moveOpen && !off && (
+                <div className="context-submenu">
+                  {targets.map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => {
+                        closeMenu();
+                        void moveSessionToProject(sid, p.id).then((refused) =>
+                          pushToast(
+                            refused ?? `Moved ${menuSession.name} to ${p.name}. It is still stopped.`,
+                            refused ? "error" : "info",
+                          ),
+                        );
+                      }}
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          );
+        })()}
       <button
         onClick={() => {
           const found = findSession(projects, sid);

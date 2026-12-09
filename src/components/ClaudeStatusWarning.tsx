@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 
 // Dev-relevant components — a degradation here is worth warning about even if the
@@ -37,8 +38,12 @@ export function ClaudeStatusWarning() {
     <a
       className={`claude-warning ${cls}`}
       href={link}
-      target="_blank"
-      rel="noreferrer"
+      // Opened through Rust like every other outside link. A bare link depends on what the
+      // webview does with a new-window request, which differs on each system.
+      onClick={(e) => {
+        e.preventDefault();
+        void invoke("open_external", { url: link }).catch(() => {});
+      }}
       title="Open status.claude.com"
     >
       <span className="claude-warning-icon">⚠</span>

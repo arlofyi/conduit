@@ -25,10 +25,17 @@ export function MobilePanel() {
   const [cfg, setCfg] = useState<MobileSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [now, setNow] = useState(nowSecs());
 
   const refreshCfg = useCallback(() => {
-    void invoke<MobileSettings>("mobile_settings").then(setCfg).catch(() => {});
+    void invoke<MobileSettings>("mobile_settings")
+      .then((c) => {
+        setCfg(c);
+        setLoadFailed(false);
+      })
+      // Unread settings left the switch greyed out with nothing saying why.
+      .catch(() => setLoadFailed(true));
   }, []);
 
   useEffect(() => {
@@ -120,6 +127,9 @@ export function MobilePanel() {
         />
       )}
       {error && <Notice tone="error">{error}</Notice>}
+      {!cfg && loadFailed && (
+        <Notice tone="error">The mobile settings could not be read. This page tries again every few seconds.</Notice>
+      )}
       {cfg?.enabled && <PairCard now={now} running={running} onPaired={refreshCfg} />}
       <div className="mobile-devices">
         <div className="section-label">Paired phones</div>

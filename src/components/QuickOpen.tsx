@@ -42,6 +42,7 @@ export function QuickOpen({ projectId, dir, onClose }: Props) {
   const recent = useStore((s) => s.recentFiles[projectId]);
   const [files, setFiles] = useState<string[]>([]);
   const [query, setQuery] = useState("");
+  const [failed, setFailed] = useState(false);
   const [sel, setSel] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -52,7 +53,10 @@ export function QuickOpen({ projectId, dir, onClose }: Props) {
       .then((f) => {
         if (alive) setFiles(f);
       })
-      .catch(() => {});
+      .catch(() => {
+        // An unreadable folder used to look like a project with no files.
+        if (alive) setFailed(true);
+      });
     return () => {
       alive = false;
     };
@@ -133,7 +137,11 @@ export function QuickOpen({ projectId, dir, onClose }: Props) {
           ))}
           {results.length === 0 && (
             <div className="palette-empty">
-              {query.trim() ? "No matching files" : "No recent files — start typing"}
+              {failed
+                ? "This project's files could not be listed. Check that its folder still exists."
+                : query.trim()
+                  ? "No matching files"
+                  : "No recent files. Start typing."}
             </div>
           )}
         </div>

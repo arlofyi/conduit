@@ -12,6 +12,8 @@ is a readable diff. The engine they talk to is `sidecars/agents` (started by
 Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`,
 `useHireAgent`, for a project's Lead `LeadView` and `useLeadsAvailable`, and for the task
 tracker `WorkView`, `WorkHostContext`, `useMyOpenTasks` and `useTaskSessions`.
+`useHireAgent`, `useHiredAgents` (the count and the Hire function for the first-steps list on
+Now; null with no engine), and for a project's Lead `LeadView` and `useLeadsAvailable`.
 
 ## What differs from Rooms
 

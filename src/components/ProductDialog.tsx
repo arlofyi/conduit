@@ -30,6 +30,7 @@ function ProductForm({ productId }: { productId: string | null }) {
     () => new Set(productId ? projects.filter((p) => p.productId === productId).map((p) => p.id) : []),
   );
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus(), []);
 
@@ -44,8 +45,14 @@ function ProductForm({ productId }: { productId: string | null }) {
   async function save() {
     if (!clean || busy) return;
     setBusy(true);
+    setProblem(null);
     if (!productId) {
-      await addProduct(clean, [...checked]);
+      // A failed save used to close the dialog as if it had worked.
+      if (!(await addProduct(clean, [...checked]))) {
+        setProblem("The product could not be saved. Nothing was changed.");
+        setBusy(false);
+        return;
+      }
     } else {
       if (clean !== product?.name) await renameProduct(productId, clean);
       for (const p of projects) {
@@ -53,6 +60,17 @@ function ProductForm({ productId }: { productId: string | null }) {
         const now = checked.has(p.id);
         if (now && !was) await setProjectProduct(p.id, productId);
         if (!now && was) await setProjectProduct(p.id, null);
+      }
+      // The store changes only what Rust accepted, so what it holds now is what was saved.
+      const st = useStore.getState();
+      const saved =
+        st.products.find((g) => g.id === productId)?.name === clean &&
+        st.projects.every((p) => (p.productId === productId) === checked.has(p.id));
+      if (!saved) {
+        setProblem("Some of this could not be saved. The list shows what was.");
+        setChecked(new Set(st.projects.filter((p) => p.productId === productId).map((p) => p.id)));
+        setBusy(false);
+        return;
       }
     }
     close();
@@ -100,6 +118,11 @@ function ProductForm({ productId }: { productId: string | null }) {
                 </label>
               );
             })}
+          </div>
+        )}
+        {problem && (
+          <div className="dialog-note" role="alert">
+            {problem}
           </div>
         )}
         <div className="dialog-actions">

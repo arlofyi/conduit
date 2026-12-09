@@ -100,6 +100,51 @@ All notable changes to Conduit are documented here. This project uses
   answered at a gate now says why, in place, and the typed title is kept. A board that
   cannot be read says so instead of showing "Loading board" for good. A blocked card no
   longer offers Approve and Request changes buttons that could not work.
+- **Added — room options on the desktop.** A room's composer now carries a chip naming its
+  real agent and mode. It opens the room's options: agent (for a room with no messages
+  yet), model, effort, research mode, which of your MCP servers it may use (names only) and
+  which projects it can see. They were only settable from the phone.
+- **Added — rename and delete a profile.** The profile bar has a menu for both. Deleting
+  says first what happens to the profile's projects, rooms and open window.
+- **Added — move a session to another project.** A session's menu has "Move to project".
+  It is offered for a stopped session with no worktree that is not a Conductor, and says
+  why otherwise.
+- **Added — model, effort, endpoint and "sensitive" when making a session.** The New
+  Session dialog takes a model id, a reasoning effort and a pooled endpoint for agents that
+  accept them, and can mark the session sensitive before it first starts.
+- **Added — pages in the View menu.** Now, Work, Docs, and (when switched on) Canvas, and
+  Board and Continuity for the current project.
+- **Added — Open project and Open workspace.** Where a project's name opens its Lead, the
+  project's menu has "Open project" and the Lead page has "Open workspace".
+- **Added — a button to bring back a hidden sidebar.** A narrow strip at the window's left
+  edge shows it again.
+- **Fixed — the default agent applies everywhere.** A session made without the dialog (the
+  menu, a shortcut, the palette) starts on the agent chosen in Settings, not always Claude.
+- **Fixed — shortcuts act on the page you see.** Close tab, new tab, next and previous tab,
+  Quick Open and the other pane keys no longer act on a hidden project while a room, Now,
+  Docs, an agent's chat, a Lead, the canvas or Home shows. Cmd+W there leaves the page.
+  Menu items do nothing while the welcome covers the app.
+- **Fixed — idle auto-stop and "the session on screen".** A hidden project's active tab no
+  longer counts as on screen while another page shows, so it is stopped like any other.
+- **Fixed — About says what the update check found.** Not checked yet, current as of a
+  time, failed with the reason, or an update you postponed. An install that fails is
+  explained in plain words.
+- **Fixed — Help, "Conduit on GitHub" opens the repository.**
+- **Fixed — the welcome and Home.** The welcome no longer says Now is where you start.
+  Home's empty state has buttons: add a project, go to Now, open the last project. "Show it
+  again" no longer brings back First steps after you hid it. First steps counts hired
+  agents and its "Hire an agent" button works.
+- **Fixed — Settings search and the command palette.** Search finds the controls on every
+  page, the palette lists every Settings page, Settings opens on General and reopens on the
+  page you left, and the Model endpoints page points at the Session tab's Model section.
+- **Fixed — removals ask first.** Removing an agent account, a plugin or an MCP server now
+  says what it costs before doing it.
+- **Fixed — Open plugins folder opens the folder.** It used to do nothing.
+- **Fixed — failures that were silent.** "Mark sensitive" that could not be saved no longer
+  shows as applied. The product dialog, the Mobile page, Quick Open and "Detect accounts"
+  say when something failed or found nothing.
+- **Changed — "Use only this endpoint" on Local models.** The switch was labelled "Local
+  only", which is not true for OpenRouter or a remote server.
 - **Added — language servers in the editor.** For TypeScript, JavaScript and Rust:
   completion as you type, hover, parameter hints, go to definition (F12 or ⌘-click, across
   files) and errors as you type. Conduit uses the server the project or your computer

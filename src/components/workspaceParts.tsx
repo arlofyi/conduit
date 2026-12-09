@@ -45,6 +45,7 @@ import { modelLabel, offTabs, statusWord, tabShown } from "../sessionHeader";
 import { AGENTS } from "../agents";
 import { useOrchestrationDisplay } from "../hooks/useOrchestrationDisplay";
 import { TerminalIcon, FileIcon, CodeIcon, CloseIcon } from "./Icons";
+import { Button } from "./ui";
 import { desktopOs, revealLabel, shiftShortcut } from "../platform";
 
 /** Payload carried by a native tab drag (shared between the workspace and GroupTabStrip). */
@@ -1181,14 +1182,25 @@ export function TabContextMenu({
   );
 }
 
-export function EmptyState() {
+/**
+ * A project's panes with nothing in them. `onNewSession`, when given, is drawn as the one
+ * button that fills them: before it this was two lines of text that named the sidebar.
+ */
+export function EmptyState({ onNewSession }: { onNewSession?: () => void }) {
   return (
     <div className="empty-state">
       <TerminalIcon size={40} className="big-icon" />
       <div className="title">No session open</div>
       <div className="sub">
-        Pick a session in the sidebar to open it here, or add a project and spin one up.
+        Pick a session in the sidebar to open it here, or start a new one in this project.
       </div>
+      {onNewSession && (
+        <div className="empty-state-actions">
+          <Button variant="primary" size="md" onClick={onNewSession}>
+            New session
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

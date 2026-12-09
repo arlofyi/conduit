@@ -1481,9 +1481,82 @@ fn list_root_chats(store: State<Arc<Store>>) -> Vec<store::RootChat> {
     store.list_root_chats()
 }
 
+/// `agent` is fixed for the life of the chat (the two agents keep their history in
+/// different stores), so the desktop chooses it here. Absent or unknown = Claude, read
+/// strictly through `chat_agent_from_wire` so an invented id never names a chat's agent.
 #[tauri::command]
-fn add_root_chat(profile_id: Option<String>, store: State<Arc<Store>>) -> store::RootChat {
-    store.add_root_chat(profile_id)
+fn add_root_chat(
+    profile_id: Option<String>,
+    agent: Option<String>,
+    store: State<Arc<Store>>,
+) -> store::RootChat {
+    let agent = agent
+        .as_deref()
+        .and_then(root_chat_options::chat_agent_from_wire)
+        .unwrap_or(agent::AgentId::Claude);
+    store.add_root_chat_opts(
+        profile_id,
+        None,
+        false,
+        crate::store::RootChatOptions {
+            agent,
+            ..Default::default()
+        },
+    )
+}
+
+/// The desktop's twin of the phone's `rootchatsettings` frame: the same validation and the
+/// same store write (`root_chat_options::apply_settings`). Each absent field is unchanged;
+/// an empty model or effort clears it. Async: checking MCP names reads `.claude.json`.
+#[tauri::command(async)]
+fn set_root_chat_settings(
+    chat_id: String,
+    model: Option<String>,
+    effort: Option<String>,
+    research: Option<bool>,
+    mcps: Option<Vec<String>>,
+    store: State<Arc<Store>>,
+) -> Result<store::RootChat, String> {
+    root_chat_options::apply_settings(&store, &chat_id, &model, &effort, research, &mcps)
+}
+
+/// Which projects a chat is about (`None` = every project). The phone's `rootchatscope`.
+#[tauri::command]
+fn set_root_chat_scope(
+    chat_id: String,
+    scope: Option<store::ChatScope>,
+    store: State<Arc<Store>>,
+) -> bool {
+    store.set_root_chat_scope(&chat_id, scope)
+}
+
+/// What a chat can be set to, for the desktop's options control: each agent's models and
+/// effort levels, and the NAMES of the user's MCP servers (never their definitions, which
+/// carry env and headers). With a chat id the MCP names and agy models are read from THAT
+/// chat's own profile, which is where its turns load them from. Async: listing
+/// Antigravity's models can wait up to `AGY_MODELS_WAIT`.
+#[tauri::command(async)]
+fn root_chat_options_list(
+    chat_id: Option<String>,
+    store: State<Arc<Store>>,
+) -> serde_json::Value {
+    let chat = chat_id.as_deref().and_then(|id| store.root_chat(id));
+    let own = chat.as_ref().and_then(|c| store.root_chat_config_dir(&c.id));
+    let (claude_cfg, agy_cfg) = match chat.as_ref().map(|c| c.agent) {
+        Some(agent::AgentId::Antigravity) => (
+            store.default_account_config_dir_for(agent::AgentId::Claude),
+            own,
+        ),
+        Some(_) => (
+            own,
+            store.default_account_config_dir_for(agent::AgentId::Antigravity),
+        ),
+        None => (
+            store.default_account_config_dir_for(agent::AgentId::Claude),
+            store.default_account_config_dir_for(agent::AgentId::Antigravity),
+        ),
+    };
+    root_chat_options::options_frame("", claude_cfg.as_deref(), agy_cfg.as_deref())
 }
 
 #[tauri::command]
@@ -1813,6 +1886,28 @@ fn remove_profile(
     // Only now the store mutation: profile removed, its projects/chats fall back to
     // Default.
     store.remove_profile(&id)
+}
+
+/// Rename a profile. A secondary window showing it takes the new name in its title.
+#[tauri::command]
+fn rename_profile(
+    id: String,
+    name: String,
+    app: tauri::AppHandle,
+    store: State<Arc<Store>>,
+    reg: State<Arc<window_registry::WindowRegistry>>,
+) -> bool {
+    if !store.rename_profile(&id, &name) {
+        return false;
+    }
+    if let Some(label) = reg.label_for(&Some(id)) {
+        if label != "main" {
+            if let Some(w) = app.get_webview_window(&label) {
+                let _ = w.set_title(&profile_window_title(Some(name.trim())));
+            }
+        }
+    }
+    true
 }
 
 #[tauri::command]
@@ -2792,6 +2887,45 @@ fn set_session_trust(
     pty.set_remote_suppressed(&session_id, store.is_private_mode() && siloed);
 }
 
+/// Move a stopped session to another project: the person's own "Move to project", under
+/// the rules the `session_move` tool enforces (`app_control::move_refusal`) and through the
+/// same body (`app_mcp::move_with_conversation`). The windows follow off `session-moved`,
+/// exactly as for an agent's move. Async: carrying a transcript copies a file.
+#[tauri::command(async)]
+fn move_session_to_project(
+    session_id: String,
+    project_id: String,
+    app: tauri::AppHandle,
+    store: State<Arc<Store>>,
+) -> Result<(), String> {
+    let projects = store.list();
+    let (from, s) = projects
+        .iter()
+        .find_map(|p| p.sessions.iter().find(|s| s.id == session_id).map(|s| (p, s)))
+        .ok_or_else(|| "That session is no longer here.".to_string())?;
+    let to = projects
+        .iter()
+        .find(|p| p.id == project_id)
+        .ok_or_else(|| "That project is no longer here.".to_string())?;
+    // No session is asking: the empty id matches none, so the "your own session" rule
+    // never applies to the person.
+    let nobody = app_control::Caller {
+        session_id: String::new(),
+        project_id: String::new(),
+    };
+    if let Some(why) = app_control::move_refusal(&nobody, from, s, to) {
+        return Err(why);
+    }
+    app_mcp::move_with_conversation(&store, from, s, to)?;
+    let _ = app.emit(
+        "session-moved",
+        serde_json::json!({
+            "sessionId": s.id, "fromProjectId": from.id, "toProjectId": to.id,
+        }),
+    );
+    Ok(())
+}
+
 /// Scan text for secret / credential markers, entirely in-process (never sent to any cloud
 /// agent). Assists — but does not replace — the manual "mark sensitive" decision.
 #[tauri::command]
@@ -3575,6 +3709,18 @@ fn write_file(
 fn set_auto_save_menu(app: tauri::AppHandle, checked: bool) {
     if let Some(item) = app.try_state::<menu::AutoSaveItem<tauri::Wry>>() {
         let _ = item.0.set_checked(checked);
+    }
+}
+
+/// Grey out View → Canvas, Task Board and Continuity View while their view is switched
+/// off in Settings. The window calls this once it has read the three switches and on
+/// every change; the menu is one per app, and the switches are per machine.
+#[tauri::command]
+fn set_view_menu(app: tauri::AppHandle, canvas: bool, board: bool, continuity: bool) {
+    if let Some(items) = app.try_state::<menu::ViewPageItems<tauri::Wry>>() {
+        let _ = items.canvas.set_enabled(canvas);
+        let _ = items.board.set_enabled(board);
+        let _ = items.continuity.set_enabled(continuity);
     }
 }
 
@@ -4542,6 +4688,9 @@ pub fn run() {
             list_root_chats,
             add_root_chat,
             rename_root_chat,
+            set_root_chat_settings,
+            set_root_chat_scope,
+            root_chat_options_list,
             remove_root_chat,
             list_pending_decisions,
             approve_root_proposal,
@@ -4549,6 +4698,7 @@ pub fn run() {
             list_profiles,
             add_profile,
             remove_profile,
+            rename_profile,
             get_active_profile,
             set_active_profile,
             window_profile,
@@ -4613,6 +4763,7 @@ pub fn run() {
             get_trust_settings,
             set_trust_settings,
             set_session_trust,
+            move_session_to_project,
             scan_sensitivity,
             get_opencode_settings,
             set_opencode_settings,
@@ -4668,6 +4819,7 @@ pub fn run() {
             read_file,
             write_file,
             set_auto_save_menu,
+            set_view_menu,
             stat_file,
             create_file,
             create_dir,

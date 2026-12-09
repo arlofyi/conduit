@@ -74,6 +74,25 @@ export const AGENTS: AgentMeta[] = [
 
 export const DEFAULT_AGENT: AgentId = "claude";
 
+/**
+ * The agent a new session starts on when nobody picked one: the person's stored default
+ * (Settings -> Agents) when it is installed, else the first installed agent, else the
+ * stored default anyway (the spawn then says what is missing). `detected` null means the
+ * scan has not answered yet, which is not "nothing is installed".
+ *
+ * Every way of making a session without the dialog (Cmd+T, the palette, the canvas) goes
+ * through `addSession`, which asks this. It used to take `DEFAULT_AGENT`, so the setting
+ * only held inside the New Session dialog.
+ */
+export function agentForNewSession(
+  stored: AgentId,
+  detected: readonly Pick<AgentInfo, "id" | "found">[] | null,
+): AgentId {
+  if (!detected) return stored;
+  if (detected.some((a) => a.id === stored && a.found)) return stored;
+  return detected.find((a) => a.found)?.id ?? stored;
+}
+
 export function agentMeta(id: AgentId): AgentMeta {
   return AGENTS.find((a) => a.id === id) ?? AGENTS[0];
 }

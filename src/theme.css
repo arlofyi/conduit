@@ -295,6 +295,25 @@ button {
   flex-shrink: 0;
 }
 
+/* Shown in the sidebar's place while it is hidden (App.tsx): one click brings it back. */
+.sidebar-rail {
+  width: 14px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--border);
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.sidebar-rail:hover,
+.sidebar-rail:focus-visible {
+  background: var(--hover);
+  color: var(--text-bright);
+}
+
 /* ---- Sidebar (ports SidebarView) ---- */
 .sidebar-scroll {
   flex: 1;
@@ -928,6 +947,23 @@ button {
   font-size: 13px;
   color: var(--text-mid);
   max-width: 320px;
+}
+
+/* The buttons under an empty state (Home, a project with no session). */
+.empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+  max-width: 420px;
+}
+
+.empty-state-actions .ui-btn {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---- Task board (a workspace tab; fills the content area below the tab strip) ---- */
@@ -3125,6 +3161,19 @@ label.board-detail-section { display: block; }
   color: var(--text-bright);
   background: var(--hover);
 }
+/* Rename / delete for the profile shown: opens upward, like the dropdown beside it. */
+.profile-bar {
+  position: relative;
+}
+.profile-bar .profile-menu {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  right: 4px;
+}
+.profile-bar .profile-add-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 .profile-bar .profile-new-input {
   flex: 1;
   min-width: 0;
@@ -5129,12 +5178,16 @@ input[type="number"]:focus {
 .about-updates {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
 }
 
+/* The line can be a sentence now (a failed check says why), so it may take its own row. */
 .about-update-status {
   font-size: 12px;
   color: var(--text-mid);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* ---- Tier 3: palettes (Quick Open / Find in Files) ---- */
 
@@ -7748,6 +7801,12 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
 .product-dialog {
   width: 360px;
   max-width: calc(100vw - 48px);
+}
+/* Room options (RootChatOptions.tsx): the same dialog, but long enough to need to scroll
+   in a short window. */
+.room-options {
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
 }
 .product-dialog-list-label {
   margin-top: 14px;

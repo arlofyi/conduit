@@ -3,6 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useStore, type Account } from "../store";
 import { agentMeta, type AgentId } from "../agents";
 import { Dropdown } from "./Dropdown";
+import { confirmDialog } from "../confirmDialog";
+import { accountRemovalPrompt, accountUse } from "../accountRemoval";
 import { Button, ButtonRow, Notice, SettingRow, SettingsSection } from "./ui";
 
 /** Agents that support multi-account today. The rest is deferred, so they are
@@ -47,6 +49,8 @@ export function AccountList() {
   const setAccountAgents = useStore((s) => s.setAccountAgents);
 
   const [candidates, setCandidates] = useState<Account[]>([]);
+  // True once "Detect accounts" has answered, so finding nothing new can be said.
+  const [detected, setDetected] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -63,6 +67,15 @@ export function AccountList() {
   const detect = async () => {
     setError(null);
     setCandidates(await discoverAccounts());
+    setDetected(true);
+  };
+  // One click used to unpin every session from the account with no word about it. Those
+  // sessions then start fresh: their conversations stay in the removed account's folder.
+  const remove = async (a: Account) => {
+    const st = useStore.getState();
+    const use = accountUse(a.id, st.projects, st.defaultAccounts, st.rootChats);
+    if (!(await confirmDialog(accountRemovalPrompt(a.label, use)))) return;
+    await removeAccount(a.id);
   };
   const pickAndAdd = async () => {
     setError(null);
@@ -116,7 +129,7 @@ export function AccountList() {
             <Button
               variant="danger"
               aria-label={`Remove ${a.label}`}
-              onClick={() => void removeAccount(a.id)}
+              onClick={() => void remove(a)}
             >
               Remove
             </Button>
@@ -132,6 +145,10 @@ export function AccountList() {
           Add by path…
         </Button>
       </ButtonRow>
+
+      {detected && freshCandidates.length === 0 && (
+        <Notice>No other account folders were found. Use "Add by path" for one kept elsewhere.</Notice>
+      )}
 
       {freshCandidates.length > 0 && (
         <div className="account-candidates">
