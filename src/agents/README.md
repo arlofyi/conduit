@@ -10,7 +10,8 @@ is a readable diff. The engine they talk to is `sidecars/agents` (started by
 `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
 
 Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`,
-`useHireAgent`, and for a project's Lead `LeadView` and `useLeadsAvailable`.
+`useHireAgent`, for a project's Lead `LeadView` and `useLeadsAvailable`, and for the task
+tracker `WorkView`, `WorkHostContext`, `useMyOpenTasks` and `useTaskSessions`.
 
 ## What differs from Rooms
 
@@ -28,6 +29,18 @@ Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`
 | The Hire dialog says what an agent can do HERE | Inside Conduit an agent has no leads to ask and reads no repo (see `sidecars/agents/README.md`) |
 | `Avatar` centres its letter with grid, not flex | Conduit's WebKit drew the letter bottom-left in a small flex box (measured) |
 | Four DOM tests name `happy-dom` themselves | Rooms' suite runs in happy-dom; Conduit's default is node |
+| `features/work/host.ts` (new): one `WorkHostContext`, provided by `src/components/WorkPanel.tsx` | The Work view's projects, sessions, open task and every "go there" are Conduit's, and nothing here may read Conduit's store |
+| `features/work/people.ts` reads the engine's whole project list (`useProjects`) and dresses it with the host's projects; the rule is `conduitWork.ts peopleFrom` | Rooms reads the workspace's contacts, which here list only hired agents and services. A task can be with you, a hired agent or a project's Lead, and about any project this window's profile shows, under Conduit's name and colour |
+| `features/work/WorkProvider.tsx`: the open task comes from the host (the route `/work/t/<id>`), not `useWorkspace().view`; sessions come from the host, not `useActivity` | Back, Forward and a reload keep the open task. Conduit's own store knows its sessions live; the engine's poll of `state.json` is not needed |
+| `act.startSession` asks the engine for the brief, has the host start the session, then attaches it (`api/taskMutations.ts sessionBrief`, `attachSession`; Rooms' `startSession` is gone) | Rooms asks Conduit through its CLI and gets no id back, so a task was never tied to its session |
+| `act.handOff` opens the Lead's link first when the task is with a project (`features/lead/useLead.ts openLeadLink`); after it, "Open <name>'s chat" | The engine can run a Lead's turn only once Conduit has handed over that project's addresses |
+| `features/work/TaskActions.tsx`: a session is known, private or gone; "Start a session" is disabled with its reason; a Lead's hand-off says the task stays yours to move | A private session gets no name and no link. A Lead has Conduit's fleet tools and none of the tracker's |
+| `features/work/WorkView.tsx`: agents off, could not load, loading, a task id that is not there (`conduitWork.ts workGate`); tasks about a project the profile hides are left out | Never an endless skeleton; the profile filter is the sidebar's |
+| `features/work/useWorkKeys.ts` `OVERLAYS` also names Conduit's covers; a key already taken (`defaultPrevented`) is left alone | Conduit's palette, Settings, dialogs and welcome are plain divs with no `role="dialog"` |
+| `WorkToolbar` and `WorkView` use the `drag-region` strip, not `--titlebar-h` padding | Conduit's title-bar inset, as in `ConversationHeader` |
+| `features/work/outside.ts` (new): `useMyOpenTasks`, `useTaskSessions` | The sidebar's count, the Now page, and the bridge that reports a finished session read the tracker without showing it |
+| Work's `localStorage` keys are `conduit.work.*` | Rooms' are `rooms.work.*` |
+| `components/Markdown.tsx` is Rooms' file at the pinned commit | A task's description is drawn with it; nothing else here needed it before |
 
 ## A project's Lead
 
@@ -42,6 +55,15 @@ addresses carry the Lead's key and are kept nowhere in the window.
 `useLeadsAvailable` (in `AgentsProvider.tsx`) is what the sidebar asks before a click on a
 project's name opens a Lead. See "Where the project Lead lives" in the root `CLAUDE.md`.
 
+## Work
+
+`features/work/` is Rooms' task tracker (board, list, the open task, quick add with the
+one-line syntax, the keyboard), copied at the pinned commit; the rows above say what
+differs. `conduitWork.ts` (pure, tested) holds the rules that are Conduit's: who a task can
+be with, which tasks a profile shows, what the page draws when there are none to show, and
+the order of "your tasks". The engine side is `sidecars/agents/src/work` and its routes
+under `/api/tasks`. See "Where Work lives" in the root `CLAUDE.md`.
+
 ## Services
 
 `features/connector/ConnectDialog.tsx` (Rooms' "Connect a service": the catalogue, sign-in,
@@ -54,7 +76,11 @@ its key and is never shown. Design: `docs/superpowers/specs/2026-12-08-services-
 
 Not copied, with a comment where each was cut: the services tab in an agent's pane, the product dialog,
 started-session cards, artifact cards and the dock, task and doc links, rooms, the in-app
-browser, Rooms' own shell, settings and theme picker.
+browser, Rooms' own shell, settings and theme picker. From the Work view: Rooms' own
+"start a session" call and its session list (`useActivity`), both replaced as the table
+says. The Work files at the pinned commit hold no room, browser or doc link, so nothing
+else was cut from them; task threads and @mentions in comments are later than that commit
+and are not here.
 
 ## Two things that will bite
 

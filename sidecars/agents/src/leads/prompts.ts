@@ -455,6 +455,30 @@ export function taskHandOffPrompt(speaker: Project, sheet: string, history: read
     .join("\n\n");
 }
 
+/**
+ * For a project's Lead inside Conduit that was handed a task from the Work tracker. Its
+ * system prompt is the Lead's own (conduitLeadSystemPrompt): it has Conduit's fleet tools
+ * and none of the tracker's, so it is told what it can and cannot do about the task.
+ */
+export function conduitLeadTaskPrompt(speaker: Project, sheet: string, history: readonly Message[]): string {
+  const said = history
+    .filter((message) => message.authorKind !== "system" && message.body.trim().length > 0)
+    .map((message) => `${message.authorKind === "user" ? "You" : speaker.handle}: ${message.body}`)
+    .join("\n\n");
+
+  return [
+    "The person handed you this task from their Work tracker, in Conduit. Being handed a task is being asked for the work.",
+    `The task:\n\n${sheet}`,
+    said &&
+      `Your conversation with the person so far, oldest first. "You" is the person and "${speaker.handle}" is you:\n\n${said}`,
+    "Take it on now: if it is work for a session, start one with fleet_spawn (or send it to a session already on it) and put the task's key in the session's name and brief. " +
+      "The Work tracker is not the project's task board, and you have no tool that changes this task: do not say you moved it or commented on it. " +
+      "Say in a few lines what you started and what you need from the person, if anything. Do not repeat the task back.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 // ---- Work on a schedule ----
 
 /** For an agent woken by one of its schedules. Nobody is in the room waiting. */

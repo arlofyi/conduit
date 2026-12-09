@@ -138,7 +138,9 @@ export type SessionRole = "worker" | "conductor";
 /** See `AppState.pendingCommand`. */
 export type AppCommand =
   | { kind: "add-project" }
-  | { kind: "new-session"; projectId: string; conductor: boolean };
+  | { kind: "new-session"; projectId: string; conductor: boolean }
+  /** Open the Work page's quick-add box. The Work page consumes it (components/WorkPanel.tsx). */
+  | { kind: "new-task" };
 
 export interface Session {
   id: string;

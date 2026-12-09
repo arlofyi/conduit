@@ -35,9 +35,10 @@ import {
   type ProductEntry,
 } from "../sidebarArrange";
 import { ProductDialog } from "./ProductDialog";
-import { AgentsSection, ConnectDialog, ServicesSection, useHireAgent, useLeadsAvailable } from "../agents/index";
+import { AgentsSection, ConnectDialog, ServicesSection, useHireAgent, useLeadsAvailable, useMyOpenTasks } from "../agents/index";
 import { leadIsOpen, offersConductor, projectNameClick } from "../leadClick";
 import { needsYouCount } from "../nowList";
+import { hiddenIds, workCountTitle } from "../workSessions";
 import { isMacPlatform } from "../keyboardGuards";
 import {
   FolderIcon,
@@ -255,6 +256,9 @@ export function Sidebar() {
     };
   }, [addMenu]);
   const needYou = useMemo(() => needsYouCount(visibleProjects, live), [visibleProjects, live]);
+  // The open tasks that are with you, as the Work page counts them. Empty with agents off.
+  const hiddenProjectIds = useMemo(() => hiddenIds(allProjects, visibleProjects), [allProjects, visibleProjects]);
+  const withMe = useMyOpenTasks(hiddenProjectIds).length;
   const globalView = useStore((s) => s.globalView);
   const pluginRows = usePoint("sidebarItems");
   const pluginStatus = usePoint("statusItems");
@@ -330,6 +334,13 @@ export function Sidebar() {
             icon={<BoardIcon size={13} />}
             selected={globalView === "work"}
             onSelect={() => openGlobalView("work")}
+            trailing={
+              withMe > 0 && (
+                <span className="nav-count" title={workCountTitle(withMe)}>
+                  {withMe}
+                </span>
+              )
+            }
           />
           <NavRow
             label="Docs"

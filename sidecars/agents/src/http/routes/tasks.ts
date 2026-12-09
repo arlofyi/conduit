@@ -3,8 +3,11 @@ import {
   TASK_PRIORITIES,
   TASK_STATUSES,
   YOU,
+  type AttachSessionRequest,
   type CommentOnTaskRequest,
   type CreateTaskRequest,
+  type SessionFinishedRequest,
+  type TaskBriefResponse,
   type TaskDetailResponse,
   type TaskEventResponse,
   type TaskResponse,
@@ -43,6 +46,11 @@ const updateBody = z
 
 const commentBody = z.object({ body: z.string() }) satisfies z.ZodType<CommentOnTaskRequest>;
 
+// A session is named by Conduit's own id for it, which is short and has no spaces.
+const sessionId = z.string().regex(/^[\w.:-]{1,128}$/);
+const attachBody = z.object({ sessionId }) satisfies z.ZodType<AttachSessionRequest>;
+const finishedBody = z.object({ sessionId }) satisfies z.ZodType<SessionFinishedRequest>;
+
 async function parseBody<T>(request: Request, schema: z.ZodType<T>): Promise<T> {
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) throw invalid("That is not a task as the tracker expects one.");
@@ -67,6 +75,13 @@ const REFUSED_AS = { invalid: "invalid_request", missing: "not_found", conflict:
  *   POST   /tasks/:id/comments   comment on it
  *   POST   /tasks/:id/hand-off   have the agent it is with take it on now
  *   POST   /tasks/:id/session    start a session on it
+ *
+ * Inside Conduit only (config.ts `embedded`). There the window starts the session with
+ * Conduit's own action, which knows the session's id, and then says which one it was:
+ *
+ *   GET    /tasks/:id/brief            what that session is called and told
+ *   POST   /tasks/:id/attach-session   tie the task to the session Conduit started
+ *   POST   /tasks/session-finished     a session finished its turn (Rooms' watcher is off there)
  */
 export function taskRoutes(ctx: AppContext): Hono {
   const app = new Hono();
@@ -112,6 +127,25 @@ export function taskRoutes(ctx: AppContext): Hono {
   app.post(`${TASK}/session`, async (c) =>
     c.json<TaskResponse>({ task: await work.startSession(c.req.param("taskId"), YOU) }),
   );
+
+  if (ctx.config.embedded) {
+    app.get(`${TASK}/brief`, (c) => {
+      const { name, brief, project } = work.sessionBriefOf(c.req.param("taskId"));
+      return c.json<TaskBriefResponse>({ name, brief, projectId: project.id });
+    });
+
+    app.post(`${TASK}/attach-session`, async (c) => {
+      const { sessionId: started } = await parseBody(c.req.raw, attachBody);
+      return c.json<TaskResponse>({ task: work.attachSession(c.req.param("taskId"), started, YOU) });
+    });
+
+    // Not under :taskId: the window knows the session, and only the tracker knows whose it is.
+    app.post(`${TASKS}/session-finished`, async (c) => {
+      const { sessionId: finished } = await parseBody(c.req.raw, finishedBody);
+      work.sessionFinished(finished);
+      return c.body(null, 204);
+    });
+  }
 
   return app;
 }

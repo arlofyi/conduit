@@ -16,9 +16,10 @@ import {
   type UpdateTaskRequest,
 } from "@rooms/shared";
 import type { ConversationBus } from "../chat/conversationBus";
-import type { LeadTurns } from "../chat/leadTurns";
-import { SessionNotStartedError } from "../conduit/startSession";
-import { taskHandOffPrompt, taskHandOffSystemPrompt } from "../leads/prompts";
+import type { LeadTurns, Turn } from "../chat/leadTurns";
+import { SESSION_NAME_MAX_LENGTH, SessionNotStartedError } from "../conduit/startSession";
+import { FLEET_SERVER, LEAD_REPLY, type LeadOf } from "../leads/conduitLead";
+import { conduitLeadSystemPrompt, conduitLeadTaskPrompt, taskHandOffPrompt, taskHandOffSystemPrompt } from "../leads/prompts";
 import type { Db } from "../store/db";
 import { listDirectChats, setDirectChatAdded, touchDirectChat } from "../store/directChats";
 import { insertMessage } from "../store/messages";
@@ -63,6 +64,11 @@ export interface Work {
   handOff(taskId: string): Task;
   /** Starts a session on the task's project with the task as its brief. */
   startSession(taskId: string, actor: TaskActor): Promise<Task>;
+  /**
+   * What a session started on a task is called and told, for a host that starts the
+   * session itself (Conduit's window) and then says which one it was with attachSession.
+   */
+  sessionBriefOf(taskId: string): { name: string; brief: string; project: Project };
   /** Records that a session someone started is working on a task. The task moves to in progress if it was waiting. */
   attachSession(taskId: string, sessionId: string | null, actor: TaskActor): Task;
   /**
@@ -94,6 +100,12 @@ interface Deps {
    * gives one back, and to null where it does not.
    */
   startTaskSession: (task: Task, project: Project, brief: string) => Promise<string | null>;
+  /**
+   * Inside Conduit: a project's agent is its Lead there (leads/conduitLead.ts). `linked`
+   * says whether Conduit has handed over that project's addresses, `of` what a turn of
+   * that Lead is given. Left out, a project's agent is handed a task as any other is.
+   */
+  conduitLead?: { linked: (projectId: string) => boolean; of: LeadOf };
 }
 
 /** How many recent messages of its room an agent is shown when a task is handed to it. */
@@ -109,10 +121,37 @@ const sessionBrief = (sheet: string) =>
     "If you have the tools my_task and comment_on_task, put that same summary on the task as a comment, and use update_task to add a subtask for anything you found but did not do. If you do not have them, the summary in your last message is enough.",
   ].join("\n\n");
 
+/** What a session started on a task is called: the task's key and title, within Conduit's limit for a name. */
+export const sessionNameOf = (task: Pick<Task, "number" | "title">) =>
+  `${taskKey(task)} ${task.title}`.slice(0, SESSION_NAME_MAX_LENGTH);
+
+/**
+ * The turn that hands a task to a project's Lead inside Conduit: the Lead's own prompt and
+ * Conduit's fleet server, as in its chat (chat/directChatService.ts), with the task as
+ * what it was woken for. Rejects when Conduit no longer lists the project.
+ */
+async function leadTurn(leadOf: LeadOf, agent: Project, sheet: string, asUsual: Turn): Promise<Turn> {
+  const setup = await leadOf(agent);
+  if (!setup) throw new Error("Conduit no longer lists this project, or its Lead is not open.");
+
+  return {
+    ...asUsual,
+    prompts: (knowledge, history) => ({
+      systemPrompt: conduitLeadSystemPrompt(agent, knowledge, { orchestrating: setup.orchestrating }),
+      prompt: conduitLeadTaskPrompt(agent, sheet, history),
+    }),
+    budget: { limits: LEAD_REPLY.limits, lookups: LEAD_REPLY.lookups, appToolCalls: 0 },
+    conduit: {
+      outside: { name: FLEET_SERVER, url: setup.fleetUrl, maxCalls: LEAD_REPLY.fleetCalls },
+      denied: setup.denied,
+    },
+  };
+}
+
 const invalid = (message: string) => new WorkRefused("invalid", message);
 const missing = (what: string) => new WorkRefused("missing", `${what} was not found.`);
 
-export function createWork({ db, bus, turns, startTaskSession }: Deps): Work {
+export function createWork({ db, bus, turns, startTaskSession, conduitLead }: Deps): Work {
   const changed = () => bus.signal("tasks.changed");
 
   function requireTask(taskId: string): Task {
@@ -244,6 +283,13 @@ export function createWork({ db, bus, turns, startTaskSession }: Deps): Work {
     const agent = task.assignee && task.assignee !== YOU ? getProject(db, task.assignee) : null;
     if (!agent) throw invalid("Give the task to one of your agents first. Then it can be handed over.");
 
+    // Inside Conduit a project's agent is its Lead, which works through Conduit's fleet
+    // server. It can only be reached once Conduit has handed over the project's addresses.
+    const lead = agent.kind === "project" ? conduitLead : undefined;
+    if (lead && !lead.linked(agent.id)) {
+      throw new WorkRefused("conflict", `${agent.displayName}'s Lead has not been opened since Conduit started. Open the Lead once, then hand the task over.`);
+    }
+
     const chat = roomOf(agent);
     if (turns.isBusy(chat.id)) {
       throw new WorkRefused("conflict", `${agent.displayName} is in the middle of a reply. Hand the task over once it has finished.`);
@@ -263,17 +309,19 @@ export function createWork({ db, bus, turns, startTaskSession }: Deps): Work {
     bus.publish(chat.id, { type: "message.created", message: note });
 
     const sheet = describe(task, 5);
-    turns
-      .run({
-        conversationId: chat.id,
-        project: agent,
-        reason: "task_assigned",
-        contextMessages: HAND_OFF_CONTEXT,
-        prompts: (knowledge, history) => ({
-          systemPrompt: taskHandOffSystemPrompt(agent, knowledge),
-          prompt: taskHandOffPrompt(agent, sheet, history),
-        }),
-      })
+    const asUsual: Turn = {
+      conversationId: chat.id,
+      project: agent,
+      reason: "task_assigned",
+      contextMessages: HAND_OFF_CONTEXT,
+      prompts: (knowledge, history) => ({
+        systemPrompt: taskHandOffSystemPrompt(agent, knowledge),
+        prompt: taskHandOffPrompt(agent, sheet, history),
+      }),
+    };
+
+    // An agent's turn starts at once. A Lead's is first asked of Conduit, as things stand now.
+    (lead ? leadTurn(lead.of, agent, sheet, asUsual).then((turn) => turns.run(turn)) : turns.run(asUsual))
       .then(() => touchDirectChat(db, chat.id, new Date().toISOString()))
       .catch((error) => console.error(`[sidecar] could not hand ${taskKey(task)} to ${agent.handle}:`, error));
 
@@ -282,12 +330,23 @@ export function createWork({ db, bus, turns, startTaskSession }: Deps): Work {
 
   // ---- Starting a session on a task ----
 
-  async function startSession(taskId: string, actor: TaskActor): Promise<Task> {
-    const task = requireTask(taskId);
+  function sessionProjectOf(task: Task): Project {
     const project = task.projectId ? getProject(db, task.projectId) : null;
     if (project?.kind !== "project" || !project.repoPath) {
       throw invalid("A session runs in one repo. Put the task on a project first, not on a product.");
     }
+    return project;
+  }
+
+  function sessionBriefOf(taskId: string): { name: string; brief: string; project: Project } {
+    const task = requireTask(taskId);
+    const project = sessionProjectOf(task);
+    return { name: sessionNameOf(task), brief: sessionBrief(describe(task, 5)), project };
+  }
+
+  async function startSession(taskId: string, actor: TaskActor): Promise<Task> {
+    const task = requireTask(taskId);
+    const project = sessionProjectOf(task);
 
     let sessionId: string | null;
     try {
@@ -380,6 +439,7 @@ export function createWork({ db, bus, turns, startTaskSession }: Deps): Work {
 
     handOff,
     startSession,
+    sessionBriefOf,
     attachSession,
 
     sessionFinished(sessionId) {

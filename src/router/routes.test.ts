@@ -13,6 +13,7 @@ const table: Array<[string, Route]> = [
   ["/rooms/c1", { name: "room", chatId: "c1" }],
   ["/now", { name: "now" }],
   ["/work", { name: "work" }],
+  ["/work/t/task_1", { name: "work", taskId: "task_1" }],
   ["/docs", { name: "docs" }],
   ["/agents/a1", { name: "agent", agentId: "a1" }],
   ["/lead/p1", { name: "lead", projectId: "p1" }],
@@ -30,6 +31,7 @@ describe("parse/format", () => {
     "", "/", "/nope", "/project/", "/project", "/project//board", "/rooms/", "/rooms",
     "/now/", "/now/x", "/project/a/s", "/project/a/s/", "/project/a/s/b/extra",
     "/project/a/other", "/project/a/board/x", "/project/%E0%A4%A/board", "/rooms/%",
+    "/work/", "/work/t", "/work/t/", "/work/x/task_1", "/work/t/task_1/extra", "/work/t/%",
     "project/a", "/agents", "/agents/", "/agents/a/b", "/agent/a", "/lead", "/lead/",
     "/lead/p/x", "/agents/%", "/lead/%E0%A4%A",
     "/plugin", "/plugin/linear", "/plugin/linear/issues/extra", "/plugin//issues", "/plugin/li near/x",
@@ -73,6 +75,11 @@ describe("sameRoute", () => {
   it("compares structurally", () => {
     expect(sameRoute({ name: "home" }, { name: "home" })).toBe(true);
     expect(sameRoute({ name: "now" }, { name: "work" })).toBe(false);
+    // The open task is part of where you are: opening one is a new place to go back from.
+    expect(sameRoute({ name: "work" }, { name: "work" })).toBe(true);
+    expect(sameRoute({ name: "work" }, { name: "work", taskId: "t1" })).toBe(false);
+    expect(sameRoute({ name: "work", taskId: "t1" }, { name: "work", taskId: "t1" })).toBe(true);
+    expect(sameRoute({ name: "work", taskId: "t1" }, { name: "work", taskId: "t2" })).toBe(false);
     expect(sameRoute(
       { name: "project", projectId: "a", mode: "panes" },
       { name: "project", projectId: "a", mode: "panes", sessionId: undefined })).toBe(true);
