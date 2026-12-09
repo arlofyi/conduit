@@ -14,6 +14,13 @@ import { readFileSync } from "node:fs";
 
 const SKILL_PATH = "src-tauri/resources/conduit-plugin/skills/conduit-plugins/SKILL.md";
 const DTS_PATH = "src/plugins/app/conduit.d.ts";
+const RUST = {
+  native: "src-tauri/src/plugin_native.rs",
+  proc: "src-tauri/src/plugin_proc.rs",
+  net: "src-tauri/src/plugin_net.rs",
+} as const;
+/** The heading of the manual's native part; it runs to the next `## ` heading. */
+const NATIVE_HEADING = "## Your computer: files, programs, the network and secrets";
 
 const read = (p: string): string => readFileSync(p, "utf8") as string;
 
@@ -102,5 +109,143 @@ describe("the conduit-plugins manual", () => {
     expect(isValidId("my-notes")).toBe(true);
     expect(isValidId("My_Notes")).toBe(false);
     expect(skill).toContain("does not appear in Settings, Plugins");
+  });
+});
+
+// ---- The native part: `app.fs`, `exec`, `spawn`, `http`, `secrets`, `paths` ----
+
+/** The body of the `{ ... }` that follows the first match of `start`, braces balanced. */
+function braced(src: string, start: RegExp): string {
+  const m = start.exec(src);
+  if (!m) throw new Error(`no ${start} in conduit.d.ts`);
+  let i = src.indexOf("{", m.index + m[0].length - 1);
+  const from = i + 1;
+  let depth = 0;
+  for (; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) return src.slice(from, i);
+  }
+  throw new Error(`unbalanced braces after ${start}`);
+}
+
+/** Method names declared at the top level of an interface or object-type body. */
+function methodsIn(body: string): string[] {
+  let depth = 0;
+  const out: string[] = [];
+  for (const line of body.split("\n")) {
+    const m = depth === 0 ? /^\s*([A-Za-z_]\w*)\s*[<(]/.exec(line) : null;
+    if (m) out.push(m[1]);
+    for (const c of line) {
+      if (c === "{") depth++;
+      else if (c === "}") depth--;
+    }
+  }
+  return out;
+}
+
+/** Every native member `conduit.d.ts` declares, qualified as the manual writes it. */
+function declaredNative(dts: string): string[] {
+  const app = braced(dts, /export interface App \{/);
+  const out: string[] = [];
+  for (const group of ["fs", "http", "secrets"]) {
+    for (const m of methodsIn(braced(app, new RegExp(`^\\s*${group}:\\s*\\{`, "m")))) out.push(`${group}.${m}`);
+  }
+  for (const m of ["paths", "exec", "spawn"]) if (methodsIn(app).includes(m)) out.push(m);
+  for (const m of methodsIn(braced(dts, /export interface SpawnHandle \{/))) out.push(`handle.${m}`);
+  return out.sort();
+}
+
+/** What the manual's native part teaches, in the same qualified form. */
+const TAUGHT_NATIVE = [
+  "fs.readText", "fs.readBytes", "fs.writeText", "fs.writeBytes", "fs.list", "fs.stat", "fs.mkdir", "fs.remove",
+  "exec", "spawn", "http.fetch", "secrets.get", "secrets.set", "secrets.delete", "paths",
+  "handle.write", "handle.end", "handle.kill", "handle.onStdout", "handle.onStderr", "handle.onExit",
+].sort();
+
+/** `pub const NAME: T = <expr>;` evaluated, where expr is a product of integer literals. */
+function rustConst(src: string, name: string): number {
+  const m = new RegExp(`pub const ${name}: [^=]+= ([^;]+);`).exec(src);
+  if (!m) throw new Error(`no pub const ${name}`);
+  return m[1].split("*").reduce((acc, part) => {
+    const lit = part.trim().replace(/_/g, "");
+    if (!/^\d+$/.test(lit)) throw new Error(`${name}: cannot evaluate ${m[1]}`);
+    return acc * Number(lit);
+  }, 1);
+}
+
+/** The number on a limits line, in bytes, milliseconds or a plain count. */
+function lineValue(line: string): number {
+  const m = /(\d+(?:\.\d+)?)\s*(MiB|KiB|ms|s)?\b/.exec(line);
+  if (!m) throw new Error(`no number on the limits line: ${line}`);
+  const n = Number(m[1]);
+  const scale: Record<string, number> = { MiB: 1024 * 1024, KiB: 1024, ms: 1, s: 1000 };
+  return n * (m[2] ? scale[m[2]] : 1);
+}
+
+describe("the conduit-plugins manual, native part", () => {
+  const skill = read(SKILL_PATH);
+  const dts = read(DTS_PATH);
+  const at = skill.indexOf(NATIVE_HEADING);
+  const rest = at < 0 ? "" : skill.slice(at + NATIVE_HEADING.length);
+  const next = rest.search(/^## /m);
+  const native = next < 0 ? rest : rest.slice(0, next);
+
+  it("has a native part", () => {
+    expect(at).toBeGreaterThan(0);
+    expect(native.length).toBeGreaterThan(1000);
+  });
+
+  it("teaches exactly the native members conduit.d.ts declares", () => {
+    expect(declaredNative(dts)).toEqual(TAUGHT_NATIVE);
+  });
+
+  it("names every native member", () => {
+    const unnamed = TAUGHT_NATIVE.filter((q) => {
+      const name = q.startsWith("handle.") ? q.slice("handle.".length) : q;
+      const re = q.startsWith("handle.")
+        ? new RegExp(`\\.${name}\\(`)
+        : new RegExp(`(?:^|[^\\w.])(?:this\\.app\\.|app\\.)?${name.replace(".", "\\.")}\\b`, "m");
+      return !re.test(native);
+    });
+    expect(unnamed).toEqual([]);
+  });
+
+  it("names no fs, http or secrets member that conduit.d.ts does not declare", () => {
+    const declared = new Set(declaredNative(dts));
+    const named = new Set(Array.from(native.matchAll(/\b(fs|http|secrets)\.([A-Za-z_]\w*)\s*\(/g), (m) => `${m[1]}.${m[2]}`));
+    expect(named.size).toBeGreaterThan(10);
+    expect([...named].filter((n) => !declared.has(n))).toEqual([]);
+  });
+
+  it("states each limit as the number the Rust source enforces", () => {
+    const src = { native: read(RUST.native), proc: read(RUST.proc), net: read(RUST.net) };
+    const pinned: [label: string, file: keyof typeof src, constant: string][] = [
+      ["File read or write", "native", "MAX_FILE_BYTES"],
+      ["`exec` output", "proc", "MAX_OUTPUT_BYTES"],
+      ["Program timeout, default", "proc", "DEFAULT_TIMEOUT_MS"],
+      ["Program timeout, longest", "proc", "MAX_TIMEOUT_MS"],
+      ["Running programs", "proc", "MAX_RUNNING_PER_PLUGIN"],
+      ["HTTP response body", "net", "MAX_RESPONSE_BYTES"],
+      ["HTTP timeout, default", "net", "DEFAULT_HTTP_TIMEOUT_MS"],
+      ["HTTP timeout, longest", "net", "MAX_HTTP_TIMEOUT_MS"],
+      ["Redirects followed", "net", "MAX_REDIRECTS"],
+    ];
+    const lines = native.split("\n").filter((l) => l.startsWith("- **") && /\d/.test(l) && /:\*\*/.test(l));
+    for (const [label, file, constant] of pinned) {
+      const line = lines.find((l) => l.startsWith(`- **${label}:**`));
+      expect(line, `no limits line "${label}"`).toBeDefined();
+      expect(lineValue(line!.slice(`- **${label}:**`.length)), label).toBe(rustConst(src[file], constant));
+    }
+    // Every limits line is pinned, except the secret's, which is computed (`max_secret_bytes`).
+    const secret = lines.filter((l) => l.startsWith("- **Secret value:**"));
+    expect(secret).toHaveLength(1);
+    expect(secret[0]).toContain("about 1.9 KiB (macOS Keychain only for now; an error on other platforms)");
+    const unpinned = lines.filter((l) => !l.startsWith("- **Secret value:**") && !pinned.some(([label]) => l.startsWith(`- **${label}:**`)));
+    expect(unpinned).toEqual([]);
+  });
+
+  it("never promises a 64 KiB secret", () => {
+    // MAX_SECRET_BYTES is only an upper bound; one `security -i` line holds about 1.9 KiB.
+    expect(skill).not.toContain("64 KiB");
   });
 });

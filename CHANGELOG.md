@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — plugins can use your computer.** A full-access plugin can now read and write
+  files, run programs, call web services and keep secrets in the macOS Keychain. Programs
+  it starts stop when the plugin is turned off or Conduit quits. Conduit's own settings
+  folder stays off limits to it.
 - **Changed — a file clicked in the terminal opens beside it.** Ctrl/Cmd-clicking a file
   path in a terminal now opens the file in a pane to the right of that terminal instead of
   as a tab over it, so the agent and the file are on screen together. Further files join

@@ -22,7 +22,7 @@
 - A secret or header value never appears in a process's argv.
 - Rust must compile on macOS, Windows and Linux. Unix-only code is `#[cfg(unix)]` with a `#[cfg(windows)]` arm beside it; `not(windows)` code must not assume macOS (no `/Applications`, no zsh). Only macOS is compiled locally: write the other arms with care and say in the report what was not compiled.
 - Every spawned process: `env_remove("npm_config_prefix")`; on unix its own process group and `jobs::close_inherited_fds()` in `pre_exec`; on Windows `CREATE_NO_WINDOW` (`NoWindow` trait).
-- Limits (exact): text/bytes read and write 16 MiB; exec output 4 MiB per stream, default timeout 60 s, maximum 600 s; spawned processes 8 running per plugin; HTTP response 16 MiB, default timeout 30 s, maximum 300 s, 5 redirects, `http` and `https` only; secret key `^[A-Za-z0-9._-]{1,64}$`, value 64 KiB.
+- Limits (exact): text/bytes read and write 16 MiB; exec output 4 MiB per stream, default timeout 60 s, maximum 600 s; spawned processes 8 running per plugin; HTTP response 16 MiB, default timeout 30 s, maximum 300 s, 5 redirects, `http` and `https` only; secret key `^[A-Za-z0-9._-]{1,64}$`, value what one `security -i` line holds (about 1.9 KiB for a short plugin id and key; `MAX_SECRET_BYTES` 64 KiB is only a hard upper bound checked first), not empty.
 - A plugin's file writes and removes are refused inside Conduit's own data directory, except inside that plugin's own folder.
 - Frontend: `src/plugins/app/plugin.ts` and anything it imports stay free of the store and `@tauri-apps/*`; pure decisions go in store-free modules with vitest tests.
 
@@ -342,3 +342,5 @@ E2E (`e2e/plugin-native.e2e.ts`, modelled on `e2e/app-plugin.e2e.ts`; POSIX only
 ## Not in this plan
 
 File watching (no watcher dependency; a plugin can poll `stat`), Linux and Windows secret stores, agent contributions (stage 4), the background process and install from a git URL (stage 5).
+
+Changed at review, after this plan was written: `exec` and `spawn` share one limit of 8 running processes per plugin; a spawn handle has `end()` to close stdin; an `https` request follows only `https` redirects; curl runs with `-q` first so `~/.curlrc` is ignored; `plugin_proc_kill` and `plugin_kill_all` are not gated, so a plugin that stopped being runnable still has its programs ended.

@@ -8,7 +8,9 @@ description: Write a plugin for Conduit, the desktop app this session runs in. U
 A Conduit plugin is a folder of plain JavaScript that Conduit loads into its own window.
 It can add a page, a sidebar row, a tab in the right column, a Settings page, an item
 above the sidebar's footer, entries in the session, project and file menus, palette
-commands and a theme. Everything it adds goes away when it is turned off.
+commands and a theme. It can also read and write files, run programs, call web services
+and keep secrets on this computer (see "Your computer" below). Everything it adds goes away
+when it is turned off, and the programs it started are stopped.
 
 You write the folder. The person turns it on. You never approve it yourself (see the end).
 
@@ -236,8 +238,9 @@ A plugin can reach only its own data. Do not write `data.json` by hand while the
   that the plugin may break on an update, and say so.
 - **Shortcuts need `Mod` or `Alt`.** A bare key would be taken from every terminal and text
   field, so Conduit refuses it.
-- **No Node.** The plugin runs in the app's window, not in Node: `fs`, `child_process`
-  and `require` of anything outside the list above do not exist.
+- **No Node.** The plugin runs in the app's window, not in Node: `require("fs")`,
+  `require("child_process")` and `require` of anything outside the list above throw. Use
+  `this.app.fs`, `this.app.exec` and the rest of "Your computer" below instead.
 
 ## Testing it
 
@@ -263,3 +266,163 @@ person decides to run it. So:
 - Never try to approve it, switch it on, or turn on Developer mode yourself.
 - Never edit Conduit's own files (`state.json` or anything else in the data directory
   outside the plugin's folder) to change what is approved.
+
+## Your computer: files, programs, the network and secrets
+
+`this.app` also reaches the computer Conduit runs on, with the person's own rights. Every
+call returns a promise. Call them with `await` inside `try`/`catch`: a refusal arrives as a
+plain string that says what went wrong, a bad argument as a `TypeError`, so show either
+with `this.app.toast(String((e && e.message) || e), "error")`. Every call is
+refused while the plugin is off, while its files differ from what the person approved
+(unless they turned on Developer mode for it), and in a launch without plugins.
+
+### Paths
+
+A path is absolute (`/Users/me/notes.md`, `C:\Users\me\notes.md`) or starts with `~/`
+(`~/notes.md`, the home folder). A relative path is refused, and so is `~other/x`.
+`this.app.paths()` gives three folders: `plugin` (the plugin's own folder), `home` and
+`temp`:
+
+```js
+const p = await this.app.paths();
+const file = p.plugin + "/cache.json"; // on Windows paths use "\\"
+```
+
+### Files
+
+```js
+const text = await this.app.fs.readText("~/notes/today.md");
+const bytes = await this.app.fs.readBytes(p.plugin + "/icon.png"); // a Uint8Array
+await this.app.fs.mkdir(p.plugin + "/out");                        // creates missing parents
+await this.app.fs.writeText(p.plugin + "/out/today.txt", text);
+await this.app.fs.writeBytes(p.plugin + "/out/icon.png", bytes);
+const entries = await this.app.fs.list("~/notes");     // [{ name, isDir, isFile, isSymlink }], sorted by name
+const info = await this.app.fs.stat("~/notes/today.md"); // { isDir, isFile, isSymlink, size, modifiedMs } or null
+await this.app.fs.remove(p.plugin + "/out", { recursive: true });
+```
+
+- `fs.readText` needs UTF-8 text; anything else is an error that says to use `fs.readBytes`.
+  Both read only a regular file: a folder, a pipe or a device is refused.
+- `fs.writeText` and `fs.writeBytes` replace the whole file at once, keeping an existing
+  file's permissions. The folder must already exist (`fs.mkdir` it first). A read-only file
+  is refused.
+- `fs.list` and `fs.stat` report a link as a link and do not follow it. `fs.stat` answers
+  `null` when nothing is there.
+- `fs.remove` takes a file, a link (never what it points at) or an empty folder; a folder
+  with anything in it needs `{ recursive: true }`. It refuses the home folder, a filesystem
+  root, and any folder that contains Conduit's data folder.
+- **Conduit's own data folder cannot be written.** `fs.writeText`, `fs.writeBytes`,
+  `fs.mkdir` and `fs.remove` refuse anything in it except the plugin's own folder (the
+  error says it is off limits). That folder holds `state.json`, the approvals and tokens;
+  do not read them either. A write path containing `.` or `..` is refused.
+- Do not write the plugin's own `manifest.json`, `main.js` or `styles.css`: approval is
+  pinned to them, so the plugin stops and asks the person again. Keep settings in
+  `saveData`, and other files in a subfolder of the plugin's folder.
+
+### Running programs
+
+`this.app.exec` runs a program to its end and returns its output:
+
+```js
+const r = await this.app.exec("git", ["status", "--short"], { cwd: "~/code/site", timeoutMs: 20000 });
+// r = { code, stdout, stderr, timedOut, truncated }; code is null when it was killed
+if (r.code !== 0) this.app.toast(r.stderr || "git failed", "error");
+const sorted = await this.app.exec("sort", [], { stdin: "b\na\n" });
+```
+
+- **No shell.** `command` is a program and `args` its arguments, passed exactly as given.
+  Pipes, globs, `~`, `$VAR`, `&&` and redirects mean nothing. To use them, run a shell
+  yourself: `this.app.exec("/bin/sh", ["-c", "ls *.md | wc -l"], { cwd: "~/notes" })`. Put
+  nothing you did not choose inside that `-c` string. On Windows a built-in such as `echo`
+  or `dir` needs `this.app.exec("cmd", ["/C", "dir"])`.
+- A program named without a folder is found on the person's login-shell `PATH`, so `git`,
+  `node` or `brew` work as they do in their terminal. `env` adds variables (setting `PATH`
+  there replaces it). `cwd` defaults to the plugin's own folder and must exist.
+- `stdin` is written to the program, then closed. When the time runs out the program is
+  killed and `timedOut` is true. Output past the limit is dropped and `truncated` is true.
+
+`this.app.spawn` starts a program and streams its output while it runs:
+
+```js
+const proc = await this.app.spawn("tail", ["-f", "/var/log/system.log"]);
+proc.onStdout((chunk) => this.app.log(chunk));
+proc.onStderr((chunk) => this.app.log("err: " + chunk));
+proc.onExit((code) => this.app.log("ended with " + code)); // null when it was killed
+this.register(() => proc.kill());
+
+const jq = await this.app.spawn("jq", [".name"]);
+jq.onStdout((out) => this.app.toast(out.trim()));
+await jq.write('{"name": "Conduit"}');
+await jq.end(); // closes its input; a filter such as jq or cat finishes only then
+```
+
+- Output may arrive before you attach a handler. The FIRST `onStdout` (and the first
+  `onStderr`) handler gets everything held so far, in order; a second handler is added
+  beside it and gets only later chunks. `onExit` is called once, after all output, and at
+  once if the program already ended.
+- `proc.write` sends text to the program's input; after `proc.end` it is an error.
+  `proc.kill` ends the program and everything it started; on a program that already ended
+  it does nothing.
+- **Programs stop with the plugin.** A program still running is killed when the plugin is
+  turned off or removed, and when Conduit quits; a window that stops the plugin kills the
+  programs that window started. A program that a finished program left running in the
+  background (`sh -c "server &"`) is not tracked and keeps running, so do not do that.
+- `exec` and `spawn` share one limit of running programs per plugin; past it both are
+  refused until one ends.
+
+### The network
+
+`this.app.http.fetch` makes a request without the browser's rules (no CORS), through curl:
+
+```js
+const res = await this.app.http.fetch("https://api.example.com/items", {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+  body: JSON.stringify({ name: "x" }),
+  timeoutMs: 10000,
+});
+// res = { status, headers, body, base64 }; headers have lower-case names
+if (res.status !== 200) throw new Error("HTTP " + res.status);
+const items = JSON.parse(res.body);
+const png = await this.app.http.fetch("https://example.com/logo.png", { responseType: "base64" });
+```
+
+- Only `http://` and `https://`. A status such as 404 or 500 is a normal answer, not an
+  error; an error means no answer (no network, a timeout, a body over the limit).
+- The `body` you send is a string. A response is text unless you ask for
+  `responseType: "base64"`, which you need for anything binary.
+- Redirects are followed. An `https` request only follows `https` redirects. On a redirect
+  to another host `Authorization` and `Cookie` are dropped. A POST redirected by 301, 302
+  or 303 arrives as a GET.
+- `HEAD` returns no body and cannot carry one. A header with an empty value is refused.
+  The person's `~/.curlrc` is ignored.
+
+### Secrets
+
+```js
+await this.app.secrets.set("api-token", token);
+const saved = await this.app.secrets.get("api-token"); // null when there is none
+await this.app.secrets.delete("api-token");
+```
+
+- Secrets are kept in the macOS Keychain, filed under the plugin's id; each plugin sees
+  only its own. On Windows and Linux every secrets call is an error for now, so say so in
+  the plugin and offer another way (or none).
+- A name is letters, digits, `.`, `_` or `-`, at most 64 characters. An empty value is
+  refused: delete the secret instead.
+- **Never put a token in a command line, a URL or a file.** Keep it in `this.app.secrets`
+  and send it in an `Authorization` header. A command line is visible to every program on
+  the computer, and a URL ends up in logs. Never log a secret.
+
+### Limits
+
+- **File read or write:** 16 MiB.
+- **`exec` output:** 4 MiB per stream.
+- **Program timeout, default:** 60 s.
+- **Program timeout, longest:** 600 s.
+- **Running programs:** 8 per plugin, `exec` and `spawn` together.
+- **HTTP response body:** 16 MiB (a request body too).
+- **HTTP timeout, default:** 30 s.
+- **HTTP timeout, longest:** 300 s.
+- **Redirects followed:** 5.
+- **Secret value:** about 1.9 KiB (macOS Keychain only for now; an error on other platforms).

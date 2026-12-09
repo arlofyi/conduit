@@ -2285,6 +2285,125 @@ base class, `host.ts` the loader, `boot.ts` the pure boot rules), wired in
   example in the real window.
 - Design: `docs/superpowers/specs/2026-12-09-app-plugins-design.md`.
 
+## Where plugin native access lives
+
+An approved app plugin gets the computer through `this.app`: `paths`, `fs.*`, `exec`,
+`spawn`, `http.fetch`, `secrets.*`. Rust: `plugin_native.rs` (the gate, paths, files),
+`plugin_proc.rs` (programs), `plugin_net.rs` (curl and the Keychain). Frontend: `api.ts`
+wires them, `native.ts` (pure, no store, no Tauri) checks arguments and routes process
+output; `conduit.d.ts` is the author's mirror. Example: `examples/plugins/hello-native`;
+`e2e/plugin-native.e2e.ts` drives it. The manual (`conduit-plugins` SKILL.md, "Your
+computer") is tied to `conduit.d.ts` and to the Rust constants by `skill.test.ts`.
+
+- **Every command runs `plugin_native::gate` before anything else.** Safe mode
+  refuses before the plugin's files are read; then `plugin_app::require_runnable` re-reads
+  the bundle and refuses a plugin that is off, edited since approval (unless in developer
+  mode) or invalid. The frontend cannot be trusted to have stopped a plugin in time: another
+  window may have turned it off, an agent may have edited its files, and a stopped plugin's
+  late promise still reaches Rust. The gate's Ok is the plugin's own folder.
+- **The kill commands are NOT gated: `plugin_proc_kill` and `plugin_kill_all`** (both check
+  only `is_valid_id`; a kill still has to name a process of that plugin). A window stops a
+  plugin precisely when it stopped being runnable (files moved, approval lost, turned off
+  elsewhere); a gated kill would be refused exactly then and leave its programs running.
+  Ending a process is always safe. `plugin_proc_close_stdin` and `plugin_proc_write` ARE
+  gated.
+- **Anything that can wait is an `async fn` that runs its body in `spawn_blocking`**
+  (`plugin_exec`, `plugin_spawn`, `plugin_proc_write`, both kills, `plugin_http`, the three
+  secrets commands). A sync fn under `#[tauri::command(async)]` runs on a Tokio WORKER
+  thread, one per core, and an exec may wait 10 minutes: a few at once would stall every
+  async command and event in the app. The file commands, `plugin_paths` and
+  `plugin_proc_close_stdin` do no waiting and stay `(async)` sync fns.
+- **Programs run without a shell** (`Command::new(command).args(args)`), so an argument is
+  never re-read as shell syntax; a plugin that wants a pipe runs `sh -c` itself. The child
+  gets the login shell's `PATH` (`plugin_proc::user_path`: `<login_shell> -i -l -c` with
+  `posix_path_fallback`, at most 10 s), cached 5 min, a failure retried after 30 s while
+  the LAST GOOD value is kept. The cache lock is never held across the shell, and one
+  caller resolves while the others take the stale value. A plugin's own `PATH` in `env`
+  wins. Windows takes `UserPath`. Every child: `env_remove("npm_config_prefix")` unless the
+  plugin set it, `no_window()`, and on unix `process_group(0)` + `close_inherited_fds`.
+- **`PluginProcs` is the registry of every running exec and spawn** (`pN` ids for the run).
+  `start` spawns AND registers under the registry lock, so a concurrent `kill_all_for` either
+  sees the child or ran before it existed. One limit of 8 counts exec and spawn together
+  (`too many running processes (8)`); an exec holds a thread for its whole run.
+- **Pid reuse: a child is reaped ONLY under the registry lock, and its entry is removed in
+  the same critical section; every signal is sent under that lock to an entry still
+  present.** So a signal can never reach a pid that was reaped and handed to another
+  process. Unix sends SIGTERM to the group, then SIGKILL after 3 s only if the entry is
+  still registered. That is why `jobs::kill_tree` is not used on unix: it forks `/bin/kill`
+  (a process spawn under the lock) and its delayed SIGKILL goes to a bare pid nobody
+  checks. Windows records the pid and runs `taskkill /T /F` after the lock is released
+  (`Deferred`), a millisecond window accepted to keep a spawn off the lock.
+- **`jobs::close_inherited_fds` skips descriptors already marked close-on-exec.** It used
+  to close them too, which closed std's own close-on-exec pipe that carries a failed
+  `exec` back to `spawn()`: running a program that does not exist "succeeded" and the
+  child aborted (measured with plugin `exec`). `exec` closes those itself, so nothing
+  changes for the new program.
+- **Every exit path kills plugin programs.** `PluginProcs::kill_all` beside `Jobs::kill_all`
+  in `quit_app`, `prepare_for_update` and `RunEvent::ExitRequested` (lib.rs), and in the
+  clean-quit branch of `menu.rs`'s quit. `kill_all_for(id)` behind `plugin_kill_all`,
+  which the store calls from `stopPluginById` (`killPluginProcesses`) when a plugin is
+  disabled or removed. Accepted: a child a FINISHED program left in the background
+  (`sh -c 'x &'`) is untracked once its parent is reaped, and is not killed.
+- **Processes are owned per window in the frontend.** An app plugin runs in every window;
+  `procRouter` (`api.ts`, a `ProcRouter`) knows only the processes THIS window started.
+  The `plugin-proc` event reaches every window; one for an unknown process is held
+  (`HOLD_OUTPUT_MS` 2 s, an exit `HOLD_EXIT_MS` 60 s, at most 256 per plugin) so a handle
+  that registers after its first output still gets it. A window that stops a plugin
+  (files changed, re-sync, a failed start) kills its own processes
+  (`AppPluginHost.killOwnProcesses`, one `plugin_proc_kill` each); only disable and
+  remove call `plugin_kill_all`, which ends that plugin's programs in every window.
+- **curl's argument list is fixed** (`curl_args`); nothing a plugin supplies becomes an
+  option. `-q` comes FIRST (curl honours it nowhere else), so `~/.curlrc` cannot add
+  `--location-trusted`, `-k` or `--trace` to a request carrying secrets. `--globoff` stops
+  `{a,b}`/`[1-3]` expanding into several requests. `--proto =http,https`, and
+  `--proto-redir =https` for an https request: curl drops `Authorization`/`Cookie` on a
+  cross-host redirect but re-sends every other header, and a downgrade would send them in
+  the clear. No `-X` for GET-without-body or POST-with-body, so a POST redirected by
+  301/302/303 becomes a GET as in browsers; HEAD is `--head`. The URL comes last, after
+  `--`. Headers and the body travel in 0600 files (`-H @file`, `--data-binary @file`,
+  never argv) in a fresh 0700 `<dataDir>/plugin-tmp/<uuid>/`, removed on every path by
+  `TmpDir`'s `Drop` and swept at startup (`plugin_net::sweep_tmp` in `setup`). curl's
+  stderr is drained and dropped: it can echo a URL with credentials.
+- **Secrets are macOS only**: `/usr/bin/security -i`, the value hex-encoded on stdin
+  (never argv), service `Conduit plugin <id>`; other platforms answer an error. **A secret
+  is limited to one `security -i` line**: it reads a line into a ~4096-byte buffer and RUNS
+  WHAT IS PAST IT AS FURTHER COMMANDS (measured), so a line is kept at or under `LINE_MAX`
+  (4000), about 1.9 KiB of value for a short id and key (`max_secret_bytes`).
+  `MAX_SECRET_BYTES` (64 KiB) is only the hard bound checked first on every platform; never
+  teach it as the limit. An empty value is refused (`-w` with nothing prompts). Each
+  Keychain call has a 20 s deadline: a locked Keychain can prompt nobody answers.
+- **Conduit's data folder cannot be written, except the plugin's own folder**
+  (`write_allowed`, run by both writes, `mkdir` and `remove`): the deepest existing ancestor
+  is canonicalized, components compare case-insensitively (APFS, NTFS), both where the name
+  lives and what it leads to are checked (a link in the data dir), and a `.`/`..` component
+  is refused. `remove_allowed` adds floors: the home folder, a filesystem root, any folder
+  that CONTAINS the data folder. Reads go anywhere. **These are guards against accidents,
+  not containment**: a plugin is trusted code with `invoke` (any command, any id, its own
+  or another plugin's) and the user's rights. Do not cite them as a boundary.
+- Limits (the manual's limits list is pinned to these by `skill.test.ts`):
+
+  | What | Limit | Constant |
+  | --- | --- | --- |
+  | file read or write | 16 MiB | `plugin_native::MAX_FILE_BYTES` |
+  | `exec` output | 4 MiB per stream | `plugin_proc::MAX_OUTPUT_BYTES` |
+  | program timeout | 60 s default, 600 s max | `DEFAULT_TIMEOUT_MS`, `MAX_TIMEOUT_MS` |
+  | running programs | 8 per plugin, exec + spawn | `MAX_RUNNING_PER_PLUGIN` |
+  | HTTP body (response and request) | 16 MiB | `plugin_net::MAX_RESPONSE_BYTES` |
+  | HTTP timeout | 30 s default, 300 s max | `DEFAULT_HTTP_TIMEOUT_MS`, `MAX_HTTP_TIMEOUT_MS` |
+  | redirects | 5 | `MAX_REDIRECTS` |
+  | secret value | ~1.9 KiB (one `security -i` line) | `max_secret_bytes` (computed) |
+
+- **Tests that fork real programs are `#[cfg(unix)]`, use absolute `/bin/...` paths and run
+  one at a time** behind a module-level `ONE_AT_A_TIME` (`plugin_proc.rs`, `plugin_net.rs`):
+  the fork/descriptor race `tests/cli_jobs.rs` documents. No `tempfile` crate: temp dirs
+  under `std::env::temp_dir()` with a uuid, removed at the end.
+- **The Windows and Linux arms were never compiled locally** (only macOS was): the
+  `taskkill`/`Deferred` path, `UserPath`, the `not(unix)` temp-dir and curl-kill arms, and
+  the `not(target_os = "macos")` `keychain` stub that Linux and Windows both build. CI's
+  matrix is the first thing that compiles and lints them.
+- Design: `docs/superpowers/specs/2026-12-09-app-plugins-design.md`; the stage's plan is
+  `docs/superpowers/plans/2026-12-09-app-plugins-stage-3.md`.
+
 ## Where the continuity panels live
 
 Two READ-ONLY Activity segments (Decisions, Messages) mirror continuity's running memory
