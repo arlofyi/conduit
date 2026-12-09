@@ -25,6 +25,10 @@ export interface PluginManifest {
   contributes?: Contributes;
   runtime?: PluginRuntime;
   apiVersion?: number;
+  /** Extra files (relative paths) the approval covers. */
+  files?: string[];
+  /** One background program the plugin runs. */
+  service?: { command: string; args?: string[]; env?: Record<string, string> };
 }
 
 export interface PluginRecord {

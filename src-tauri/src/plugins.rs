@@ -127,7 +127,31 @@ pub struct PluginManifest {
     /// The app API version an `"app"` plugin targets.
     #[serde(default)]
     pub api_version: Option<u32>,
+    /// Extra files (relative paths) the approval covers (app plugins only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// One background program the plugin runs (app plugins only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<ServiceSpec>,
 }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceSpec {
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+// Re-exported so the stage 5 names live on `plugins`; later tasks use them.
+#[allow(unused_imports)]
+pub use crate::plugin_files::{
+    content_hash_v3, is_plugin_file_path, plugin_ref, read_files, uncovered, PluginRef, MAX_FILES,
+    MAX_FILES_TOTAL_BYTES, MAX_FILE_BYTES, PLUGIN_DIR_VAR,
+};
 
 fn default_runtime() -> String {
     "worker".to_string()
@@ -240,8 +264,12 @@ pub fn validate_manifest(m: &PluginManifest, folder_name: &str, app_version: &st
     {
         problems.push("only a full-access plugin can contribute skills or MCP servers".to_string());
     }
+    if !is_app_runtime(m) && (!m.files.is_empty() || m.service.is_some()) {
+        problems.push("only a full-access plugin can list files or run a service".to_string());
+    }
     if is_app_runtime(m) {
         validate_agent_contributions(m, &mut problems);
+        crate::plugin_files::validate_files_and_service(m, &mut problems);
         // App plugins are trusted as a whole: no per-permission or hook grants.
         return problems;
     }
@@ -414,6 +442,8 @@ pub fn read_skills(dir: &Path, m: &PluginManifest) -> Result<Vec<(String, Vec<u8
 
 /// The files of one plugin folder, as read, plus their hash.
 pub struct Bundle {
+    #[allow(dead_code)] // read by the service supervisor (a later task)
+    pub files: Vec<(String, Vec<u8>)>,
     pub skills: Vec<(String, Vec<u8>)>,
     pub manifest_raw: Vec<u8>,
     pub source: String,
@@ -441,15 +471,29 @@ pub fn read_bundle(dir: &Path) -> Result<Bundle, String> {
     } else {
         Vec::new()
     };
+    let files = if is_app_runtime(&m) {
+        read_files(dir, &m)?
+    } else {
+        Vec::new()
+    };
     // v2 once the manifest gives agents anything, so a plugin approved before it declared
     // servers is asked again; a manifest with neither keeps v1 byte for byte.
     let gives_agents = !m.contributes.skills.is_empty() || !m.contributes.mcp_servers.is_empty();
-    let hash = if !gives_agents {
+    let hash = if !files.is_empty() {
+        content_hash_v3(
+            &manifest_raw,
+            source.as_bytes(),
+            styles.as_bytes(),
+            &skills,
+            &files,
+        )
+    } else if !gives_agents {
         content_hash(&manifest_raw, source.as_bytes(), styles.as_bytes())
     } else {
         content_hash_v2(&manifest_raw, source.as_bytes(), styles.as_bytes(), &skills)
     };
     Ok(Bundle {
+        files,
         skills,
         manifest_raw,
         source,
@@ -468,6 +512,9 @@ fn read_descriptor(dir: &Path, records: &[PluginRecord]) -> Option<PluginDescrip
             let mut problems = validate_manifest(&m, &folder, env!("CARGO_PKG_VERSION"));
             if is_app_runtime(&m) && problems.is_empty() {
                 if let Err(e) = read_skills(dir, &m) {
+                    problems.push(e);
+                }
+                if let Err(e) = read_files(dir, &m) {
                     problems.push(e);
                 }
             }

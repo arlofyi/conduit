@@ -77,6 +77,7 @@ mod phone_fs;
 mod phone_usage;
 mod plugin_agent;
 mod plugin_app;
+mod plugin_files;
 pub mod plugin_mcp;
 mod plugin_native;
 mod plugin_net;
