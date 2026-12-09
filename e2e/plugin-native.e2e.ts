@@ -7,8 +7,8 @@ import { e2eDataDir } from "../wdio.conf";
  * A full-access plugin that uses the computer, end to end: `examples/plugins/hello-native`
  * approved through the dialog, then `Hello native: run` (a file written and read back in
  * its own folder, and `/bin/echo` run through `app.exec`) and `Hello native: off limits` (a
- * write to Conduit's own `state.json`, which must be refused and must leave the file as it
- * was). Finally the plugin is turned off.
+ * write of a canary file into Conduit's own data folder, which must be refused and leave no
+ * file). Finally the plugin is turned off.
  *
  * POSIX only: the example runs `/bin/echo` there and `cmd /C echo` on Windows, and nothing
  * here has been run on a Windows build, so the suite skips itself on Windows and says so.
@@ -69,7 +69,7 @@ const switchOn = (): Promise<boolean> =>
   ) as Promise<boolean>;
 
 const pluginDir = () => join(e2eDataDir(), "plugins", PLUGIN);
-const stateFile = () => join(e2eDataDir(), "state.json");
+const canaryFile = () => join(e2eDataDir(), "plugin-off-limits-canary.txt");
 
 async function openPluginsPage(): Promise<void> {
   expect(await click(".settings-btn")).toBe(true);
@@ -166,21 +166,15 @@ describe("a plugin that uses the computer", function () {
     expect(readFileSync(file, "utf8")).toBe("written by a plugin");
   });
 
-  it("is refused a write to Conduit's state.json, and the file is unchanged", async () => {
-    const existed = existsSync(stateFile());
-    const before = existed ? readFileSync(stateFile()) : null;
+  it("is refused a write into Conduit's data folder, and no file is made", async () => {
+    rmSync(canaryFile(), { force: true });
     await runCommand(OFF_LIMITS);
     await waitFor(
       async () => (await text(".toast.error")).some((t) => t.includes("off limits")),
       "the off limits toast never appeared",
     );
     expect((await text(".toast")).some((t) => t.includes("the guard did not hold"))).toBe(false);
-    if (before) {
-      expect(readFileSync(stateFile()).equals(before)).toBe(true);
-    } else {
-      // The app may create state.json itself meanwhile; the plugin's "x" must not be it.
-      expect(existsSync(stateFile()) && readFileSync(stateFile(), "utf8") === "x").toBe(false);
-    }
+    expect(existsSync(canaryFile())).toBe(false);
   });
 
   it("is turned off, and its commands go", async () => {

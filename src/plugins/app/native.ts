@@ -76,6 +76,18 @@ export function runOpts(o: unknown, method = "exec"): RunOptions {
   return out;
 }
 
+/** `spawn`'s options: `cwd` and `env` only. A spawned program takes its input through
+ *  `write`/`end` and runs until it exits or is killed, so `stdin` and `timeoutMs` (which
+ *  only `exec` honours) are refused rather than silently ignored. */
+export function spawnOpts(o: unknown): RunOptions {
+  if (o !== undefined && o !== null && typeof o === "object" && !Array.isArray(o)) {
+    const src = o as Record<string, unknown>;
+    if (src.stdin !== undefined) throw new TypeError("spawn: stdin is not supported; write to the process instead");
+    if (src.timeoutMs !== undefined) throw new TypeError("spawn: timeoutMs is not supported; call kill()");
+  }
+  return runOpts(o, "spawn");
+}
+
 export interface HttpRequestBody {
   url: string;
   method?: string;

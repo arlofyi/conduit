@@ -16,7 +16,7 @@ import { reportPluginError } from "./host";
 import { Plugin, type PluginApp } from "./plugin";
 import { HOST_MODULES, makeRequire } from "./requireShim";
 import {
-  ProcRouter, ProcSink, argsOf, bytesArg, fromBase64, httpRequest, nonEmpty, quietKill, removeRecursive, runOpts, text, toBase64,
+  ProcRouter, ProcSink, argsOf, bytesArg, fromBase64, httpRequest, nonEmpty, quietKill, removeRecursive, runOpts, spawnOpts, text, toBase64,
 } from "./native";
 
 /** Output of the processes THIS window started, routed to their spawn handles. */
@@ -43,7 +43,7 @@ export interface ConduitApp extends PluginApp {
     writeText(path: string, text: string): Promise<void>;
     writeBytes(path: string, bytes: Uint8Array): Promise<void>;
     list(path: string): Promise<{ name: string; isDir: boolean; isFile: boolean; isSymlink: boolean }[]>;
-    stat(path: string): Promise<{ isDir: boolean; isFile: boolean; isSymlink: boolean; size: number; modifiedMs: number } | null>;
+    stat(path: string): Promise<{ isDir: boolean; isFile: boolean; isSymlink: boolean; size: number; modifiedMs: number | null } | null>;
     mkdir(path: string): Promise<void>;
     remove(path: string, opts?: { recursive?: boolean }): Promise<void>;
   };
@@ -115,7 +115,12 @@ function ownId(own: string, asked: string): string {
   return own;
 }
 
-export function buildApp(id: string): ConduitApp {
+/** One running copy (instance) of a plugin in this window. The host sets `stopped` when it
+ *  stops or fails that copy; a restart gets a new object, so an old copy's late results
+ *  are still seen as stopped. */
+export interface PluginLife { stopped: boolean }
+
+export function buildApp(id: string, life: PluginLife = { stopped: false }): ConduitApp {
   // Every native call passes this plugin's OWN id; the API has no way to name another.
   return {
     paths: () => invoke("plugin_paths", { id }),
@@ -153,8 +158,18 @@ export function buildApp(id: string): ConduitApp {
     spawn: async (command, args, opts) => {
       const cmd = nonEmpty("spawn", "command", command);
       const argv = argsOf("spawn", args);
-      const o = runOpts(opts, "spawn");
+      const o = spawnOpts(opts);
       const proc = await invoke<string>("plugin_spawn", { id, command: cmd, args: argv, opts: o });
+      if (life.stopped) {
+        // Stopped while the spawn was in flight: its kill already ran, so this one would
+        // never be ended. End it now and tell the (stopped) plugin so.
+        try {
+          await quietKill(() => invoke("plugin_proc_kill", { id, proc }));
+        } catch (e) {
+          reportPluginError(id, "could not kill a process", e);
+        }
+        throw new Error("the plugin was stopped");
+      }
       const sink = new ProcSink((e) => reportPluginError(id, `process ${proc} handler`, e));
       procRouter.add(id, proc, sink.routes(), (_p, e) => reportPluginError(id, `process ${proc} handler`, e));
       return {

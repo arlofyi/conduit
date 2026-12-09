@@ -1436,6 +1436,8 @@ mod tests {
                 Some("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into()),
                 Duration::ZERO,
             );
+            // No `{`/`}` in the redirect target: some curl versions percent-encode them.
+            let target = target.replace("/x?a={b}", "/plain?a=1");
             let (url, first) = serve(
                 Some(format!("HTTP/1.1 303 See Other\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")),
                 Duration::ZERO,
@@ -1445,7 +1447,7 @@ mod tests {
                 http_with("p", &root, CURL, request(url, Some("POST"), Some("hello"))).unwrap();
             assert!(first.join().unwrap().starts_with("POST "));
             let sent = target_server.join().unwrap();
-            assert!(sent.starts_with("GET /x?a={b} HTTP/1.1\r\n"), "{sent}");
+            assert!(sent.starts_with("GET /plain?a=1 HTTP/1.1\r\n"), "{sent}");
             assert_eq!(resp.status, 200);
             assert_eq!(resp.body, "ok");
             let _ = fs::remove_dir_all(&root);

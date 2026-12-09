@@ -7,9 +7,11 @@ palette commands:
   folder with `fs.writeText`, reads it back with `fs.readText`, runs `echo` with `exec`
   (`/bin/echo` on macOS and Linux, `cmd /C echo` on Windows), and shows
   `Native ok: hello from exec / written by a plugin` in a toast.
-- `Hello native: off limits` tries to write Conduit's own `state.json`, two folders above
-  its own folder. Conduit refuses, and the toast shows the refusal: Conduit's data folder
-  is off limits to plugins, apart from the plugin's own folder.
+- `Hello native: off limits` tries to write `plugin-off-limits-canary.txt` into Conduit's
+  own data folder, two folders above its own folder. Conduit refuses, and the toast shows
+  the refusal: Conduit's data folder is off limits to plugins, apart from the plugin's own
+  folder. The file is a canary, not one of Conduit's own, so a broken guard could never
+  damage the app's data.
 
 Install: copy this folder into `<data dir>/plugins/hello-native`, open Settings -> Plugins,
 switch it on and approve it. It runs as part of Conduit with full access to Conduit and to

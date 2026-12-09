@@ -37,8 +37,9 @@ module.exports = class HelloNative extends Plugin {
     }
   }
 
-  /** Try to write Conduit's own state.json, two folders above the plugin's folder. Conduit
-   *  refuses it; the toast shows the refusal. */
+  /** Try to write a canary file into Conduit's own data folder, two folders above the
+   *  plugin's folder. Conduit refuses it; the toast shows the refusal. The name is a canary,
+   *  never a real file of Conduit's, so even a broken guard could not damage the app's data. */
   async offLimits() {
     try {
       const paths = await this.app.paths();
@@ -47,8 +48,8 @@ module.exports = class HelloNative extends Plugin {
       while (own.endsWith(sep)) own = own.slice(0, -1);
       // <data dir>/plugins/hello-native -> <data dir>
       const dataDir = own.split(sep).slice(0, -2).join(sep);
-      await this.app.fs.writeText(dataDir + sep + "state.json", "x");
-      this.app.toast("Hello native wrote Conduit's state.json: the guard did not hold", "error");
+      await this.app.fs.writeText(dataDir + sep + "plugin-off-limits-canary.txt", "x");
+      this.app.toast("Hello native wrote into Conduit's data folder: the guard did not hold", "error");
     } catch (e) {
       this.app.toast(message(e), "error");
     }

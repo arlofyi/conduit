@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  ProcRouter, ProcSink, argsOf, bytesArg, fromBase64, httpRequest, nonEmpty, removeRecursive, runOpts, text, toBase64,
+  ProcRouter, ProcSink, argsOf, bytesArg, fromBase64, httpRequest, nonEmpty, removeRecursive, runOpts, spawnOpts, text, toBase64,
   EARLY_OUTPUT_MAX, isNoSuchProcess, quietKill, type ProcEvent,
 } from "./native";
 
@@ -172,6 +172,19 @@ describe("argument checks", () => {
     expect(() => runOpts({ timeoutMs: -1 })).toThrow(/timeoutMs/);
     expect(() => runOpts({ timeoutMs: 1.5 })).toThrow(/timeoutMs/);
     expect(runOpts({ timeoutMs: 0 })).toEqual({ timeoutMs: 0 });
+  });
+
+  it("spawnOpts keeps cwd and env and refuses stdin and timeoutMs by name", () => {
+    expect(spawnOpts({ cwd: "/x", env: { A: "1" }, extra: 1 })).toEqual({ cwd: "/x", env: { A: "1" } });
+    expect(spawnOpts(undefined)).toEqual({});
+    expect(spawnOpts(null)).toEqual({});
+    expect(() => spawnOpts({ stdin: "s" })).toThrow(TypeError);
+    expect(() => spawnOpts({ stdin: "s" })).toThrow("spawn: stdin is not supported; write to the process instead");
+    expect(() => spawnOpts({ timeoutMs: 5 })).toThrow(TypeError);
+    expect(() => spawnOpts({ timeoutMs: 5 })).toThrow("spawn: timeoutMs is not supported; call kill()");
+    // Its other errors name spawn, not exec.
+    expect(() => spawnOpts({ cwd: 3 })).toThrow("spawn: cwd must be a non-empty string");
+    expect(() => spawnOpts("nope")).toThrow("spawn: opts must be an object");
   });
 
   it("names the method and field", () => {

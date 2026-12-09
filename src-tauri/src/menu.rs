@@ -290,7 +290,7 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
             } else {
                 app.state::<Arc<PtyManager>>().kill_all();
                 app.state::<Arc<crate::plugin_proc::PluginProcs>>()
-                    .kill_all();
+                    .kill_all_now();
                 app.exit(0);
             }
         }

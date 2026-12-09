@@ -7,6 +7,10 @@
 //! Every command runs `gate` first. Each one is a thin wrapper (gate, expand,
 //! check) over a plain function taking a path, which is what the tests drive.
 //! Errors name the operation, the path and the OS's text, never contents.
+//!
+//! Every command is an `async fn` whose body runs under `spawn_blocking`: they wait
+//! on the disk (16 MiB reads and writes, a recursive remove, `gate` re-hashing the
+//! plugin's files), and `#[tauri::command(async)]` would run that on a Tokio worker.
 
 use crate::store::Store;
 use base64::Engine;
@@ -315,8 +319,58 @@ pub fn write_bytes_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     result.map_err(|e| os_err("write", path, e))
 }
 
+/// Tests only: the commands write through `write_checked`.
+#[cfg(test)]
 pub fn write_text_file(path: &Path, text: &str) -> Result<(), String> {
     write_bytes_file(path, text.as_bytes())
+}
+
+/// Where a write to `target` lands: `target` itself, or, when it is a symlink, the file the
+/// link leads to, so the link survives (a dotfiles-managed `~/.zshrc` keeps pointing at its
+/// repository). A link whose target does not exist yet leads to that path. `None` when the
+/// link cannot be read.
+fn write_destination(target: &Path) -> Option<PathBuf> {
+    let is_link = std::fs::symlink_metadata(target).is_ok_and(|m| m.file_type().is_symlink());
+    if !is_link {
+        return Some(target.to_path_buf());
+    }
+    if let Ok(real) = target.canonicalize() {
+        return Some(real);
+    }
+    // Dangling: follow the chain one link at a time (bounded, a loop is refused).
+    let mut cur = target.to_path_buf();
+    for _ in 0..40 {
+        if !std::fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
+            return resolve(&cur);
+        }
+        let next = std::fs::read_link(&cur).ok()?;
+        cur = if next.is_absolute() {
+            next
+        } else {
+            cur.parent()?.join(next)
+        };
+    }
+    None
+}
+
+/// The write commands' body: the data-folder check on the path given, then on where it
+/// leads when it is a symlink (the atomic replace happens beside the link's target, so the
+/// link itself is kept), then the write.
+pub fn write_checked(
+    target: &Path,
+    bytes: &[u8],
+    data_dir: &Path,
+    own_dir: &Path,
+) -> Result<(), String> {
+    if !write_allowed(target, data_dir, own_dir) {
+        return Err(DATA_DIR_REFUSAL.into());
+    }
+    let dest = write_destination(target)
+        .ok_or_else(|| os_err("write", target, "the link cannot be followed"))?;
+    if dest != target && !write_allowed(&dest, data_dir, own_dir) {
+        return Err(DATA_DIR_REFUSAL.into());
+    }
+    write_bytes_file(&dest, bytes)
 }
 
 /// A folder's entries, sorted by name. Links are reported as links, not followed.
@@ -412,102 +466,160 @@ fn open_for_write(id: &str, store: &Store, raw: &str, op: &str) -> Result<PathBu
     Ok(path)
 }
 
-#[tauri::command(async)]
-pub fn plugin_paths(id: String, store: State<'_, Arc<Store>>) -> Result<PluginPaths, String> {
-    let own = gate(&id, &store)?;
-    Ok(PluginPaths {
-        plugin: own.to_string_lossy().into_owned(),
-        home: home().to_string_lossy().into_owned(),
-        temp: std::env::temp_dir().to_string_lossy().into_owned(),
+/// `write_checked` (which follows a symlink to its target) on a path `open` gave.
+fn write_at(id: &str, own: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_checked(path, bytes, &crate::store::data_dir(), own).inspect_err(|e| {
+        if e == DATA_DIR_REFUSAL {
+            crate::diag::warn("plugins", format!("{id}: write refused in the data folder"));
+        }
     })
 }
 
-#[tauri::command(async)]
-pub fn plugin_fs_read_text(
+/// Runs a command's body on the blocking pool (see the module note), never a Tokio worker.
+async fn blocking<T: Send + 'static>(
+    body: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(body)
+        .await
+        .map_err(|e| format!("file task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn plugin_paths(id: String, store: State<'_, Arc<Store>>) -> Result<PluginPaths, String> {
+    let store = store.inner().clone();
+    blocking(move || {
+        let own = gate(&id, &store)?;
+        Ok(PluginPaths {
+            plugin: own.to_string_lossy().into_owned(),
+            home: home().to_string_lossy().into_owned(),
+            temp: std::env::temp_dir().to_string_lossy().into_owned(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_fs_read_text(
     id: String,
     path: String,
     store: State<'_, Arc<Store>>,
 ) -> Result<String, String> {
-    let (_, path) = open(&id, &store, &path)?;
-    read_text_file(&path)
+    let store = store.inner().clone();
+    blocking(move || {
+        let (_, path) = open(&id, &store, &path)?;
+        read_text_file(&path)
+    })
+    .await
 }
 
 /// The file's bytes as base64.
-#[tauri::command(async)]
-pub fn plugin_fs_read_bytes(
+#[tauri::command]
+pub async fn plugin_fs_read_bytes(
     id: String,
     path: String,
     store: State<'_, Arc<Store>>,
 ) -> Result<String, String> {
-    let (_, path) = open(&id, &store, &path)?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(read_bytes_file(&path)?))
+    let store = store.inner().clone();
+    blocking(move || {
+        let (_, path) = open(&id, &store, &path)?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(read_bytes_file(&path)?))
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn plugin_fs_write_text(
+#[tauri::command]
+pub async fn plugin_fs_write_text(
     id: String,
     path: String,
     text: String,
     store: State<'_, Arc<Store>>,
 ) -> Result<(), String> {
-    let path = open_for_write(&id, &store, &path, "write")?;
-    write_text_file(&path, &text)
+    let store = store.inner().clone();
+    blocking(move || {
+        let (own, path) = open(&id, &store, &path)?;
+        write_at(&id, &own, &path, text.as_bytes())
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn plugin_fs_write_bytes(
+#[tauri::command]
+pub async fn plugin_fs_write_bytes(
     id: String,
     path: String,
     base64: String,
     store: State<'_, Arc<Store>>,
 ) -> Result<(), String> {
-    let path = open_for_write(&id, &store, &path, "write")?;
-    write_bytes_file(&path, &decode_capped(&base64)?)
+    let store = store.inner().clone();
+    blocking(move || {
+        let (own, path) = open(&id, &store, &path)?;
+        write_at(&id, &own, &path, &decode_capped(&base64)?)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn plugin_fs_list(
+#[tauri::command]
+pub async fn plugin_fs_list(
     id: String,
     path: String,
     store: State<'_, Arc<Store>>,
 ) -> Result<Vec<FsEntry>, String> {
-    let (_, path) = open(&id, &store, &path)?;
-    list_dir(&path)
+    let store = store.inner().clone();
+    blocking(move || {
+        let (_, path) = open(&id, &store, &path)?;
+        list_dir(&path)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn plugin_fs_stat(
+#[tauri::command]
+pub async fn plugin_fs_stat(
     id: String,
     path: String,
     store: State<'_, Arc<Store>>,
 ) -> Result<Option<FsStat>, String> {
-    let (_, path) = open(&id, &store, &path)?;
-    stat_path(&path)
+    let store = store.inner().clone();
+    blocking(move || {
+        let (_, path) = open(&id, &store, &path)?;
+        stat_path(&path)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn plugin_fs_mkdir(
+#[tauri::command]
+pub async fn plugin_fs_mkdir(
     id: String,
     path: String,
     store: State<'_, Arc<Store>>,
 ) -> Result<(), String> {
-    let path = open_for_write(&id, &store, &path, "mkdir")?;
-    make_dir(&path)
+    let store = store.inner().clone();
+    blocking(move || {
+        let path = open_for_write(&id, &store, &path, "mkdir")?;
+        make_dir(&path)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn plugin_fs_remove(
+#[tauri::command]
+pub async fn plugin_fs_remove(
     id: String,
     path: String,
     recursive: bool,
     store: State<'_, Arc<Store>>,
 ) -> Result<(), String> {
-    let (own, path) = open(&id, &store, &path)?;
-    remove_checked(&path, recursive, &crate::store::data_dir(), &own, &home()).inspect_err(|e| {
-        if [DATA_DIR_REFUSAL, HOLDS_DATA_DIR, HOME_REFUSAL, ROOT_REFUSAL].contains(&e.as_str()) {
-            crate::diag::warn("plugins", format!("{id}: remove refused"));
-        }
+    let store = store.inner().clone();
+    blocking(move || {
+        let (own, path) = open(&id, &store, &path)?;
+        remove_checked(&path, recursive, &crate::store::data_dir(), &own, &home()).inspect_err(
+            |e| {
+                if [DATA_DIR_REFUSAL, HOLDS_DATA_DIR, HOME_REFUSAL, ROOT_REFUSAL]
+                    .contains(&e.as_str())
+                {
+                    crate::diag::warn("plugins", format!("{id}: remove refused"));
+                }
+            },
+        )
     })
+    .await
 }
 
 #[cfg(test)]
@@ -987,6 +1099,65 @@ mod tests {
         perms.set_readonly(false);
         std::fs::set_permissions(&f, perms).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "keep");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_to_a_symlink_writes_through_it_and_keeps_the_link() {
+        let Layout {
+            root,
+            data,
+            own,
+            outside,
+        } = layout();
+        let real = outside.join("repo-zshrc");
+        std::fs::write(&real, "old").unwrap();
+        let link = outside.join(".zshrc");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_checked(&link, b"new", &data, &own).unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_link(&link).unwrap(), real);
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+        // The atomic temp file lived beside the target and is gone.
+        let names: Vec<String> = std::fs::read_dir(&outside)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+
+        // A link that does not resolve yet: the write creates its target.
+        let later = outside.join("later.txt");
+        let dangling = outside.join("dangling");
+        std::os::unix::fs::symlink(&later, &dangling).unwrap();
+        write_checked(&dangling, b"made", &data, &own).unwrap();
+        assert!(std::fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&later).unwrap(), "made");
+
+        // A link leading into the data folder is refused and changes nothing.
+        let sneaky = outside.join("sneaky");
+        std::os::unix::fs::symlink(data.join("state.json"), &sneaky).unwrap();
+        assert_eq!(
+            write_checked(&sneaky, b"x", &data, &own).unwrap_err(),
+            DATA_DIR_REFUSAL
+        );
+        let dangling_in = outside.join("dangling-in");
+        std::os::unix::fs::symlink(data.join("new.json"), &dangling_in).unwrap();
+        assert_eq!(
+            write_checked(&dangling_in, b"x", &data, &own).unwrap_err(),
+            DATA_DIR_REFUSAL
+        );
+        assert!(!data.join("new.json").exists());
+        assert_eq!(
+            std::fs::read_to_string(data.join("state.json")).unwrap(),
+            "{}"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }

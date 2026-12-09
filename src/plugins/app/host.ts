@@ -7,9 +7,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { reportError } from "../../reportError";
 import { clearSlotReports } from "../../extensions/select";
 import { runtimeOf, type PluginDescriptor } from "../types";
-import { buildApp, pluginRequire, procRouter } from "./api";
+import { buildApp, pluginRequire, procRouter, type PluginLife } from "./api";
 import { Plugin, disposeAll, runOnload } from "./plugin";
-import { isNoSuchProcess } from "./native";
 import { pickExport, wrapSource } from "./requireShim";
 
 /** How long `onload` may take before the plugin is counted as running anyway. */
@@ -25,6 +24,9 @@ interface Entry {
   style: HTMLStyleElement | null;
   /** Set once the entry has been stopped or has failed; its cleanup ran. */
   dead: boolean;
+  /** Shared with the plugin's `app`: a spawn that resolves after this is set kills its
+   *  process at once (`buildApp`). */
+  life: PluginLife;
 }
 
 function messageOf(e: unknown): string {
@@ -61,6 +63,7 @@ class AppPluginHostImpl {
     let marked = false;
     let style: HTMLStyleElement | null = null;
     let entry: Entry | null = null;
+    const life: PluginLife = { stopped: false };
     try {
       if (opts.marker) {
         await invoke("plugin_loading_mark", { id });
@@ -96,8 +99,8 @@ class AppPluginHostImpl {
 
       const Ctor = exp as typeof Plugin;
       const m = desc.manifest;
-      const plugin = new Ctor(buildApp(id), { id: m.id, name: m.name, version: m.version });
-      const e: Entry = { id, plugin, style, dead: false };
+      const plugin = new Ctor(buildApp(id, life), { id: m.id, name: m.name, version: m.version });
+      const e: Entry = { id, plugin, style, dead: false, life };
       entry = e;
       const result = await runOnload(plugin, ONLOAD_TIMEOUT_MS, (err) => this.fail(e, err));
       if (typeof result === "object") {
@@ -112,6 +115,7 @@ class AppPluginHostImpl {
         disposeAll(entry.plugin);
         this.fail(entry, e);
       } else {
+        life.stopped = true;
         style?.remove();
         this.errors.set(id, messageOf(e));
         reportPluginError(id, "failed to load", e);
@@ -151,6 +155,7 @@ class AppPluginHostImpl {
     this.errors.delete(id);
     this.attempted.delete(id);
     e.dead = true;
+    e.life.stopped = true;
     try {
       await e.plugin.onunload();
     } catch (err) {
@@ -162,15 +167,14 @@ class AppPluginHostImpl {
     this.notify();
   }
 
-  /** Kills the processes THIS window started for the plugin. Other windows run their own
-   *  copy of the plugin and own their processes; the app-wide kill is the store's. */
+  /** Kills the processes THIS window started for the plugin: Rust records which window
+   *  started each one. Other windows run their own copy of the plugin and keep theirs; the
+   *  app-wide kill (turned off or removed) is the store's `plugin_kill_all`. */
   private async killOwnProcesses(id: string): Promise<void> {
-    for (const proc of procRouter.procsOf(id)) {
-      try {
-        await invoke("plugin_proc_kill", { id, proc });
-      } catch (err) {
-        if (!isNoSuchProcess(err)) reportPluginError(id, "could not kill a process", err);
-      }
+    try {
+      await invoke("plugin_kill_window", { id });
+    } catch (err) {
+      reportPluginError(id, "could not kill its processes", err);
     }
     procRouter.dropPlugin(id);
   }
@@ -218,6 +222,7 @@ class AppPluginHostImpl {
   private fail(e: Entry, err: unknown): void {
     if (e.dead) return;
     e.dead = true;
+    e.life.stopped = true;
     e.style?.remove();
     void this.killOwnProcesses(e.id);
     if (this.running.get(e.id) === e) this.running.delete(e.id);

@@ -3,9 +3,11 @@
 //! its output as `plugin-proc` events). The program is run directly, never through a
 //! shell, so an argument is never re-read as shell syntax.
 //!
-//! Every child is registered in `PluginProcs` for its whole life, so it dies with
-//! the plugin (`plugin_kill_all`, called when the plugin is stopped) and with the app
-//! (`kill_all`, beside `Jobs::kill_all` on every exit path). Each child is its own
+//! Every child is registered in `PluginProcs` for its whole life, with the label of the
+//! window that started it, so it dies with the plugin (`plugin_kill_all` when the plugin
+//! is turned off or removed app-wide, `plugin_kill_window` when one window stops its copy),
+//! with that window (`kill_window` on `WindowEvent::Destroyed`) and with the app
+//! (`kill_all_now`, beside `Jobs::kill_all` on every quit path). Each child is its own
 //! process group on unix, so killing it ends whatever it started too.
 //!
 //! Pid reuse: a child is reaped ONLY under the registry lock, and its entry is removed
@@ -89,6 +91,8 @@ enum Kind {
 
 struct Entry {
     plugin: String,
+    /// Label of the window that started it: each window runs its own copy of a plugin.
+    window: String,
     kind: Kind,
     /// Reaped only under the registry lock (see the module note).
     child: Child,
@@ -130,28 +134,61 @@ impl PluginProcs {
         }
     }
 
-    /// Ends every exec and spawn of `plugin`, with everything they started.
-    pub fn kill_all_for(&self, plugin: &str) {
+    /// Signals every registered entry `pick` chooses (TERM, then KILL after the grace on
+    /// unix), under the lock; on Windows the `taskkill`s run once the lock is released.
+    fn kill_where(&self, pick: impl Fn(&Entry) -> bool) {
         let mut later = Deferred::default();
         {
             let map = lock(&self.procs);
-            for (key, entry) in map.iter().filter(|(_, e)| e.plugin == plugin) {
+            for (key, entry) in map.iter().filter(|(_, e)| pick(e)) {
                 signal(&self.procs, key, entry, &mut later);
             }
         }
         later.run();
     }
 
-    /// Ends every plugin's processes. Called on quit and before an update.
+    /// Ends every exec and spawn of `plugin`, in every window, with everything they started.
+    pub fn kill_all_for(&self, plugin: &str) {
+        self.kill_where(|e| e.plugin == plugin);
+    }
+
+    /// Ends the processes of `plugin` that the window `label` started (its copy of the
+    /// plugin stopped); other windows' copies keep theirs.
+    pub fn kill_for_window(&self, plugin: &str, label: &str) {
+        self.kill_where(|e| e.plugin == plugin && e.window == label);
+    }
+
+    /// Ends every plugin's processes that the window `label` started (the window is gone).
+    pub fn kill_window(&self, label: &str) {
+        self.kill_where(|e| e.window == label);
+    }
+
+    /// Ends every plugin's processes with the usual grace. Unix tests only (its one caller):
+    /// the quit paths use `kill_all_now`, because the grace's KILL thread dies with the app.
+    #[cfg(all(test, unix))]
     pub fn kill_all(&self) {
-        let mut later = Deferred::default();
+        self.kill_where(|_| true);
+    }
+
+    /// Ends every plugin's processes at once, for the quit paths (`ExitRequested`,
+    /// `quit_app`, `prepare_for_update`, the menu's Quit). TERM with a grace is no use there:
+    /// the thread that would send KILL after it dies with the app, so a program that ignores
+    /// TERM would outlive Conduit. Unix sends KILL to each group under the lock; Windows
+    /// `taskkill /T /F` is already forceful.
+    pub fn kill_all_now(&self) {
+        #[cfg(unix)]
         {
             let map = lock(&self.procs);
-            for (key, entry) in map.iter() {
-                signal(&self.procs, key, entry, &mut later);
+            for entry in map.values() {
+                // SAFETY: kill(2) on our own unreaped child's process group, under the lock
+                // (see the module note on pid reuse).
+                unsafe {
+                    libc::kill(-(entry.child.id() as libc::pid_t), libc::SIGKILL);
+                }
             }
         }
-        later.run();
+        #[cfg(windows)]
+        self.kill_where(|_| true);
     }
 
     /// How many processes `plugin` has running (exec and spawn). Read by the tests; part
@@ -461,6 +498,7 @@ struct Pipes {
 fn start(
     procs: &PluginProcs,
     plugin: &str,
+    window: &str,
     kind: Kind,
     mut cmd: Command,
     command: &str,
@@ -493,6 +531,7 @@ fn start(
         key.clone(),
         Entry {
             plugin: plugin.to_string(),
+            window: window.to_string(),
             kind,
             child,
             stdin,
@@ -588,10 +627,13 @@ fn capture(mut pipe: impl Read, out: &Mutex<Capture>) {
     }
 }
 
-/// Runs a program to its end (or `timeout`), with its output.
+/// Runs a program to its end (or `timeout`), with its output. `window` is the label of the
+/// window that asked.
+#[allow(clippy::too_many_arguments)]
 pub fn exec_with(
     procs: &PluginProcs,
     plugin: &str,
+    window: &str,
     own: &Path,
     command: &str,
     args: &[String],
@@ -607,7 +649,7 @@ pub fn exec_with(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
     let timeout = Duration::from_millis(clamp_timeout(opts.timeout_ms));
-    let (key, mut pipes) = start(procs, plugin, Kind::Exec, cmd, command)?;
+    let (key, mut pipes) = start(procs, plugin, window, Kind::Exec, cmd, command)?;
     let deadline = Instant::now() + timeout;
 
     let (done_tx, done_rx) = mpsc::channel::<()>();
@@ -724,10 +766,12 @@ fn pump(
 }
 
 /// Starts a program and returns its process id; output and exit arrive through `emit`.
+/// `window` is the label of the window that asked.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_with(
     procs: &PluginProcs,
     plugin: &str,
+    window: &str,
     own: &Path,
     command: &str,
     args: &[String],
@@ -739,7 +783,7 @@ pub fn spawn_with(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let (key, mut pipes) = start(procs, plugin, Kind::Spawn, cmd, command)?;
+    let (key, mut pipes) = start(procs, plugin, window, Kind::Spawn, cmd, command)?;
     let closed = Arc::new(Mutex::new(false));
     let (done_tx, done_rx) = mpsc::channel::<()>();
     let mut pumps = 0;
@@ -879,24 +923,33 @@ pub fn kill_proc(procs: &PluginProcs, plugin: &str, proc: &str) -> Result<(), St
 /// `async fn` + `spawn_blocking`, not `#[tauri::command(async)]`: the latter runs a sync
 /// body on a Tokio WORKER thread (one per core), and an exec may wait 10 minutes. A few
 /// at once would stall every async command and event in the app.
+///
+/// The gate runs twice: first, and again once the PATH is resolved, right before the
+/// child starts. Resolving the login-shell PATH can take up to 10 s, and a plugin turned
+/// off in that window has already had `plugin_kill_all` run, so a child started after it
+/// would never be killed.
 #[tauri::command]
 pub async fn plugin_exec(
     id: String,
     command: String,
     args: Option<Vec<String>>,
     opts: Option<RunOpts>,
+    window: tauri::Window,
     store: State<'_, Arc<Store>>,
     procs: State<'_, Arc<PluginProcs>>,
 ) -> Result<ExecResult, String> {
     let store = store.inner().clone();
     let procs = procs.inner().clone();
+    let label = window.label().to_string();
     tauri::async_runtime::spawn_blocking(move || {
-        let own = crate::plugin_native::gate(&id, &store)?;
+        crate::plugin_native::gate(&id, &store)?;
         let opts = opts.unwrap_or_default();
         let path = child_path(&opts);
+        let own = crate::plugin_native::gate(&id, &store)?;
         exec_with(
             &procs,
             &id,
+            &label,
             &own,
             &command,
             &args.unwrap_or_default(),
@@ -909,7 +962,9 @@ pub async fn plugin_exec(
 }
 
 /// Off the async workers like `plugin_exec`: resolving the login-shell PATH (first call,
-/// or after the cache expires) runs a shell for up to 10 s.
+/// or after the cache expires) runs a shell for up to 10 s. Gated twice, as `plugin_exec`
+/// is; the frontend also kills a process whose spawn resolves after its plugin stopped.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn plugin_spawn(
     id: String,
@@ -917,21 +972,25 @@ pub async fn plugin_spawn(
     args: Option<Vec<String>>,
     opts: Option<RunOpts>,
     app: tauri::AppHandle,
+    window: tauri::Window,
     store: State<'_, Arc<Store>>,
     procs: State<'_, Arc<PluginProcs>>,
 ) -> Result<String, String> {
     let store = store.inner().clone();
     let procs = procs.inner().clone();
+    let label = window.label().to_string();
     tauri::async_runtime::spawn_blocking(move || {
-        let own = crate::plugin_native::gate(&id, &store)?;
+        crate::plugin_native::gate(&id, &store)?;
         let opts = opts.unwrap_or_default();
         let path = child_path(&opts);
+        let own = crate::plugin_native::gate(&id, &store)?;
         let emit: Emit = Arc::new(move |payload| {
             let _ = tauri::Emitter::emit(&app, EVENT, payload);
         });
         spawn_with(
             &procs,
             &id,
+            &label,
             &own,
             &command,
             &args.unwrap_or_default(),
@@ -1009,6 +1068,25 @@ pub async fn plugin_kill_all(id: String, procs: State<'_, Arc<PluginProcs>>) -> 
         .map_err(|e| format!("kill task failed: {e}"))
 }
 
+/// Not gated, for the reason `plugin_kill_all` is not: ends the processes of `id` that the
+/// CALLING window started, when that window stops its copy of the plugin. Other windows
+/// run their own copies and keep theirs.
+#[tauri::command]
+pub async fn plugin_kill_window(
+    id: String,
+    window: tauri::Window,
+    procs: State<'_, Arc<PluginProcs>>,
+) -> Result<(), String> {
+    if !crate::plugins::is_valid_id(&id) {
+        return Err("invalid plugin id".into());
+    }
+    let procs = procs.inner().clone();
+    let label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || procs.kill_for_window(&id, &label))
+        .await
+        .map_err(|e| format!("kill task failed: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1077,9 +1155,22 @@ mod tests {
         a: &[&str],
         emit: Emit,
     ) -> Result<String, String> {
+        spawn_in(procs, plugin, "w", cmd, a, emit)
+    }
+
+    #[cfg(unix)]
+    fn spawn_in(
+        procs: &PluginProcs,
+        plugin: &str,
+        window: &str,
+        cmd: &str,
+        a: &[&str],
+        emit: Emit,
+    ) -> Result<String, String> {
         spawn_with(
             procs,
             plugin,
+            window,
             &own(),
             cmd,
             &args(a),
@@ -1139,11 +1230,20 @@ mod tests {
     #[test]
     fn bad_input_is_refused_before_anything_starts() {
         let procs = PluginProcs::new();
-        let r = exec_with(&procs, "p", &own(), "  ", &[], &RunOpts::default(), None);
+        let r = exec_with(
+            &procs,
+            "p",
+            "w",
+            &own(),
+            "  ",
+            &[],
+            &RunOpts::default(),
+            None,
+        );
         assert_eq!(r.unwrap_err(), "no command given");
         let mut opts = RunOpts::default();
         opts.env.insert("A=B".into(), "x".into());
-        let r = exec_with(&procs, "p", &own(), "/bin/echo", &[], &opts, None);
+        let r = exec_with(&procs, "p", "w", &own(), "/bin/echo", &[], &opts, None);
         assert_eq!(r.unwrap_err(), "bad environment variable name: A=B");
         let missing = std::env::temp_dir()
             .join(format!("conduit-no-dir-{}", uuid::Uuid::new_v4()))
@@ -1153,13 +1253,13 @@ mod tests {
             cwd: Some(missing.clone()),
             ..Default::default()
         };
-        let r = exec_with(&procs, "p", &own(), "/bin/echo", &[], &opts, None);
+        let r = exec_with(&procs, "p", "w", &own(), "/bin/echo", &[], &opts, None);
         assert_eq!(r.unwrap_err(), format!("no such folder: {missing}"));
         let opts = RunOpts {
             cwd: Some("relative".into()),
             ..Default::default()
         };
-        assert!(exec_with(&procs, "p", &own(), "/bin/echo", &[], &opts, None).is_err());
+        assert!(exec_with(&procs, "p", "w", &own(), "/bin/echo", &[], &opts, None).is_err());
         assert_eq!(procs.running("p"), 0);
     }
 
@@ -1171,6 +1271,7 @@ mod tests {
         let r = exec_with(
             &procs,
             "p",
+            "w",
             &own(),
             "/bin/sh",
             &args(&["-c", "printf out; printf err >&2; exit 3"]),
@@ -1194,7 +1295,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("conduit-proc-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let real = dir.canonicalize().unwrap();
-        let r = exec_with(&procs, "p", &dir, "/bin/pwd", &[], &opts_ms(10_000), None).unwrap();
+        let r = exec_with(
+            &procs,
+            "p",
+            "w",
+            &dir,
+            "/bin/pwd",
+            &[],
+            &opts_ms(10_000),
+            None,
+        )
+        .unwrap();
         assert_eq!(PathBuf::from(r.stdout.trim()).canonicalize().unwrap(), real);
         let mut opts = opts_ms(10_000);
         opts.cwd = Some(dir.to_string_lossy().into_owned());
@@ -1203,6 +1314,7 @@ mod tests {
         let r = exec_with(
             &procs,
             "p",
+            "w",
             &own(),
             "/bin/sh",
             &args(&[
@@ -1223,6 +1335,7 @@ mod tests {
         let r = exec_with(
             &procs,
             "p",
+            "w",
             &own(),
             "/bin/sh",
             &args(&["-c", "printf '%s' \"$PATH\""]),
@@ -1241,12 +1354,13 @@ mod tests {
         let procs = PluginProcs::new();
         let mut opts = opts_ms(10_000);
         opts.stdin = Some("a b\n".into());
-        let r = exec_with(&procs, "p", &own(), "/bin/cat", &[], &opts, None).unwrap();
+        let r = exec_with(&procs, "p", "w", &own(), "/bin/cat", &[], &opts, None).unwrap();
         assert_eq!(r.stdout, "a b\n");
         assert_eq!(r.code, Some(0));
         let r = exec_with(
             &procs,
             "p",
+            "w",
             &own(),
             "/bin/echo",
             &args(&["$HOME", "; rm -rf /"]),
@@ -1266,6 +1380,7 @@ mod tests {
         let r = exec_with(
             &procs,
             "p",
+            "w",
             &own(),
             "/bin/sh",
             &args(&["-c", "sleep 30 & echo $!; sleep 30"]),
@@ -1295,6 +1410,7 @@ mod tests {
         let r = exec_with(
             &procs,
             "p",
+            "w",
             &own(),
             "/bin/sh",
             &args(&[
@@ -1319,7 +1435,17 @@ mod tests {
         let missing =
             std::env::temp_dir().join(format!("conduit-no-such-{}", uuid::Uuid::new_v4()));
         let missing = missing.to_string_lossy().into_owned();
-        let err = exec_with(&procs, "p", &own(), &missing, &[], &opts_ms(1_000), None).unwrap_err();
+        let err = exec_with(
+            &procs,
+            "p",
+            "w",
+            &own(),
+            &missing,
+            &[],
+            &opts_ms(1_000),
+            None,
+        )
+        .unwrap_err();
         assert!(err.contains("could not start"), "{err}");
         assert!(err.contains(&missing), "{err}");
         assert_eq!(procs.running("p"), 0);
@@ -1484,6 +1610,7 @@ mod tests {
                 exec_with(
                     &procs,
                     "p",
+                    "w",
                     &own(),
                     "/bin/sleep",
                     &args(&["30"]),
@@ -1496,6 +1623,7 @@ mod tests {
         let err = exec_with(
             &procs,
             "p",
+            "w",
             &own(),
             "/bin/sleep",
             &args(&["30"]),
@@ -1517,6 +1645,7 @@ mod tests {
         let r = exec_with(
             &procs,
             "p",
+            "w",
             &own(),
             "/bin/echo",
             &args(&["again"]),
@@ -1572,7 +1701,7 @@ mod tests {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let (key, _pipes) = start(&procs, "p", Kind::Spawn, cmd, "/bin/sleep").unwrap();
+        let (key, _pipes) = start(&procs, "p", "w", Kind::Spawn, cmd, "/bin/sleep").unwrap();
         let pid = lock(&procs.procs)[&key].child.id() as libc::pid_t;
         assert_eq!(procs.running("p"), 1);
         abandon(&procs.procs, &key);
@@ -1580,5 +1709,110 @@ mod tests {
         // Reaped by `abandon` itself, so the pid is gone at once (no zombie left).
         // SAFETY: kill(pid, 0) only asks whether the pid exists.
         assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
+    }
+
+    /// How many processes `plugin` has running that `window` started.
+    #[cfg(unix)]
+    fn running_in(procs: &PluginProcs, plugin: &str, window: &str) -> usize {
+        lock(&procs.procs)
+            .values()
+            .filter(|e| e.plugin == plugin && e.window == window)
+            .count()
+    }
+
+    /// An exec of `/bin/sleep 30` for `plugin` in `window`, on its own thread.
+    #[cfg(unix)]
+    fn exec_sleep_in(
+        procs: &Arc<PluginProcs>,
+        plugin: &'static str,
+        window: &'static str,
+    ) -> std::thread::JoinHandle<Result<ExecResult, String>> {
+        let procs = procs.clone();
+        std::thread::spawn(move || {
+            exec_with(
+                &procs,
+                plugin,
+                window,
+                &own(),
+                "/bin/sleep",
+                &args(&["30"]),
+                &opts_ms(60_000),
+                None,
+            )
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn processes_are_owned_per_window() {
+        let _one = serial();
+        let procs = Arc::new(PluginProcs::new());
+        let (emit, _events) = recorder();
+        // Plugin p in windows a and b, one exec and one spawn each; plugin q in b too.
+        let exec_a = exec_sleep_in(&procs, "p", "a");
+        let exec_b = exec_sleep_in(&procs, "p", "b");
+        let exec_qb = exec_sleep_in(&procs, "q", "b");
+        spawn_in(&procs, "p", "a", "/bin/sleep", &["30"], emit.clone()).unwrap();
+        spawn_in(&procs, "p", "b", "/bin/sleep", &["30"], emit.clone()).unwrap();
+        spawn_in(&procs, "q", "b", "/bin/sleep", &["30"], emit.clone()).unwrap();
+        assert!(eventually(5, || procs.running("p") == 4 && procs.running("q") == 2));
+
+        // One window stopping its copy of p ends only that window's p processes.
+        procs.kill_for_window("p", "a");
+        assert!(eventually(5, || running_in(&procs, "p", "a") == 0));
+        assert_eq!(
+            exec_a.join().unwrap().unwrap().code,
+            None,
+            "ended by our signal"
+        );
+        assert_eq!(running_in(&procs, "p", "b"), 2, "window b's p survives");
+        assert_eq!(procs.running("q"), 2, "another plugin survives");
+
+        // A window going away ends every plugin's processes it started.
+        procs.kill_window("b");
+        assert!(eventually(5, || procs.running("p") + procs.running("q") == 0));
+        assert_eq!(exec_b.join().unwrap().unwrap().code, None);
+        assert_eq!(exec_qb.join().unwrap().unwrap().code, None);
+
+        // And the app-wide kill for a plugin still ends it in every window.
+        let exec_a = exec_sleep_in(&procs, "p", "a");
+        spawn_in(&procs, "p", "a", "/bin/sleep", &["30"], emit.clone()).unwrap();
+        spawn_in(&procs, "p", "b", "/bin/sleep", &["30"], emit.clone()).unwrap();
+        let exec_b = exec_sleep_in(&procs, "p", "b");
+        assert!(eventually(5, || procs.running("p") == 4));
+        procs.kill_all_for("p");
+        assert!(eventually(5, || procs.running("p") == 0));
+        assert_eq!(exec_a.join().unwrap().unwrap().code, None);
+        assert_eq!(exec_b.join().unwrap().unwrap().code, None);
+    }
+
+    /// The quit paths' kill: a program that ignores TERM is still gone at once, without
+    /// waiting for the grace thread (which would die with the app).
+    #[cfg(unix)]
+    #[test]
+    fn kill_all_now_ends_a_program_that_ignores_term() {
+        let _one = serial();
+        let procs = PluginProcs::new();
+        let (emit, events) = recorder();
+        let id = spawn(
+            &procs,
+            "p",
+            "/bin/sh",
+            &["-c", "trap '' TERM; echo ready; sleep 30"],
+            emit,
+        )
+        .unwrap();
+        assert!(eventually(5, || stream_text(&events, &id, "stdout") == "ready\n"));
+        let pid = lock(&procs.procs)[&id].child.id() as libc::pid_t;
+        let started = Instant::now();
+        procs.kill_all_now();
+        assert!(eventually(5, || procs.running("p") == 0));
+        // SAFETY: kill(pid, 0) only asks whether the pid exists.
+        assert!(eventually(5, || unsafe { libc::kill(pid, 0) } != 0));
+        assert!(
+            started.elapsed() < KILL_GRACE,
+            "gone at once, not after the grace: {:?}",
+            started.elapsed()
+        );
     }
 }
