@@ -15,7 +15,7 @@ import type { AppTool } from "./runtime";
  * that browser in yourself.
  */
 export function browserTools(browser: Pick<InAppBrowser, "as"> & Partial<Pick<InAppBrowser, "watched">>, speaker: Project): AppTool[] {
-  // Asked as the turn begins. With a page of the browser on show beside the chat, the
+  // Asked as the turn begins. With this agent's chat on show, the
   // person expects to see where the agent goes: a page fetched out of sight is not that.
   const onShow = browser.watched?.() ?? false;
   const mine = browser.as(speaker.id);
@@ -26,7 +26,7 @@ export function browserTools(browser: Pick<InAppBrowser, "as"> & Partial<Pick<In
       name: "browser_open",
       description:
         (onShow
-          ? "The person has the browser open beside this chat right now. To read or look at a web page, use this and not WebFetch, so they see what you see. "
+          ? "The person is at this chat right now and watches the browser beside it. To read or look at a web page, use this and not WebFetch, so they see what you see. "
           : "") +
         "Open a web page in the app's browser and read it. Use it when a page has to be seen as a person sees it, or worked: clicked, filled in, signed into. " +
         "For looking something up, the web search you already have is quicker. The person can see this browser and may be watching.",
@@ -35,7 +35,7 @@ export function browserTools(browser: Pick<InAppBrowser, "as"> & Partial<Pick<In
         ? {
             instead: {
               of: "WebFetch",
-              say: "The person has the browser open beside this chat. Open that page with browser_open so they see it. If the browser cannot open it, use WebFetch again.",
+              say: "The person is at this chat and watches the browser beside it. Open that page with browser_open so they see it. If the browser cannot open it, use WebFetch again.",
             },
           }
         : {}),

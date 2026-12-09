@@ -856,6 +856,24 @@ export const LEAD_FLEET_TOOLS = [
   "task_get",
 ] as const;
 
+const BROWSER_RULES = `
+## Your browser
+- You have a browser of your own in the app: browser_open, browser_read, browser_click and browser_type. The person can see this browser beside the chat, and watches what you do there.
+- When you are asked to check, look at, review, read or open a site or a page, open it with browser_open, never with WebFetch. The browser gives you the page as it renders, with what its scripts load, and lets you follow its links and work its forms. Follow the links that matter before you judge a whole site.
+- WebSearch is still how you find pages. Use WebFetch only when browser_open could not open the page.
+- The browser gives you a page's text, links and fields, not a picture of it. Say so when asked about how something looks.
+`.trim();
+
+/**
+ * Adds the browser's rules to a system prompt, for a turn that was given the browser's
+ * tools and for no other. In the prompt and not only in the tools' descriptions: an agent
+ * that knows WebFetch reaches for it by habit, and never reads what another tool says of
+ * itself (seen twice, 2026-12-09).
+ */
+export function withBrowser(systemPrompt: string, tools: readonly { name: string }[]): string {
+  return tools.some((tool) => tool.name === "browser_open") ? `${systemPrompt}\n\n${BROWSER_RULES}` : systemPrompt;
+}
+
 /** The app's own tools a Conduit Lead's turn is given (chat/leadTurns.ts). The prompt names exactly these. */
 export const LEAD_APP_TOOLS = ["write_artifact"] as const;
 

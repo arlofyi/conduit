@@ -1,3 +1,5 @@
+import { setBrowserShown } from "@agents/api/browserLive";
+import { useBrowserAvailability } from "@agents/api/queries";
 import { useEffect, type ReactNode } from "react";
 import { ErrorBoundary } from "@agents/components/ui";
 import { PageDock } from "@agents/features/artifact/PageDock";
@@ -12,6 +14,16 @@ export function Dock() {
   const { docked, show, close } = useDock();
   // An agent starting to drive the browser opens it here, into an empty dock.
   useAgentAtTheBrowser();
+
+  // This chat is on show, so its agent has someone to watch it browse. Said again once
+  // the browser can be used: until then the engine's browser routes are closed.
+  const { data: found } = useBrowserAvailability();
+  const usable = found?.chrome === true && found.library;
+  useEffect(() => {
+    if (!usable) return;
+    setBrowserShown(true);
+    return () => setBrowserShown(false);
+  }, [usable]);
 
   // Conduit's shortcut. Only a chat on show is listening.
   useEffect(() => {

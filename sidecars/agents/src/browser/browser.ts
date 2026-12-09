@@ -30,7 +30,7 @@ export interface InAppBrowser {
   input(tabId: string, input: BrowserInput): Promise<void>;
   /** Sets how big pages are drawn, and whether anyone is looking. */
   view(width: number, height: number, watching: boolean, dark: boolean): Promise<void>;
-  /** Said by a window as it opens or closes the browser's dock, whether or not a page is open in it yet. */
+  /** Said by a window while an agent's chat is on show in it, whether or not the browser is open there yet. */
   show(shown: boolean): void;
   /** True while a window has the browser open: the person will see what an agent does there. */
   watched(): boolean;
@@ -83,7 +83,7 @@ export function createInAppBrowser({ dataDir, notice }: Deps): InAppBrowser {
 
   let size = { width: 1024, height: 720 };
   let watching = false;
-  /** The dock is open in a window. Unlike `watching`, true before there is a page to film. */
+  /** An agent's chat is on show in a window. Unlike `watching`, true before there is a page to film. */
   let shown = false;
   let dark = true;
   /** The film of the tab on show. Null when nothing is being filmed. */

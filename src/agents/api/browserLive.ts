@@ -1,3 +1,4 @@
+import { serial } from "@agents/lib/serial";
 import { browserRoutes, type BrowserInput, type BrowserNotice, type BrowserResponse, type NavigateRequest, type PointerAction } from "@rooms/shared";
 import { useSyncExternalStore } from "react";
 import type { ScopedMutator } from "swr";
@@ -83,9 +84,16 @@ export function sendBrowserInput(tabId: string, input: BrowserInput): void {
   void sendJson<void>("POST", browserRoutes.input(tabId), input).catch(() => undefined);
 }
 
-/** Says the browser's dock is open or closed here. While it is open, an agent asked about a page goes there. */
+const inOrder = serial();
+
+/**
+ * Says an agent's chat is on show here, or no longer is. While one is, the person is
+ * there to watch, and an agent asked about a page opens it in the browser, not out of
+ * sight. One at a time: going from one chat to another says "no" then "yes", and the
+ * two must land in that order.
+ */
 export function setBrowserShown(shown: boolean): void {
-  void sendJson<void>("POST", browserRoutes.shown(), { shown }).catch(() => undefined);
+  void inOrder(() => sendJson<void>("POST", browserRoutes.shown(), { shown }));
 }
 
 export function setBrowserView(width: number, height: number, watching: boolean): void {
