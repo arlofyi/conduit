@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { BROWSER_NOT_SET_UP, installedVersion } from "../src/browser/availability";
+import { BrowserNotSetUp, installedVersion } from "../src/browser/availability";
 
 /**
  * Stands in for `playwright-core` in the compiled engine (build.ts points the import here).
@@ -42,16 +42,16 @@ function load(): Driver {
         }
       },
     });
-  if (!version) throw new Error(BROWSER_NOT_SET_UP);
+  if (!version) throw new BrowserNotSetUp();
 
   let driver: unknown;
   try {
-    // Missing, half unpacked or broken: all are "not set up". The person's way out is the same, installing it again.
+    // Missing, half unpacked or broken: all are "not set up". The person's way out is the same: the dock offers the install again, which replaces what is there.
     driver = (createRequire(import.meta.url)(join(dir, version, "package")) as { chromium?: unknown }).chromium;
   } catch {
-    throw new Error(BROWSER_NOT_SET_UP);
+    throw new BrowserNotSetUp();
   }
-  if (typeof (driver as Driver | undefined)?.launchPersistentContext !== "function") throw new Error(BROWSER_NOT_SET_UP);
+  if (typeof (driver as Driver | undefined)?.launchPersistentContext !== "function") throw new BrowserNotSetUp();
   return driver as Driver;
 }
 

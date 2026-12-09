@@ -1195,10 +1195,13 @@ fn browser_fact() -> browser_lib::BrowserFact {
 /// Downloads and installs the browser's driver library. On the blocking pool: the
 /// download may take two minutes.
 #[tauri::command]
-async fn browser_lib_install() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| browser_lib::install(&crate::store::data_dir()))
-        .await
-        .map_err(|e| e.to_string())?
+async fn browser_lib_install(force: Option<bool>) -> Result<(), String> {
+    let force = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        browser_lib::install(&crate::store::data_dir(), force)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

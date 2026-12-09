@@ -14,8 +14,13 @@ export interface BrowserSetupRow {
 
 export const CHROME_DOWNLOAD = "https://www.google.com/chrome/";
 
-export function browserSetupRows(found: BrowserAvailability): BrowserSetupRow[] {
+export function browserSetupRows(found: BrowserAvailability, refused = false): BrowserSetupRow[] {
   const rows: BrowserSetupRow[] = [];
+
+  // Everything looks to be here, yet the engine could not load the driver: a damaged copy.
+  if (refused && found.chrome && found.library) {
+    return [{ id: "library", title: "Browser driver", line: "The driver on this computer did not load. Install it again.", action: "install" }];
+  }
 
   if (!found.library) {
     // An older driver is here after an update of Conduit, which wants a newer one.

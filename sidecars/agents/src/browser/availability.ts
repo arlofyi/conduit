@@ -25,6 +25,17 @@ export const WANTED_VERSION = "1.65.2";
 /** What every part of the browser says while it cannot be used. The window knows this sentence's code, not its words. */
 export const BROWSER_NOT_SET_UP = "The browser is not set up on this computer. Set it up in Conduit's Settings, under General.";
 
+/**
+ * The driver library is not there, or is there and will not load. Its own kind of error,
+ * so that it reaches the person as "not set up" and never as "Chrome would not start".
+ */
+export class BrowserNotSetUp extends Error {
+  constructor() {
+    super(BROWSER_NOT_SET_UP);
+    this.name = "BrowserNotSetUp";
+  }
+}
+
 /** The file in the library folder that names the installed version. A name, never a path. */
 const CURRENT = "current";
 

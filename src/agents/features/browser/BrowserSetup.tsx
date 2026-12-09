@@ -7,8 +7,9 @@ import { installBrowserDriver } from "./installer";
 import { browserSetupRows, CHROME_DOWNLOAD, type BrowserSetupRow } from "./setupRows";
 
 interface BrowserSetupProps {
-  /** Undefined when the engine refused before saying what is missing. */
   found: BrowserAvailability | undefined;
+  /** The engine refused a call just now, whatever it said was here a moment ago. */
+  refused: boolean;
   /** Asks again what is here, after an install or when the person says they are done. */
   onChanged: () => Promise<unknown>;
 }
@@ -18,10 +19,10 @@ interface BrowserSetupProps {
  * is missing, and the one thing to press for each. Nothing here is a dead end; when both
  * are in place the dock draws the browser by itself.
  */
-export function BrowserSetup({ found, onChanged }: BrowserSetupProps) {
+export function BrowserSetup({ found, refused, onChanged }: BrowserSetupProps) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const rows = found ? browserSetupRows(found) : [];
+  const rows = found ? browserSetupRows(found, refused) : [];
 
   function install() {
     setBusy(true);

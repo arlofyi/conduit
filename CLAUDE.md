@@ -690,7 +690,10 @@ Rust: `browser_lib.rs`.
   `srcdoc`; such a frame takes on the window's own policy, and Conduit's allows no inline
   script, so every page's scripts would be blocked. The engine serves the page at
   `/api/artifact-pages/<id>?key=…` with the sealing policy as a HEADER (`PAGE_POLICY`:
-  no network at all) and as a meta tag first in the document.
+  no connections, forms or images from the network; scripts only inline or from three
+  CDNs, styles and fonts from Google's) and as a meta tag first in the document. A page's
+  script can still navigate its own frame to another port on this computer (a blind GET;
+  the window's `frame-src` cannot name one port).
 - **That route is mounted BEFORE the engine's token check** (a frame cannot send a
   header) and has its own door: a key derived per artifact from
   `<engine data dir>/artifact-page-key`, any `Origin` refused first, and one answer for

@@ -26,4 +26,11 @@ describe("the key that opens the browser beside a chat", () => {
     expect(browserKey(key({ ctrlKey: true, altKey: true }), true)).toBe(false);
     expect(browserKey(key({ metaKey: true, altKey: true }), false)).toBe(false);
   });
+
+  it("is not AltGr+B, which Windows reports as Ctrl+Alt and which types a character on some layouts", () => {
+    const altGr = { ...key({ ctrlKey: true, altKey: true }), getModifierState: (name: string) => name === "AltGraph" };
+    expect(browserKey(altGr, false)).toBe(false);
+    const plain = { ...key({ ctrlKey: true, altKey: true }), getModifierState: () => false };
+    expect(browserKey(plain, false)).toBe(true);
+  });
 });

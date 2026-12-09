@@ -6,9 +6,19 @@
  * key types, not the letter on it.
  */
 export function browserKey(
-  e: { key: string; code?: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean },
+  e: {
+    key: string;
+    code?: string;
+    metaKey: boolean;
+    ctrlKey: boolean;
+    altKey: boolean;
+    shiftKey: boolean;
+    getModifierState?: (name: string) => boolean;
+  },
   mac: boolean,
 ): boolean {
+  // Windows reports AltGr as Ctrl+Alt, and AltGr+B types a character on some layouts.
+  if (e.getModifierState?.("AltGraph")) return false;
   if (!e.altKey || e.shiftKey) return false;
   if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return false;
   return e.code === "KeyB" || e.key.toLowerCase() === "b";

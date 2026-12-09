@@ -29,6 +29,17 @@ describe("what the browser still needs", () => {
   });
 });
 
+describe("a driver that is here but did not load", () => {
+  it("is offered again, since nothing else would say what to do", () => {
+    const rows = browserSetupRows(found(true, true, "2"), true);
+    expect(rows).toEqual([{ id: "library", title: "Browser driver", line: "The driver on this computer did not load. Install it again.", action: "install" }]);
+  });
+
+  it("changes nothing when something is plainly missing", () => {
+    expect(browserSetupRows(found(false, false), true)).toEqual(browserSetupRows(found(false, false)));
+  });
+});
+
 describe("what the browser's dock draws", () => {
   it("waits while it does not yet know", () => {
     expect(browserDockShows(undefined, false)).toBe("loading");

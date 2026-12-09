@@ -8,8 +8,9 @@ All notable changes to Conduit are documented here. This project uses
 - **Added — pages from your agents.** A hired agent, a connected service or a project's
   Lead can answer with a page: a plan laid out, options side by side, a diagram. A card
   under the reply opens it in a panel beside the chat, which you can widen, fill the
-  window with, or step through when there are several. A page is sealed: it cannot reach
-  the network or anything on your computer.
+  window with, or step through when there are several. A page is sealed: it cannot send
+  anything out or read anything on your computer, and may load scripts and fonts only from
+  a short list of public libraries.
 - **Added — a browser beside the chat.** Open it with the globe button in a chat's header
   or ⌥⌘B (Ctrl+Alt+B on Windows and Linux). Browse there yourself, or ask a hired agent
   to: you see its cursor move and can take over at any moment. It keeps its own sign-ins,

@@ -235,11 +235,18 @@ pub fn remove(lib_dir: &Path) -> Result<(), String> {
     std::fs::remove_dir_all(lib_dir).map_err(|e| format!("Could not remove it: {e}"))
 }
 
+/// Whether an install has anything to do. `force` is the person asking again over a copy
+/// that is there: the engine could not load it, and only its `package.json` is ever looked
+/// at from here, so "installed" does not mean "whole".
+pub fn needs_install(installed: Option<&str>, force: bool) -> bool {
+    force || installed != Some(VERSION)
+}
+
 /// Downloads the pinned tarball, checks it, and installs it. Blocks for the download.
-pub fn install(data_dir: &Path) -> Result<(), String> {
+pub fn install(data_dir: &Path, force: bool) -> Result<(), String> {
     let _one = WORKING.lock().unwrap_or_else(|e| e.into_inner());
     let lib = lib_dir(data_dir);
-    if installed_version(&lib).as_deref() == Some(VERSION) {
+    if !needs_install(installed_version(&lib).as_deref(), force) {
         return Ok(());
     }
     std::fs::create_dir_all(&lib).map_err(|e| format!("Could not make the folder: {e}"))?;
@@ -439,6 +446,15 @@ mod tests {
         assert!(engine.contains(&format!("export const WANTED_VERSION = \"{VERSION}\";")));
         let manifest = include_str!("../../sidecars/agents/package.json");
         assert!(manifest.contains(&format!("\"playwright-core\": \"{VERSION}\"")));
+    }
+
+    #[test]
+    fn an_install_is_skipped_only_for_the_wanted_version_and_never_when_asked_again() {
+        assert!(needs_install(None, false));
+        assert!(needs_install(Some("1.0.0"), false));
+        assert!(!needs_install(Some(VERSION), false));
+        // The copy is there but the engine could not load it.
+        assert!(needs_install(Some(VERSION), true));
     }
 
     #[test]

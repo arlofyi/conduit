@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { BROWSER_NOT_SET_UP } from "../src/browser/availability";
+import { BROWSER_NOT_SET_UP, BrowserNotSetUp } from "../src/browser/availability";
 import { chromium } from "./browserLib";
 
 /** A library folder as the installer leaves it: `<lib>/<version>/package`, and `current` naming the version. */
@@ -37,6 +37,8 @@ describe("the browser's driver, loaded from where it was installed", () => {
   it("says the same for a library that is broken, and goes on running", async () => {
     process.env.CONDUIT_BROWSER_LIB = library('throw new Error("boom");');
     await expect(chromium.launchPersistentContext("profile", {})).rejects.toThrow(BROWSER_NOT_SET_UP);
+    // By its kind, not its words: the browser passes this one on as "not set up", never as "Chrome would not start".
+    await expect(chromium.launchPersistentContext("profile", {})).rejects.toBeInstanceOf(BrowserNotSetUp);
 
     process.env.CONDUIT_BROWSER_LIB = library("module.exports = {};");
     await expect(chromium.launchPersistentContext("profile", {})).rejects.toThrow(BROWSER_NOT_SET_UP);

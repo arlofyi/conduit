@@ -50,7 +50,7 @@ export function createApp(ctx: AppContext): Hono {
   // The built app's webview is a different origin from 127.0.0.1, so it needs CORS.
   app.use(cors({ origin: ctx.config.allowedOrigins, allowHeaders: ["content-type", TOKEN_HEADER], allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"] }));
 
-  // Inside Conduit, what reaches a session, a terminal or the browser does not exist.
+  // Inside Conduit, what reaches a session or a terminal does not exist.
   // Before the token check on purpose: these paths are closed to everyone, so there is
   // nothing for a token to open and no reason to say whether one was right.
   if (ctx.config.embedded) {

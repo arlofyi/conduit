@@ -15,7 +15,11 @@ export function BrowserPane({ onClose }: { onClose: () => void }) {
   const { data, error, mutate } = useBrowserAvailability();
   const [refused, setRefused] = useState(false);
 
-  const unavailable = useCallback(() => setRefused(true), []);
+  const unavailable = useCallback(() => {
+    setRefused(true);
+    // What was missing a moment ago may not be what is missing now.
+    void mutate();
+  }, [mutate]);
   const shows = browserDockShows(data, refused, Boolean(error));
   if (shows === "browser") return <BrowserDock onClose={onClose} onUnavailable={unavailable} />;
 
@@ -34,8 +38,8 @@ export function BrowserPane({ onClose }: { onClose: () => void }) {
         </div>
       ) : (
         <BrowserSetup
-          // What the engine said before it refused is out of date. Until it answers again, nothing is listed.
-          found={refused ? undefined : data}
+          found={data}
+          refused={refused}
           onChanged={async () => {
             await mutate();
             setRefused(false);

@@ -1,7 +1,7 @@
 import { BROWSER_VIEW, browserRoutes, type BrowserAvailability, type BrowserInput, type BrowserResponse, type NavigateRequest } from "@rooms/shared";
 import { Hono } from "hono";
 import { z } from "zod";
-import { BROWSER_NOT_SET_UP, browserReady } from "../../browser/availability";
+import { BROWSER_NOT_SET_UP, BrowserNotSetUp, browserReady } from "../../browser/availability";
 import { BrowserRefused } from "../../browser/browser";
 import type { AppContext } from "../context";
 import { HttpError, invalid } from "../errors";
@@ -42,6 +42,7 @@ export function inAppBrowserRoutes(ctx: AppContext): Hono {
     try {
       await work();
     } catch (error) {
+      if (error instanceof BrowserNotSetUp) throw new HttpError("browser_unavailable", BROWSER_NOT_SET_UP);
       if (error instanceof BrowserRefused) throw new HttpError("conflict", error.message);
       throw error;
     }
@@ -58,10 +59,15 @@ export function inAppBrowserRoutes(ctx: AppContext): Hono {
 
   // Everything else exists only while Chrome and its driver are both here. Asked on
   // every call, so installing or removing either takes effect at once.
-  app.use(async (_c, next) => {
-    if (!browserReady(ctx.browserAvailability())) throw new HttpError("browser_unavailable", BROWSER_NOT_SET_UP);
-    await next();
-  });
+  //
+  // Named by path, both of them. This app is mounted at the root of the whole one, where
+  // a gate with no path closes every route mounted after it: settings, tasks, every chat.
+  for (const path of [browserRoutes.browser(), `${browserRoutes.browser()}/*`]) {
+    app.use(path, async (_c, next) => {
+      if (!browserReady(ctx.browserAvailability())) throw new HttpError("browser_unavailable", BROWSER_NOT_SET_UP);
+      await next();
+    });
+  }
 
   app.get(browserRoutes.browser(), (c) => c.json<BrowserResponse>(answer()));
 

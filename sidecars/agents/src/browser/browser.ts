@@ -1,3 +1,4 @@
+import { BrowserNotSetUp } from "./availability";
 import { join } from "node:path";
 import {
   BROWSER_VIEW,
@@ -102,7 +103,7 @@ export function createInAppBrowser({ dataDir, notice }: Deps): InAppBrowser {
         channel: "chrome",
         headless: true,
         viewport: size,
-        // A page that asks to save a file gets nowhere. Nothing an agent browses lands on this Mac.
+        // A page that asks to save a file gets nowhere. Nothing an agent browses lands on this computer.
         acceptDownloads: false,
       })
       .then((launched) => {
@@ -122,6 +123,8 @@ export function createInAppBrowser({ dataDir, notice }: Deps): InAppBrowser {
       })
       .catch((cause: unknown) => {
         starting = null;
+        // The driver is missing or will not load. That is not Chrome's doing, and has its own way out.
+        if (cause instanceof BrowserNotSetUp) throw cause;
         throw new BrowserRefused(
           `The browser could not be started. It needs Google Chrome installed on this computer. ${cause instanceof Error ? cause.message.split("\n")[0] : ""}`.trim(),
         );
@@ -340,7 +343,7 @@ export function createInAppBrowser({ dataDir, notice }: Deps): InAppBrowser {
         open: (url) =>
           driving(agentId, async (page, tabId) => {
             const address = webAddress(url);
-            if (isThisMac(address)) throw new BrowserRefused("An agent may not open addresses on this Mac or on the local network.");
+            if (isThisMac(address)) throw new BrowserRefused("An agent may not open addresses on this computer or on the local network.");
 
             notice({ type: "browser.pointer", tabId, x: Math.round(size.width / 2), y: 24, action: "Opening" });
             await go(page, tabId, { url: address });
