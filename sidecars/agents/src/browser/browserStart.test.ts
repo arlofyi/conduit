@@ -25,3 +25,16 @@ describe("a browser that will not start", () => {
     expect((failed as Error).message).toMatch(/It needs Google Chrome installed on this computer\. spawn ENOENT/);
   });
 });
+
+describe("whether the person has the browser on show", () => {
+  it("is so while its dock is open, before any page is", () => {
+    const mine = browser();
+    expect(mine.watched()).toBe(false);
+
+    mine.show(true);
+    expect(mine.watched()).toBe(true);
+
+    mine.show(false);
+    expect(mine.watched()).toBe(false);
+  });
+});

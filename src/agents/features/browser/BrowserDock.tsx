@@ -2,7 +2,7 @@ import type { BrowserTab } from "@rooms/shared";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useSWRConfig } from "swr";
 import { ApiError } from '@agents/api/client';
-import { browserActions } from "@agents/api/browserLive";
+import { browserActions, setBrowserShown } from "@agents/api/browserLive";
 import { useBrowser } from "@agents/api/queries";
 import { CloseIcon, PlusIcon, RefreshIcon } from "@agents/components/Icons";
 import { ArrowLeftIcon, ArrowRightIcon, ExternalIcon, GlobeIcon } from "@agents/components/RoomsIcons";
@@ -35,6 +35,12 @@ export function BrowserDock({ onClose, onUnavailable }: { onClose: () => void; o
       // Chrome or its driver went away while this was open. The dock says what is missing instead.
       (cause: Error) => (cause instanceof ApiError && cause.code === "browser_unavailable" ? onUnavailable() : setProblem(cause.message)),
     );
+
+  // Open here, with or without a tab yet.
+  useEffect(() => {
+    setBrowserShown(true);
+    return () => setBrowserShown(false);
+  }, []);
 
   // The same, when it is the first read that is refused.
   const gone = error instanceof ApiError && error.code === "browser_unavailable";

@@ -99,6 +99,14 @@ export function inAppBrowserRoutes(ctx: AppContext): Hono {
     return c.body(null, 204);
   });
 
+  // The window opened or closed the browser's dock. An agent asked to look at a page
+  // while it is open uses the browser, where the person sees it, and not a fetch out of sight.
+  app.post(browserRoutes.shown(), async (c) => {
+    const { shown } = await body(c.req.raw, z.object({ shown: z.boolean() }), "Expected { shown }.");
+    browser.show(shown);
+    return c.body(null, 204);
+  });
+
   app.post(browserRoutes.view(), async (c) => {
     const { width, height, watching, dark } = await body(c.req.raw, viewBody, "Expected { width, height, watching, dark }.");
     await attempt(() => browser.view(width, height, watching, dark));

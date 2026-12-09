@@ -87,4 +87,5 @@ export const browserRoutes = {
   input: (tabId: string) => `${API_PREFIX}/browser/tabs/${tabId}/input`,
   view: () => `${API_PREFIX}/browser/view`,
   availability: () => `${API_PREFIX}/browser/availability`,
+  shown: () => `${API_PREFIX}/browser/shown`,
 } as const;

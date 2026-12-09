@@ -49,6 +49,31 @@ describe("the browser's routes", () => {
   });
 });
 
+describe("saying the browser's dock is open", () => {
+  const routesWith = (shown: boolean[]) => {
+    const found = { chrome: true, library: true, libraryVersion: "1", wantedVersion: "1" };
+    const app = inAppBrowserRoutes({ browser: { state: () => state, show: (now: boolean) => void shown.push(now) }, browserAvailability: () => found } as never);
+    app.onError((error, c) => (error instanceof HttpError ? c.json(error.toBody(), error.status) : c.text("fault", 500)));
+    return app;
+  };
+  const post = (app: ReturnType<typeof routesWith>, body: unknown) =>
+    app.request("/api/browser/shown", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+
+  it("tells the browser", async () => {
+    const shown: boolean[] = [];
+    const app = routesWith(shown);
+    expect((await post(app, { shown: true })).status).toBe(204);
+    expect((await post(app, { shown: false })).status).toBe(204);
+    expect(shown).toEqual([true, false]);
+  });
+
+  it("refuses anything but yes or no", async () => {
+    const shown: boolean[] = [];
+    expect((await post(routesWith(shown), { shown: "yes" })).status).toBe(400);
+    expect(shown).toEqual([]);
+  });
+});
+
 describe("the browser's gate in the whole app", () => {
   it("closes the browser's own routes and nothing after them", async () => {
     const { createApp } = await import("../server");

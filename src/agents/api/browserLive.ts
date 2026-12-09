@@ -83,6 +83,11 @@ export function sendBrowserInput(tabId: string, input: BrowserInput): void {
   void sendJson<void>("POST", browserRoutes.input(tabId), input).catch(() => undefined);
 }
 
+/** Says the browser's dock is open or closed here. While it is open, an agent asked about a page goes there. */
+export function setBrowserShown(shown: boolean): void {
+  void sendJson<void>("POST", browserRoutes.shown(), { shown }).catch(() => undefined);
+}
+
 export function setBrowserView(width: number, height: number, watching: boolean): void {
   // Read off the page itself, so it is right whichever theme is on and however it was chosen.
   const dark = getComputedStyle(document.documentElement).colorScheme.includes("dark");
