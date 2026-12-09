@@ -1660,7 +1660,10 @@ fn approve_root_proposal_inner(
     let mut session = store
         .add_session(
             &project.id,
-            "Dispatched".to_string(),
+            // Named from the brief's first line, as a phone-started session is: three
+            // approvals used to give three rows called "Dispatched", and the auto-namer
+            // only renames "Session N".
+            root_chat::title_from(&p.task).unwrap_or_else(|| "Dispatched".to_string()),
             true,
             agent_id,
             DISPATCH_ROLE,
@@ -5281,6 +5284,8 @@ mod tests {
         assert_eq!(out.session.role, SessionRole::Worker);
         assert_eq!(out.session.model.as_deref(), Some("opus"));
         assert_eq!(out.task, "ship the thing");
+        // Named from the brief, not a fixed word: three approvals are three names.
+        assert_eq!(out.session.name, "ship the thing");
 
         match proposals.get(&p.id).unwrap().outcome {
             proposals::Outcome::Approved { session_id } => {

@@ -94,6 +94,18 @@ function describe(target: RouteTarget): string {
   return target.model ? `${target.agent} (${target.model})` : target.agent;
 }
 
+/** One link of a chain as it stands right now: usable, not installed, or low on quota.
+ *  The same test `pickTarget` applies, exported so Settings can badge each row with the
+ *  verdict the New Session dialog and a decision card will reach. */
+export function targetHealth(
+  target: RouteTarget,
+  avail: AvailabilityMap,
+  threshold: number,
+): "ok" | "missing" | "low" {
+  const why = blocker(target, avail, threshold);
+  return why === null ? "ok" : why === "missing" ? "missing" : "low";
+}
+
 /**
  * Walk a chain and take the first target that is installed and not out of quota.
  *

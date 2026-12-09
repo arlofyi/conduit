@@ -223,3 +223,22 @@ describe("projectsNeedingRoutes", () => {
     expect(projectsNeedingRoutes([{ projectId: "proj-x" }], loaded)).toEqual([]);
   });
 });
+
+describe("decisionRoute — why nothing was found", () => {
+  it("carries pickTarget's own reason when no agent in the chain is installed", () => {
+    const r = decisionRoute(
+      card(),
+      forProject([{ agent: "antigravity" }, { agent: "gemini" }]),
+      { antigravity: missing, gemini: missing },
+      T,
+    );
+    expect(r.agent).toBeNull();
+    expect(r.noAgentReason).toBe("None of these agents are installed: antigravity, gemini.");
+  });
+  it("says no route is configured for an empty chain, and nothing while still loading", () => {
+    expect(decisionRoute(card(), forProject([]), {}, T).noAgentReason).toBe(
+      "No route configured for this kind of work.",
+    );
+    expect(decisionRoute(card(), {}, {}, T).noAgentReason).toBeUndefined();
+  });
+});

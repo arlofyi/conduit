@@ -5,6 +5,19 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — a "Start it" card showed only the first 220 characters of the work it would start.**
+  "Show all" opens the whole brief. The card also says which room asked (click it to open
+  that room) and how long ago, and the session it starts is named from the brief instead
+  of "Dispatched".
+- **Fixed — a "Start it" card did not follow a routing change.** A card that said no agent
+  was available now updates as soon as a route is saved in Settings → Routing, and it says
+  which agents are missing instead of one fixed sentence.
+- **Fixed — a card for a request that had expired came back every time "Start it" failed.**
+  It is removed, with a message that nothing was started.
+- **Fixed — Settings → Routing showed every agent in a list as usable.** Each row is marked
+  "not installed" or "low on quota" when session creation would skip it, and each kind of
+  work says which agent it would use right now. The lists can be set for any project from
+  the page, not only the one open behind Settings. A route that fails to save says so.
 - **Fixed — a stop you allowed for an orchestrator destroyed the session's scrollback and left it looking alive.**
   Allowing a Conductor's or a Lead's request to stop a session now does exactly what your
   own Stop does: the session is marked stopped, its tab and sidebar dot follow, its

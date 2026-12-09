@@ -59,3 +59,42 @@ export function summarize(task: string, max = 80): string {
   const space = cut.lastIndexOf(" ");
   return `${(space > 20 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
+
+/** How much of a brief a card shows before "Show all". */
+export const BRIEF_PREVIEW_CHARS = 220;
+
+/** The brief as a card draws it. Collapsed, a long brief is clipped to one flat line with
+ *  a way to see the rest; expanded (or short), it is the whole text with its own line
+ *  breaks, because approving starts a session that runs every word of it. */
+export function briefView(
+  task: string,
+  expanded: boolean,
+  max = BRIEF_PREVIEW_CHARS,
+): { text: string; canToggle: boolean } {
+  const whole = task.trim();
+  const short = summarize(whole, max);
+  const canToggle = short !== whole.replace(/\s+/g, " ");
+  return { text: expanded || !canToggle ? whole : short, canToggle };
+}
+
+/** What a refused approve means for its card.
+ *
+ * Rust refuses for good when the proposal is gone ("unknown proposal": expired after a
+ * day, or Conduit was restarted) or was answered elsewhere ("already answered": a phone,
+ * another window). Putting such a card back offered a button that could only fail again.
+ * Any other failure (the project is gone, a session could not be created) may pass on a
+ * retry, so the card stays. */
+export function approveFailure(error: string): { gone: boolean; toast: string } {
+  const e = error.toLowerCase();
+  if (e.includes("already answered")) {
+    return { gone: true, toast: "That request was already answered, so nothing was started." };
+  }
+  if (e.includes("unknown proposal")) {
+    return {
+      gone: true,
+      toast:
+        "That request is no longer open (a request expires after a day), so nothing was started. Ask the room again.",
+    };
+  }
+  return { gone: false, toast: `Could not start that work: ${error}` };
+}

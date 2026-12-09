@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickTarget, type AvailabilityMap, type Chain } from "./routing";
+import { pickTarget, targetHealth, type AvailabilityMap, type Chain } from "./routing";
 
 /** The threshold the usage bar defaults to (10% left). */
 const T = 0.1;
@@ -123,5 +123,18 @@ describe("pickTarget", () => {
     // acquire one from the previous link in the chain.
     const last = pickTarget([{ agent: "opencode" }], {}, T);
     expect(last.target?.model).toBeUndefined();
+  });
+});
+
+describe("targetHealth", () => {
+  it("gives each link the verdict pickTarget would", () => {
+    const avail: AvailabilityMap = { claude: ok(0.05), commandcode: missing, opencode: ok(0.9) };
+    expect(CHAIN.map((t) => targetHealth(t, avail, T))).toEqual(["low", "missing", "ok"]);
+    // The link pickTarget takes is the first one that reads ok.
+    expect(pickTarget(CHAIN, avail, T).target).toEqual(CHAIN[2]);
+  });
+  it("reads an agent with no meter, or never probed, as usable", () => {
+    expect(targetHealth({ agent: "claude" }, { claude: ok(null) }, T)).toBe("ok");
+    expect(targetHealth({ agent: "claude" }, {}, T)).toBe("ok");
   });
 });

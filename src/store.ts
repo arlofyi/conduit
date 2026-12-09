@@ -101,6 +101,7 @@ import type { ChatScope } from "./rootChatOptions";
 import {
   addDecision,
   approvalFocus,
+  approveFailure,
   removeDecision,
   type PendingDecision,
 } from "./rootProposals";
@@ -4337,10 +4338,13 @@ export const useStore = create<AppState>((set, get) => {
           get().pushToast(focus.toast);
         }
       } catch (e) {
-        if (before) {
+        // A proposal Rust refuses for good (expired, or answered elsewhere) does not come
+        // back: its button could only fail again. See `approveFailure`.
+        const failure = approveFailure(String(e));
+        if (before && !failure.gone) {
           set((st) => ({ pendingDecisions: addDecision(st.pendingDecisions, before) }));
         }
-        get().pushToast(`Could not start that work: ${String(e)}`, "error");
+        get().pushToast(failure.toast, "error");
       }
     },
 
@@ -5459,7 +5463,16 @@ export const useStore = create<AppState>((set, get) => {
           chain,
         });
         set({ routes });
-      } catch { /* fail-open: keep last-known */ }
+        // A card keeps its own project's table (`decisionRoutes`), fetched once. A route
+        // saved here, global or for any project, can change what those tables resolve to,
+        // so each loaded one is read again: a card that said "no agent available" follows
+        // the fix without a restart.
+        for (const p of Object.keys(get().decisionRoutes)) void get().loadDecisionRouting(p);
+      } catch (e) {
+        // Keep the last-known table, and say so: the row would otherwise snap back with
+        // no word on why.
+        get().pushToast(`Could not save that route: ${String(e)}`, "error");
+      }
     },
 
     refreshCommandCodeUsage: async () => {
