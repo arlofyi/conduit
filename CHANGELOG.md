@@ -5,6 +5,9 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — every diagram in a document on the phone was saved under the last one's name.**
+  Each is now "diagram 1", "diagram 2" and so on. A document whose diagram library did not
+  load says so under each diagram instead of showing bare code.
 - **Fixed — the phone's update card cut its own instructions short.** A message such as
   "Allow Conduit to install apps on the page that just opened, then come back and tap
   Update again" was one truncated line. It is now shown in full. "Check now" no longer
