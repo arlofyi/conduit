@@ -78,6 +78,24 @@ This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app c
   a git checkout, or it will. The fixture needs the `sqlite3` CLI; without it `onPrepare`
   warns and the Continuity-view spec skips itself. See "Where the `conduit` CLI lives" and
   "Where the Continuity view lives".
+- **The e2e app is its own app, per checkout, and three things keep it that way**
+  (`wdio.conf.ts`, `src-tauri/tauri.wdio.conf.json`, `e2e/sidebar.ts`). (1) Its bundle
+  identifier is `com.conduit.tauri.e2e`. WebKit keeps `localStorage` by identifier, not by
+  data directory, so with the app's own identifier every run wrote the INSTALLED app's
+  `conduit.lastRoute`, `conduit.canvas` and the rest (found 2026-12-09, after a run had
+  already pruned a live board). `CONDUIT_DATA_DIR_NAME` does not cover `localStorage`.
+  (2) The data directory, temp directories and WebDriver port carry a tag made from the
+  checkout's path, because two checkouts with an agent each ran the suite at once on one
+  shared name: each wiped the other's data, and a run could drive the other's window. A
+  `before` hook refuses a window whose data directory is not this run's. (3) A locked
+  screen or sleeping display leaves the page `hidden`: no animation frame fires, a shell
+  shown for the first time does not start and a dialog never finishes closing. Tests that
+  need a painting window call `skipUnlessPainting`; run the suite with the screen awake
+  (`caffeinate -d -u` is not enough when it is locked) before reading a skip as a pass.
+  The sidebar folds a project with nothing running into Quiet, so a spec reaches a stopped
+  session's row through `showSessionRow`, and a hook post that must set a session's
+  conversation carries `hookKey`. `e2e/*.manual.ts` (the screenshot tour) is not in the
+  suite.
 - **`src/store.seam.test.ts` guards the session-directory seam** — it fails if anything
   outside the sanctioned consumers references `workingDirOf`. If you add a consumer that
   genuinely needs intent rather than reality, add it to that test's allowlist with a

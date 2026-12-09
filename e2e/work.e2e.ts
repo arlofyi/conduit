@@ -1,3 +1,4 @@
+import { skipUnlessPainting } from "./sidebar";
 /**
  * The Work page: Conduit's task tracker, kept by the agents engine.
  *
@@ -99,6 +100,7 @@ const groupOf = (taskId: string): Promise<string | null> =>
 const TITLE = `E2E wire the tracker ${Date.now()}`;
 
 describe("the Work page", () => {
+  let moved = false;
   let engine = false;
   let taskId = "";
 
@@ -214,6 +216,7 @@ describe("the Work page", () => {
 
   it("moves the task to another state from the keyboard", async function () {
     if (!engine) return this.skip();
+    await skipUnlessPainting(this);
 
     // Wait out the task dialog's leave animation: the keys stand down while a dialog is up.
     await browser.waitUntil(
@@ -226,6 +229,7 @@ describe("the Work page", () => {
       timeout: 10_000,
       timeoutMsg: "pressing 4 did not move the task to In review",
     });
+    moved = true;
   });
 
   it("draws the same tasks as a list, and a search hides what does not match", async function () {
@@ -242,7 +246,8 @@ describe("the Work page", () => {
         )) as boolean,
       { timeout: 5_000, timeoutMsg: "the list never drew the task" },
     );
-    expect(await groupOf(taskId)).toBe("In review");
+    // "In review" only if the keyboard test above ran (it skips when the window is not painting).
+    expect(await groupOf(taskId)).toBe(moved ? "In review" : "To do");
 
     await typeInto("Find a task", "no task is called this");
     await browser.waitUntil(async () => (await tasksTitled(TITLE)).length === 0, {

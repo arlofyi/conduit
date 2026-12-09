@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
+import { hookKey, showSessionRow } from "./sidebar";
 import { E2E_DATA_DIR, e2eDataDir } from "../wdio.conf";
 
 /**
@@ -73,7 +74,7 @@ async function postHook(sessionId: string, body: unknown): Promise<void> {
   const endpoint = readFileSync(join(e2eDataDir(), "hook-endpoint.sh"), "utf8");
   const port = /CONDUIT_HOOK_PORT=(\d+)/.exec(endpoint)?.[1];
   if (!port) throw new Error(`no hook port in ${endpoint}`);
-  await fetch(`http://127.0.0.1:${port}/hook?session=${sessionId}&event=sessionstart`, {
+  await fetch(`http://127.0.0.1:${port}/hook?session=${sessionId}&event=sessionstart&key=${hookKey(sessionId)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -213,12 +214,7 @@ describe("a Claude session's conversation", () => {
   it("launches claude on the conversation it moved to", async () => {
     const target = await conversationOf(session.id);
     // Opening a hibernated session is what starts it again.
-    await browser.execute((want: string) => {
-      const row = Array.from(document.querySelectorAll(".project-block .name")).find(
-        (e) => (e.textContent ?? "").trim() === want,
-      ) as HTMLElement | undefined;
-      row?.click();
-    }, name);
+    await showSessionRow("Worker");
     await browser.waitUntil(
       async () =>
         (await browser.execute(() => {
