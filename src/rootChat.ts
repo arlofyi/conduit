@@ -133,3 +133,11 @@ export function doneNotice(items: ChatItem[] | undefined, done: TurnDone): strin
   const why = (done.result ?? "").trim();
   return `error: ${why || "the turn ended without a reply"}`;
 }
+
+/** The line shown when a room starts another room (`chat_fork`). A new row appearing in
+ *  the sidebar, already spending a turn, with no word on where it came from reads as a
+ *  bug; `parentTitle` is absent when this window does not list the parent. */
+export function forkNotice(parentTitle: string | undefined, title: string): string {
+  const who = parentTitle ? `"${parentTitle}"` : "A room";
+  return `${who} started a new room: "${title}". It keeps the same projects and settings.`;
+}

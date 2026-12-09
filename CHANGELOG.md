@@ -5,6 +5,9 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — a room that started another room gave it access to every project.** The new
+  room keeps its parent's projects, agent, model and other settings, and a message says
+  which room started it.
 - **Fixed — ticking Agent Teams or Conductor after a route picked another agent sent that agent's model to Claude.**
   The model a route picks is now used only while the session is that route's agent. The
   note under "What is this session for?" says when you have chosen a different agent.

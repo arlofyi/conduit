@@ -33,7 +33,7 @@ import {
   tabSwitchDigit,
 } from "./keyboardGuards";
 
-import { type ChatItem } from "./rootChat";
+import { forkNotice, type ChatItem } from "./rootChat";
 import { type PendingDecision } from "./rootProposals";
 import { awaitsUser, holdsOffWorking, needsKind, notificationStatus } from "./statusRules";
 import { hookCwd } from "./sessionDirRule";
@@ -706,7 +706,7 @@ export default function App() {
       if (!inThisWindow(cardProfile, st.windowProfile.profileId, st.profiles)) return;
       st.decisionArrived(payload);
     });
-    const unCreated = listen<{ id: string; title: string; seed: string }>(
+    const unCreated = listen<{ id: string; title: string; seed: string; parentId?: string }>(
       "root-chat-created",
       ({ payload }) => {
         // The `chat_fork` MCP tool tells the model its seed was "seeded" as the new
@@ -721,10 +721,19 @@ export default function App() {
           .getState()
           .loadRootChats()
           .then(() => {
-            if (!payload.seed) return;
             const st = useStore.getState();
             const chatProfile = () => st.rootChats.find((c) => c.id === payload.id)?.profileId;
             if (!inThisWindow(chatProfile, st.windowProfile.profileId, st.profiles)) return;
+            // Say where the new row came from: it is about to start spending a turn.
+            // Only for a fork (`parentId`): a room made on a phone uses this event too.
+            if (payload.parentId) {
+              const parent = st.rootChats.find((c) => c.id === payload.parentId);
+              st.pushToast(forkNotice(parent?.title, payload.title ?? "New Chat"), "info", {
+                label: "Open",
+                run: () => void useStore.getState().openRootChat(payload.id),
+              });
+            }
+            if (!payload.seed) return;
             void st.sendRootChat(payload.id, payload.seed);
           });
       },

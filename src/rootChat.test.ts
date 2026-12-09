@@ -5,6 +5,7 @@ import {
   chatOptionsLabel,
   clearUnread,
   doneNotice,
+  forkNotice,
   greeting,
   isRenderable,
   leavesUnread,
@@ -131,5 +132,14 @@ describe("doneNotice", () => {
     );
     expect(doneNotice(undefined, { isError: true })).toBe("error: the turn ended without a reply");
     expect(doneNotice([user, reply, tool], { isError: true, result: "x" })).toBeNull();
+  });
+});
+
+describe("forkNotice", () => {
+  it("names the room that forked when this window knows it", () => {
+    expect(forkNotice("Planning", "Auth deep dive")).toBe(
+      '"Planning" started a new room: "Auth deep dive". It keeps the same projects and settings.',
+    );
+    expect(forkNotice(undefined, "Auth deep dive").startsWith("A room started")).toBe(true);
   });
 });
