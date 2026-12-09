@@ -1,3 +1,4 @@
+import { BrowserButton } from "@agents/features/browser/BrowserButton";
 import type { Project } from "@rooms/shared";
 import { useCallback, useMemo, useState } from "react";
 import { Button, ErrorBoundary } from '@agents/components/ui';
@@ -28,12 +29,15 @@ export function DirectChatView({ contact }: { contact: Contact }) {
           // An agent you hired has schedules and a persona. A connected service has
           // neither here: its own details (sign in again, disconnect) are on Settings,
           // MCP servers, and the pane's tabs would be asking the engine for an agent's.
-          project.kind === "hired" && (
-            <>
-              <Button onClick={() => setAbout("schedules")}>Schedules</Button>
-              <Button onClick={() => setAbout("persona")}>Persona</Button>
-            </>
-          )
+          <>
+            {project.kind === "hired" && (
+              <>
+                <Button onClick={() => setAbout("schedules")}>Schedules</Button>
+                <Button onClick={() => setAbout("persona")}>Persona</Button>
+              </>
+            )}
+            <BrowserButton />
+          </>
         }
       />
 

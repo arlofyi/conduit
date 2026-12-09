@@ -1,3 +1,4 @@
+import { BrowserButton } from "@agents/features/browser/BrowserButton";
 import type { Project } from "@rooms/shared";
 import { useCallback, useMemo, useState } from "react";
 import { useDirectChats, useProjects } from "@agents/api/queries";
@@ -103,7 +104,12 @@ function LeadChat({ conversationId, projectId, projectName, conductorName, onRem
         title={projectName}
         // Before the list arrives the Lead is simply there, waiting to be spoken to.
         status={chat?.leadStatus ?? "listening"}
-        actions={<Badge tone="accent">Lead</Badge>}
+        actions={
+          <>
+            <Badge tone="accent">Lead</Badge>
+            <BrowserButton />
+          </>
+        }
       />
 
       <ErrorBoundary name="this conversation" resetKey={conversationId}>

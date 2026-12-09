@@ -39,7 +39,7 @@ import {
   type UiStateResponse,
   workRoutes,
 } from "@rooms/shared";
-import { browserRoutes, nowRoutes, type BrowserResponse, type NowResponse } from "@rooms/shared";
+import { browserRoutes, nowRoutes, type BrowserAvailability, type BrowserResponse, type NowResponse } from "@rooms/shared";
 import {
   memoryRoutes,
   scheduleRoutes,
@@ -286,9 +286,20 @@ export function useNowBoard() {
   return useSWR<NowResponse, Error>(nowRoutes.now(), getJson, { refreshInterval: NOW_POLL_MS, keepPreviousData: true });
 }
 
-/** The in-app browser's tabs and who is driving it. Kept current by the event stream, so it is read once. */
-export function useBrowser() {
-  return useSWR<BrowserResponse, Error>(browserRoutes.browser(), getJson, LIVE);
+/**
+ * The in-app browser's tabs and who is driving it. Kept current by the event stream, so it is read once.
+ * Pass false while the browser cannot be used here: its routes are closed then, and asking would only fail.
+ */
+export function useBrowser(ready = true) {
+  return useSWR<BrowserResponse, Error>(ready ? browserRoutes.browser() : null, getJson, LIVE);
+}
+
+/**
+ * Whether the browser can be used on this computer: Chrome, and the driver Conduit installs.
+ * Asked again whenever the window is returned to, since either may be installed outside it.
+ */
+export function useBrowserAvailability() {
+  return useSWR<BrowserAvailability, Error>(browserRoutes.availability(), getJson, { revalidateOnFocus: true, keepPreviousData: true });
 }
 
 /** Every doc, without its words. Kept current by the sidecar's "docs.changed" signal, so it is never polled. */

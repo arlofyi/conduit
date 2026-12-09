@@ -1,14 +1,27 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { ErrorBoundary } from "@agents/components/ui";
 import { PageDock } from "@agents/features/artifact/PageDock";
+import { BrowserPane } from "@agents/features/browser/BrowserPane";
+import { useAgentAtTheBrowser } from "@agents/features/browser/useAgentAtTheBrowser";
 import { DockProvider } from "./DockProvider";
+import { TOGGLE_BROWSER_DOCK } from "./toggleEvent";
 import { useDock } from "./useDock";
 
 /** Whatever is docked at the right of a chat. Draws nothing when nothing is. */
 export function Dock() {
-  const { docked } = useDock();
+  const { docked, show, close } = useDock();
+  // An agent starting to drive the browser opens it here, into an empty dock.
+  useAgentAtTheBrowser();
+
+  // Conduit's shortcut. Only a chat on show is listening.
+  useEffect(() => {
+    const toggle = () => (docked?.kind === "browser" ? close() : show({ kind: "browser" }));
+    window.addEventListener(TOGGLE_BROWSER_DOCK, toggle);
+    return () => window.removeEventListener(TOGGLE_BROWSER_DOCK, toggle);
+  }, [docked, show, close]);
 
   if (docked?.kind === "page") return <PageDock artifact={docked.artifact} />;
+  if (docked?.kind === "browser") return <BrowserPane onClose={close} />;
   return null;
 }
 
