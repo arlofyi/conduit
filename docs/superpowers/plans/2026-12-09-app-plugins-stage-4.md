@@ -144,7 +144,7 @@ pub struct Contributor { pub id: String, pub has_skills: bool, pub servers: BTre
 pub fn contributors(store: &Store) -> Vec<Contributor>;
 /// PURE. The snapshot directories to pass as extra `--plugin-dir`s: one per contributor with skills whose snapshot exists.
 pub fn plugin_dirs(contributors: &[Contributor], exists: impl Fn(&Path) -> bool, base: &Path) -> Vec<PathBuf>;
-/// PURE. `conduit-plugin-<id>-<name>`.
+/// PURE. `plugin-<id with . as _>_<name>`.
 pub fn server_key(plugin_id: &str, name: &str) -> String;
 /// PURE. The `{"mcpServers": {...}}` block for a session, or None when there is nothing to add.
 pub fn mcp_block(contributors: &[Contributor], private: bool, strict: bool) -> Option<String>;
@@ -155,7 +155,7 @@ Rules: `mcp_block` is `None` for a private session and for a strict one; a stdio
 - [ ] **Step 1: Write the failing tests**
 
 ```rust
-#[test] fn server_keys_are_namespaced() { assert_eq!(server_key("linear", "api"), "conduit-plugin-linear-api"); }
+#[test] fn server_keys_are_namespaced() { assert_eq!(server_key("linear", "api"), "plugin-linear_api"); }
 #[test] fn private_and_strict_sessions_get_no_servers() { /* Some for (false,false); None for (true,false) and (false,true) */ }
 #[test] fn the_block_has_both_shapes_and_no_empty_fields() { /* stdio and http server; parse the JSON; compare exactly */ }
 #[test] fn no_servers_is_none() { /* contributors with skills only */ }
@@ -278,7 +278,7 @@ it("a duplicate tool name throws and leaves the first", () => { /* second addToo
 
 `hello-agents` (`id: "hello-agents"`, `name: "Hello agents"`, `runtime: "app"`, `apiVersion: 1`, `minAppVersion` = `package.json`'s version): `contributes.skills: ["hello"]` with a short `SKILL.md` (frontmatter `name: hello`, `description`); `contributes.mcpServers: {}` (none: a real server needs a program the e2e cannot assume); one tool `greet` (`{ name: { type: "string" } }`) returning `Hello, <name>, from a plugin`.
 
-The manual gains "Giving agents skills, servers and tools": the manifest keys, the skill folder layout, that skills are part of what the person approves and reach sessions only after approval and only in sessions started afterwards, the MCP server shapes and the delivered name `conduit-plugin-<id>-<name>`, that servers do not reach private sessions or sessions with their own server list, `addTool` with a sample, that a tool's name is seen by agents as `<plugin id>__<tool>`, the limits as a list, and that a tool must not assume the person is watching. `skill.test.ts` gains: `addTool` and the manifest keys named in the manual exist in `conduit.d.ts` / are accepted by the manifest type; the limits in the manual equal the Rust constants (`MAX_SKILLS`, `MAX_SKILL_BYTES`, `MAX_MCP_SERVERS`, `MAX_TOOLS_PER_PLUGIN`, `MAX_ARG_BYTES`, `MAX_RESULT_BYTES`, `CALL_SECS`).
+The manual gains "Giving agents skills, servers and tools": the manifest keys, the skill folder layout, that skills are part of what the person approves and reach sessions only after approval and only in sessions started afterwards, the MCP server shapes and the delivered name `plugin-<id with . as _>_<name>`, that servers do not reach private sessions or sessions with their own server list, `addTool` with a sample, that a tool's name is seen by agents as `<plugin id>__<tool>`, the limits as a list, and that a tool must not assume the person is watching. `skill.test.ts` gains: `addTool` and the manifest keys named in the manual exist in `conduit.d.ts` / are accepted by the manifest type; the limits in the manual equal the Rust constants (`MAX_SKILLS`, `MAX_SKILL_BYTES`, `MAX_MCP_SERVERS`, `MAX_TOOLS_PER_PLUGIN`, `MAX_ARG_BYTES`, `MAX_RESULT_BYTES`, `CALL_SECS`).
 
 E2E (`e2e/plugin-agents.e2e.ts`, modelled on `e2e/app-plugin.e2e.ts`): the consent dialog for `Hello agents` contains `It also gives the coding agents in your sessions:` and `1 skill: hello`; after approval `<e2eDataDir>/plugin-agent/hello-agents/skills/hello/SKILL.md` exists with the example's text and `.claude-plugin/plugin.json` parses; editing the plugin's `skills/hello/SKILL.md` and reopening the Plugins page shows the changed-files notice, and the snapshot still holds the ORIGINAL text; turning the plugin off; the log has no CSP violation line. The tool round trip is covered by `tests/plugin_tools.rs` and is not repeated here (no agent runs in e2e).
 
