@@ -13,6 +13,7 @@ export function BoardView({ projectId }: { projectId: string }) {
   const dragId = useRef<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const settled = useRef(true);
   const [openCardId, setOpenCardId] = useState<string | null>(null);
 
   const cardsByColumn = useMemo(() => {
@@ -36,14 +37,39 @@ export function BoardView({ projectId }: { projectId: string }) {
     } else {
       after = col.length ? col[col.length - 1].id : null;
     }
-    await invoke("board_move_card", { projectId, id, column: columnId, after, before });
+    // The board is re-read on a poll, so a move that was refused simply stays where it
+    // was; the person is told why instead of watching the card snap back in silence.
+    await invoke("board_move_card", { projectId, id, column: columnId, after, before }).catch((e) =>
+      useStore.getState().pushToast(`Could not move that card: ${String(e)}`, "error"),
+    );
   };
 
+  /** One add per open input. Enter commits and removes the input; if removing it also
+   *  fires blur, that second call (and one after Escape) must do nothing. */
+  const openInput = (columnId: string) => {
+    settled.current = false;
+    setAdding(columnId);
+  };
+  const cancelAdd = () => {
+    settled.current = true;
+    setAdding(null);
+    setDraft("");
+  };
   const addCard = async (columnId: string) => {
+    if (settled.current) return;
+    settled.current = true;
     const title = draft.trim();
     setAdding(null); setDraft("");
     if (!title) return;
-    await invoke("board_add_card", { projectId, title, body: "", column: columnId });
+    try {
+      await invoke("board_add_card", { projectId, title, body: "", column: columnId });
+    } catch (e) {
+      // Nothing was added: put the title back in its input, so it is not retyped.
+      useStore.getState().pushToast(`Could not add that card: ${String(e)}`, "error");
+      settled.current = false;
+      setDraft(title);
+      setAdding(columnId);
+    }
   };
 
   return (
@@ -65,10 +91,10 @@ export function BoardView({ projectId }: { projectId: string }) {
                       className="board-add-input" autoFocus value={draft}
                       onChange={(e) => setDraft(e.target.value)}
                       onBlur={() => addCard(col.id)}
-                      onKeyDown={(e) => { if (e.key === "Enter") addCard(col.id); if (e.key === "Escape") { setAdding(null); setDraft(""); } }}
+                      onKeyDown={(e) => { if (e.key === "Enter") addCard(col.id); if (e.key === "Escape") cancelAdd(); }}
                     />
                   ) : (
-                    <button className="board-add" onClick={() => setAdding(col.id)}>+ Add</button>
+                    <button className="board-add" onClick={() => openInput(col.id)}>+ Add</button>
                   )
                 }
               />

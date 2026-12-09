@@ -343,6 +343,8 @@ All notable changes to Conduit are documented here. This project uses
   stopped session instead of the second tab in the row.
 - **Fixed — the Activity tab stays on what you are reading.** It switched from Decisions to
   Jobs by itself when the first job started.
+- **Fixed — the task board says when a change was refused.** A card that could not be
+  added, moved or approved failed without a word; adding now also keeps the title you typed.
 
 ## 0.60.1 — 2026-12-08
 
