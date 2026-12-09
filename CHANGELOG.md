@@ -5,6 +5,9 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.62.0 — 2026-12-09
+
+- **Fixed — a Windows build that did not compile.** 0.61.0 shipped no Windows update; this release does.
 - **Added — the Work page.** Work in the sidebar is now a task tracker for you and your
   agents: a board you drag cards across or a list, grouped by state, project, owner or
   priority, with search, filters, subtasks, labels, due dates, comments and each task's
