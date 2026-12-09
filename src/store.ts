@@ -92,6 +92,7 @@ import {
   appendItem,
   clearUnread,
   doneNotice,
+  historyOnOpen,
   leavesUnread,
   markUnread,
   type ChatItem,
@@ -1542,6 +1543,9 @@ export function inFrontIn(
 
 /** The account key a session resolves to (session → project default → global default →
  *  env default), mirroring the Rust resolver. Used by the usage bar's "selected" layout. */
+/** Turns this window has seen end, per room. Runtime only; see `openRootChat`. */
+const roomTurnsEnded = new Map<string, number>();
+
 export function resolvedAccountKey(
   defaultAccounts: DefaultAccounts,
   project: Project,
@@ -4215,9 +4219,29 @@ export const useStore = create<AppState>((set, get) => {
       const items = await invoke<ChatItem[]>("root_chat_history", { chatId: id }).catch(
         () => [] as ChatItem[],
       );
-      // History replaces (the transcript is the source of truth); a turn streaming right
-      // now keeps appending on top via rootChatItemArrived.
-      set((st) => ({ rootChatItems: { ...st.rootChatItems, [id]: items } }));
+      // This window marks a room running only when IT sent the turn. One opened or
+      // reloaded mid-turn (a second window, the phone's turn) asks Rust, or the lines
+      // arrive with no pulse and no Stop. Only ever raised here: the `done` event lowers it.
+      // `ended` counts the turns this window has seen end in the room: an answer of
+      // "running" that a turn's end overtook must not raise the mark again for good.
+      const endedBefore = roomTurnsEnded.get(id) ?? 0;
+      const answered = await invoke<boolean>("root_chat_running", { chatId: id }).catch(() => false);
+      const running = answered && (roomTurnsEnded.get(id) ?? 0) === endedBefore;
+      // History replaces (the transcript is the source of truth), except that a running
+      // turn's streamed lines are not dropped for a transcript that is behind them: see
+      // `historyOnOpen`.
+      set((st) => {
+        const isRunning = running || !!st.rootChatRunning[id];
+        return {
+          rootChatItems: {
+            ...st.rootChatItems,
+            [id]: historyOnOpen(st.rootChatItems[id], items, isRunning) as ChatItem[],
+          },
+          ...(running && !st.rootChatRunning[id]
+            ? { rootChatRunning: { ...st.rootChatRunning, [id]: true } }
+            : {}),
+        };
+      });
     },
 
     // Leaves a room, a Now/Work/Docs view, an agent's chat, a Lead or a plugin's page for
@@ -4296,6 +4320,7 @@ export const useStore = create<AppState>((set, get) => {
 
     rootChatDone: (chatId, done) =>
       set((st) => {
+        roomTurnsEnded.set(chatId, (roomTurnsEnded.get(chatId) ?? 0) + 1);
         const notice = doneNotice(st.rootChatItems[chatId], done ?? {});
         return {
         rootChatItems: notice
@@ -4319,7 +4344,9 @@ export const useStore = create<AppState>((set, get) => {
       }),
 
     rootChatFailed: (chatId, message) =>
-      set((st) => ({
+      set((st) => {
+        roomTurnsEnded.set(chatId, (roomTurnsEnded.get(chatId) ?? 0) + 1);
+        return {
         rootChatItems: {
           ...st.rootChatItems,
           [chatId]: appendItem(st.rootChatItems[chatId], {
@@ -4333,7 +4360,8 @@ export const useStore = create<AppState>((set, get) => {
           st.rootChats.some((c) => c.id === chatId) && leavesUnread(st.selectedRootChatId, chatId)
             ? markUnread(st.rootChatUnread, chatId)
             : st.rootChatUnread,
-      })),
+      };
+      }),
 
     loadPendingDecisions: async (accept) => {
       const fetched = await invoke<PendingDecision[]>("list_pending_decisions").catch(
@@ -4375,8 +4403,18 @@ export const useStore = create<AppState>((set, get) => {
         // event; opening it here would race `repairLayout`, which prunes a tab whose
         // session is not in the store yet.
         if (before) {
-          const focus = approvalFocus(before);
-          go(routeToProject(focus.projectId));
+          const now = get();
+          const listed = now.projects.some(
+            (p) =>
+              p.id === before.projectId &&
+              inProfile(
+                p.profileId,
+                WINDOWED ? now.windowProfile.profileId : now.activeProfileId,
+                new Set(now.profiles.map((x) => x.id)),
+              ),
+          );
+          const focus = approvalFocus(before, listed);
+          if (focus.navigate) go(routeToProject(focus.projectId));
           get().pushToast(focus.toast);
         }
       } catch (e) {

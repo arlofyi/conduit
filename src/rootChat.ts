@@ -141,3 +141,15 @@ export function forkNotice(parentTitle: string | undefined, title: string): stri
   const who = parentTitle ? `"${parentTitle}"` : "A room";
   return `${who} started a new room: "${title}". It keeps the same projects and settings.`;
 }
+
+/**
+ * What opening a room does with the transcript it just read. The transcript is the truth
+ * for a room at rest, so it replaces what is held. While a turn is running it can be
+ * BEHIND the window: the lines streamed so far (and, for an Antigravity room's first turn,
+ * the person's own message) are not in it yet, and replacing would make them vanish until
+ * the turn ends. So a running room keeps what it holds unless the read has at least as much.
+ */
+export function historyOnOpen<T>(held: readonly T[] | undefined, read: readonly T[], running: boolean): readonly T[] {
+  if (running && held && held.length > read.length) return held;
+  return read;
+}

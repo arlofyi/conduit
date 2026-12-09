@@ -1411,7 +1411,12 @@ pub(crate) fn live_running_agent<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -
     let fleet = app.state::<Arc<crate::fleet::FleetState>>();
     let pty = app.state::<Arc<PtyManager>>();
     let root = app.state::<Arc<crate::root_chat::RootChatState>>();
-    fleet.running_sessions().iter().any(|sid| pty.has(sid)) || root.any_running()
+    // A job (`conduit run`) is a child of Conduit and is killed on quit, unlike a session
+    // kept alive under tmux. It used to end with no question asked.
+    let jobs = app.state::<Arc<crate::jobs::Jobs>>();
+    fleet.running_sessions().iter().any(|sid| pty.has(sid))
+        || root.any_running()
+        || jobs.running_count() > 0
 }
 
 /// Whether any agent is actively working (live-PTY-checked). The frontend `live` map can lag
@@ -4788,6 +4793,7 @@ pub fn run() {
             root_chat::root_chat_send,
             root_chat::root_chat_stop,
             root_chat::root_chat_history,
+            root_chat::root_chat_running,
             list_board,
             set_board_enabled,
             board_add_card,

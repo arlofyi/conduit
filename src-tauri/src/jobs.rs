@@ -433,6 +433,11 @@ impl Jobs {
 
     /// Sessions whose agent has a job still running. Such a session is busy: stopping it
     /// for being idle would end work its agent is waiting on.
+    /// How many jobs have not ended. The quit guard asks: quitting kills them.
+    pub fn running_count(&self) -> usize {
+        self.lock().jobs.iter().filter(|j| j.exit.is_none()).count()
+    }
+
     pub fn busy_owners(&self) -> HashSet<String> {
         self.lock()
             .jobs

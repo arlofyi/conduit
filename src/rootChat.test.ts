@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  historyOnOpen,
   appendItem,
   canSend,
   chatOptionsLabel,
@@ -141,5 +142,21 @@ describe("forkNotice", () => {
       '"Planning" started a new room: "Auth deep dive". It keeps the same projects and settings.',
     );
     expect(forkNotice(undefined, "Auth deep dive").startsWith("A room started")).toBe(true);
+  });
+});
+
+describe("historyOnOpen", () => {
+  it("takes the transcript for a room at rest", () => {
+    expect(historyOnOpen([1, 2, 3], [1], false)).toEqual([1]);
+    expect(historyOnOpen(undefined, [1, 2], false)).toEqual([1, 2]);
+  });
+  it("keeps a running turn's streamed lines when the transcript is behind them", () => {
+    expect(historyOnOpen([1, 2, 3], [1], true)).toEqual([1, 2, 3]);
+    expect(historyOnOpen([1, 2, 3], [], true)).toEqual([1, 2, 3]);
+  });
+  it("takes the transcript for a running room once it has as much or more", () => {
+    expect(historyOnOpen([1], [1, 2], true)).toEqual([1, 2]);
+    expect(historyOnOpen([1, 2], [3, 4], true)).toEqual([3, 4]);
+    expect(historyOnOpen(undefined, [1], true)).toEqual([1]);
   });
 });

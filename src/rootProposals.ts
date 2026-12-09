@@ -41,13 +41,24 @@ export function removeDecision(list: PendingDecision[], id: string): PendingDeci
  * following it to the work is coherent — the toast says which project, because the jump
  * is otherwise unexplained.
  */
-export function approvalFocus(d: Pick<PendingDecision, "projectId" | "projectName">): {
+export function approvalFocus(
+  d: Pick<PendingDecision, "projectId" | "projectName">,
+  /** Whether this window lists the card's project. A card lives a day, so the profile can
+   *  have been switched since it was raised; its project is then hidden here. */
+  listedHere = true,
+): {
   projectId: string;
+  /** False: stay where you are. Navigating would land on a project the sidebar does not
+   *  show. The session still starts (the headless starter needs no page). */
+  navigate: boolean;
   toast: string;
 } {
   return {
     projectId: d.projectId,
-    toast: `Started work in ${d.projectName}.`,
+    navigate: listedHere,
+    toast: listedHere
+      ? `Started work in ${d.projectName}.`
+      : `Started work in ${d.projectName}, which belongs to another profile. Switch to that profile to see the session.`,
   };
 }
 

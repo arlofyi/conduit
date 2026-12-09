@@ -5,6 +5,15 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — opening a room while its reply was arriving could drop the lines already shown.**
+  A running turn's lines are kept until the saved conversation has caught up with them.
+- **Fixed — a room opened in a second window while its turn ran showed no activity mark and no Stop.**
+  The window now asks whether a turn is running when the room is opened.
+- **Fixed — approving a dispatch for a project in another profile jumped to a project the sidebar did not list.**
+  The work still starts; the message says which profile the project is in instead of
+  moving you there.
+- **Fixed — quitting ended running `conduit run` jobs without asking.**
+  The quit question now counts running jobs and says they will be stopped.
 - **Fixed — what a session reported back to its orchestrator could only be read by agents.**
   The Activity tab has a Fleet section once a session has reported: the brief each
   started session was given, the result it handed back with its outcome and files (click

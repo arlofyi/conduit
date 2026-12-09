@@ -784,6 +784,14 @@ pub fn root_chat_stop(chat_id: String, state: State<Arc<RootChatState>>) {
     state.stop(&chat_id);
 }
 
+/// Whether a turn is running for this room right now. A window's own "running" mark is
+/// set when IT sends; one opened or reloaded while a turn runs asks here, or it shows
+/// lines arriving with no pulse and no Stop.
+#[tauri::command]
+pub fn root_chat_running(chat_id: String, state: State<Arc<RootChatState>>) -> bool {
+    state.is_running(&chat_id)
+}
+
 /// Parse a chat's transcript into renderable items. Shared by the `root_chat_history`
 /// command and root_mcp's `chat_read`, so the two can never drift.
 /// Copy every Claude room's transcript into Conduit's mirror. Startup, off the main thread.

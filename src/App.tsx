@@ -1,3 +1,4 @@
+import { quitJobsLine, runningJobCount, type Job } from "./jobs";
 import { useEffect, useRef, useState, useCallback } from "react";
 import type { SessionMoved } from "./appControl";
 import { listen } from "@tauri-apps/api/event";
@@ -936,6 +937,19 @@ export default function App() {
             // The frontend `live` map can lag the Rust hook mirror; consult the authoritative
             // Rust signal too so a real running agent never gets silently killed on quit.
             const rustRunning = await invoke<boolean>("any_agent_running").catch(() => false);
+            // Jobs are killed on quit (Rust holds the quit for them too).
+            const jobsLine = quitJobsLine(
+              runningJobCount(await invoke<Job[]>("jobs_list").catch(() => [] as Job[])),
+            );
+            if (running.length === 0 && !rustRunning && jobsLine) {
+              const okJobs = await ask(`${jobsLine} Quit?`, {
+                title: "Conduit",
+                kind: "warning",
+                okLabel: "Quit Anyway",
+                cancelLabel: "Cancel",
+              });
+              if (!okJobs) return;
+            }
             if (running.length > 0 || rustRunning) {
               const names = running.map((s) => s.name).join(", ");
               const who = names || "an agent";
@@ -948,10 +962,11 @@ export default function App() {
               const persists = cur.persistSessions && cur.tmuxAvailable !== false;
               const subject = plural ? `${running.length} sessions are` : `${who} is`;
               const suffix = names && plural ? ` (${names})` : "";
+              const jobsTail = jobsLine ? ` ${jobsLine}` : "";
               const okRun = await ask(
-                persists
+                (persists
                   ? `${subject} still working${suffix}. Quit? ${plural ? "They" : "It"} will keep running in the background, and Conduit will reattach next launch.`
-                  : `${subject} still working${suffix}. Quit and stop ${plural ? "them" : "it"}? Conversation history is kept.`,
+                  : `${subject} still working${suffix}. Quit and stop ${plural ? "them" : "it"}? Conversation history is kept.`) + jobsTail,
                 {
                   title: "Conduit",
                   kind: persists ? "info" : "warning",

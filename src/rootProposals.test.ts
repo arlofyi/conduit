@@ -46,6 +46,13 @@ describe("approvalFocus", () => {
     expect(approvalFocus(card).projectId).toBe("p-other");
   });
 
+  it("does not navigate to a project this window does not list, and says where it is", () => {
+    const hidden = approvalFocus(d("dp-1"), false);
+    expect(hidden.navigate).toBe(false);
+    expect(hidden.toast).toContain("another profile");
+    expect(approvalFocus(d("dp-1")).navigate).toBe(true);
+  });
+
   it("names the project in the toast, because the approval navigates", () => {
     expect(approvalFocus(d("dp-1")).toast).toContain("conduit");
   });
