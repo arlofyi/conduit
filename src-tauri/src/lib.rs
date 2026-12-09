@@ -18,6 +18,7 @@ mod bridge;
 mod bridge_protocol;
 mod bridge_view;
 mod broker;
+mod browser_lib;
 mod claude_status;
 mod claude_usage;
 // `pub` so `tests/cli_open.rs` can drive the real handler with a real shim process.
@@ -1182,6 +1183,31 @@ struct TmuxInfo {
     /// already installed -- a hardcoded `brew install tmux` is wrong on every Linux and on a
     /// Mac without Homebrew.
     install: Option<tmux::InstallHint>,
+}
+
+/// Whether the in-app browser can be used here: Chrome, and the driver library. Stats
+/// only, no process started.
+#[tauri::command(async)]
+fn browser_fact() -> browser_lib::BrowserFact {
+    browser_lib::fact(&crate::store::data_dir())
+}
+
+/// Downloads and installs the browser's driver library. On the blocking pool: the
+/// download may take two minutes.
+#[tauri::command]
+async fn browser_lib_install() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| browser_lib::install(&crate::store::data_dir()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn browser_lib_remove() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        browser_lib::remove(&browser_lib::lib_dir(&crate::store::data_dir()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// What the welcome's computer check found. Async: it starts processes (a login shell for
@@ -4633,6 +4659,9 @@ pub fn run() {
             pty_is_running,
             tmux_available,
             setup_facts,
+            browser_fact,
+            browser_lib_install,
+            browser_lib_remove,
             session_context,
             session_subagents,
             search_transcripts,
