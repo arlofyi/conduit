@@ -2,7 +2,12 @@
 //! under `<dataDir>/plugin-agent/<id>/`. Only the bytes that were hashed at approval
 //! are written, never a re-read of the plugin folder. Skill text is never logged.
 
-use crate::plugins::{is_valid_id, PluginManifest};
+use crate::plugins::{
+    is_app_runtime, is_valid_id, parse_manifest, read_bundle, validate_manifest,
+    McpServerContribution, PluginManifest, PluginRecord,
+};
+use crate::store::Store;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn base_dir() -> PathBuf {
@@ -13,10 +18,123 @@ fn snapshot_dir_in(base: &Path, id: &str) -> PathBuf {
     base.join(id)
 }
 
-/// `<dataDir>/plugin-agent/<id>/`. (First reader arrives with the session spawn wiring.)
-#[allow(dead_code)]
-pub fn snapshot_dir(id: &str) -> PathBuf {
-    snapshot_dir_in(&base_dir(), id)
+/// One approved, enabled app plugin as a session sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contributor {
+    pub id: String,
+    pub has_skills: bool,
+    pub servers: BTreeMap<String, McpServerContribution>,
+}
+
+/// Every plugin that passes `may_run` right now (none in a no-plugins launch).
+/// Reads the plugins folder; a plugin that cannot be read contributes nothing.
+pub fn contributors(store: &Store) -> Vec<Contributor> {
+    let records = store.list_plugins();
+    if !records.iter().any(|r| r.enabled) {
+        return Vec::new();
+    }
+    contributors_in(
+        &crate::plugins::plugins_dir(),
+        &records,
+        crate::plugin_app::safe_mode(),
+    )
+}
+
+/// `contributors` over an explicit folder and records. Only enabled records are
+/// looked at; a folder whose manifest is not an app plugin is not read further.
+/// The servers come from the very manifest bytes whose hash `may_run` checks.
+fn contributors_in(
+    plugins_dir: &Path,
+    records: &[PluginRecord],
+    safe_mode: bool,
+) -> Vec<Contributor> {
+    if safe_mode {
+        return Vec::new();
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    records
+        .iter()
+        .filter(|r| r.enabled && is_valid_id(&r.id))
+        .filter_map(|rec| {
+            let dir = plugins_dir.join(&rec.id);
+            // Cheap first look: a worker plugin's main is never read here.
+            let quick = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
+            if !is_app_runtime(&parse_manifest(&quick).ok()?) {
+                return None;
+            }
+            let bundle = read_bundle(&dir).ok()?;
+            let m = parse_manifest(std::str::from_utf8(&bundle.manifest_raw).ok()?).ok()?;
+            let problems = validate_manifest(&m, &rec.id, version);
+            crate::plugin_app::may_run(&m, &problems, Some(rec), &bundle.hash).ok()?;
+            Some(Contributor {
+                id: rec.id.clone(),
+                has_skills: !m.contributes.skills.is_empty(),
+                servers: m.contributes.mcp_servers,
+            })
+        })
+        .collect()
+}
+
+/// PURE. The snapshot directories to pass as extra `--plugin-dir`s: one per
+/// contributor with skills whose snapshot exists. Never the live plugin folder.
+pub fn plugin_dirs(
+    contributors: &[Contributor],
+    exists: impl Fn(&Path) -> bool,
+    base: &Path,
+) -> Vec<PathBuf> {
+    contributors
+        .iter()
+        .filter(|c| c.has_skills)
+        .map(|c| snapshot_dir_in(base, &c.id))
+        .filter(|d| exists(d))
+        .collect()
+}
+
+/// `plugin_dirs` over the real snapshots (`<dataDir>/plugin-agent/<id>/`), as
+/// strings for `--plugin-dir`.
+pub fn session_plugin_dirs(contributors: &[Contributor]) -> Vec<String> {
+    plugin_dirs(contributors, Path::is_dir, &base_dir())
+        .into_iter()
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// PURE. `conduit-plugin-<id>-<name>`.
+pub fn server_key(plugin_id: &str, name: &str) -> String {
+    format!("conduit-plugin-{plugin_id}-{name}")
+}
+
+/// PURE. The `{"mcpServers": {...}}` block for a session, or None when there is
+/// nothing to add. A private session and one with its own MCP allowlist get none.
+pub fn mcp_block(contributors: &[Contributor], private: bool, strict: bool) -> Option<String> {
+    if private || strict {
+        return None;
+    }
+    let mut servers = serde_json::Map::new();
+    for c in contributors {
+        for (name, s) in &c.servers {
+            let v = if s.command.is_empty() {
+                serde_json::json!({ "type": "http", "url": s.url })
+            } else {
+                let mut o = serde_json::Map::new();
+                o.insert("command".into(), s.command.clone().into());
+                if !s.args.is_empty() {
+                    o.insert("args".into(), serde_json::json!(s.args));
+                }
+                if !s.env.is_empty() {
+                    o.insert("env".into(), serde_json::json!(s.env));
+                }
+                serde_json::Value::Object(o)
+            };
+            // Ids and names may both hold `-`, so `foo`+`bar-x` and `foo-bar`+`x` share a
+            // key. The first keeps it: one plugin never replaces another's server.
+            servers.entry(server_key(&c.id, name)).or_insert(v);
+        }
+    }
+    if servers.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({ "mcpServers": servers }).to_string())
 }
 
 /// Write the snapshot of `skills` into a fresh sibling directory, then swap it in.
@@ -201,6 +319,201 @@ mod tests {
         assert!(d.join("skills/a").exists());
         assert!(!d.join("skills/b").exists());
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    fn stdio(command: &str, args: &[&str], env: &[(&str, &str)]) -> McpServerContribution {
+        McpServerContribution {
+            command: command.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            url: String::new(),
+        }
+    }
+
+    fn http(url: &str) -> McpServerContribution {
+        McpServerContribution {
+            url: url.into(),
+            ..Default::default()
+        }
+    }
+
+    fn contributor(
+        id: &str,
+        has_skills: bool,
+        servers: &[(&str, McpServerContribution)],
+    ) -> Contributor {
+        Contributor {
+            id: id.into(),
+            has_skills,
+            servers: servers
+                .iter()
+                .map(|(n, s)| (n.to_string(), s.clone()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn server_keys_are_namespaced() {
+        assert_eq!(server_key("linear", "api"), "conduit-plugin-linear-api");
+        for reserved in [
+            "conduit-app",
+            "conduit-fleet",
+            "conduit-root",
+            "conduit-machines",
+            "conduit-docs",
+        ] {
+            // Every key carries the prefix, which no built-in server name has.
+            assert!(!reserved.starts_with("conduit-plugin-"));
+            assert_ne!(server_key("app", "x"), reserved);
+        }
+    }
+
+    #[test]
+    fn private_and_strict_sessions_get_no_servers() {
+        let cs = vec![contributor(
+            "linear",
+            false,
+            &[("api", stdio("x", &[], &[]))],
+        )];
+        assert!(mcp_block(&cs, false, false).is_some());
+        assert!(mcp_block(&cs, true, false).is_none());
+        assert!(mcp_block(&cs, false, true).is_none());
+        assert!(mcp_block(&cs, true, true).is_none());
+    }
+
+    #[test]
+    fn the_block_has_both_shapes_and_no_empty_fields() {
+        let cs = vec![
+            contributor(
+                "linear",
+                true,
+                &[
+                    ("api", stdio("node", &["srv.js", "--x"], &[("TOKEN", "t")])),
+                    ("bare", stdio("bin", &[], &[])),
+                ],
+            ),
+            contributor("web", false, &[("remote", http("https://e.com/mcp"))]),
+        ];
+        let block = mcp_block(&cs, false, false).unwrap();
+        let got: serde_json::Value = serde_json::from_str(&block).unwrap();
+        let want = serde_json::json!({
+            "mcpServers": {
+                "conduit-plugin-linear-api": {
+                    "command": "node",
+                    "args": ["srv.js", "--x"],
+                    "env": {"TOKEN": "t"}
+                },
+                "conduit-plugin-linear-bare": {"command": "bin"},
+                "conduit-plugin-web-remote": {"type": "http", "url": "https://e.com/mcp"}
+            }
+        });
+        assert_eq!(got, want);
+        // It merges like every other block.
+        let merged = crate::agent::add_mcp_block(
+            Some(r#"{"mcpServers":{"conduit-app":{"type":"http","url":"u"}}}"#),
+            &block,
+        );
+        let merged: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(merged["mcpServers"].as_object().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_colliding_key_is_never_replaced_by_a_later_plugin() {
+        let cs = vec![
+            contributor("foo", false, &[("bar-x", stdio("first", &[], &[]))]),
+            contributor("foo-bar", false, &[("x", stdio("second", &[], &[]))]),
+        ];
+        let v: serde_json::Value =
+            serde_json::from_str(&mcp_block(&cs, false, false).unwrap()).unwrap();
+        assert_eq!(
+            v["mcpServers"]["conduit-plugin-foo-bar-x"]["command"],
+            "first"
+        );
+    }
+
+    #[test]
+    fn no_servers_is_none() {
+        let cs = vec![contributor("a", true, &[]), contributor("b", true, &[])];
+        assert!(mcp_block(&cs, false, false).is_none());
+        assert!(mcp_block(&[], false, false).is_none());
+    }
+
+    #[test]
+    fn only_contributors_with_a_snapshot_give_a_dir() {
+        let b = PathBuf::from("/data/plugin-agent");
+        let cs = vec![
+            contributor("one", true, &[]),
+            contributor("two", true, &[]),
+            contributor("three", false, &[("s", stdio("x", &[], &[]))]),
+        ];
+        let present = b.join("one");
+        let dirs = plugin_dirs(&cs, |p| p == present, &b);
+        assert_eq!(dirs, vec![b.join("one")]);
+        // A contributor without skills never gives a dir, even if a folder exists.
+        let dirs = plugin_dirs(&cs, |_| true, &b);
+        assert_eq!(dirs, vec![b.join("one"), b.join("two")]);
+    }
+
+    fn write_plugin(plugins: &Path, id: &str, runtime: &str, contributes: &str) {
+        let dir = plugins.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let api = if runtime == "app" {
+            r#","apiVersion":1"#
+        } else {
+            ""
+        };
+        std::fs::write(
+            dir.join("manifest.json"),
+            format!(
+                r#"{{"id":"{id}","name":"N","version":"1.0.0","minAppVersion":"0.1.0","runtime":"{runtime}"{api},"contributes":{contributes}}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("main.js"), "module.exports = {}").unwrap();
+    }
+
+    fn approved(plugins: &Path, id: &str) -> crate::plugins::PluginRecord {
+        crate::plugins::PluginRecord {
+            id: id.into(),
+            enabled: true,
+            consented_hash: crate::plugins::read_bundle(&plugins.join(id)).unwrap().hash,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_disabled_edited_or_worker_plugin_is_not_a_contributor() {
+        let plugins = base();
+        let srv = r#"{"mcpServers":{"api":{"command":"x"}}}"#;
+        write_plugin(&plugins, "good", "app", srv);
+        write_plugin(&plugins, "off", "app", srv);
+        write_plugin(&plugins, "edited", "app", srv);
+        write_plugin(&plugins, "worker", "worker", "{}");
+        let good = approved(&plugins, "good");
+        let mut off = approved(&plugins, "off");
+        off.enabled = false;
+        let edited = approved(&plugins, "edited");
+        std::fs::write(plugins.join("edited").join("main.js"), "changed").unwrap();
+        let worker = approved(&plugins, "worker");
+        let unknown = crate::plugins::PluginRecord {
+            id: "../escape".into(),
+            enabled: true,
+            dev: true,
+            ..Default::default()
+        };
+        let records = vec![good, off, edited, worker, unknown];
+
+        let got = contributors_in(&plugins, &records, false);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, "good");
+        assert!(!got[0].has_skills);
+        assert_eq!(got[0].servers.keys().collect::<Vec<_>>(), vec!["api"]);
+
+        assert!(contributors_in(&plugins, &records, true).is_empty());
+        let _ = std::fs::remove_dir_all(&plugins);
     }
 
     #[test]

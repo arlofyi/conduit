@@ -599,8 +599,48 @@ fn pty_spawn(
         }
         _ => mcp_config_path,
     };
+    // App plugins: every approved, enabled full-access plugin (`plugin_app::may_run`, none
+    // in a no-plugins launch) gives a real Claude session its skills -- the snapshot taken
+    // at approval, never the live folder -- and, unless the session is private or has its
+    // own MCP allowlist, its MCP servers. Delivered like app control, never strict. A
+    // plugin that cannot be read contributes nothing; nothing here fails the spawn.
+    let plugin_contributors =
+        if !shell_only && (is_claude_session || agent == crate::agent::AgentId::CommandCode) {
+            plugin_agent::contributors(&store)
+        } else {
+            Vec::new()
+        };
+    let plugin_block = plugin_agent::mcp_block(
+        &plugin_contributors,
+        store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id),
+        strict_mcp,
+    );
+    let mcp_config_path = match (&plugin_block, is_claude_session) {
+        (Some(block), true) => {
+            let existing = mcp_config_path
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            let path = crate::store::data_dir().join(format!("session-mcp-{session_id}.json"));
+            match write_owner_only(
+                &path,
+                &crate::agent::add_mcp_block(existing.as_deref(), block),
+            ) {
+                Ok(()) => Some(path.to_string_lossy().to_string()),
+                Err(e) => {
+                    crate::diag::warn(
+                        "spawn",
+                        format!(
+                            "plugin mcp-config write failed ({e}); starting without plugin servers"
+                        ),
+                    );
+                    mcp_config_path
+                }
+            }
+        }
+        _ => mcp_config_path,
+    };
     // Conduit's own skills, as bundled plugins: `conduit` for every real Claude session,
-    // `machines` only beside the machines server.
+    // `machines` only beside the machines server; then the app plugins' snapshots.
     let mut extra_plugin_dirs: Vec<String> = Vec::new();
     if !shell_only && is_claude_session {
         let mut add = |name: &str| {
@@ -612,6 +652,7 @@ fn pty_spawn(
         if machines_block.is_some() {
             add("conduit-machines-plugin");
         }
+        extra_plugin_dirs.extend(plugin_agent::session_plugin_dirs(&plugin_contributors));
     }
 
     // Feature 4 silo: a siloed session (under private mode) must not stream its output to any
@@ -777,6 +818,7 @@ fn pty_spawn(
                     .iter()
                     .chain(app_block.iter())
                     .chain(docs_block.iter())
+                    .chain(plugin_block.iter())
                 {
                     let file = std::path::Path::new(&wt_path).join(rel);
                     let existing = std::fs::read_to_string(&file).ok();
