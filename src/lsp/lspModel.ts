@@ -99,13 +99,47 @@ export interface LspChip {
   command?: string;
 }
 
-/** The words for the editor's status chip, and what hovering it says. */
-export function chipFor(decision: "start" | "ask" | "no", status: LspStatus | null): LspChip | null {
+/**
+ * The server a file of this language would be opened at, named before one runs. Mirrors
+ * `Kind::name` and `find_server` in `lsp_host.rs`: which TypeScript server it is depends
+ * on the project's own TypeScript (version 7 is its own server), and only Rust knows that
+ * once it looks, so both are named. Null for a language with no server.
+ */
+export function serverNameFor(languageId: string | null | undefined): string | null {
+  if (languageId === "rust") return "rust-analyzer";
+  if (languageId === "typescript" || languageId === "javascript") {
+    return "the project's own tsc, or typescript-language-server";
+  }
+  return null;
+}
+
+/** The question asked before the first server starts in a project. The yes covers every
+ *  language in the project, so it says which server this file needs AND that. */
+export function startQuestion(languageId: string | null | undefined): string {
+  const server = serverNameFor(languageId);
+  return (
+    `Start a language server for this project?\n\n` +
+    (server ? `This file needs ${server}. ` : "") +
+    "It gives completion, hover, go to definition and errors as you type. It is a program from this project or your computer, and it runs code the project names (TypeScript plugins, Rust build scripts), the same as opening the folder in another editor.\n\n" +
+    "Saying yes covers TypeScript, JavaScript and Rust files in this project."
+  );
+}
+
+/** The words for the editor's status chip, and what hovering it says. `languageId` is the
+ *  open file's, so the chip can name the server before one runs. */
+export function chipFor(
+  decision: "start" | "ask" | "no",
+  status: LspStatus | null,
+  languageId?: string | null,
+): LspChip | null {
   if (decision === "no") return null;
   if (decision === "ask") {
+    const server = serverNameFor(languageId);
     return {
-      label: "Start language server",
-      title: "Completion, hover, go to definition and errors as you type. It runs code this project names, like opening the folder in another editor.",
+      label: languageId === "rust" ? "Start rust-analyzer" : server ? "Start TypeScript server" : "Start language server",
+      title:
+        (server ? `For this file: ${server}. ` : "") +
+        "Completion, hover, go to definition and errors as you type. It runs code this project names, like opening the folder in another editor.",
       action: "start",
     };
   }
@@ -123,16 +157,18 @@ export function chipFor(decision: "start" | "ask" | "no", status: LspStatus | nu
   }
   if (status.state === "missing") {
     const command = status.detail?.trim() || undefined;
+    const name = status.server ?? serverNameFor(languageId);
+    const what = name ? `${name[0].toUpperCase()}${name.slice(1)} is not installed.` : "Not installed.";
     return {
-      label: "No language server",
-      title: command ? `Not installed. To install: ${command}` : "Not installed.",
+      label: status.server ? `No ${status.server}` : "No language server",
+      title: command ? `${what} To install: ${command}` : what,
       action: "retry",
       actionLabel: "Check again",
       command,
     };
   }
   return {
-    label: "Language server failed",
+    label: status.server ? `${status.server} failed` : "Language server failed",
     title: status.detail ?? "It did not start.",
     action: "retry",
     actionLabel: "Try again",

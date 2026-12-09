@@ -9,7 +9,7 @@ import { LARGE_FILE_LINES, isLargeFile } from "../autoSave";
 import { enclosing, symbolsOf, type Sym } from "../symbols";
 import { attach as attachLsp, onLspStopped } from "../lsp/lspClient";
 import { createReadCache } from "../fileReadCache";
-import { chipFor, hasServerFor, lspDecision, type LspStatus } from "../lsp/lspModel";
+import { chipFor, hasServerFor, lspDecision, startQuestion, type LspStatus } from "../lsp/lspModel";
 import { confirmDialog } from "../confirmDialog";
 import {
   anchorOf,
@@ -1019,11 +1019,9 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
     const t = window.setTimeout(() => setLspCopied(false), 1600);
     return () => window.clearTimeout(t);
   }, [lspCopied]);
-  const lspChip = chipFor(decision, lsp && lsp.path === activePath ? lsp.status : null);
+  const lspChip = chipFor(decision, lsp && lsp.path === activePath ? lsp.status : null, langId);
   const onStartLsp = async () => {
-    const ok = await confirmDialog(
-      "Start a language server for this project?\n\nIt gives completion, hover, go to definition and errors as you type. It is a program from this project or your computer, and it runs code the project names (TypeScript plugins, Rust build scripts), the same as opening the folder in another editor.",
-    );
+    const ok = await confirmDialog(startQuestion(langId));
     // A cancel is "not now", not "never": a stored no would hide the only way back.
     if (ok) useStore.getState().setLspChoice(projectId, "yes");
   };
