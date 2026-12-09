@@ -5,6 +5,11 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — the Work page.** Work is now a task tracker for you, your hired agents and each
+  project's Lead: a board and a list, quick add, filters, subtasks, comments and hand-off.
+  A task can start a session in its project, its card shows that session's state, and
+  handing a task to a project runs its Lead. The open task stays open across Back, Forward
+  and a reload, and the sidebar counts the tasks that are with you.
 - **Added — a Now page you can work from.** Now shows what is waiting on you, what is running and what finished, across the projects this window shows, with a summary line and a count for each. A session that needs you says how long it has waited and what for.
 - **Added — answer from Now.** A question or a tool permission Conduit is holding is answered on the session's own card on Now, with the same choices as before. While Now is showing, that item is drawn there and not also in the corner of the window. Work a room proposes to start is listed there too.
 - **Added — reply to a session without opening it.** A waiting, finished or idle session has a message box on Now. A stopped Claude session is started with your message as its first prompt; when a message cannot be delivered, the page says why and keeps your text.
