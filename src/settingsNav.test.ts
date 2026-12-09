@@ -28,7 +28,9 @@ describe("settings nav", () => {
   });
 
   it("needs every typed word, in any order and case", () => {
-    expect(ids("KEY openrouter")).toEqual(["endpoints"]);
+    // Both pages hold an OpenRouter preset and an API key field.
+    expect(ids("KEY openrouter")).toEqual(["localmodels", "endpoints"]);
+    expect(ids("POOL openrouter")).toEqual(["endpoints"]);
     expect(ids("openrouter zebra")).toEqual([]);
   });
 
