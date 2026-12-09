@@ -19,6 +19,11 @@ All notable changes to Conduit are documented here. This project uses
   back. The board's toolbar and Settings → General now list that and can turn it off.
 - **Fixed — adding a card could add it twice.** Pressing Enter in the new-card box could
   add the card a second time, and Escape could add it once.
+- **Fixed — a damaged saved setting could blank the window.** A stored MCP server list of
+  the wrong shape stopped Conduit at launch with an empty window, and a damaged canvas
+  could break the canvas page. Saved settings are now read field by field: a bad value
+  falls back to its default, and an MCP list that cannot be read is kept as a backup
+  instead of being written over.
 - **Fixed — board actions failed without a word.** A card that could not be added, moved or
   answered at a gate now says why, in place, and the typed title is kept. A board that
   cannot be read says so instead of showing "Loading board" for good. A blocked card no

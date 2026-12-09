@@ -103,6 +103,66 @@ export const LIVE_ZOOM_MIN = 0.55;
 
 export const emptyCanvas = (): CanvasState => ({ nodes: [], pan: { x: 0, y: 0 }, zoom: 1 });
 
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const plain = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const boxed = (v: Record<string, unknown>) => finite(v.x) && finite(v.y) && finite(v.w) && finite(v.h);
+
+/**
+ * The canvas from a value parsed out of storage, or null when the value is not a canvas at
+ * all (`null`, a number, an array), which the caller treats as unreadable and backs up.
+ *
+ * Valid JSON of the right outer shape can still carry a field of the wrong type, and each
+ * one used to surface as a throw on the canvas page, which has no error boundary (it holds
+ * terminals): `pan: null` at the first `canvas.pan.x`, `sections: {}` at the first `.map`.
+ * So every field is read by type. A bad pan or zoom falls back to the default; a node,
+ * note or section that is not whole is dropped, as a node from before the board went
+ * global (no `projectId`) already was. Keys this build does not know are kept, so a value
+ * written by a newer build survives a round trip.
+ */
+export function canvasFromStored(parsed: unknown): CanvasState | null {
+  if (!plain(parsed)) return null;
+  const base = emptyCanvas();
+  const out: CanvasState = { ...(parsed as object), ...base };
+  if (plain(parsed.pan) && finite(parsed.pan.x) && finite(parsed.pan.y)) {
+    out.pan = { x: parsed.pan.x, y: parsed.pan.y };
+  }
+  if (finite(parsed.zoom) && parsed.zoom > 0) out.zoom = parsed.zoom;
+  if (Array.isArray(parsed.nodes)) {
+    for (const n of parsed.nodes) {
+      if (!plain(n) || typeof n.ref !== "string" || typeof n.projectId !== "string") continue;
+      if (!finite(n.x) || !finite(n.y)) continue;
+      const node: CanvasNode = { ref: n.ref, projectId: n.projectId, x: n.x, y: n.y };
+      if (finite(n.w) && finite(n.h)) {
+        node.w = n.w;
+        node.h = n.h;
+      }
+      out.nodes.push(node);
+    }
+  }
+  delete out.notes;
+  if (Array.isArray(parsed.notes)) {
+    out.notes = [];
+    for (const n of parsed.notes) {
+      if (!plain(n) || typeof n.id !== "string" || typeof n.text !== "string" || !boxed(n)) continue;
+      const note: CanvasNote = { id: n.id, x: n.x as number, y: n.y as number, w: n.w as number, h: n.h as number, text: n.text };
+      if (typeof n.linkedRef === "string") note.linkedRef = n.linkedRef;
+      out.notes.push(note);
+    }
+  }
+  delete out.sections;
+  if (Array.isArray(parsed.sections)) {
+    out.sections = [];
+    for (const n of parsed.sections) {
+      if (!plain(n) || typeof n.id !== "string" || typeof n.title !== "string" || !boxed(n)) continue;
+      const sec: CanvasSection = { id: n.id, x: n.x as number, y: n.y as number, w: n.w as number, h: n.h as number, title: n.title };
+      if (finite(n.color)) sec.color = n.color;
+      out.sections.push(sec);
+    }
+  }
+  return out;
+}
+
 export const clampZoom = (z: number): number => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
 
 /**
