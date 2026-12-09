@@ -1,253 +1,145 @@
-# Conduit
+<p align="center">
+  <img src="src-tauri/icons/128x128@2x.png" width="96" alt="">
+</p>
 
-**Run multiple _real_ coding-agent terminals across your projects — Claude Code, Codex, Gemini, Antigravity, OpenCode, Command Code, Hermes Agent, and Conduit Code, each a live CLI session — side by side in one window.**
+<h1 align="center">Conduit</h1>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB.svg)](https://tauri.app)
+<p align="center">
+  <strong>Your whole team of coding agents, in one window.</strong><br>
+  Run Claude Code, Codex, Gemini and five more side by side as real terminals,<br>
+  give every project a Lead that drives them, and keep an eye on all of it from your phone.
+</p>
 
-Not a chat UI. Not a TUI. Conduit embeds genuine agent CLIs — Claude Code, Codex,
-Gemini, Antigravity, OpenCode, Command Code, Hermes Agent, and Conduit Code — in a real PTY per session, and
-lets you arrange those sessions (and real editor tabs) into side-by-side editor groups — with a
-file tree, a Monaco editor, a branch-lane git graph, as many shells per session as you want,
-a Conductor that can orchestrate the whole fleet, and a phone app to keep an eye on all of it.
+<p align="center">
+  <a href="https://github.com/arlofyi/conduit/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/arlofyi/conduit?label=download&color=2ea44f"></a>
+  <img alt="macOS, Windows, Linux" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-555">
+  <a href="./LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  <a href="https://tauri.app"><img alt="Built with Tauri v2" src="https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB"></a>
+</p>
 
-![Conduit on Windows with demo projects: the sidebar, a Claude session read as a conversation, and the right panel](docs/screenshots/desktop.png)
+<p align="center">
+  <a href="https://github.com/arlofyi/conduit/releases/latest"><strong>Download for macOS, Windows or Linux</strong></a>
+  &nbsp;·&nbsp; <a href="#conduit-on-your-phone">Phone app</a>
+  &nbsp;·&nbsp; <a href="#build-from-source">Build from source</a>
+</p>
 
-## Why
+![Conduit with three projects: the sidebar, two agents working in split panes, and the right column](docs/screenshots/hero.png)
 
-Running several Claude Code sessions usually means juggling terminal tabs or
-multiplexers. Conduit gives each session a real terminal _and_ an IDE-like shell
-around it — projects in a sidebar, sessions as tabs, and a workspace you can split
-to watch two agents work at once. Every terminal is the actual interactive `claude`
-binary, so `/resume`, your `CLAUDE.md`, and the original system prompt all work
-exactly as they do in a normal terminal.
+## Why Conduit
 
-> Conduit started as a native macOS SwiftUI app and was rebuilt on Tauri v2 to go
-> cross-platform while keeping the native feel — it now runs on macOS and Windows.
+Running several agents at once usually means a wall of terminal tabs, and no idea which one
+is waiting on you. Conduit gives each agent a real terminal and puts an IDE, an orchestrator
+and a notebook around them.
 
-## Features
+- **The real CLIs, not a wrapper.** Every session is the agent's own interactive program in
+  its own terminal, so `/resume`, your `CLAUDE.md`, your skills and your MCP servers work
+  exactly as they do on the command line.
+- **You always know who needs you.** Each session wears its agent's logo, ringed with what it
+  is doing. Questions and permission prompts surface as cards, on the desktop or the phone.
+- **Nothing dies when you look away.** Switch projects, close the window, even quit: agents
+  keep running (under `tmux`) and pick up where they left off.
+- **Local first.** Your code, conversations and notes stay on your computer. The phone talks
+  to it over your own Tailscale network, never through a Conduit server.
 
-- **Multiple agent CLIs** — run **Claude Code**, **OpenAI Codex**, **Google Gemini**,
-  **Google Antigravity** (`agy`), **OpenCode**, **Command Code**, and Nous Research's
-  **Hermes Agent** side by side. Pick a global default and override it per session; a
-  first-run welcome and a Settings panel detect which agents are on your `PATH` (and can one-click install the missing ones). Every
-  session wears its agent's own logo, ringed with what it's doing — loaded, working (a slow
-  pulse), needs you, or finished.
-- **A multi-group workspace, across projects** — open sessions and files as tabs, then
-  drag a tab sideways to reorder it or onto a pane's edge to split the center into
-  resizable groups (or use _Open to the Side_). Drag a session straight out of the sidebar
-  onto a pane to split beside it — **including a session from another project**, so two
-  repos can sit side by side. When panes hold more than one project, every tab carries its
-  project's name and colour and each pane wears that colour along its top edge. Watch
-  **multiple live agent sessions at once**.
-- **A global orchestration board** (`Cmd/Ctrl+Shift+C`, opt-in under Settings → General) —
-  a single canvas spanning every project, built by hand: drag sessions onto it from the sidebar and arrange them where
-  they mean something (nothing is placed for you). Draw titled, coloured **sections** to
-  group sessions and drag a section to move everything inside it. Click or rubber-band
-  **select**, move several sessions at once, and **undo/redo**. An **attention rail** lists
-  every session waiting on you across every project, sorted by how long, with edge markers
-  pointing at the ones currently off screen — click either to fly the camera there. Zoom in
-  or out and terminals stay sharp at every level (they redraw at the zoomed size instead of
-  stretching a bitmap) without ever rewrapping a running agent's output; zoomed-out cards
-  show the session's live status, wait time, project, and context use.
-- **Real terminals, kept alive** — each session runs the genuine agent CLI in a
-  PTY. Switching tabs, splitting groups, or switching projects never restarts it;
-  reloading the window re-attaches to the running process. On macOS (with `tmux`
-  installed) sessions even keep running after you quit Conduit and reattach warm on the
-  next launch.
-- **Pick up where you left off** — each project remembers its group/tab layout, and every
-  session resumes its own conversation (Claude via `--resume`; Antigravity, Command Code and
-  Hermes through their own resume flags). Conduit follows a Claude conversation past `/clear`,
-  so a restart reopens the work you were actually doing. Quitting — or deleting a session —
-  while an agent is still mid-task asks for confirmation first, and conversation history is
-  never lost.
-- **Sessions that start and stop themselves** (Settings → Sessions) — on launch only the agents
-  that were still working come back by themselves; every other session waits, showing where it
-  left off, until you click or type into it. Five minutes (configurable) after an agent
-  finishes, its session is stopped to free memory, keeping the conversation and scrollback. A
-  working agent, a Conductor, a session waiting on your answer, one whose background commands
-  or subagents are still running, and any session you mark **Keep running** are left alone.
-- **Read a session as a conversation** — a Chat button on each session tab (turn it on in
-  Settings → General) covers the terminal with a rendered chat: your prompts and the agent's
-  replies, tool calls folded into one-line summaries (`+N −M` for edits, failures kept on their
-  own line), plans, questions and compactions, a live "what it is doing now" line, and a
-  permission-mode chip that cycles normal / auto-accept / plan. The terminal keeps running
-  underneath, one click away.
-- **Answer questions and permissions from Conduit** — when Claude asks a multiple-choice
-  question (AskUserQuestion) or asks to run a tool, Conduit shows a card with the same choices
-  (numbered keys, multi-select, "Something else…", Allow / Deny) while the terminal's own
-  prompt stays live. The first answer anywhere wins: desktop, terminal or phone.
-- **A real editor (Monaco)** — open any file from the tree and edit it in place:
-  save, per-tab unsaved dots with hot exit, a diff viewer, quick open, find in
-  files, Markdown preview, and smart reload when an agent edits a file you have
-  open. Manage files in the tree (create / rename / delete / drag to move), and
-  Cmd-click file paths in any terminal to jump straight to the line.
-- **Conduit is a Claude Code IDE** — Claude sessions connect back to Conduit the way they
-  connect to VS Code: review proposed file changes in a side-by-side diff with Keep / Reject
-  (edit the proposal before keeping it), send an editor selection to a session
-  (right-click → _Send selection to Claude_), and let Claude open files in Conduit's editor.
-  Each session gets its own authenticated connection (Settings → General → _Announce as IDE_).
-- **New and cloned projects** — File → _New Project…_ creates a folder (git initialised) and
-  opens it; File → _Clone Repository…_ clones a URL with live progress and adds it.
-- **A command palette** (`Cmd/Ctrl+K`) — reach any action, session, project or Settings page by
-  typing, and search every past conversation Conduit can reach.
-- **`conduit .` from your terminal** — open a project the way `code .` does.
-  `conduit . --agent claude` also starts a session in it, and `--worktree <slug>`,
-  `--name <text>`, `--prompt-file <file>`, `--provider`, `--model` and `--effort` choose how it
-  starts, so one agent can launch another under conditions it picked. Conduit launches first
-  if it isn't running. Install the command from Settings → General.
-- **Branch-lane git graph** (History), a **Changes** view, and plain shells beside each
-  session: open, name and close as many as you need.
-- **Live status from agent hooks** — status dots (running / done / needs-you),
-  a context-window meter on every tab, a Session tab showing what a session runs on and
-  the subagents it started, and native notifications.
-- **Root chat (HQ)** — persistent chats above your projects for planning and project
-  management, on Claude or Antigravity. They know your registered projects, can read your
-  workspace, work GitHub through `gh`, share one memory, keep a private scratchpad, and
-  **dispatch work**: a proposed session becomes a card you approve, and it starts in the right
-  project. They never write code or run arbitrary commands; the tool policy enforces it, not
-  just the prompt.
-- **The Conductor — orchestrate your fleet** — one session per project that you talk
-  to in plain language: it sees every session's live status and branch, can
-  peek at a worker's recent output, and can **spawn**, **send to**, and **stop**
-  workers (each isolated in its own git worktree; stopping asks you first). It
-  coordinates a capability-aware, cost-conscious fleet across agent types, with
-  project-scoped missions, structured worker handback, and mailbox notes.
-- **A shared task board the fleet drives** (opt-in under Settings → General) — every project
-  gets a Kanban board stored in its own
-  repo (`.conduit/board/`, git-shared with your team) and opened as a full-screen **Board** tab:
-  drag and add cards, while live agent sessions **claim, move, and comment** on them through
-  `task_*` MCP tools so a fleet coordinates without colliding. A card can opt into a **stage-gate
-  workflow** (discovery → requirements → UX → architecture → plan → build → verify) with inline
-  role briefings, human sign-off gates, and a project knowledge bundle. With **Continuity** bundled,
-  sessions **hand off work with context** to one another and show **live presence** on cards.
-- **The Continuity view** (`Cmd/Ctrl+Shift+K`) — a live map of a project's sessions, each an
-  animal avatar linked to the sessions it messages, with a pulse on every message and visitors
-  from other projects dimmed. Answer agent questions from cards beside their avatars, and browse
-  tabs of everything the sessions recorded: Decisions, Handoffs, Tasks (expired claims shown as
-  expired), Files (two sessions editing one path is highlighted) and Activity.
-- **Profiles** — named workspaces for the sidebar (handy when streaming, so client projects
-  stay off screen). A profile can open in its own window, titled with its name, so two profiles
-  run side by side; closing a window leaves its sessions running.
-- **Multiple accounts per agent** — register any number of Claude / Antigravity
-  accounts (auto-discovered from your home directory, or added via a folder picker)
-  and assign one per session, per project, or globally; each session authenticates
-  as its account via config-dir redirection, so work and personal quotas never mix.
-- **A unified usage panel** — every account across Claude, Codex, Antigravity, and Command
-  Code in one sidebar readout: local token use, subscription **plan limits** (5-hour & weekly
-  windows), Antigravity's quota pools, and **OpenRouter spend** in dollars (against the key's
-  cap when it has one) — with configurable layouts (stacked / compact
-  summary / low-alerts-only / selected session) and low-quota warnings. Every meter reads
-  the same way — how much you've **used**, matching what `claude /usage` shows — with an
-  _Amount left_ preference that flips the number, the bar and the summary together. An
-  account whose quota couldn't be read says so rather than showing a clean bill of health.
-  Plus Claude **service status** from
-  [status.claude.com](https://status.claude.com) (click for component & incident
-  detail, with a **warning banner** when something's degraded).
-- **Model endpoints per agent: local GPUs and OpenRouter** — point OpenCode or Hermes at your
-  own GPU (Ollama, LM Studio, vLLM, llama.cpp, OpenWebUI, or any OpenAI-compatible endpoint) or
-  at **OpenRouter**'s hosted models from _Settings → Model endpoints_. Conduit detects running
-  servers, loads each catalogue with context window, price per million tokens and tool-calling
-  support, and can live-test that a model really makes native tool calls. An agent can hold
-  **several endpoints**, each with its own API key (held in memory only, never written to
-  disk), and your own agent config files are never edited.
-- **A Model tab per session** — shows what the selected session is actually running (agent,
-  model, reasoning, account, endpoint, price and context) and changes any of it. **Model
-  switches happen live** through the agent's own command (`/model` for Claude, Hermes and
-  Command Code), so the conversation survives, and a session can move between endpoints
-  mid-task. Changes that do need a restart apply themselves once the session is idle.
-- **An Agent tab** — what the session's agent knows and can reach: for Hermes its memory
-  documents (persona, what it inferred about you, what it remembered) and skills, editable in
-  place; for Claude the MCP servers the session loads.
-- **Agent routing** (Settings → Routing) — map task kinds (planning, implementation, review,
-  research, bulk) to an ordered chain of agents and models; the order is the fallback when an
-  agent is missing or out of quota.
-- **Private mode trust boundaries** — mark a session sensitive (siloed) and it stays
-  visible on your desktop but is withheld from other agents and from remote
-  streaming, with read/send policy gates on the fleet tools. A local-only session is never
-  given a cloud endpoint, not even through a live switch.
-- **A phone app (Android and iOS)** — your sessions, general chat and local web apps in your
-  pocket, connected to your computer over Tailscale. See [Conduit on your phone](#conduit-on-your-phone).
-- **Diagnostics, kept local** — errors, warnings and crashes go to a rotating log in Conduit's
-  data folder; Settings → About → Diagnostics shows this run's counts, opens the folder and
-  copies a redacted summary for a bug report. Nothing is sent anywhere.
-- **A sidebar that scales** — collapse projects (active work stays in view), drag
-  and drop to reorder projects and sessions, and per-session account tags.
-- **Auto-named sessions** (a tiny `claude -p` call titles a session from its first
-  prompt), a **shared MCP server matrix** (define a server once, toggle it per
-  agent), **Open in VS Code**, a native menu bar, and a warm Tokyo-Night-style
-  theme.
+## Eight agents, side by side
+
+**Claude Code, OpenAI Codex, Google Gemini, Google Antigravity, OpenCode, Command Code,
+Hermes Agent and Conduit Code.** Pick a default, override it per session, and route work by
+task: planning to one agent, bulk edits to a cheaper one, with a fallback when a plan's quota
+runs out. Usage meters for every account and agent sit in one bar.
+
+Split the workspace left, right, up or down to any depth, drag a session from the sidebar
+into a pane, and put two projects side by side. A file the agent names in the terminal opens
+in the editor beside it with one click.
+
+## A Lead for every project
+
+Click a project's name and you are talking to its **Lead**: an orchestrator that knows the
+project, starts sessions on the right agents, messages them, and reports back as they finish.
+It sees what you see, minus anything you marked private.
+
+![A project's Lead in conversation, with cards for the sessions it started](docs/screenshots/lead.png)
+
+## Hire agents, connect services
+
+**Hired agents** are standing helpers with their own chat, persona and schedule: a morning
+triage, a weekly dependency check. **Services** (Sentry, Linear, GitHub and 45 more) connect
+with a sign-in or a token; your coding agents can then use them without ever holding a token.
+
+## Pages and a browser beside the chat
+
+An agent can answer with a **page**: a plan laid out, options side by side, a diagram. It
+opens in a panel beside the chat, sealed off from the network. Next to it sits a **browser**
+you and the agent share: it opens sites to check them while you watch, with its cursor on
+screen. It uses the Chrome already on your computer; the small driver it needs installs with one click.
+
+![An agent's page open beside its chat](docs/screenshots/page.png)
+
+## Your notes, where your agents work
+
+**Docs** opens your Obsidian vault inside Conduit: Live Preview editing, backlinks, tags,
+search and the graph, all on the same files Obsidian uses. Give your agents access per project
+and they can read and write notes; every change they make is journalled and one click undoes it.
+
+![The Docs view with a note in Live Preview and the graph beside it](docs/screenshots/docs.png)
+
+## An editor that keeps up
+
+Monaco with language servers for TypeScript, JavaScript and Rust, search and replace across
+the project, an outline and Go to Symbol, each change's diff with one-click revert, and blame
+for the line you are on. Saves never overwrite a file an agent changed underneath you.
+
+## Everything else
+
+- **Orchestration board.** One canvas across every project, arranged by hand, with an
+  attention rail of everything waiting on you.
+- **Rooms.** A chat across your projects that can propose work and start sessions once you approve.
+- **Machines.** Agents run commands on your other computers over SSH, without ever seeing a key.
+- **`conduit` on the command line.** `conduit .` opens a folder; `conduit run --bg` hands a
+  slow build to Conduit so the agent stays free.
+- **Plugins.** Add pages, panels, commands, themes, agent skills and background services.
+  Conduit asks before running one, and again if its files change.
+- **Several accounts** per agent, per project or per session, and **private sessions** that
+  never leave the computer.
 
 ## Conduit on your phone
 
-The `mobile/` app (React Native / Expo) is a full companion for the desktop, not a terminal
-mirror. It runs on **Android (phones and tablets) and iOS**; background notifications and port
-mirroring are Android-only for now. Build and pairing steps: [mobile/README.md](./mobile/README.md).
+The companion app (Android and iOS) shows every session as a chat. Answer questions and
+permission prompts from anywhere, start new sessions, browse and edit project files, and get
+notified when an agent needs you or finishes (Android). It connects to your computer over
+Tailscale only. Pairing and build steps: [mobile/README.md](./mobile/README.md).
 
 <p align="center">
-  <img src="docs/screenshots/mobile-sessions.jpg" width="300"
-       alt="The phone's Sessions tab: a 'While you were away' summary, project filters, and sessions from several projects with their latest replies">
+  <img src="docs/screenshots/mobile-sessions.jpg" width="260" alt="The phone's Sessions tab, with sessions from several projects">
+  &nbsp;
+  <img src="docs/screenshots/mobile-chats.jpg" width="260" alt="A session read as a chat on the phone">
 </p>
 
-It opens on four tabs — **Sessions**, **Chats**, **Apps** (Android) and **Settings**:
+## Install
 
-- **Every session as a chat.** Sessions are grouped by project (and filtered by profile) with
-  anything waiting on you pinned on top. Open one to read its conversation (Claude and
-  Antigravity), watch new turns stream in, and type into the real terminal. Attach photos,
-  camera shots and files; they land in the session's folder, where the agent can read them.
-- **Answer from anywhere.** Questions (AskUserQuestion) and permission prompts, Claude's and
-  Antigravity's, appear on the phone as a banner, a "Needs you" row and a card in the chat with
-  the same choices as the terminal. The first answer anywhere wins and every other screen says
-  where it went ("Answered on your computer", "Moved to the terminal").
-- **Run sessions.** Start a new Claude or Antigravity session with "+", named by you or by its
-  first message. A session's sheet (the tune button) interrupts it, switches its model live,
-  sets its effort, renames it, pins it "keep running", turns on auto-approve for Antigravity,
-  runs its slash commands and skills, compacts or clears it, and stops it. A red stop button
-  sits in the chat header while an agent works. Long-press to stop or delete several at once.
-- **Project files.** Browse a session's folder, read files (Markdown rendered), view images,
-  edit and save text files (never over a newer copy), and save any file to the phone.
-- **General chat.** Your computer's root chat, on Claude or Antigravity: ask across the
-  projects and profiles you attach, with the chat's model, effort, deep research and MCP
-  servers chosen from its settings.
-- **Your computer's web apps on your phone** (Android, the Apps tab). Anything on your
-  computer's `localhost` (a dev server, a container, an agent's preview) opens on the phone at
-  the same `http://localhost:<port>`, so frontends calling their API on another local port keep
-  working. Debugger and Docker endpoints are never offered.
-- **Notifications** (Android). With the app closed or the screen off, the phone tells you when
-  a session needs you, finishes (once it has really stopped), fails or is stopped, when a general
-  chat replies, and optionally when your computer has been out of reach. Tapping one opens it.
-- **Connect when you want.** Turn Tailscale on, give your agents work, and drop off; when you come
-  back the app reconnects at once and tells you what changed while you were away. Your sessions
-  list and chats are kept on the phone (never private sessions), so you can read them offline.
-- **Plan usage** for every agent account, with the same meters as the desktop, and local-only
-  **diagnostics** (Settings → Diagnostics, with Share log).
+Download the latest release from the [Releases page](https://github.com/arlofyi/conduit/releases/latest):
 
-### How the desktop and the phone work together
+| System | File |
+| --- | --- |
+| macOS 13 or later (Apple silicon and Intel) | `Conduit_<version>_universal.dmg` |
+| Windows 10/11 (x64) | `Conduit_<version>_x64_en-US.msi` |
+| Ubuntu / Debian | `Conduit_<version>_amd64.deb` (or the `.AppImage`) |
+| Android | `conduit-mobile-<version>-b<build>.apk` |
 
-The desktop runs the agents; the phone is a remote control and viewer for them. Nothing runs
-on the phone itself, and nothing goes through a cloud service.
+You need at least one agent CLI installed; the welcome screen finds what you have and can
+install the rest. Conduit then updates itself (see [Updating](#updating)).
 
-1. **Connect them once.** Install [Tailscale](https://tailscale.com) on both and sign in to the
-   same tailnet. On the computer open _Settings → Mobile_, turn on mobile access and choose
-   **Pair a phone**; scan the one-time QR code with the app (or type the computer's Tailscale
-   name and port), check the 4-digit code matches, and approve it on the computer. The phone
-   remembers the computer, and other computers on your tailnet running Conduit show up on its
-   Connect screen.
-2. **The phone reaches the computer over Tailscale only.** Conduit's bridge listens on the
-   computer's Tailscale address while mobile access is on, never on your LAN or the open
-   internet. Each phone holds its own token (in the iOS Keychain or Android Keystore), and
-   revoking it in _Settings → Mobile_ cuts that phone off at once. On Windows, allow Conduit
-   inbound on TCP 8455–8474 from `100.64.0.0/10` in the firewall.
-3. **One state, two screens.** Every action on the phone (send a message, answer a card, stop,
-   rename, switch a model, delete) is the same action the desktop takes, so the sidebar and the
-   phone always agree. Opening a parked session's chat on the phone starts it on the computer.
-4. **Questions go to whoever can see them.** While a phone is connected, a session's question
-   or permission waits for an answer from the phone or the desktop; when the last phone leaves
-   (or stops answering), it is handed back to the terminal so nothing is stuck.
-5. **Private sessions stay on the computer.** A session marked private is listed by name only:
-   its conversation, questions, files and uploads are refused to every phone.
+> The Windows installer is not code-signed yet, so SmartScreen warns on first install, and
+> hired agents, services and project Leads need Smart App Control turned off. Everything
+> else works with it on.
 
-## Quick start
+## Privacy
+
+Conduit runs on your computer. It sends one anonymous usage ping, which you can read in full
+and turn off under **Settings → Privacy** (`DO_NOT_TRACK` is honoured too). Diagnostics and
+logs never leave the computer.
+
+## Build from source
 
 ```bash
 pnpm install
@@ -255,16 +147,15 @@ pnpm tauri dev
 ```
 
 **Requirements:** [Rust](https://rustup.rs) + [Node](https://nodejs.org) (with
-[pnpm](https://pnpm.io)) + at least one supported agent CLI on your `PATH` —
-[`claude`](https://docs.claude.com/en/docs/claude-code), `codex`, `gemini`, `agy`,
-`opencode`, Command Code (`cmd`, or `cmdc` on Windows), `hermes` or `conduit-code` (the welcome
-detects which are installed) — plus `git` and
-`curl`. On macOS you'll also need the Xcode Command Line Tools; on Windows, the MSVC
-toolchain (`rustup` `stable-x86_64-pc-windows-msvc` plus the Visual Studio C++ Build
-Tools with the Windows SDK; WebView2 ships with Windows 11); on Linux, the WebKitGTK
-development packages (see [Linux](#linux) below). Agent binaries are resolved
-through your shell: a login+interactive shell on macOS/Linux (so nvm / Homebrew shims
-load), or `cmd.exe` on Windows (so the `.cmd` shims resolve via `PATHEXT`).
+[pnpm](https://pnpm.io)) + at least one supported agent CLI on your `PATH`, plus `git` and
+`curl`. Hired agents and services also need the agents engine, built with
+[Bun](https://bun.sh): `cd sidecars/agents && bun run build.ts`. On macOS you'll also need the
+Xcode Command Line Tools; on Windows, the MSVC toolchain (`rustup`
+`stable-x86_64-pc-windows-msvc` plus the Visual Studio C++ Build Tools with the Windows SDK);
+on Linux, the WebKitGTK development packages (see [Linux](#linux) below).
+
+> Run a development build beside an installed Conduit with
+> `CONDUIT_DATA_DIR_NAME=ConduitTauri-dev pnpm tauri dev`, so the two keep separate data.
 
 ## Build a distributable
 
@@ -391,23 +282,21 @@ no environment variables needed. For a headless default you can still set
 
 ## Updating
 
-Conduit updates itself on macOS (from **0.5.0**) and on Windows. It checks GitHub Releases
-in the background (and on demand via **Settings → About → Check for updates**);
-when a newer release exists, a notice offers **Install & Relaunch**. Every update is
-minisign-verified before install, and the macOS build is also Developer ID–signed and
-notarized. The Windows `.msi` is not yet code-signed, so SmartScreen may warn the first time
-you install it by hand; an update stops running sessions cleanly before it installs.
+Conduit updates itself on macOS, Windows and Linux. It checks GitHub Releases in the
+background (and on demand under **Settings → About → Check for updates**); when a newer
+release exists, a notice offers **Install & Relaunch**. Every update is minisign-verified
+before it installs, and the macOS build is Developer ID–signed and notarized. Running
+sessions are stopped cleanly first and come back after the relaunch.
 
 On **Linux** a release `.deb` updates in place: **Install & Relaunch** asks for your
 password through the system's polkit dialog and installs the new package with `dpkg`. The
-AppImage replaces itself. A `.deb` you built yourself updates the same way once a release
-newer than it exists.
+AppImage replaces itself.
 
-> Because auto-update only exists from 0.5.0, macOS users on an older build must download
-> a release once by hand from the [Releases page](https://github.com/uziiuzair/conduit/releases).
-> Every version after that updates in place.
+> macOS builds older than 0.5.0 have no updater: download a release once by hand from the
+> [Releases page](https://github.com/arlofyi/conduit/releases). Every version after that
+> updates in place.
 
-## How it works
+## How it works (for contributors)
 
 | Concern                                                       | Where                                               |
 | ------------------------------------------------------------- | --------------------------------------------------- |

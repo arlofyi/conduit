@@ -72,6 +72,13 @@ export function DocView({
   );
 
   const needsDiagrams = useMemo(() => hasMermaid(source), [source]);
+  // A breadcrumb written synchronously in the first render, BEFORE the native WebView is
+  // created: a crash there kills the process, and this line is what says what it was doing.
+  // Size and diagram flag only -- never the path or the text.
+  useState(() => {
+    diag.info("doc", "open", `${source.length} chars${needsDiagrams ? " mermaid" : ""} ${Platform.OS}`);
+    return null;
+  });
   // undefined = still loading the library; null = none (no diagrams, or it failed to load)
   const [lib, setLib] = useState<string | null | undefined>(needsDiagrams ? undefined : null);
   useEffect(() => {
@@ -212,10 +219,12 @@ export function DocView({
       scalesPageToFit={Platform.OS === "android"}
       allowsBackForwardNavigationGestures={false}
       allowsLinkPreview={false}
-      dataDetectorTypes="none"
-      // iOS only. WebView.ios.tsx turns "normal" into a number; Android hands the prop to its
-      // native view as-is, where it is a Double, and a string there is a ClassCastException
-      // that kills the app the moment a document opens (0.60.0, measured on a phone).
+      // Both iOS only. WebView.ios.tsx normalizes them ("none" -> ["none"], "normal" -> a
+      // number); WebView.android.tsx hands props to its native view as-is, where these are a
+      // ReadableArray and a Double, and a mistyped prop is a ClassCastException on the main
+      // thread that kills the app the moment a document opens (0.60.0 and 0.60.1, measured on
+      // a phone). Any prop added here must match RNCWebViewNativeComponent.ts's type exactly.
+      dataDetectorTypes={Platform.OS === "ios" ? ["none"] : undefined}
       decelerationRate={Platform.OS === "ios" ? "normal" : undefined}
     />
   );
