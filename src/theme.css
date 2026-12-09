@@ -3369,6 +3369,16 @@ label.board-detail-section { display: block; }
   flex-shrink: 0;
 }
 
+/* A session joined to its project's mailbox ("Share in project"). */
+.share-chip {
+  font-size: 9px;
+  line-height: 1;
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: var(--text-mid);
+  background: color-mix(in srgb, var(--text-mid) 16%, transparent);
+}
 .account-missing-note { color: var(--amber); }
 .account-chip.missing { color: var(--amber); background: color-mix(in srgb, var(--amber) 16%, transparent); }
 /* Which account a session runs under (only shown when >1 account is configured). */

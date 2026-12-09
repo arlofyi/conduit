@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — "Share in project" did not say when it takes hold or which sessions share.**
+  The menu item says it applies on the next start, a message after the change offers to
+  restart a session that is between turns, and a sharing session carries a "shared" mark
+  on its sidebar row.
 - **Fixed — a Lead or Conductor could not give more work to a session that had been stopped.**
   A finished session is stopped after a few minutes, and a follow-up to it was refused
   with no way to start it. Sending to a stopped session now starts it again with its

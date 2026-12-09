@@ -1,3 +1,4 @@
+import { shareMenuLabel, shareNotice, shareTiming } from "../shareInProject";
 import { accountOptionLabel } from "../accountHealth";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NewSessionDialog } from "./NewSessionDialog";
@@ -1333,6 +1334,14 @@ function SessionRow({
           {accountLabel}
         </span>
       )}
+      {!editing && session.channels?.includes("project") && (
+        <span
+          className="share-chip"
+          title="Shares notes with this project's other sharing sessions (set from the session's menu)"
+        >
+          shared
+        </span>
+      )}
       {!editing && <TrustChip session={session} />}
       {!editing && session.agent === "antigravity" && session.autoApprove && (
         // The phone shows the same amber bolt. U+FE0E keeps it a text glyph so it takes the
@@ -1913,6 +1922,27 @@ function SessionContextMenu() {
         seedMemory: menuSession.seedMemory ?? null,
         effort: menuSession.effort ?? null,
       });
+      // Rust reads the switch at spawn, so say when it takes hold, and offer the restart
+      // only where it costs nothing (between turns).
+      const target = menuSession;
+      const projectId = menu.projectId;
+      void invoke<boolean>("pty_is_running", { sessionId: sid })
+        .catch(() => false)
+        .then((hasProcess) => {
+          const st = useStore.getState();
+          const timing = shareTiming({
+            stopped: !!target.stopped,
+            hasProcess,
+            status: st.live[sid]?.status,
+          });
+          st.pushToast(
+            shareNotice(target.name, !sharedInProject, timing),
+            "info",
+            timing === "offer-restart"
+              ? { label: "Restart now", run: () => void useStore.getState().restartSession(projectId, sid) }
+              : undefined,
+          );
+        });
     }
     closeMenu();
   };
@@ -2032,7 +2062,7 @@ function SessionContextMenu() {
         onClick={toggleShareInProject}
         title="Join this project's horizontal mailbox: post/read short data-only notes with other opted-in sessions via fleet_note/fleet_inbox"
       >
-        {sharedInProject ? "Stop sharing in project" : "Share in project"}
+        {shareMenuLabel(sharedInProject)}
       </button>
       {eligibleAccounts.length > 0 && (
         <>
