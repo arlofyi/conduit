@@ -1361,12 +1361,14 @@ function SessionRow({
   );
 }
 
-/** One room (a root chat) row. Reuses the session-row look; no live PTY, so the only state
- *  dot is "a turn is streaming right now". */
+/** One room (a root chat) row. Reuses the session-row look; no live PTY, so it shows two
+ *  states: "a turn is streaming right now", and "a reply arrived while you were elsewhere"
+ *  (`rootChatUnread`, cleared when the room is shown). */
 function RootChatRow({ chat }: { chat: RootChatMeta }) {
   const selected = useStore((s) => s.selectedRootChatId === chat.id);
   const editing = useStore((s) => s.editingRootChatId === chat.id);
   const running = useStore((s) => !!s.rootChatRunning[chat.id]);
+  const unread = useStore((s) => !!s.rootChatUnread[chat.id]);
   const openRootChat = useStore((s) => s.openRootChat);
   const openMenu = useStore((s) => s.openMenu);
   const startRootChatRename = useStore((s) => s.startRootChatRename);
@@ -1374,7 +1376,8 @@ function RootChatRow({ chat }: { chat: RootChatMeta }) {
   return (
     <div className="session-row-slot">
       <div
-        className={`session-row root-chat-row ${selected ? "selected" : ""}`}
+        className={`session-row root-chat-row ${selected ? "selected" : ""} ${unread ? "unread" : ""}`}
+        title={unread ? "New reply" : running ? "Working" : undefined}
         onClick={() => {
           if (!editing) void openRootChat(chat.id);
         }}
@@ -1404,6 +1407,7 @@ function RootChatRow({ chat }: { chat: RootChatMeta }) {
         ) : (
           <span className="name">{chat.title}</span>
         )}
+        {unread && !running && <span className="root-chat-unread" aria-label="New reply" />}
       </div>
     </div>
   );

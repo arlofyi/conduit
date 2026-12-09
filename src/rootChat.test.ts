@@ -3,9 +3,14 @@ import {
   appendItem,
   canSend,
   chatOptionsLabel,
+  clearUnread,
+  doneNotice,
   greeting,
   isRenderable,
+  leavesUnread,
+  markUnread,
   relativeTime,
+  roomLinkKind,
   type ChatItem,
 } from "./rootChat";
 
@@ -74,5 +79,57 @@ describe("chatOptionsLabel", () => {
       "Antigravity · gemini-3.8-flash-low · deep research",
     );
     expect(chatOptionsLabel({ effort: "high" })).toBe("high effort");
+  });
+});
+
+describe("roomLinkKind", () => {
+  it("sends web links out, scrolls anchors, and names a file link it cannot open", () => {
+    expect(roomLinkKind("https://example.com/a")).toBe("web");
+    expect(roomLinkKind("mailto:a@b.c")).toBe("web");
+    expect(roomLinkKind("#setup")).toBe("anchor");
+    expect(roomLinkKind("src/x.ts")).toBe("file");
+    expect(roomLinkKind("/Users/me/x.ts")).toBe("file");
+    expect(roomLinkKind("")).toBe("none");
+    expect(roomLinkKind("   ")).toBe("none");
+  });
+});
+
+describe("room unread marks", () => {
+  it("marks a room only when it is not the page in front", () => {
+    expect(leavesUnread(null, "a")).toBe(true);
+    expect(leavesUnread("b", "a")).toBe(true);
+    expect(leavesUnread("a", "a")).toBe(false);
+  });
+  it("marks and clears without touching other rooms, and keeps identity when unchanged", () => {
+    const one = markUnread({}, "a");
+    expect(one).toEqual({ a: true });
+    expect(markUnread(one, "a")).toBe(one);
+    const two = markUnread(one, "b");
+    expect(clearUnread(two, "a")).toEqual({ b: true });
+    expect(clearUnread(two, "zzz")).toBe(two);
+  });
+});
+
+describe("doneNotice", () => {
+  const user: ChatItem = { kind: "bubble", role: "user", text: "q" };
+  const reply: ChatItem = { kind: "bubble", role: "assistant", text: "a" };
+  const tool: ChatItem = { kind: "event", event: "tool", label: "Read" };
+  it("says stopped when the person stopped the turn, never an error", () => {
+    expect(doneNotice([user], { stopped: true })).toBe("stopped");
+    expect(doneNotice([user, reply], { stopped: true, isError: true })).toBe("stopped");
+  });
+  it("adds nothing to an ordinary finished turn", () => {
+    expect(doneNotice([user, reply], { isError: false, result: "a" })).toBeNull();
+    expect(doneNotice([user, reply], {})).toBeNull();
+  });
+  it("shows an error only when the agent wrote nothing since the last message", () => {
+    expect(doneNotice([user, tool], { isError: true, result: "Not signed in" })).toBe(
+      "error: Not signed in",
+    );
+    expect(doneNotice([reply, user], { isError: true, result: "" })).toBe(
+      "error: the turn ended without a reply",
+    );
+    expect(doneNotice(undefined, { isError: true })).toBe("error: the turn ended without a reply");
+    expect(doneNotice([user, reply, tool], { isError: true, result: "x" })).toBeNull();
   });
 });

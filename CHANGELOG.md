@@ -5,6 +5,18 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — clicking a link in a room's reply replaced the whole app with that page.** A web
+  link now opens in your browser and a `#heading` link scrolls to it. A link to a file says
+  that a room cannot open it, instead of loading a blank page with no way back.
+- **Fixed — pressing Stop in a room printed "error: claude exited with signal 9".** The
+  thread now ends with "stopped". A turn that ends with an error and no reply at all now
+  shows that error instead of nothing.
+- **Fixed — deleting a room left its running turn going.** The turn is stopped with the
+  room, and Conduit's copy of the conversation is no longer written back after the delete.
+- **Fixed — a room gave no sign that its reply had arrived.** A room whose turn ended while
+  you were on another page is marked in the sidebar until you open it.
+- **Fixed — text typed in a room was lost on leaving the page.** The unsent message is kept
+  per room and is there when you come back.
 - **Fixed — every diagram in a document on the phone was saved under the last one's name.**
   Each is now "diagram 1", "diagram 2" and so on. A document whose diagram library did not
   load says so under each diagram instead of showing bare code.

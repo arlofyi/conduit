@@ -629,12 +629,17 @@ export default function App() {
       if (!inThisWindow(chatProfile, st.windowProfile.profileId, st.profiles)) return;
       st.rootChatItemArrived(payload.chatId, payload.item);
     });
-    const unDone = listen<{ chatId: string }>("root-chat-done", ({ payload }) => {
+    const unDone = listen<{
+      chatId: string;
+      stopped?: boolean;
+      isError?: boolean;
+      result?: string;
+    }>("root-chat-done", ({ payload }) => {
       phoneTurns.delete(payload.chatId);
       const st = useStore.getState();
       const chatProfile = () => st.rootChats.find((c) => c.id === payload.chatId)?.profileId;
       if (!inThisWindow(chatProfile, st.windowProfile.profileId, st.profiles)) return;
-      st.rootChatDone(payload.chatId);
+      st.rootChatDone(payload.chatId, payload);
     });
     const unErr = listen<{ chatId: string; message: string }>(
       "root-chat-error",

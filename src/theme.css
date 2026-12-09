@@ -5953,6 +5953,12 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
 .hq-list { margin-bottom: 6px; }
 .root-chat-row .name { flex: 1; }
 .root-chat-running { color: var(--accent); flex: none; }
+/* A reply that arrived while another page was in front. */
+.root-chat-row.unread .name { color: var(--text-bright); font-weight: 600; }
+.root-chat-unread {
+  flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent); margin-left: 6px;
+}
 
 /* "Choose…" was a bare text node — give it the same button affordance as Scan. */
 

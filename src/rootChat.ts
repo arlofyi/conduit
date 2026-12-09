@@ -2,6 +2,7 @@
 // stream (root-chat-item events) and history replay (root_chat_history) produce items
 // via the same transcript::parse_line, so the frontend has exactly one item type.
 
+import { schemeOf } from "./markdown";
 import type { ChatScope } from "./rootChatOptions";
 
 export type ChatItem =
@@ -70,4 +71,65 @@ export function relativeTime(createdAt: number, now: number): string {
   if (sec < 86400) return `${Math.round(sec / 3600)}h ago`;
   if (sec < 604800) return `${Math.round(sec / 86400)}d ago`;
   return new Date(createdAt * 1000).toLocaleDateString();
+}
+
+/** What a click on a link in a room's reply does. Every click is intercepted (an anchor
+ *  that reaches the webview navigates the whole app away); this only says which answer
+ *  the person gets. A room is not in a project, so a relative or file link has nothing to
+ *  resolve against: `"file"` is told so instead of doing nothing in silence. */
+export function roomLinkKind(href: string): "web" | "anchor" | "file" | "none" {
+  const h = href.trim();
+  if (!h) return "none";
+  if (h.startsWith("#")) return "anchor";
+  const scheme = schemeOf(h);
+  if (scheme === "http" || scheme === "https" || scheme === "mailto") return "web";
+  return "file";
+}
+
+/** Whether a turn that just ended (a reply, or a failure) leaves its room marked unread:
+ *  only when that room is not the page in front. `viewing` is the room the route shows,
+ *  null on every other page. */
+export function leavesUnread(viewing: string | null, chatId: string): boolean {
+  return viewing !== chatId;
+}
+
+/** `unread` with `chatId` marked. Returns the same object when nothing changes, so a
+ *  store subscriber is not woken for no reason. */
+export function markUnread(unread: Record<string, true>, chatId: string): Record<string, true> {
+  return unread[chatId] ? unread : { ...unread, [chatId]: true };
+}
+
+/** `unread` without `chatId`; the same object when it was not marked. */
+export function clearUnread(unread: Record<string, true>, chatId: string): Record<string, true> {
+  if (!unread[chatId]) return unread;
+  const { [chatId]: _gone, ...rest } = unread;
+  return rest;
+}
+
+/** What `root-chat-done` carries: Claude's `result` line, or `stopped` when the person
+ *  pressed Stop (Rust then sends no error). */
+export interface TurnDone {
+  stopped?: boolean;
+  isError?: boolean;
+  result?: string;
+}
+
+/** The line a finished turn adds to the thread, or null for none (the usual case: the
+ *  reply itself is the ending).
+ *  - Stopped by the person: "stopped", so the thread does not just go quiet.
+ *  - Ended with an error and NO assistant text since the last message: the error, or the
+ *    turn would show nothing at all. When the agent did write something, that text is
+ *    how it reported the error and repeating it would say it twice. */
+export function doneNotice(items: ChatItem[] | undefined, done: TurnDone): string | null {
+  if (done.stopped) return "stopped";
+  if (!done.isError) return null;
+  const list = items ?? [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const it = list[i];
+    if (it.kind !== "bubble") continue;
+    if (it.role === "assistant") return null;
+    break;
+  }
+  const why = (done.result ?? "").trim();
+  return `error: ${why || "the turn ended without a reply"}`;
 }

@@ -1563,9 +1563,17 @@ fn rename_root_chat(id: String, name: String, store: State<Arc<Store>>) {
     store.rename_root_chat(&id, &name);
 }
 
-#[tauri::command]
-fn remove_root_chat(id: String, store: State<Arc<Store>>) {
+#[tauri::command(async)]
+fn remove_root_chat(
+    id: String,
+    store: State<Arc<Store>>,
+    chats: State<Arc<root_chat::RootChatState>>,
+) {
     if store.remove_root_chat(&id) {
+        // A turn still running would go on spending the person's plan for a room that is
+        // gone. Stopped AFTER the room left the store: the turn's reader thread checks the
+        // store before it copies the transcript, so it cannot write the copy back.
+        chats.stop(&id);
         // The scratchpad is Conduit-owned working space; it dies with the chat. The
         // Claude transcript deliberately stays (palette search still finds it), and
         // the shared memory belongs to every chat, so neither is touched.

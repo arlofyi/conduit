@@ -63,7 +63,7 @@ import {
 } from "./grid";
 import { cycleShownRef, nearestOnRef, offTabs, shownTabAt, type IsOff } from "./sessionHeader";
 import { pushDiff, popDiff, closeDiffs, diffQueueState, type PendingDiff } from "./ideBridge";
-import { chatDrafts, diffDrafts } from "./drafts";
+import { chatDrafts, diffDrafts, roomDrafts } from "./drafts";
 import { mergeSlices } from "./storeSync";
 import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
@@ -87,7 +87,16 @@ import {
   splitTab as reduceSplitTab,
 } from "./layout";
 import { cleanupEdits } from "./trim";
-import { appendItem, type ChatItem, type RootChat } from "./rootChat";
+import {
+  appendItem,
+  clearUnread,
+  doneNotice,
+  leavesUnread,
+  markUnread,
+  type ChatItem,
+  type RootChat,
+  type TurnDone,
+} from "./rootChat";
 import type { ChatScope } from "./rootChatOptions";
 import {
   addDecision,
@@ -1783,6 +1792,9 @@ interface AppState {
    *  the transcript on disk is the source of truth, never persisted here. */
   rootChatItems: Record<string, ChatItem[]>;
   rootChatRunning: Record<string, boolean>;
+  /** Rooms whose last turn ended (a reply, or a failure) while another page was in front.
+   *  Runtime only, per window; cleared when the room is shown. */
+  rootChatUnread: Record<string, true>;
   /** Persisted. Spawn cwd for root chats; empty = home directory. */
   workspaceRoot: string;
   loadRootChats: () => Promise<void>;
@@ -1810,7 +1822,8 @@ interface AppState {
   startRootChatRename: (id: string) => void;
   cancelRootChatRename: () => void;
   rootChatItemArrived: (chatId: string, item: ChatItem) => void;
-  rootChatDone: (chatId: string) => void;
+  /** A turn ended. `done` is what Rust sent with it (see `doneNotice`). */
+  rootChatDone: (chatId: string, done?: TurnDone) => void;
   rootChatFailed: (chatId: string, message: string) => void;
 
   /** Work root chat proposed, waiting on your approval. Runtime-only; Rust owns it. */
@@ -2720,6 +2733,7 @@ export const useStore = create<AppState>((set, get) => {
     setPalette: (palette) => set({ palette }),
     rootChatItems: {},
     rootChatRunning: {},
+    rootChatUnread: {},
     workspaceRoot: readWorkspaceRoot(),
     editingRootChatId: null,
     pendingDecisions: [],
@@ -4132,8 +4146,10 @@ export const useStore = create<AppState>((set, get) => {
           rootChats: st.rootChats.filter((c) => c.id !== id),
           rootChatItems,
           rootChatRunning,
+          rootChatUnread: clearUnread(st.rootChatUnread, id),
         };
       });
+      roomDrafts.forget(id);
       await invoke("remove_root_chat", { id }).catch(() => {});
     },
 
@@ -4221,8 +4237,29 @@ export const useStore = create<AppState>((set, get) => {
         },
       })),
 
-    rootChatDone: (chatId) =>
-      set((st) => ({ rootChatRunning: { ...st.rootChatRunning, [chatId]: false } })),
+    rootChatDone: (chatId, done) =>
+      set((st) => {
+        const notice = doneNotice(st.rootChatItems[chatId], done ?? {});
+        return {
+        rootChatItems: notice
+          ? {
+              ...st.rootChatItems,
+              [chatId]: appendItem(st.rootChatItems[chatId], {
+                kind: "event",
+                event: "generic",
+                label: notice,
+              }),
+            }
+          : st.rootChatItems,
+        rootChatRunning: { ...st.rootChatRunning, [chatId]: false },
+        // A reply that landed while the person was elsewhere is marked on its row. Only
+        // for a room this window lists (another profile's turn is not this window's news).
+        rootChatUnread:
+          st.rootChats.some((c) => c.id === chatId) && leavesUnread(st.selectedRootChatId, chatId)
+            ? markUnread(st.rootChatUnread, chatId)
+            : st.rootChatUnread,
+        };
+      }),
 
     rootChatFailed: (chatId, message) =>
       set((st) => ({
@@ -4235,6 +4272,10 @@ export const useStore = create<AppState>((set, get) => {
           }),
         },
         rootChatRunning: { ...st.rootChatRunning, [chatId]: false },
+        rootChatUnread:
+          st.rootChats.some((c) => c.id === chatId) && leavesUnread(st.selectedRootChatId, chatId)
+            ? markUnread(st.rootChatUnread, chatId)
+            : st.rootChatUnread,
       })),
 
     loadPendingDecisions: async (accept) => {
@@ -6006,6 +6047,17 @@ router.setAlive((r) => {
 useStore.subscribe((s, prev) => {
   if (s.projects !== prev.projects)
     chatDrafts.prune(s.projects.flatMap((p) => p.sessions.map((x) => x.id)));
+});
+
+// A room's unsent text (`roomDrafts`) is forgotten by `removeRootChat`; it is not pruned
+// against `rootChats`, which is filtered by profile. Showing a room (a click, back/forward, a launch into it) clears its unread mark.
+useStore.subscribe((s, prev) => {
+  if (
+    s.selectedRootChatId &&
+    (s.selectedRootChatId !== prev.selectedRootChatId || s.rootChatUnread !== prev.rootChatUnread) &&
+    s.rootChatUnread[s.selectedRootChatId]
+  )
+    useStore.setState({ rootChatUnread: clearUnread(s.rootChatUnread, s.selectedRootChatId) });
 });
 
 // A stored plugin theme cannot apply at boot (no plugin is loaded yet), so it shows the
