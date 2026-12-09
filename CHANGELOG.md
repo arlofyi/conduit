@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — an agent's letter sat at the corner of its avatar.** The letter is now drawn in
+  the middle of the box, and is no smaller than 8px, so a sidebar avatar can be read.
 - **Fixed — a task could only be dragged into a column that already held one.** On the Work
   board an empty column never took the drop: the card went to the nearest card in the column
   beside it. The column under the pointer now decides.
