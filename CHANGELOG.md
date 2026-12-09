@@ -5,6 +5,23 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — the phone said "Interrupted by you" when nothing was sent.** With the link to
+  your computer down, Interrupt in a session's sheet wrote the interruption into the chat
+  and showed the session as idle while the agent kept working. It now records an interrupt
+  only when it went out, and the row is off, with the reason, while not connected.
+- **Fixed — Compact, Clear and a command's Run vanished when the phone was not connected.**
+  The session sheet closed as if the command had been sent. Those rows are now off while
+  not connected, and a command that could not be sent keeps the sheet open and says so. A
+  message whose send fails keeps its text and attachments in the composer, and a new
+  session that could not be requested says "Not connected" at once instead of "it may have
+  started" twelve seconds later.
+- **Fixed — the session sheet on the phone went stale while open.** Interrupt stayed after
+  the turn ended, and Compact and Clear were missing for a session opened before the list
+  had loaded. The sheet now follows the session as it changes.
+- **Added — Start, Restart and Delete in the phone's session sheet.** A stopped session can
+  be started from its sheet, a running one restarted (which is how a changed model, effort
+  or account is applied to a session that is mid-turn), and a session deleted without going
+  back to the list. Delete keeps the conversation and any worktree on your computer.
 - **Fixed — the `conduit` command could not be updated or removed.** A command installed
   by Conduit 0.57 to 0.60 was read as someone else's file, so Settings showed it as not
   installed and both Install and Remove refused with "already exists and was not written

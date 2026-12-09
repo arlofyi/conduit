@@ -38,7 +38,7 @@ import type {
 } from "../data/types";
 import { chatOnPhone, glyphStateFor, NO_PHONE_CHAT_TEXT } from "../logic/agents";
 import { PRIVATE_SESSION_TEXT } from "../logic/frames";
-import { chatHeader } from "../logic/chatHeader";
+import { chatHeader, turnRunning } from "../logic/chatHeader";
 import { composerSuggestions, type CommandOption } from "../logic/sessionOptions";
 import { availability, availabilityLine, rowForSession } from "../logic/usage";
 import { accountOptions } from "../logic/accounts";
@@ -311,8 +311,10 @@ export function ChatScreen({ route, navigation }: ChatProps) {
   const send = (typed: string) => {
     const text = composeMessage(typed, attachments);
     if (!text.trim()) return;
+    // bracketed paste + Enter into the live PTY; the echo comes back as a chat frame. Not sent
+    // (the socket closed under a ready-looking screen): the draft and its attachments stay.
+    if (!prompt(sessionId, text)) return false;
     setAttachments([]);
-    prompt(sessionId, text); // bracketed paste + Enter into the live PTY; the echo comes back as a chat frame
     sentRef.current = true;
     pinnedRef.current = true;
     setPinned(true);
@@ -363,7 +365,7 @@ export function ChatScreen({ route, navigation }: ChatProps) {
 
   const [headerH, setHeaderH] = useState(insets.top + 56);
   const [composerH, setComposerH] = useState(insets.bottom + 54);
-  const running = header.state === "running" || (sessionLive.compacting === true && header.state !== "needs");
+  const running = turnRunning(header.state, sessionLive.compacting);
   // A private chat shows only its notice: no typing bubble and no rows under it. The Mac sends
   // nothing of that session, so the bubble would only be guessing, and any card for it is a
   // private one that repeats the notice -- either would be drawn beneath the centred notice.
@@ -382,7 +384,7 @@ export function ChatScreen({ route, navigation }: ChatProps) {
   // ONE session sheet: the title tap and the preferences button both open it.
   const openSheet = (focus?: "account") => {
     setUsageOpen(false);
-    navigation.navigate("QuickActions", { sessionId, running, agent, projectId, name: route.params.name, branch: route.params.branch, focus });
+    navigation.navigate("QuickActions", { sessionId, agent, projectId, name: route.params.name, branch: route.params.branch, focus });
   };
 
   return (
