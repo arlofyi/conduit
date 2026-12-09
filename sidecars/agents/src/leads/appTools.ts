@@ -69,6 +69,11 @@ export interface AppTools {
    * used outside a reply, such tools are not offered.
    */
   for(speaker: Project, reply?: ReplyBeingWritten): AppTool[];
+  /**
+   * The one tool a Conduit project's Lead is given of these: writing a page. Its work
+   * with sessions goes through Conduit's fleet server, and a page reaches nothing.
+   */
+  artifactOnly(speaker: Project, reply?: ReplyBeingWritten): AppTool[];
 }
 
 /**
@@ -547,6 +552,9 @@ export function createAppTools({
   };
 
   return {
+    artifactOnly(speaker, reply) {
+      return reply ? [writeArtifact(speaker, reply)].map(answeringRefusals) : [];
+    },
     for(speaker, reply) {
       const attached = reply ? [writeArtifact(speaker, reply)] : [];
       // A connector works in its service. Of Rooms' own tools it only writes pages.

@@ -1,18 +1,26 @@
 import type { Project } from "@rooms/shared";
 import { describe, expect, it } from "vitest";
 import { createLeadLinks, createLeadOf } from "./conduitLead";
-import { conduitLeadSystemPrompt, LEAD_FLEET_TOOLS } from "./prompts";
+import { conduitLeadSystemPrompt, LEAD_APP_TOOLS, LEAD_FLEET_TOOLS } from "./prompts";
 
 const project = { id: "p1", kind: "project", displayName: "Arlo", handle: "arlo" } as Project;
 const knowledge = { kind: "project", brief: null } as const;
 
-const toolsNamedIn = (prompt: string) => new Set([...prompt.matchAll(/\bfleet_[a-z_]+|\btask_[a-z_]+/g)].map((m) => m[0]));
+const toolsNamedIn = (prompt: string) =>
+  new Set([...prompt.matchAll(/\bfleet_[a-z_]+|\btask_[a-z_]+|\bwrite_artifact\b|\bbrowser_[a-z_]+/g)].map((m) => m[0]));
+const LEAD_TOOLS = new Set<string>([...LEAD_FLEET_TOOLS, ...LEAD_APP_TOOLS]);
 
 describe("the Lead's prompt", () => {
   const prompt = conduitLeadSystemPrompt(project, knowledge, { orchestrating: true });
 
   it("names exactly the tools the turn is given", () => {
-    expect(toolsNamedIn(prompt)).toEqual(new Set(LEAD_FLEET_TOOLS));
+    expect(toolsNamedIn(prompt)).toEqual(LEAD_TOOLS);
+  });
+
+  it("may write a page, and is given nothing else of the app's own", () => {
+    expect([...LEAD_APP_TOOLS]).toEqual(["write_artifact"]);
+    expect(prompt).toMatch(/write_artifact/);
+    expect(prompt).not.toMatch(/browser_/);
   });
 
   it("names no tool Conduit refuses a Lead, and none of Rooms' own session tools", () => {
@@ -35,7 +43,7 @@ describe("the Lead's prompt", () => {
     const reading = conduitLeadSystemPrompt(project, knowledge, { orchestrating: false });
 
     expect(reading).toContain("A Conductor runs this project");
-    expect(toolsNamedIn(reading)).toEqual(new Set(LEAD_FLEET_TOOLS));
+    expect(toolsNamedIn(reading)).toEqual(LEAD_TOOLS);
     expect(prompt).not.toContain("A Conductor runs this project");
   });
 });

@@ -412,6 +412,14 @@ describe("message_session", () => {
 describe("write_artifact", () => {
   const page = "<!doctype html><title>Plan</title><h1>Release plan</h1>";
 
+  it("is the one tool a Conduit project's Lead is given, and only while it writes a reply", () => {
+    const { db, appTools } = setup();
+    const lead = getProject(db, "p1")!;
+
+    expect(names(appTools.artifactOnly(lead, { conversationId: "room_1", messageId: "msg_1" }))).toEqual(["write_artifact"]);
+    expect(appTools.artifactOnly(lead)).toEqual([]);
+  });
+
   it("is offered only while a reply is being written", () => {
     const { db, appTools, agent } = setup();
     const reply = { conversationId: "room_1", messageId: "msg_1" };

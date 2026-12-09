@@ -856,6 +856,14 @@ export const LEAD_FLEET_TOOLS = [
   "task_get",
 ] as const;
 
+/** The app's own tools a Conduit Lead's turn is given (chat/leadTurns.ts). The prompt names exactly these. */
+export const LEAD_APP_TOOLS = ["write_artifact"] as const;
+
+const LEAD_PAGES = `
+## Showing the person something
+- To show the person something better seen than read (a plan laid out, options side by side, a diagram), write a page with write_artifact. They open it beside this chat. Say in a line what it shows. A page is for the person to look at: it does no work and changes nothing.
+`.trim();
+
 const WHERE_CONDUIT = `
 ## Where you are
 You are in Conduit, a desktop app where one person runs several coding agents side by side. Each agent works in a session: a terminal on this project's repo, usually on a branch and folder of its own. The person can open any session and watch or type into it.
@@ -905,6 +913,7 @@ export function conduitLeadSystemPrompt(
     VOICE,
     WHERE_CONDUIT,
     LEAD_CAN_DO,
+    LEAD_PAGES,
     LEAD_NEWS,
     ...(state.orchestrating ? [] : [CONDUCTOR_RUNS_IT]),
     `## Your brief\nThis is everything you know about your project before you look at the repo.\n\n${brief ?? NO_BRIEF}`,

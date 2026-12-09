@@ -234,7 +234,8 @@ export function createLeadTurns({ db, ledger, runtime, briefs, accessOf, appTool
       limits: turn.budget?.limits ?? (project.kind === "project" ? REPLY_LIMITS : ASKING_REPLY_LIMITS),
       // A Lead inside Conduit works through Conduit's tools. Rooms' tracker and docs are
       // not shown there, so their tools are not offered and its prompt does not name them.
-      appTools: turn.conduit ? [] : [...appTools.for(project, replyBeingWritten), ...(turn.pass ? [pass] : [])],
+      // The one it keeps is writing a page, which Conduit does show, beside this chat.
+      appTools: turn.conduit ? appTools.artifactOnly(project, replyBeingWritten) : [...appTools.for(project, replyBeingWritten), ...(turn.pass ? [pass] : [])],
       outside: turn.conduit?.outside,
       appToolCalls: turn.budget?.appToolCalls,
     });
