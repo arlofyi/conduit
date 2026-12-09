@@ -64,6 +64,7 @@ import { mergeSlices } from "./storeSync";
 import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
 import { AGENTS, type AgentId, type AgentInfo, DEFAULT_AGENT, type McpServer } from "./agents";
+import { likeDefaults, mcpStateFrom, readJson } from "./storedShape";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { updateErrorText } from "./updateMessages";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -91,7 +92,7 @@ import {
 } from "./rootProposals";
 import { projectsNeedingRoutes, type RoutesByProject } from "./pendingDecisionRouting";
 import { inProfile, mountedInWindow, type Profile, type WindowProfile } from "./profiles";
-import { type CanvasState, emptyCanvas, migrateNotes } from "./canvas";
+import { type CanvasState, canvasFromStored, emptyCanvas, migrateNotes } from "./canvas";
 import type { ContinuityFeed } from "./continuityFeed";
 import {
   BOARD_ENABLED_KEY,
@@ -673,12 +674,13 @@ function readUsagePrefs(): UsagePrefs {
   try {
     const raw = localStorage.getItem(USAGE_PREFS_KEY);
     if (!raw) return DEFAULT_USAGE_PREFS;
-    const p = JSON.parse(raw);
-    return {
-      ...DEFAULT_USAGE_PREFS,
-      ...p,
-      windows: { ...DEFAULT_USAGE_PREFS.windows, ...(p?.windows ?? {}) },
-    };
+    // Field by field: a stored `layout: 5` or `windows: "x"` used to be spread straight
+    // into the prefs the usage bar reads.
+    return likeDefaults(DEFAULT_USAGE_PREFS, JSON.parse(raw), {
+      layout: ["selected", "stacked", "summary", "lowAlertOnly"],
+      sort: ["critical", "label"],
+      metric: ["used", "remaining"],
+    });
   } catch {
     return DEFAULT_USAGE_PREFS;
   }
@@ -734,12 +736,29 @@ function readDefaultAgent(): AgentId {
 }
 
 const MCP_KEY = "conduit.mcp";
+const MCP_BAK_KEY = "conduit.mcp.bak";
+/** The MCP registry, read by shape (`mcpStateFrom`, storedShape.ts). It is read inside the
+ *  store's initializer, where a throw is a blank window: a stored `null` used to be one, and
+ *  `{}` left `mcpServers` undefined for the MCP page to trip on. A value that is present but
+ *  is not a registry reads as empty, and is copied to `conduit.mcp.bak` first: the next
+ *  change to the list would otherwise write over the only copy of the person's servers. */
 function readMcpState(): { servers: McpServer[]; enabled: Record<string, AgentId[]> } {
+  const empty = { servers: [] as McpServer[], enabled: {} as Record<string, AgentId[]> };
+  let raw: string | null = null;
   try {
-    const v = localStorage.getItem(MCP_KEY);
-    if (v) return JSON.parse(v) as { servers: McpServer[]; enabled: Record<string, AgentId[]> };
-  } catch { /* ignore */ }
-  return { servers: [], enabled: {} };
+    raw = localStorage.getItem(MCP_KEY);
+  } catch {
+    return empty;
+  }
+  if (!raw) return empty;
+  const read = readJson(raw, mcpStateFrom, null);
+  if (read) return read as { servers: McpServer[]; enabled: Record<string, AgentId[]> };
+  try {
+    localStorage.setItem(MCP_BAK_KEY, raw);
+  } catch {
+    /* the backup is best-effort */
+  }
+  return empty;
 }
 function persistMcp(servers: McpServer[], enabled: Record<string, AgentId[]>): void {
   try { localStorage.setItem(MCP_KEY, JSON.stringify({ servers, enabled })); } catch { /* quota — non-fatal */ }
@@ -1129,21 +1148,15 @@ function readCanvas(): CanvasState {
   try {
     const raw = localStorage.getItem(CANVAS_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<CanvasState>;
-      // Valid JSON is not necessarily the right SHAPE -- `'{"nodes":[]}'`, `'[]'` and `'5'`
-      // all parse fine, and used to come back with no `pan`/`zoom` at all, which threw the
-      // first time anything read `canvas.pan.x`. Spreading emptyCanvas() first fills
-      // whatever a malformed value is missing, regardless of shape; `nodes` below still
-      // wins and tolerates `parsed.nodes` being absent or not an array in the first place.
-      const nodes = parsed?.nodes;
-      // A node written before the board went global carries no project, and a session id
-      // alone does not locate one. Dropping it costs a placement on a per-machine file;
-      // keeping it would mean every consumer handling a node it cannot resolve.
-      return {
-        ...emptyCanvas(),
-        ...parsed,
-        nodes: (Array.isArray(nodes) ? nodes : []).filter((n) => typeof n.projectId === "string"),
-      };
+      // Valid JSON is not necessarily the right SHAPE: `canvasFromStored` (canvas.ts) reads
+      // every field by type, so a wrong-typed `pan`, `zoom`, `notes` or `sections` cannot
+      // reach the canvas page, and drops a node that is not whole (one written before the
+      // board went global carries no project). A value that is not an object at all
+      // (`null`, `5`, `[]`) is unreadable: thrown to the catch below, which keeps the raw
+      // string for a backup instead of letting the next write replace it.
+      const canvas = canvasFromStored(JSON.parse(raw));
+      if (!canvas) throw new Error("stored canvas is not an object");
+      return canvas;
     }
     // First run after the board went global. Notes cross; node placements do not, because
     // they were auto-generated. The OLD key is deliberately left in place rather than
@@ -1267,7 +1280,12 @@ const FORMAT_ON_SAVE_KEY = "conduit.formatOnSave";
 function readFormatConfig(): PrettierOptions {
   try {
     const raw = localStorage.getItem(FORMAT_CONFIG_KEY);
-    if (raw) return { ...DEFAULT_FORMAT_CONFIG, ...JSON.parse(raw) };
+    if (raw) {
+      return likeDefaults(DEFAULT_FORMAT_CONFIG, JSON.parse(raw), {
+        trailingComma: ["none", "es5", "all"],
+        endOfLine: ["lf", "crlf", "cr", "auto"],
+      });
+    }
   } catch {
     /* fall through to defaults */
   }

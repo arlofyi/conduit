@@ -91,7 +91,10 @@ function readPrefs(vault: string): Prefs {
 
 function writePrefs(vault: string, prefs: Prefs): void {
   try {
-    const all = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Record<string, Prefs>;
+    // A stored value that is not an object (`null`, a list) is started again: assigning
+    // into it threw, and the prefs were then never saved while it stayed there.
+    const stored: unknown = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}");
+    const all = (stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {}) as Record<string, Prefs>;
     all[vault] = prefs;
     localStorage.setItem(PREFS_KEY, JSON.stringify(all));
   } catch {

@@ -1,3 +1,4 @@
+import { BoardSessionAccess } from "./BoardSessionAccess";
 import { useEffect, useState } from "react";
 import { desktopOs, shiftShortcut } from "../platform";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -243,7 +244,8 @@ export function GeneralSettings() {
         title="Task board"
         checked={boardEnabled}
         onChange={setBoardEnabled}
-        detail={`The per-project Kanban backed by .conduit/ files (${shiftShortcut(desktopOs(navigator.userAgent), "B")}). Off hides its button, shortcut and palette entry. Cards are kept and come back when you turn this on.`}
+        detail={`The per-project Kanban backed by .conduit/ files (${shiftShortcut(desktopOs(navigator.userAgent), "B")}). Off hides its button, shortcut and palette entry. Cards are kept and come back when you turn this on. Opening a project's board also gives the sessions started in that project the board's task tools; hiding the view does not take them away.`}
+        status={<BoardSessionAccess />}
       />
 
       <SettingRow

@@ -17,6 +17,38 @@ All notable changes to Conduit are documented here. This project uses
 - **Added — keyboard on Now.** J and K (or the arrows) move between cards, Enter opens the session, P peeks, R replies, 1 to 9 answer a held question, E marks a finished session seen.
 - **Changed — the number beside Now.** It now also counts a session whose question or permission Conduit is holding, from the moment it is held, so it always equals the session cards under "Needs you".
 
+- **Added — a card on the task board can be worked by hand.** Open a card to edit its title,
+  its description (Markdown, drawn formatted) and its labels, delete it, release a session's
+  claim on it (the panel says who holds it and whether the lease is still running), or start
+  the staged workflow. If a session changed the same text while you were editing, the panel
+  says so before your save replaces it.
+- **Added — board columns can be changed.** The board's Columns button adds, renames,
+  reorders and removes columns. Removing a column that holds cards asks which column they
+  move to and moves them first. A card that names a column the board does not have now
+  shows under "No column" instead of disappearing.
+- **Added — a machine's saved password can be removed.** A machine that signs in with a
+  password has a "Forget password" button in its form. Before, a saved password could only
+  be replaced.
+- **Added — the board can be turned off for a project's sessions.** Opening a project's
+  board has always given the sessions started in it the board's task tools, with no way
+  back. The board's toolbar and Settings → General now list that and can turn it off.
+- **Fixed — adding a card could add it twice.** Pressing Enter in the new-card box could
+  add the card a second time, and Escape could add it once.
+- **Fixed — a damaged saved setting could blank the window.** A stored MCP server list of
+  the wrong shape stopped Conduit at launch with an empty window, and a damaged canvas
+  could break the canvas page. Saved settings are now read field by field: a bad value
+  falls back to its default, and an MCP list that cannot be read is kept as a backup
+  instead of being written over.
+- **Fixed — no editor errors on Linux when Conduit was started from the desktop.** The
+  project's type checker was looked for through zsh when the app had no `$SHELL`, and a
+  stock Ubuntu has no zsh. It now uses the account's own shell, like every other lookup.
+- **Fixed — the window could not be dragged by its empty header areas.** The blank part of
+  a tab row, the sidebar's top strip and the welcome's top strip are drag areas, but the
+  window was not allowed to start a drag. Main and profile windows now are.
+- **Fixed — board actions failed without a word.** A card that could not be added, moved or
+  answered at a gate now says why, in place, and the typed title is kept. A board that
+  cannot be read says so instead of showing "Loading board" for good. A blocked card no
+  longer offers Approve and Request changes buttons that could not work.
 - **Added — language servers in the editor.** For TypeScript, JavaScript and Rust:
   completion as you type, hover, parameter hints, go to definition (F12 or ⌘-click, across
   files) and errors as you type. Conduit uses the server the project or your computer

@@ -3355,6 +3355,9 @@ The agent never holds a key or a password.
   a prompt containing `assword`, so it cannot answer "continue connecting?". macOS only:
   a `password` machine is refused elsewhere. The frontend gets `hasPassword`, nothing more.
   No command text, output, password or key goes to `diag`.
+- **"Forget password" answers with what the Keychain says afterwards** (`forget_password`
+  re-reads `keychain::has`), never an assumed `false`: the form shows "removed" only from
+  that answer, and the list follows Rust's change event.
 - **Access is by project, checked at CALL time** (`caller_for` + `usable_by`). A private
   session (`silo || local_only`) is no caller. A machine the project was not given answers
   exactly as one that does not exist; a test compares the two messages. `allProjects`
@@ -3556,6 +3559,56 @@ when a MACHINE may type; design in
   call `notify_changed`: `record`, `set_running`, the stale sweep, and the `fleet_result`
   arm do. A worker with a terminal that has never reported counts as `starting` for 30 s,
   or a wait right after `fleet_spawn` would return at once.
+
+## Where stored-setting reads live
+
+`src/storedShape.ts` (pure, tested, importable without `store.ts`): `readJson(raw, guard,
+fallback)`, `likeDefaults`, `mcpStateFrom`; `canvas.ts canvasFromStored`.
+
+- **A `localStorage` value is someone else's text.** Valid JSON of the wrong shape (`null`,
+  a number, an array, a field of the wrong type) once threw inside the store's initializer
+  and blanked the window. A reader that runs at module scope or in an initializer must
+  check the SHAPE, not only catch a parse error: `JSON.parse("null")` does not throw.
+- `conduit.mcp` that cannot be read is copied once to `conduit.mcp.bak` before defaults load.
+- `likeDefaults` keeps a stored field only when its type matches the default's, so a field
+  added later reads as its default (the same rule `visibleWindows` follows).
+
+## Where the task board lives
+
+A per-project Kanban in `.conduit/board/` (one YAML per card, `columns.yaml`, claims in a
+gitignored `.claims/` sidecar). Rust: `tasks/mod.rs` (`TaskBoard`), the `board_*` commands
+in `lib.rs`, the fleet `task_*` tools in `fleet_mcp.rs`. Window: `src/board.ts` (every rule,
+pure, tested), `BoardView.tsx`, `BoardCardDetail.tsx`, `BoardColumnsPanel.tsx`.
+
+- **Nothing is optimistic.** Every action awaits its command, then `reload`, and draws the
+  snapshot Rust returned. `board_delete_card` and `board_release_card` answer ok even when
+  the file could not be removed, so the window checks the reloaded board before saying so.
+- **Rust validates almost nothing; the rules are `board.ts`'s.** `board_set_columns` writes
+  any list and `move_card` takes any column string. So: at least one column, names present
+  and different, a removed column's cards are moved FIRST (one `board_move_card` each, to
+  the end of the chosen column) and the list is saved only if every move worked.
+- **A column's id never changes on rename**, and a new one is made from its name
+  (`newColumnId`). Agents address columns by id, and `task_add` defaults to `backlog`.
+- **A card whose column is not on the board is drawn under "No column"** (`NO_COLUMN`,
+  never written). Without it a typo in an agent's `task_move` made a card vanish.
+- **An edit sends only the fields the person changed** (`editPatch`), and
+  `editConflicts` names a field that changed on the board since the edit began:
+  `board_edit_card` has no check of its own and the board is polled every 1.5 s.
+- **The add-card input reads its "closed" and "sending" flags from a ref** (`addIntent`).
+  WebKit fires `blur` on an input as it is removed, which added a card twice after Enter.
+- **Gate buttons exist only for the two stages `board_resolve_gate` takes**
+  (`canResolveGate`). `blocked` waits on the person too but has no answer in Rust.
+- **Two switches, two meanings.** `conduit.boardEnabled` (Settings, per computer) is
+  whether the VIEW is offered. `Project.board_enabled` (Rust, per project) is set by
+  `list_board` the first time a board is opened and decides whether sessions started in
+  that project get the fleet server (`task_*`) and, for Claude, the Continuity plugin. Only
+  `set_board_enabled(false)` clears it, from the board's toolbar or Settings -> General
+  (`BoardSessionAccess.tsx`). `useBoard` must be paused BEFORE that call: its poll is
+  `list_board`, which would switch the flag straight back on.
+- **A person cannot comment.** `comment_card` is reachable only through `task_comment`;
+  there is no Tauri command, so the panel shows comments read-only.
+- A person's actions are human overrides: `board_move_card` and `board_release_card` do
+  not check the claim, where `task_move` and `task_release` do.
 
 ## Where the fleet/Conductor orchestration lives
 

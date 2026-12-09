@@ -518,7 +518,9 @@ fn resolve_bin(name: &'static str) -> Option<String> {
 
 #[cfg(not(windows))]
 fn resolve_bin_uncached(name: &str) -> Option<String> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    // `pty::login_shell`, never a zsh fallback: a GUI launch on Linux may have no `$SHELL`,
+    // and a stock Ubuntu has no zsh, so the checker was never found there.
+    let shell = crate::pty::login_shell();
     let out = Command::new(shell)
         .args(["-i", "-l", "-c", &format!("command -v {name}")])
         .env_remove("npm_config_prefix")
