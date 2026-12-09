@@ -4,6 +4,8 @@ import type { MenuTarget, RightTabProps } from "../../extensions/points";
 import type { AppEvents } from "./events";
 import { usableHotkey } from "./hotkeys";
 import { PLUGIN_ID } from "../../router/routes";
+import type { ServiceApi } from "./service";
+import { FULL_NAME_MAX, MAX_TOOLS, checkTool, fullToolName, toSpec, type ToolDef, type ToolSpec } from "./tools";
 
 export interface PluginApp {
   events: AppEvents;
@@ -11,6 +13,10 @@ export interface PluginApp {
   saveData(id: string, value: unknown): Promise<void>;
   /** Takes a router route; typed `unknown` so this module stays free of the store. */
   navigate(route: unknown): void;
+  /** Replaces the tools this plugin gives the coding agents. Main window only; elsewhere a no-op. */
+  setTools(tools: ToolSpec[]): void;
+  /** This plugin's background program. */
+  service: ServiceApi;
 }
 
 export interface PluginCommand { id: string; label: string; section?: string; hotkey?: string; run: () => void }
@@ -19,6 +25,12 @@ interface Manifest { id: string; name: string; version: string }
 
 const disposers = new WeakMap<Plugin, (() => void)[]>();
 const disposed = new WeakSet<Plugin>();
+const toolsOf = new WeakMap<Plugin, Map<string, ToolDef>>();
+
+/** The tool a running plugin registered under `name`, for answering an agent's call. */
+export function toolOf(p: Plugin, name: string): ToolDef | undefined {
+  return toolsOf.get(p)?.get(name);
+}
 
 // ---- Argument checks -------------------------------------------------------------------
 // Plugins are untyped JavaScript. A value of the wrong shape registered here would throw
@@ -84,9 +96,28 @@ export class Plugin {
   readonly manifest: Manifest;
 
   constructor(app: PluginApp, manifest: Manifest) {
-    this.app = app;
-    this.manifest = manifest;
     disposers.set(this, []);
+    // The listeners `app.service` hands out are registered with this instance, so stopping
+    // the plugin removes them. The rest of `app` is untouched (same object underneath).
+    const raw = app.service;
+    const own: PluginApp = raw
+      ? Object.create(app, {
+        service: {
+          enumerable: true,
+          value: {
+            status: () => raw.status(),
+            recent: () => raw.recent(),
+            send: (line: string) => raw.send(line),
+            restart: () => raw.restart(),
+            onMessage: (cb: (line: string) => void) => { const off = raw.onMessage(cb); this.register(off); return off; },
+            onStatus: (cb: Parameters<ServiceApi["onStatus"]>[0]) => { const off = raw.onStatus(cb); this.register(off); return off; },
+          } satisfies ServiceApi,
+        },
+      })
+      : app;
+    // `own` wraps `app` through its prototype: spreading it would lose the app's members.
+    this.app = own;
+    this.manifest = manifest;
   }
 
   onload(): void | Promise<void> {}
@@ -212,6 +243,27 @@ export class Plugin {
     }));
   }
 
+  addTool(t: ToolDef): void {
+    const def = checkTool(t);
+    const full = fullToolName(this.manifest.id, def.name);
+    if (full.length > FULL_NAME_MAX) {
+      throw new TypeError(`addTool: the name "${def.name}" is too long: agents see "${full}", at most ${FULL_NAME_MAX} characters`);
+    }
+    let tools = toolsOf.get(this);
+    if (!tools) { tools = new Map(); toolsOf.set(this, tools); }
+    if (tools.has(def.name)) throw new Error(`addTool: a tool named "${def.name}" is already added`);
+    if (tools.size >= MAX_TOOLS) throw new TypeError(`addTool: a plugin may add at most ${MAX_TOOLS} tools`);
+    const map = tools;
+    map.set(def.name, def);
+    const send = () => this.app.setTools([...map.values()].map(toSpec));
+    send();
+    this.register(() => {
+      if (map.get(def.name) !== def) return;
+      map.delete(def.name);
+      send();
+    });
+  }
+
   openPage(id: string): void {
     this.app.navigate({ name: "plugin", pluginId: this.manifest.id, viewId: id });
   }
@@ -256,6 +308,27 @@ export async function runOnload(
           return "slow" as const;
         }
       }
+      return r;
+    });
+  return Promise.race([done, slow]);
+}
+
+/** Runs `onunload`, bounded: a throw or rejection is `{ error }`, one still pending after
+ *  `timeoutMs` is "slow" (the caller carries on; a late settle changes nothing). */
+export async function runOnunload(
+  p: Plugin,
+  timeoutMs: number,
+): Promise<"done" | "slow" | { error: unknown }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<"slow">((resolve) => { timer = setTimeout(() => resolve("slow"), timeoutMs); });
+  const done = Promise.resolve()
+    .then(() => p.onunload())
+    .then(
+      () => "done" as const,
+      (error: unknown) => ({ error }),
+    )
+    .then((r) => {
+      clearTimeout(timer);
       return r;
     });
   return Promise.race([done, slow]);

@@ -75,7 +75,15 @@ mod pairing;
 mod phone_accounts;
 mod phone_fs;
 mod phone_usage;
+mod plugin_agent;
 mod plugin_app;
+mod plugin_files;
+pub mod plugin_git;
+pub mod plugin_mcp;
+mod plugin_native;
+mod plugin_net;
+mod plugin_proc;
+pub mod plugin_service;
 mod plugins;
 mod port_tunnel;
 mod project_new;
@@ -596,8 +604,67 @@ fn pty_spawn(
         }
         _ => mcp_config_path,
     };
+    // App plugins: every approved, enabled full-access plugin (`plugin_app::may_run`, none
+    // in a no-plugins launch) gives a real Claude session its skills -- the snapshot taken
+    // at approval, never the live folder -- and, unless the session is private or has its
+    // own MCP allowlist, its MCP servers. Delivered like app control, never strict. A
+    // plugin that cannot be read contributes nothing; nothing here fails the spawn.
+    // Command Code reads plugins only when its block will be written: the same condition as
+    // the worktree `.mcp.json` below (a worktree it does not take as a flag, with fleet MCP).
+    let command_code_gets_block = agent == crate::agent::AgentId::CommandCode
+        && worktree_name.is_some()
+        && !adapter.supports_worktree()
+        && gets_fleet_mcp
+        && adapter.project_mcp_config_rel_path().is_some();
+    let plugin_contributors = if !shell_only && (is_claude_session || command_code_gets_block) {
+        plugin_agent::contributors_cached(&store)
+    } else {
+        Vec::new()
+    };
+    // The decision itself is `plugin_agent::spawn_plugins` (pure, tested). The plugin-tools
+    // server (`plugin_mcp`) rides the same block, under the same rules, and only when some
+    // plugin may run: with none, the spawn is exactly as before. Each call is checked again
+    // when it is made. Never added to `--allowedTools`.
+    let plugin_agent::SpawnPlugins {
+        plugin_dirs: plugin_snapshot_dirs,
+        mcp_block: plugin_block,
+    } = plugin_agent::spawn_plugins(&plugin_agent::SpawnInput {
+        contributors: &plugin_contributors,
+        private: store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id),
+        strict: strict_mcp,
+        is_claude: is_claude_session,
+        command_code_gets_block,
+        is_caller: !plugin_contributors.is_empty()
+            && app_control::caller_for(&store.list(), &session_id).is_some(),
+        tools_port: plugin_mcp::port(),
+        session_id: &session_id,
+    });
+    let mcp_config_path = match (&plugin_block, is_claude_session) {
+        (Some(block), true) => {
+            let existing = mcp_config_path
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            let path = crate::store::data_dir().join(format!("session-mcp-{session_id}.json"));
+            match write_owner_only(
+                &path,
+                &crate::agent::add_mcp_block(existing.as_deref(), block),
+            ) {
+                Ok(()) => Some(path.to_string_lossy().to_string()),
+                Err(e) => {
+                    crate::diag::warn(
+                        "spawn",
+                        format!(
+                            "plugin mcp-config write failed ({e}); starting without plugin servers"
+                        ),
+                    );
+                    mcp_config_path
+                }
+            }
+        }
+        _ => mcp_config_path,
+    };
     // Conduit's own skills, as bundled plugins: `conduit` for every real Claude session,
-    // `machines` only beside the machines server.
+    // `machines` only beside the machines server; then the app plugins' snapshots.
     let mut extra_plugin_dirs: Vec<String> = Vec::new();
     if !shell_only && is_claude_session {
         let mut add = |name: &str| {
@@ -609,6 +676,7 @@ fn pty_spawn(
         if machines_block.is_some() {
             add("conduit-machines-plugin");
         }
+        extra_plugin_dirs.extend(plugin_snapshot_dirs);
     }
 
     // Feature 4 silo: a siloed session (under private mode) must not stream its output to any
@@ -774,6 +842,7 @@ fn pty_spawn(
                     .iter()
                     .chain(app_block.iter())
                     .chain(docs_block.iter())
+                    .chain(plugin_block.iter())
                 {
                     let file = std::path::Path::new(&wt_path).join(rel);
                     let existing = std::fs::read_to_string(&file).ok();
@@ -3626,6 +3695,8 @@ fn set_dirty_count(window: tauri::Window, count: usize, dirty: State<DirtyGuard>
 fn quit_app(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     pty.kill_all();
     app.state::<Arc<jobs::Jobs>>().kill_all();
+    app.state::<Arc<plugin_proc::PluginProcs>>().kill_all_now();
+    plugin_service::stop_all_for_quit(&app);
     app.state::<Arc<lsp_host::LspHost>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.exit(0);
@@ -3642,6 +3713,8 @@ fn prepare_for_update(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     diag::log_stats("before update");
     pty.kill_all();
     app.state::<Arc<jobs::Jobs>>().kill_all();
+    app.state::<Arc<plugin_proc::PluginProcs>>().kill_all_now();
+    plugin_service::stop_all_for_quit(&app);
     app.state::<Arc<lsp_host::LspHost>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.state::<Arc<machines::Machines>>().shut_down();
@@ -4085,6 +4158,8 @@ pub fn run() {
         .manage(Arc::new(HookState::default()))
         .manage(Arc::new(crate::fleet::FleetState::default()))
         .manage(Arc::new(crate::jobs::Jobs::default()))
+        .manage(Arc::new(plugin_proc::PluginProcs::new()))
+        .manage(Arc::new(plugin_mcp::Tools::new()))
         .manage(Arc::new(crate::lsp_host::LspHost::default()))
         .manage(Arc::new(
             machines::Machines::load(&crate::store::data_dir()),
@@ -4160,6 +4235,15 @@ pub fn run() {
                     }
                     reg.remove(&label);
                     app.state::<DirtyGuard>().0.remove(&label);
+                    // The main window serves plugin tools: once it is gone, what it
+                    // registered is stale and every waiting call fails at once.
+                    if label == "main" {
+                        app.state::<Arc<plugin_mcp::Tools>>().clear_all();
+                    }
+                    // The programs this window's plugins started die with it. Off this
+                    // thread: on Windows a kill runs `taskkill` and waits for it.
+                    let procs = app.state::<Arc<plugin_proc::PluginProcs>>().inner().clone();
+                    std::thread::spawn(move || procs.kill_window(&label));
                 }
                 _ => {}
             }
@@ -4181,6 +4265,13 @@ pub fn run() {
             let pty = app.state::<Arc<PtyManager>>().inner().clone();
             let store = app.state::<Arc<Store>>().inner().clone();
             let tasks = app.state::<Arc<TaskBoard>>().inner().clone();
+            // Request bodies a crash left in `<dataDir>/plugin-tmp/`.
+            plugin_net::sweep_tmp();
+            // Install/update folders a crash left in `<dataDir>/plugins/`.
+            plugin_git::sweep(&plugins::plugins_dir());
+            // App plugins' background programs: started now that the store has loaded (none
+            // in a no-plugins launch), then re-checked every `RECHECK_SECS`.
+            plugin_service::start(app.handle());
             vault_watch::start(
                 app.handle().clone(),
                 app.state::<Arc<vault_watch::VaultState>>().inner().clone(),
@@ -4466,6 +4557,34 @@ pub fn run() {
                         let _ = app_for_control.emit(name, payload);
                     }),
                 ));
+            }
+
+            {
+                // Plugin tools: agents call tools approved plugins register, answered by
+                // the MAIN window. Which plugins may run reads their bundles from disk, so
+                // it comes from the memo `pty_spawn` shares (`contributors_cached`).
+                let app_for_tools = app.handle().clone();
+                let store_for_allowed = store.clone();
+                let store_for_callers = store.clone();
+                plugin_mcp::start(plugin_mcp::Ctx {
+                    tools: app.state::<Arc<plugin_mcp::Tools>>().inner().clone(),
+                    allowed: Arc::new(move || {
+                        plugin_agent::contributors_cached(&store_for_allowed)
+                            .into_iter()
+                            .map(|c| c.id)
+                            .collect()
+                    }),
+                    is_caller: Arc::new(move |session| {
+                        app_control::caller_for(&store_for_callers.list(), session).is_some()
+                    }),
+                    emit: Arc::new(move |payload| {
+                        app_for_tools.get_webview_window("main").is_some()
+                            && app_for_tools
+                                .emit_to("main", plugin_mcp::EVENT, payload)
+                                .is_ok()
+                    }),
+                    call_timeout: std::time::Duration::from_secs(plugin_mcp::CALL_SECS),
+                });
             }
 
             let proposals = app.state::<Arc<proposals::Proposals>>().inner().clone();
@@ -4761,6 +4880,8 @@ pub fn run() {
             plugins::set_plugin_enabled,
             plugins::set_plugin_grants,
             plugins::remove_plugin,
+            plugin_git::plugin_install_git,
+            plugin_git::plugin_update_git,
             plugins::open_plugins_dir,
             plugin_app::approve_app_plugin,
             plugin_app::read_app_plugin,
@@ -4772,6 +4893,36 @@ pub fn run() {
             plugin_app::plugin_loading_mark,
             plugin_app::plugin_loading_clear,
             plugin_app::plugin_safe_restart,
+            plugin_native::plugin_paths,
+            plugin_native::plugin_fs_read_text,
+            plugin_native::plugin_fs_read_bytes,
+            plugin_native::plugin_fs_write_text,
+            plugin_native::plugin_fs_write_bytes,
+            plugin_native::plugin_fs_list,
+            plugin_native::plugin_fs_stat,
+            plugin_native::plugin_fs_mkdir,
+            plugin_native::plugin_fs_remove,
+            plugin_proc::plugin_exec,
+            plugin_proc::plugin_spawn,
+            plugin_proc::plugin_proc_write,
+            plugin_proc::plugin_proc_close_stdin,
+            plugin_proc::plugin_proc_kill,
+            plugin_proc::plugin_kill_all,
+            plugin_proc::plugin_kill_window,
+            plugin_service::plugin_service_status,
+            plugin_service::plugin_service_recent,
+            plugin_service::plugin_service_log,
+            plugin_service::plugin_service_send,
+            plugin_service::plugin_service_restart,
+            plugin_service::plugin_service_sync,
+            plugin_net::plugin_http,
+            plugin_net::plugin_secret_set,
+            plugin_net::plugin_secret_get,
+            plugin_net::plugin_secret_delete,
+            plugin_mcp::plugin_tools_set,
+            plugin_mcp::plugin_tools_clear,
+            plugin_mcp::plugin_tools_reset,
+            plugin_mcp::plugin_tool_result,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Conduit")
@@ -4779,6 +4930,10 @@ pub fn run() {
             tauri::RunEvent::ExitRequested { .. } => {
                 app_handle.state::<Arc<PtyManager>>().kill_all();
                 app_handle.state::<Arc<jobs::Jobs>>().kill_all();
+                app_handle
+                    .state::<Arc<plugin_proc::PluginProcs>>()
+                    .kill_all_now();
+                plugin_service::stop_all_for_quit(app_handle);
                 app_handle.state::<Arc<lsp_host::LspHost>>().kill_all();
                 app_handle.state::<Arc<machines::Machines>>().shut_down();
                 app_handle.state::<Arc<agents_host::AgentsHost>>().stop();

@@ -1,8 +1,9 @@
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { createContinuityDb } from "./e2e/continuityFixture";
+import { e2eDataDirName } from "./src/e2eDataDirName";
 
 /**
  * GUI end-to-end. Drives the REAL built app through WebdriverIO's embedded provider —
@@ -19,8 +20,15 @@ import { createContinuityDb } from "./e2e/continuityFixture";
  * app as a child of this process, so it inherits this; `e2e/cli-launcher.e2e.ts` passes
  * the same value to the shim, which is what makes the two agree on a data directory.
  * Set here rather than in a script so a bare `wdio run` cannot skip it.
+ *
+ * Every checkout shares this folder, and `onPrepare` wipes it, so two runs at once (two
+ * worktrees) delete each other's state mid-spec. Both apps also serve WebDriver on 4445
+ * by default: the second cannot bind it, and its specs then drive the FIRST run's app.
+ * A run that must coexist with another sets its own folder and port:
+ *   CONDUIT_E2E_DATA_DIR_NAME=ConduitTauri-e2e-<name> TAURI_WEBDRIVER_PORT=<port> pnpm test:e2e
+ * (the name must match /^ConduitTauri-e2e[-\w]*$/; loading this config refuses anything else).
  */
-export const E2E_DATA_DIR = "ConduitTauri-e2e";
+export const E2E_DATA_DIR = e2eDataDirName(process.env.CONDUIT_E2E_DATA_DIR_NAME);
 process.env.CONDUIT_DATA_DIR_NAME = E2E_DATA_DIR;
 
 /**
@@ -30,7 +38,11 @@ process.env.CONDUIT_DATA_DIR_NAME = E2E_DATA_DIR;
  * the workers each evaluate this module and must agree; `onPrepare` creates it fresh.
  * Only the specs write it -- the app never does.
  */
-export const E2E_CONTINUITY_DB = join(tmpdir(), "conduit-e2e-continuity", "continuity.db");
+export const E2E_CONTINUITY_DB = join(
+  tmpdir(),
+  E2E_DATA_DIR === "ConduitTauri-e2e" ? "conduit-e2e-continuity" : `${E2E_DATA_DIR}-continuity`,
+  "continuity.db",
+);
 process.env.CONTINUITY_DB_PATH = E2E_CONTINUITY_DB;
 
 /**
@@ -114,12 +126,15 @@ export const config: WebdriverIO.Config = {
    * harness's own.
    */
   onPrepare() {
-    if (!E2E_DATA_DIR.includes("-e2e")) {
+    if (!/^ConduitTauri-e2e[-\w]*$/.test(E2E_DATA_DIR)) {
       throw new Error(`refusing to reset ${E2E_DATA_DIR}: not an e2e data directory`);
     }
+    if (!process.env.CONDUIT_E2E_DATA_DIR_NAME !== !process.env.TAURI_WEBDRIVER_PORT) {
+      console.warn("[e2e] set both CONDUIT_E2E_DATA_DIR_NAME and TAURI_WEBDRIVER_PORT to run beside another e2e run; one alone still collides");
+    }
     rmSync(e2eDataDir(), { recursive: true, force: true });
-    rmSync(join(tmpdir(), "conduit-e2e-continuity"), { recursive: true, force: true });
-    mkdirSync(join(tmpdir(), "conduit-e2e-continuity"), { recursive: true });
+    rmSync(dirname(E2E_CONTINUITY_DB), { recursive: true, force: true });
+    mkdirSync(dirname(E2E_CONTINUITY_DB), { recursive: true });
     if (platform() !== "win32") {
       mkdirSync(E2E_BIN_DIR, { recursive: true });
       const ssh = join(E2E_BIN_DIR, "ssh");

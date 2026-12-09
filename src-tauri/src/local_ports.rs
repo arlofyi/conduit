@@ -19,10 +19,12 @@ use std::ops::RangeInclusive;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// Hook server 8423.., mobile bridge 8455.., fleet MCP 8475.., root MCP ..8516. They live in
-/// Conduit's own process and are excluded by pid too; this is the backstop for when the OS
-/// does not say who owns a socket.
-pub const CONDUIT_RESERVED: RangeInclusive<u16> = 8423..=8579;
+/// Hook server 8423..=8443, docs 8444..=8454, mobile bridge 8455..=8474, fleet MCP
+/// 8475..=8495, root MCP 8496..=8516, machines 8517..=8537, app control 8538..=8558, the
+/// agents engine 8559..=8579 and plugin tools 8580..=8600. They live in Conduit's own
+/// process (the engine is its child) and are excluded by pid too; this is the backstop for
+/// when the OS does not say who owns a socket.
+pub const CONDUIT_RESERVED: RangeInclusive<u16> = 8423..=8600;
 
 /// Debugger endpoints, never offered even though they answer HTTP: Chrome DevTools (9222)
 /// and the V8 inspector (`node --inspect` 9229, wrangler/workerd 9229-9231). Their
@@ -684,6 +686,19 @@ LISTEN 0      128          [::1]%lo:631      [::]:*
         ];
         let got = candidates(&list, 4242);
         assert_eq!(got.iter().map(|c| c.port).collect::<Vec<_>>(), vec![5173]);
+    }
+
+    #[test]
+    fn every_in_app_server_range_is_reserved() {
+        assert_eq!(CONDUIT_RESERVED, 8423..=8600);
+        let list = vec![
+            l("127.0.0.1", 8423, 5),
+            l("127.0.0.1", 8590, 5), // plugin tools
+            l("127.0.0.1", 8600, 5),
+            l("127.0.0.1", 8601, 5),
+        ];
+        let got = candidates(&list, 1);
+        assert_eq!(got.iter().map(|c| c.port).collect::<Vec<_>>(), vec![8601]);
     }
 
     #[test]

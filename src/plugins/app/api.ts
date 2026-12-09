@@ -14,12 +14,25 @@ import { formatRoute, parseRoute, type Route } from "../../router/routes";
 import { AppEvents } from "./events";
 import { reportPluginError } from "./host";
 import { Plugin, type PluginApp } from "./plugin";
+import { makeService, serviceRouter, type ServiceApi } from "./service";
+import { toolMirror, type ToolSpec } from "./tools";
 import { HOST_MODULES, makeRequire } from "./requireShim";
+import {
+  ProcRouter, ProcSink, argsOf, bytesArg, fromBase64, httpRequest, nonEmpty, quietKill, removeRecursive, runOpts, spawnOpts, text, toBase64,
+} from "./native";
+
+/** Output of the processes THIS window started, routed to their spawn handles. */
+export const procRouter = new ProcRouter();
+
+/** `plugin-service` events fan out to the plugins' listeners through this one router. */
+export const serviceEvents = serviceRouter((id, e) => reportPluginError(id, "service handler failed", e));
 
 /** The one event bus app plugins listen on. Re-exported from `src/plugins/index.ts`. */
 export const appEvents = new AppEvents();
 
 export interface ConduitApp extends PluginApp {
+  /** Host only: withdraws this plugin's tools once nothing is in flight. */
+  closeTools(): Promise<void>;
   store: typeof useStore;
   invoke: typeof invoke;
   router: Router;
@@ -30,6 +43,38 @@ export interface ConduitApp extends PluginApp {
   window: { readonly isMain: boolean };
   /** The host's React, for plugins that do not `require("react")`. */
   React: typeof React;
+  paths(): Promise<{ plugin: string; home: string; temp: string }>;
+  fs: {
+    readText(path: string): Promise<string>;
+    readBytes(path: string): Promise<Uint8Array>;
+    writeText(path: string, text: string): Promise<void>;
+    writeBytes(path: string, bytes: Uint8Array): Promise<void>;
+    list(path: string): Promise<{ name: string; isDir: boolean; isFile: boolean; isSymlink: boolean }[]>;
+    stat(path: string): Promise<{ isDir: boolean; isFile: boolean; isSymlink: boolean; size: number; modifiedMs: number | null } | null>;
+    mkdir(path: string): Promise<void>;
+    remove(path: string, opts?: { recursive?: boolean }): Promise<void>;
+  };
+  exec(command: string, args?: string[], opts?: unknown): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; truncated: boolean }>;
+  spawn(command: string, args?: string[], opts?: unknown): Promise<SpawnHandle>;
+  http: {
+    fetch(url: string, init?: unknown): Promise<{ status: number; headers: Record<string, string>; body: string; base64: boolean }>;
+  };
+  secrets: {
+    get(key: string): Promise<string | null>;
+    set(key: string, value: string): Promise<void>;
+    delete(key: string): Promise<void>;
+  };
+  service: ServiceApi;
+}
+
+export interface SpawnHandle {
+  id: string;
+  onStdout(fn: (chunk: string) => void): void;
+  onStderr(fn: (chunk: string) => void): void;
+  onExit(fn: (code: number | null) => void): void;
+  write(data: string): Promise<void>;
+  end(): Promise<void>;
+  kill(): Promise<void>;
 }
 
 /** Every module a plugin may `require`. React and friends are the app's OWN instances, so
@@ -78,8 +123,101 @@ function ownId(own: string, asked: string): string {
   return own;
 }
 
-export function buildApp(id: string): ConduitApp {
+/** One running copy (instance) of a plugin in this window. The host sets `stopped` when it
+ *  stops or fails that copy; a restart gets a new object, so an old copy's late results
+ *  are still seen as stopped. */
+export interface PluginLife { stopped: boolean }
+
+export function buildApp(id: string, life: PluginLife = { stopped: false }, hasService = false): ConduitApp {
+  // Only the main window serves tools; the others run the plugin but register none.
+  const mirror = useStore.getState().windowProfile.isMain
+    ? toolMirror(
+        async (tools) => { await invoke("plugin_tools_set", { id, tools }); },
+        async () => { await invoke("plugin_tools_clear", { id }); },
+        (what, e) => reportPluginError(id, what, e),
+      )
+    : { set: () => {}, close: async () => {} };
+  // Every native call passes this plugin's OWN id; the API has no way to name another.
   return {
+    paths: () => invoke("plugin_paths", { id }),
+    fs: {
+      readText: (path) => invoke("plugin_fs_read_text", { id, path: nonEmpty("fs.readText", "path", path) }),
+      readBytes: async (path) =>
+        fromBase64(await invoke<string>("plugin_fs_read_bytes", { id, path: nonEmpty("fs.readBytes", "path", path) })),
+      writeText: async (path, body) => {
+        await invoke("plugin_fs_write_text", {
+          id, path: nonEmpty("fs.writeText", "path", path), text: text("fs.writeText", "text", body),
+        });
+      },
+      writeBytes: async (path, bytes) => {
+        const p = nonEmpty("fs.writeBytes", "path", path);
+        const b = bytesArg("fs.writeBytes", "bytes", bytes);
+        await invoke("plugin_fs_write_bytes", { id, path: p, base64: toBase64(b) });
+      },
+      list: (path) => invoke("plugin_fs_list", { id, path: nonEmpty("fs.list", "path", path) }),
+      stat: (path) => invoke("plugin_fs_stat", { id, path: nonEmpty("fs.stat", "path", path) }),
+      mkdir: async (path) => {
+        await invoke("plugin_fs_mkdir", { id, path: nonEmpty("fs.mkdir", "path", path) });
+      },
+      remove: async (path, opts) => {
+        const p = nonEmpty("fs.remove", "path", path);
+        await invoke("plugin_fs_remove", { id, path: p, recursive: removeRecursive(opts) });
+      },
+    },
+    exec: (command, args, opts) =>
+      invoke("plugin_exec", {
+        id,
+        command: nonEmpty("exec", "command", command),
+        args: argsOf("exec", args),
+        opts: runOpts(opts, "exec"),
+      }),
+    spawn: async (command, args, opts) => {
+      const cmd = nonEmpty("spawn", "command", command);
+      const argv = argsOf("spawn", args);
+      const o = spawnOpts(opts);
+      const proc = await invoke<string>("plugin_spawn", { id, command: cmd, args: argv, opts: o });
+      if (life.stopped) {
+        // Stopped while the spawn was in flight: its kill already ran, so this one would
+        // never be ended. End it now and tell the (stopped) plugin so.
+        try {
+          await quietKill(() => invoke("plugin_proc_kill", { id, proc }));
+        } catch (e) {
+          reportPluginError(id, "could not kill a process", e);
+        }
+        throw new Error("the plugin was stopped");
+      }
+      const sink = new ProcSink((e) => reportPluginError(id, `process ${proc} handler`, e));
+      procRouter.add(id, proc, sink.routes(), (_p, e) => reportPluginError(id, `process ${proc} handler`, e));
+      return {
+        id: proc,
+        onStdout: (fn) => sink.onStdout(fn),
+        onStderr: (fn) => sink.onStderr(fn),
+        onExit: (fn) => sink.onExit(fn),
+        write: async (data) => {
+          await invoke("plugin_proc_write", { id, proc, data: text("spawn.write", "data", data) });
+        },
+        end: async () => {
+          await invoke("plugin_proc_close_stdin", { id, proc });
+        },
+        kill: () => quietKill(() => invoke("plugin_proc_kill", { id, proc })),
+      };
+    },
+    http: {
+      fetch: (url, init) => invoke("plugin_http", { id, request: httpRequest(url, init) }),
+    },
+    secrets: {
+      get: (key) => invoke("plugin_secret_get", { id, key: nonEmpty("secrets.get", "key", key) }),
+      set: async (key, value) => {
+        const k = nonEmpty("secrets.set", "key", key);
+        await invoke("plugin_secret_set", { id, key: k, value: text("secrets.set", "value", value) });
+      },
+      delete: async (key) => {
+        await invoke("plugin_secret_delete", { id, key: nonEmpty("secrets.delete", "key", key) });
+      },
+    },
+    service: makeService({ id, hasService, stopped: () => life.stopped, call: (cmd, args) => invoke(cmd, args as Record<string, unknown>), router: serviceEvents }),
+    setTools: (tools: ToolSpec[]) => mirror.set(tools),
+    closeTools: () => mirror.close(),
     store: useStore,
     invoke,
     router,

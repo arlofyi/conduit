@@ -289,6 +289,9 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
                 let _ = app.emit_to(&target, "menu", "quit");
             } else {
                 app.state::<Arc<PtyManager>>().kill_all();
+                app.state::<Arc<crate::plugin_proc::PluginProcs>>()
+                    .kill_all_now();
+                crate::plugin_service::stop_all_for_quit(app);
                 app.exit(0);
             }
         }

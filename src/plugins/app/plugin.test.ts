@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { list, resetForTests } from "../../extensions/registry";
 import { AppEvents } from "./events";
-import { Plugin, disposeAll, runOnload, type PluginApp } from "./plugin";
+import { Plugin, disposeAll, toolOf, runOnload, runOnunload, type PluginApp } from "./plugin";
 
 const m = { id: "hello", name: "Hello", version: "1.0.0" };
 function fakeApp(): PluginApp {
@@ -11,6 +11,12 @@ function fakeApp(): PluginApp {
     loadData: async (id) => data.get(id),
     saveData: async (id, v) => { data.set(id, v); },
     navigate: vi.fn(),
+    setTools: vi.fn(),
+    service: {
+      status: async () => ({ state: "off", pid: null, restarts: 0, sinceMs: 0, lastExit: null, droppedLines: 0 }),
+      recent: async () => [], send: async () => {}, restart: async () => {},
+      onMessage: () => () => {}, onStatus: () => () => {},
+    },
   };
 }
 
@@ -60,6 +66,17 @@ describe("Plugin", () => {
     const app = fakeApp(); const p = new Plugin(app, m); const fn = vi.fn();
     p.registerEvent(app.events.on("hook", fn)); disposeAll(p);
     app.events.emit("hook", 1); expect(fn).not.toHaveBeenCalled();
+  });
+  it("stopping the plugin disposes its service listeners", () => {
+    const offs = { msg: vi.fn(), st: vi.fn() };
+    const app = fakeApp();
+    app.service.onMessage = () => offs.msg;
+    app.service.onStatus = () => offs.st;
+    const p = new Plugin(app, m);
+    p.app.service.onMessage(() => {}); p.app.service.onStatus(() => {});
+    expect(offs.msg).not.toHaveBeenCalled();
+    disposeAll(p);
+    expect(offs.msg).toHaveBeenCalled(); expect(offs.st).toHaveBeenCalled();
   });
   it("registering after dispose undoes it at once", () => {
     const p = new Plugin(fakeApp(), m);
@@ -182,5 +199,77 @@ describe("Plugin extension points", () => {
     vars["--accent"] = "#0f0";
     vars["--panel-bg"] = "#000";
     expect(list("themes")[0].cssVars).toEqual({ "--accent": "#f00" });
+  });
+});
+
+describe("runOnunload", () => {
+  it("is done when onunload finishes", async () => {
+    expect(await runOnunload(new Plugin(fakeApp(), m), 10_000)).toBe("done");
+  });
+  it("reports a throw as an error", async () => {
+    const err = new Error("boom");
+    class Bad extends Plugin { onunload() { throw err; } }
+    expect(await runOnunload(new Bad(fakeApp(), m), 10_000)).toEqual({ error: err });
+  });
+  it("is slow when onunload never settles", async () => {
+    class Hung extends Plugin { onunload() { return new Promise<void>(() => {}); } }
+    expect(await runOnunload(new Hung(fakeApp(), m), 5)).toBe("slow");
+  });
+  it("a rejection after slow is swallowed", async () => {
+    let reject!: (e: unknown) => void;
+    class Late extends Plugin { onunload() { return new Promise<void>((_, rj) => { reject = rj; }); } }
+    const seen: unknown[] = [];
+    const on = (e: unknown) => { seen.push(e); };
+    const proc = (globalThis as unknown as { process: { on(e: string, f: (x: unknown) => void): void; off(e: string, f: (x: unknown) => void): void } }).process;
+    proc.on("unhandledRejection", on);
+    try {
+      expect(await runOnunload(new Late(fakeApp(), m), 5)).toBe("slow");
+      reject(new Error("late"));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(seen).toEqual([]);
+    } finally {
+      proc.off("unhandledRejection", on);
+    }
+  });
+
+  it("addTool sends the list and removes the tool on dispose", () => {
+    const app = fakeApp();
+    const p = new Plugin(app, m);
+    p.addTool({ name: "count", description: "Counts.", run: () => "1" });
+    expect(app.setTools).toHaveBeenLastCalledWith([{ name: "count", description: "Counts.", inputSchema: { type: "object" } }]);
+    disposeAll(p);
+    expect(app.setTools).toHaveBeenLastCalledWith([]);
+  });
+
+  it("a duplicate tool name throws and leaves the first", () => {
+    const app = fakeApp();
+    const p = new Plugin(app, m);
+    p.addTool({ name: "count", description: "Counts.", run: () => "1" });
+    expect(() => p.addTool({ name: "count", description: "Again.", run: () => "2" })).toThrow(/already/);
+    expect(app.setTools).toHaveBeenLastCalledWith([expect.objectContaining({ name: "count" })]);
+    expect(toolOf(p, "count")).toBeDefined();
+    disposeAll(p);
+  });
+
+  it("a bad tool is a TypeError naming addTool and sends nothing", () => {
+    const app = fakeApp();
+    const p = new Plugin(app, m);
+    expect(() => p.addTool({ name: "Bad", description: "x", run: () => "" })).toThrow(/addTool: name/);
+    expect(app.setTools).not.toHaveBeenCalled();
+  });
+
+  it("accepts 32 tools and throws on the 33rd, keeping the first 32", () => {
+    const app = fakeApp();
+    const p = new Plugin(app, m);
+    for (let i = 0; i < 32; i++) p.addTool({ name: `t${i}`, description: "d", run: () => "" });
+    expect(() => p.addTool({ name: "extra", description: "d", run: () => "" })).toThrow(/addTool: .*32/);
+    const last = (app.setTools as unknown as { mock: { calls: { name: string }[][][] } }).mock.calls.at(-1)![0];
+    expect(last).toHaveLength(32);
+  });
+
+  it("a tool whose full name passes 64 characters is a TypeError naming addTool", () => {
+    const p = new Plugin(fakeApp(), { id: "a".repeat(30), name: "N", version: "1" });
+    expect(() => p.addTool({ name: "b".repeat(30), description: "d", run: () => "" })).toThrow(/addTool: .*64/);
+    p.addTool({ name: "b".repeat(3), description: "d", run: () => "" });
   });
 });

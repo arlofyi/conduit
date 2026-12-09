@@ -103,3 +103,42 @@ export function rowState(
 export function canApprove(boot: BootState | null): boolean {
   return boot !== null && !boot.safeMode;
 }
+
+/** A queue that runs async calls one at a time, in the order they were made. Each call gets
+ *  its own result or error back; an error does not hold up the calls behind it. Never call
+ *  the same queue from inside a queued call and wait for it: that waits on itself. */
+export function serialQueue(): <T>(fn: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = tail.then(fn);
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+}
+
+/**
+ * Overlapping async reads of one thing: only the newest read is applied, and EVERY caller
+ * resolves with the newest value, only after it was applied. An older reply that lands
+ * late is dropped and waits for the newest call instead of returning at once. A rejected
+ * read rejects its own awaiters (and any older call waiting on it); the next call starts
+ * clean because it replaces the remembered latest.
+ */
+export function latestWins<T>(): (read: () => Promise<T>, apply: (v: T) => void) => Promise<T> {
+  let gen = 0;
+  let latest: Promise<T> | null = null;
+  return (read, apply) => {
+    const n = ++gen;
+    const result: Promise<T> = read().then((v) => {
+      if (n === gen) {
+        apply(v);
+        return v;
+      }
+      return latest as Promise<T>;
+    });
+    latest = result;
+    return result;
+  };
+}

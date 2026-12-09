@@ -6,6 +6,7 @@ import type { PendingPermission, ResolvedBy } from "./permissionView";
 import { invoke } from "@tauri-apps/api/core";
 import { homeDir as getHomeDir } from "@tauri-apps/api/path";
 import { emit as emitTauriEvent } from "@tauri-apps/api/event";
+import { reportError } from "./reportError";
 import {
   type AnyThemeId,
   type ThemePref,
@@ -110,7 +111,7 @@ import type { AnySettingsTab } from "./settingsNav";
 import { runtimeOf, type PluginDescriptor, type PluginPermission } from "./plugins/types";
 import { pluginHost } from "./plugins/host";
 import { appPluginHost } from "./plugins/app/host";
-import type { BootState } from "./plugins/app/boot";
+import { latestWins, type BootState } from "./plugins/app/boot";
 import { feedSession, syncAppPlugins } from "./plugins";
 import {
   DEFAULT_FORMAT_CONFIG,
@@ -2033,10 +2034,15 @@ interface AppState {
 
   // Plugins
   plugins: PluginDescriptor[];
-  refreshPlugins: () => Promise<void>;
+  refreshPlugins: () => Promise<PluginDescriptor[]>;
   enablePlugin: (id: string, grants: PluginPermission[], version: string) => Promise<void>;
   disablePlugin: (id: string) => Promise<void>;
   removePlugin: (id: string) => Promise<void>;
+  /** Install a plugin from a public https git address; resolves to its id. It arrives off and
+   *  unapproved. Rust's refusal is thrown as its own sentence. */
+  installPluginFromGit: (url: string, ref?: string) => Promise<string>;
+  /** Update a plugin installed from git. Stops it in this window first; it needs approval again. */
+  updatePluginFromGit: (id: string) => Promise<void>;
   setAllPluginsEnabled: (enabled: boolean) => Promise<void>;
   /** This window's plugin boot verdict (safe mode, the plugin that crashed last start). */
   pluginBoot: BootState | null;
@@ -2365,12 +2371,28 @@ interface AppState {
   setContinuityFeed: (projectId: string, feed: ContinuityFeed) => void;
 }
 
+/** Newest `list_plugins` read wins; every refresh resolves with it once it has landed. */
+const refreshLatest = latestWins<PluginDescriptor[]>();
+
 /** Stop a plugin through the host its runtime names. An id with no descriptor is stopped
  *  in both: each host treats an id it is not running as a no-op. */
 async function stopPluginById(plugins: PluginDescriptor[], id: string): Promise<void> {
   const desc = plugins.find((p) => p.id === id);
   if (!desc || runtimeOf(desc) === "worker") pluginHost.stop(id);
-  if (!desc || runtimeOf(desc) === "app") await appPluginHost.stop(id);
+  if (!desc || runtimeOf(desc) === "app") {
+    await appPluginHost.stop(id);
+    await killPluginProcesses(id);
+  }
+}
+
+/** Disabling or removing a plugin ends its programs in EVERY window (a window's own stop
+ *  kills only the processes that window started). Never throws. */
+async function killPluginProcesses(id: string): Promise<void> {
+  try {
+    await invoke("plugin_kill_all", { id });
+  } catch (e) {
+    reportError("error", e, `plugin-kill-all:${id}`);
+  }
 }
 
 /** Tell the other windows a plugin was turned on, off, approved or changed, so each one
@@ -3457,44 +3479,81 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
 
-    refreshPlugins: async () => {
-      const plugins = await invoke<PluginDescriptor[]>("list_plugins");
-      set({ plugins });
-    },
+    refreshPlugins: () =>
+      refreshLatest(() => invoke<PluginDescriptor[]>("list_plugins"), (plugins) => set({ plugins })),
     // Worker plugins only: an app plugin is enabled by `approveAppPlugin`.
     enablePlugin: async (id, grants, version) => {
       await invoke("set_plugin_grants", { id, permissions: grants, consentedVersion: version });
       await invoke("set_plugin_enabled", { id, enabled: true });
-      await get().refreshPlugins();
-      const desc = get().plugins.find((p) => p.id === id);
+      const fresh = await get().refreshPlugins();
+      const desc = fresh.find((p) => p.id === id);
       if (desc && runtimeOf(desc) === "worker") await pluginHost.start(desc);
       announcePluginsChanged(get().windowProfile.label);
     },
+    // Queued with every other app-plugin start/stop (`exclusive`): a sync in flight must
+    // not see the plugin stopped while its record still says on, and start it again.
     disablePlugin: async (id) => {
-      await stopPluginById(get().plugins, id);
-      await invoke("set_plugin_enabled", { id, enabled: false });
-      await get().refreshPlugins();
+      await appPluginHost.exclusive(async () => {
+        await stopPluginById(get().plugins, id);
+        await invoke("set_plugin_enabled", { id, enabled: false });
+        await get().refreshPlugins();
+      });
       announcePluginsChanged(get().windowProfile.label);
     },
     removePlugin: async (id) => {
-      await stopPluginById(get().plugins, id);
-      await invoke("remove_plugin", { id });
+      await appPluginHost.exclusive(async () => {
+        await stopPluginById(get().plugins, id);
+        await invoke("remove_plugin", { id });
+        await get().refreshPlugins();
+      });
+      announcePluginsChanged(get().windowProfile.label);
+    },
+    installPluginFromGit: async (url, ref) => {
+      const gitRef = ref?.trim() ? ref.trim() : null;
+      let id: string;
+      try {
+        id = await invoke<string>("plugin_install_git", { url: url.trim(), gitRef });
+      } catch (e) {
+        throw new Error(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+      }
       await get().refreshPlugins();
       announcePluginsChanged(get().windowProfile.label);
+      return id;
+    },
+    updatePluginFromGit: async (id) => {
+      let failure: unknown = null;
+      await appPluginHost.exclusive(async () => {
+        // The new files replace the running ones: stop this window's copy first.
+        await stopPluginById(get().plugins, id);
+        try {
+          await invoke("plugin_update_git", { id });
+        } catch (e) {
+          failure = e;
+        }
+        await get().refreshPlugins();
+      });
+      // A failed update put the old folder back: bring its (still approved) code back up here.
+      if (failure !== null) await syncAppPlugins();
+      announcePluginsChanged(get().windowProfile.label);
+      if (failure !== null) {
+        throw new Error(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : String(failure));
+      }
     },
     setPluginBoot: (boot) => set({ pluginBoot: boot }),
     approveAppPlugin: async (id) => {
       const before = get().plugins.find((p) => p.id === id);
       if (!before || runtimeOf(before) !== "app") throw new Error(`${id} is not an app plugin`);
-      await invoke("approve_app_plugin", { id, expectedHash: before.contentHash });
-      await get().refreshPlugins();
-      const desc = get().plugins.find((p) => p.id === id);
-      if (desc) {
-        // A plugin already running (re-approved after an edit, or running in developer mode)
-        // would keep its OLD code under the new approval: stop it, then load the new files.
-        await appPluginHost.stop(id);
-        await appPluginHost.start(desc, { marker: get().windowProfile.isMain });
-      }
+      await appPluginHost.exclusive(async () => {
+        await invoke("approve_app_plugin", { id, expectedHash: before.contentHash });
+        const fresh = await get().refreshPlugins();
+        const desc = fresh.find((p) => p.id === id);
+        if (desc) {
+          // A plugin already running (re-approved after an edit, or running in developer mode)
+          // would keep its OLD code under the new approval: stop it, then load the new files.
+          await appPluginHost.stop(id);
+          await appPluginHost.start(desc, { marker: get().windowProfile.isMain });
+        }
+      });
       announcePluginsChanged(get().windowProfile.label);
     },
     setPluginDev: async (id, dev) => {
@@ -3506,16 +3565,21 @@ export const useStore = create<AppState>((set, get) => {
       announcePluginsChanged(get().windowProfile.label);
     },
     setAllPluginsEnabled: async (enabled) => {
-      if (!enabled) {
-        pluginHost.stopAll();
-        await appPluginHost.stopAll();
-      }
-      for (const p of get().plugins) {
-        if (p.manifest && p.problems.length === 0) {
-          await invoke("set_plugin_enabled", { id: p.id, enabled });
+      await appPluginHost.exclusive(async () => {
+        if (!enabled) {
+          pluginHost.stopAll();
+          await appPluginHost.stopAll();
+          for (const p of get().plugins) {
+            if (p.manifest && runtimeOf(p) === "app") await killPluginProcesses(p.id);
+          }
         }
-      }
-      await get().refreshPlugins();
+        for (const p of get().plugins) {
+          if (p.manifest && p.problems.length === 0) {
+            await invoke("set_plugin_enabled", { id: p.id, enabled });
+          }
+        }
+        await get().refreshPlugins();
+      });
       // Turning everything on enables approved app plugins: start them here too.
       if (enabled) await syncAppPlugins();
       announcePluginsChanged(get().windowProfile.label);

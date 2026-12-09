@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalState, bootPlan, canApprove, rowState, devWatchList, movedWhileRunning, reconcile } from "./boot";
+import { approvalState, bootPlan, canApprove, rowState, devWatchList, movedWhileRunning, reconcile, serialQueue, latestWins } from "./boot";
 import type { PluginDescriptor, PluginRecord } from "../types";
 
 const ok = { safeMode: false, crashed: null };
@@ -138,5 +138,130 @@ describe("canApprove", () => {
     expect(canApprove(null)).toBe(false);
     expect(canApprove({ safeMode: true, crashed: null })).toBe(false);
     expect(canApprove({ safeMode: false, crashed: null })).toBe(true);
+  });
+});
+
+describe("serialQueue", () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it("runs each call only after the one before it has finished", async () => {
+    const q = serialQueue();
+    const log: string[] = [];
+    let release!: () => void;
+    const first = q(async () => {
+      log.push("first start");
+      await new Promise<void>((r) => (release = r));
+      log.push("first end");
+    });
+    const second = q(async () => {
+      log.push("second");
+    });
+    await tick();
+    await tick();
+    expect(log).toEqual(["first start"]);
+    release();
+    await Promise.all([first, second]);
+    expect(log).toEqual(["first start", "first end", "second"]);
+  });
+
+  it("hands back each call's own result or error, and an error does not stop the next call", async () => {
+    const q = serialQueue();
+    const failed = q(async () => {
+      throw new Error("boom");
+    });
+    const after = q(async () => 42);
+    await expect(failed).rejects.toThrow("boom");
+    await expect(after).resolves.toBe(42);
+  });
+
+  // The race the Plugins page hit: its mount-time sync read the list (plugin enabled), the
+  // switch-off then stopped the plugin, and the sync, seeing it not running, started it
+  // again before the record said "off". Queued, the sync decides on what it reads AFTER the
+  // switch-off has finished.
+  it("a sync queued behind a switch-off sees the plugin off and does not start it again", async () => {
+    const q = serialQueue();
+    let enabled = true;
+    const running = new Set(["p"]);
+    const started: string[] = [];
+    const descs = () => [d("p", "app", enabled ? { enabled: true, consentedHash: "h" } : { enabled: false })];
+    const turnOff = q(async () => {
+      running.delete("p");
+      await tick(); // the stop's own awaits (onunload, process kills)
+      enabled = false;
+    });
+    const sync = q(async () => {
+      const { start } = reconcile([...running], bootPlan(descs(), ok, true));
+      for (const id of start) {
+        running.add(id);
+        started.push(id);
+      }
+    });
+    await Promise.all([turnOff, sync]);
+    expect(started).toEqual([]);
+    expect([...running]).toEqual([]);
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((rs, rj) => { resolve = rs; reject = rj; });
+  return { promise, resolve, reject };
+}
+
+describe("latestWins", () => {
+  it("a single call applies and resolves with its value", async () => {
+    const run = latestWins<number>();
+    const applied: number[] = [];
+    expect(await run(async () => 1, (v) => applied.push(v))).toBe(1);
+    expect(applied).toEqual([1]);
+  });
+  it("an older reply landing last is dropped; both awaiters get the newer value after it is applied", async () => {
+    const run = latestWins<number>();
+    const a = deferred<number>(); const b = deferred<number>();
+    const applied: number[] = [];
+    const seen: string[] = [];
+    const p1 = run(() => a.promise, (v) => applied.push(v)).then((v) => seen.push(`1:${v}:${applied.length}`));
+    const p2 = run(() => b.promise, (v) => applied.push(v)).then((v) => seen.push(`2:${v}:${applied.length}`));
+    b.resolve(2);
+    await p2;
+    a.resolve(1);
+    await p1;
+    expect(applied).toEqual([2]);
+    expect(seen.sort()).toEqual(["1:2:1", "2:2:1"]);
+  });
+  it("the older awaiter waits for the newer read even when its own reply lands first", async () => {
+    const run = latestWins<number>();
+    const a = deferred<number>(); const b = deferred<number>();
+    const applied: number[] = [];
+    let first: number | null = null;
+    const p1 = run(() => a.promise, (v) => applied.push(v)).then((v) => { first = v; });
+    const p2 = run(() => b.promise, (v) => applied.push(v));
+    a.resolve(1);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(first).toBeNull();
+    b.resolve(2);
+    await Promise.all([p1, p2]);
+    expect(first).toBe(2);
+    expect(applied).toEqual([2]);
+  });
+  it("a rejected latest read rejects its awaiters and the next call works", async () => {
+    const run = latestWins<number>();
+    const a = deferred<number>();
+    const applied: number[] = [];
+    const p = run(() => a.promise, (v) => applied.push(v));
+    a.reject(new Error("boom"));
+    await expect(p).rejects.toThrow("boom");
+    expect(await run(async () => 5, (v) => applied.push(v))).toBe(5);
+    expect(applied).toEqual([5]);
+  });
+  it("three overlapping calls all resolve with the third value", async () => {
+    const run = latestWins<number>();
+    const d = [deferred<number>(), deferred<number>(), deferred<number>()];
+    const applied: number[] = [];
+    const ps = d.map((x) => run(() => x.promise, (v) => applied.push(v)));
+    d[1].resolve(2); d[0].resolve(1); d[2].resolve(3);
+    expect(await Promise.all(ps)).toEqual([3, 3, 3]);
+    expect(applied).toEqual([3]);
   });
 });

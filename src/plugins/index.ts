@@ -8,13 +8,33 @@ import { reportError } from "../reportError";
 import { pluginHost } from "./host";
 import { sanitizeHookPayload, sanitizeSession, type HookPayload } from "./events";
 import { runtimeOf } from "./types";
-import { appEvents } from "./app/api";
+import { appEvents, procRouter, serviceEvents } from "./app/api";
 import { appPluginHost, reportPluginError } from "./app/host";
 import { bootPlan, devWatchList, movedWhileRunning, reconcile, type BootState } from "./app/boot";
 import { parseHotkey, matchesHotkey } from "./app/hotkeys";
 import type { AppEventName } from "./app/events";
+import type { ProcEvent } from "./app/native";
+import type { ServiceEvent } from "./app/service";
+import { toolOf } from "./app/plugin";
+import { serveCall, type ToolCall } from "./app/tools";
 
 export { appEvents };
+
+/** How long a tool's handler has; under Rust's 120 s wait for the answer (`CALL_SECS`). */
+export const TOOL_TIMEOUT_MS = 110_000;
+
+/** Answers an agent's call of a plugin's tool. Main window only. Never logs arguments or results. */
+export async function serveToolCall(c: ToolCall): Promise<void> {
+  const r = await serveCall((plugin, tool) => {
+    const p = appPluginHost.pluginOf(plugin);
+    return p ? toolOf(p, tool) : undefined;
+  }, c, TOOL_TIMEOUT_MS);
+  try {
+    await invoke("plugin_tool_result", { callId: r.callId, ok: r.ok, text: r.text });
+  } catch (e) {
+    reportPluginError(c.plugin, "could not return a tool result", e);
+  }
+}
 
 /** How often a developer-mode plugin's files are checked for a change. */
 export const DEV_POLL_MS = 1500;
@@ -23,6 +43,9 @@ function emit(name: AppEventName, payload: unknown): void {
   appEvents.emit(name, payload, (e) => reportError("error", e, `plugin-event:${name}`));
 }
 
+/** Set once this page of the main window has cleared Rust's plugin tools. */
+let toolsReset = false;
+
 /** Discover + start plugins for this window. Worker plugins start only in the main
  *  window; app plugins in every window. Safe to call more than once. */
 export async function initPlugins(isMainWindow: boolean): Promise<BootState> {
@@ -30,18 +53,29 @@ export async function initPlugins(isMainWindow: boolean): Promise<BootState> {
   // Boot state first: computing it disables a plugin that crashed the last start, and the
   // list read after it must show that.
   const boot = await invoke<BootState>("plugin_boot_state");
-  await useStore.getState().refreshPlugins();
-  const descs = useStore.getState().plugins;
-  const plan = bootPlan(descs, boot, isMainWindow);
-  const byId = new Map(descs.map((d) => [d.id, d]));
-  for (const id of plan.worker) {
-    const d = byId.get(id);
-    if (d && runtimeOf(d) === "worker") await pluginHost.start(d);
+  // The main window serves plugin tools. Tools a previous page of it registered (a reload)
+  // are stale: clear them once, before this page starts any plugin.
+  if (isMainWindow && !toolsReset) {
+    toolsReset = true;
+    try {
+      await invoke("plugin_tools_reset");
+    } catch (e) {
+      reportError("error", e, "plugins:tools-reset");
+    }
   }
-  for (const id of plan.app) {
-    const d = byId.get(id);
-    if (d) await appPluginHost.start(d, { marker: isMainWindow });
-  }
+  await appPluginHost.exclusive(async () => {
+    const descs = await useStore.getState().refreshPlugins();
+    const plan = bootPlan(descs, boot, isMainWindow);
+    const byId = new Map(descs.map((d) => [d.id, d]));
+    for (const id of plan.worker) {
+      const d = byId.get(id);
+      if (d && runtimeOf(d) === "worker") await pluginHost.start(d);
+    }
+    for (const id of plan.app) {
+      const d = byId.get(id);
+      if (d) await appPluginHost.start(d, { marker: isMainWindow });
+    }
+  });
   syncDevPoll();
   return boot;
 }
@@ -99,6 +133,25 @@ function wireOnce(): void {
 
   appPluginHost.subscribe(syncDevPoll);
 
+  // Output of processes plugins started. Every window hears every process; only the one that
+  // registered the process id has a handler for it.
+  void listen<ProcEvent>("plugin-proc", ({ payload }) => {
+    procRouter.dispatch(payload, (plugin, e) => reportPluginError(plugin, "process handler failed", e));
+  }).catch((e) => reportError("rejection", e, "plugins:proc-listen"));
+
+  // The program a plugin keeps running: its lines and status changes. Every window gets
+  // them; only plugins running in this window have listeners. Lines are never logged.
+  void listen<ServiceEvent>("plugin-service", ({ payload }) => {
+    serviceEvents.deliver(payload);
+  }).catch((e) => reportError("rejection", e, "plugins:service-listen"));
+
+  // An agent called a tool a plugin added. Rust sends this to the main window only; the
+  // check is belt and braces, since other windows never register tools.
+  void listen<ToolCall>("plugin-tool-call", ({ payload }) => {
+    if (!useStore.getState().windowProfile.isMain) return;
+    void serveToolCall(payload);
+  }).catch((e) => reportError("rejection", e, "plugins:tool-listen"));
+
   // Another window turned a plugin on, off, approved it or changed developer mode. Its own
   // emission is ignored: the acting window already started or stopped its plugins.
   void listen<{ from?: string }>(PLUGINS_CHANGED, ({ payload }) => {
@@ -107,15 +160,13 @@ function wireOnce(): void {
   }).catch((e) => reportError("rejection", e, "plugins:listen"));
 }
 
-let syncChain: Promise<void> = Promise.resolve();
-
 /** Bring this window's running app plugins in step with the stored records: stop what
  *  is no longer in the boot plan, start what newly is, restart what was re-approved with
  *  other files. Worker plugins are left alone. Calls run one after another, never
- *  interleaved. Does nothing before this window's boot verdict is known. */
+ *  interleaved with each other or with any other start/stop decision (`exclusive`). Does
+ *  nothing before this window's boot verdict is known. Never awaited inside `exclusive`. */
 export function syncAppPlugins(): Promise<void> {
-  syncChain = syncChain.then(syncOnce, syncOnce);
-  return syncChain;
+  return appPluginHost.exclusive(syncOnce);
 }
 
 /** What the Plugins page does on mount and on Rescan: re-list, stop what no longer matches
@@ -134,11 +185,9 @@ async function syncOnce(): Promise<void> {
   try {
     const boot = useStore.getState().pluginBoot;
     if (!boot) return;
-    await useStore.getState().refreshPlugins();
-    const st = useStore.getState();
-    const descs = st.plugins;
+    const descs = await useStore.getState().refreshPlugins();
     const running = appPluginHost.runningIds();
-    const plan = bootPlan(descs, boot, st.windowProfile.isMain);
+    const plan = bootPlan(descs, boot, useStore.getState().windowProfile.isMain);
     const moved = movedWhileRunning(running, descs, (id) => appPluginHost.loadedHash(id));
     const { stop, start } = reconcile(running, plan, moved);
     for (const id of stop) {
@@ -210,12 +259,14 @@ async function devTick(): Promise<void> {
       try {
         const hash = await invoke<string>("app_plugin_hash", { id });
         if (hash === appPluginHost.loadedHash(id)) continue;
-        await appPluginHost.stop(id); // an errored plugin is not running: only its error clears
-        await useStore.getState().refreshPlugins();
-        const desc = useStore.getState().plugins.find((p) => p.id === id);
-        if (desc && runtimeOf(desc) === "app" && desc.record?.enabled) {
-          await appPluginHost.start(desc, { marker: useStore.getState().windowProfile.isMain });
-        }
+        await appPluginHost.exclusive(async () => {
+          await appPluginHost.stop(id); // an errored plugin is not running: only its error clears
+          const fresh = await useStore.getState().refreshPlugins();
+          const desc = fresh.find((p) => p.id === id);
+          if (desc && runtimeOf(desc) === "app" && desc.record?.enabled) {
+            await appPluginHost.start(desc, { marker: useStore.getState().windowProfile.isMain });
+          }
+        });
       } catch (e) {
         reportPluginError(id, "developer reload failed", e);
       }

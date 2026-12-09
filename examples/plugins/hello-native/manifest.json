@@ -1,0 +1,11 @@
+{
+  "id": "hello-native",
+  "name": "Hello native",
+  "version": "1.0.0",
+  "author": "Conduit",
+  "description": "Writes a file in its own folder, reads it back and runs echo; a second command shows that Conduit's own data folder is off limits.",
+  "minAppVersion": "0.60.1",
+  "main": "main.js",
+  "runtime": "app",
+  "apiVersion": 1
+}

@@ -498,10 +498,15 @@ fn shell_command(command: &str) -> Command {
 ///
 /// Short-lived children have always had this race and nobody noticed, because the stray
 /// descriptor closed again in milliseconds.
+///
+/// A descriptor already marked close-on-exec is left for `exec` to close. That changes
+/// nothing for the new program, and it keeps std's own close-on-exec pipe, which is how
+/// a failed `exec` (a program that does not exist) reaches `spawn()` as an error. Closing
+/// it made such a spawn "succeed" and the child abort (measured with plugin `exec`).
 #[cfg(unix)]
 pub(crate) fn close_inherited_fds() {
-    // SAFETY: getrlimit writes one struct we own; close on a number that is not an open
-    // descriptor fails with EBADF and changes nothing.
+    // SAFETY: getrlimit writes one struct we own; fcntl(F_GETFD) and close on a number
+    // that is not an open descriptor fail with EBADF and change nothing.
     unsafe {
         let mut limit = libc::rlimit {
             rlim_cur: 0,
@@ -514,7 +519,10 @@ pub(crate) fn close_inherited_fds() {
             1024
         };
         for fd in 3..max {
-            libc::close(fd);
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                libc::close(fd);
+            }
         }
     }
 }
