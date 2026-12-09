@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -139,6 +140,21 @@ export const config: WebdriverIO.Config = {
           (e as Error).message
         }\n[e2e] the Continuity-view spec will be skipped; every other spec still runs.`,
       );
+    }
+  },
+
+  /**
+   * The specs start real agents, and a session's process lives in tmux, not in the app, so
+   * it outlives the run: two specs left two `claude` processes (about 220 MB each) behind
+   * every time. The socket is named for the harness's own data folder, so this can only
+   * ever end the harness's sessions. No tmux, or nothing running, is not an error.
+   */
+  onComplete() {
+    if (platform() === "win32") return;
+    try {
+      execFileSync("tmux", ["-L", `conduit-${E2E_DATA_DIR}`, "kill-server"], { stdio: "ignore" });
+    } catch {
+      // Nothing was left running.
     }
   },
 };
