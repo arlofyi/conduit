@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
 
 import { createContinuityDb } from "./e2e/continuityFixture";
 
@@ -21,8 +22,22 @@ import { createContinuityDb } from "./e2e/continuityFixture";
  * the same value to the shim, which is what makes the two agree on a data directory.
  * Set here rather than in a script so a bare `wdio run` cannot skip it.
  */
-export const E2E_DATA_DIR = "ConduitTauri-e2e";
+/**
+ * One name per CHECKOUT. Two checkouts of this repository (a main checkout and a worktree,
+ * each with an agent in it) run this suite on one machine at the same time, and with one
+ * shared name they shared everything: each run's `onPrepare` deleted the other's data
+ * directory under its running app, both apps answered on the same WebDriver port so a run
+ * could drive the OTHER checkout's window, and `onComplete` killed the other run's tmux
+ * sessions. The tag is the checkout's path, hashed; CI has one checkout and keeps the
+ * plain name its cache and logs already use.
+ */
+const E2E_TAG = process.env.CI ? "" : `-${createHash("sha1").update(resolve(".")).digest("hex").slice(0, 8)}`;
+export const E2E_DATA_DIR = `ConduitTauri-e2e${E2E_TAG}`;
 process.env.CONDUIT_DATA_DIR_NAME = E2E_DATA_DIR;
+// The app's embedded WebDriver server (`@wdio/tauri-service` reads this; default 4445).
+if (E2E_TAG && !process.env.TAURI_WEBDRIVER_PORT) {
+  process.env.TAURI_WEBDRIVER_PORT = String(4500 + (parseInt(E2E_TAG.slice(1, 5), 16) % 400));
+}
 
 /**
  * A hermetic continuity database for every spec. The app reads `CONTINUITY_DB_PATH`
@@ -31,7 +46,7 @@ process.env.CONDUIT_DATA_DIR_NAME = E2E_DATA_DIR;
  * the workers each evaluate this module and must agree; `onPrepare` creates it fresh.
  * Only the specs write it -- the app never does.
  */
-export const E2E_CONTINUITY_DB = join(tmpdir(), "conduit-e2e-continuity", "continuity.db");
+export const E2E_CONTINUITY_DB = join(tmpdir(), `conduit-e2e-continuity${E2E_TAG}`, "continuity.db");
 process.env.CONTINUITY_DB_PATH = E2E_CONTINUITY_DB;
 
 /**
@@ -40,7 +55,7 @@ process.env.CONTINUITY_DB_PATH = E2E_CONTINUITY_DB;
  * (`-O exit`) does nothing. Fixed path for the same reason as the database above;
  * `onPrepare` writes it. POSIX only: the Machines spec skips itself on Windows.
  */
-export const E2E_BIN_DIR = join(tmpdir(), "conduit-e2e-bin");
+export const E2E_BIN_DIR = join(tmpdir(), `conduit-e2e-bin${E2E_TAG}`);
 if (platform() !== "win32") process.env.PATH = `${E2E_BIN_DIR}:${process.env.PATH ?? ""}`;
 
 /**
@@ -50,7 +65,7 @@ if (platform() !== "win32") process.env.PATH = `${E2E_BIN_DIR}:${process.env.PAT
  * (`cli_shim::install_dir`), so it does nothing to a released app. The specs call the
  * command by the full path `install_cli_shim` reports, so it need not be on PATH.
  */
-export const E2E_CLI_DIR = join(tmpdir(), "conduit-e2e-cli");
+export const E2E_CLI_DIR = join(tmpdir(), `conduit-e2e-cli${E2E_TAG}`);
 if (platform() !== "win32") process.env.CONDUIT_E2E_CLI_DIR = E2E_CLI_DIR;
 
 /**
@@ -117,6 +132,22 @@ export const config: WebdriverIO.Config = {
   mochaOpts: { ui: "bdd", timeout: 180_000 },
 
   /**
+   * Prove the window under test is THIS run's app before any spec trusts it. On a
+   * developer machine other Conduit builds run at the same time (the installed app, another
+   * checkout's dev build), and a session attached to one of those passes or fails for
+   * reasons that have nothing to do with the code under test, and writes into that app.
+   * The plugins folder is inside the data directory, so its path names which app answered.
+   */
+  async before() {
+    const dir = (await browser.execute(() =>
+      (window as any).__TAURI__.core.invoke("open_plugins_dir"),
+    )) as string;
+    if (!dir.includes(E2E_DATA_DIR)) {
+      throw new Error(`the window under test is not the e2e app: its data is at ${dir}`);
+    }
+  },
+
+  /**
    * Start from an empty app. The previous run's projects survive in state.json and
    * share this spec's project NAME, so counting sidebar rows by name would see them and
    * the "not added twice" assertion would fail for a reason that is not a bug.
@@ -129,8 +160,8 @@ export const config: WebdriverIO.Config = {
       throw new Error(`refusing to reset ${E2E_DATA_DIR}: not an e2e data directory`);
     }
     rmSync(e2eDataDir(), { recursive: true, force: true });
-    rmSync(join(tmpdir(), "conduit-e2e-continuity"), { recursive: true, force: true });
-    mkdirSync(join(tmpdir(), "conduit-e2e-continuity"), { recursive: true });
+    rmSync(dirname(E2E_CONTINUITY_DB), { recursive: true, force: true });
+    mkdirSync(dirname(E2E_CONTINUITY_DB), { recursive: true });
     if (platform() !== "win32") {
       mkdirSync(E2E_BIN_DIR, { recursive: true });
       const ssh = join(E2E_BIN_DIR, "ssh");
