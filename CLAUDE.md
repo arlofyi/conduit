@@ -2457,9 +2457,14 @@ the constants by `skill.test.ts`.
   the file back, developer mode went off, the hash matched again and every new session got
   the UNAPPROVED skill. A folder is built in a `.new-<uuid>` sibling and renamed in only
   while the target does not exist; an existing one is never renamed over or changed (one
-  hash, one set of bytes). Every write and removal holds one process-wide lock. Approval
-  then removes the plugin's other hash folders, best effort (Windows may hold one open);
-  uninstall removes the whole `<id>/`; an approval with no skills removes it too. The
+  hash, one set of bytes). Every write and removal holds one process-wide lock. After an
+  approval or a developer-mode write the plugin keeps the current hash folder plus the
+  `KEEP_OLD_SNAPSHOTS` (8) most recently modified others and removes the rest, best effort
+  (Windows may hold one open; `snapshots_to_remove` decides, pure and tested; non-hash names
+  are the staging sweep's): a session, which can outlive an app restart in tmux, keeps the
+  folder it started with as its `--plugin-dir` and may read a skill's body later, and the
+  bound stops developer mode, one folder per edit, from growing without end. Uninstall
+  removes the whole `<id>/`; an approval with no skills removes it too. The
   snapshot protects against edits in the plugins folder, NOT against a process that writes
   Conduit's own data directory: the same limit as `consentedHash` in `state.json`.
 - **Which plugins may run is memoized for 2 s** (`contributors_cached`, one memo shared by

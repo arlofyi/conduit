@@ -318,9 +318,9 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
     SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Approval: the snapshot for the approved `hash`, then every other hash folder of this
-/// plugin removed (best effort: a folder a session holds open on Windows may stay). With
-/// no skills the plugin's whole snapshot folder goes.
+/// Approval: the snapshot for the approved `hash`, then the plugin's older hash folders
+/// past `KEEP_OLD_SNAPSHOTS` removed (best effort: a folder a session holds open on Windows
+/// may stay). With no skills the plugin's whole snapshot folder goes.
 pub fn approve_snapshot(
     id: &str,
     hash: &str,
@@ -331,7 +331,8 @@ pub fn approve_snapshot(
     approve_snapshot_in(&base_dir(), id, hash, m, skills)
 }
 
-/// Developer mode: the snapshot for the live `hash`, if missing. Nothing is removed.
+/// Developer mode: the snapshot for the live `hash`, if missing, then the same bound on
+/// older hash folders as approval.
 pub fn ensure_snapshot(
     id: &str,
     hash: &str,
@@ -342,7 +343,10 @@ pub fn ensure_snapshot(
         return Ok(());
     }
     let _g = lock();
-    ensure_snapshot_in(&base_dir(), id, hash, m, skills).map(|_| ())
+    let base = base_dir();
+    ensure_snapshot_in(&base, id, hash, m, skills)?;
+    remove_other_hashes(&base, id, hash);
+    Ok(())
 }
 
 /// Uninstall: the plugin's whole `<id>/` folder, every hash in it.
@@ -374,14 +378,44 @@ fn approve_snapshot_in(
     Ok(())
 }
 
-/// Every entry of `<base>/<id>/` but `<keep>`, removed; failures ignored.
-fn remove_other_hashes(base: &Path, id: &str, keep: &str) {
-    if let Ok(rd) = std::fs::read_dir(base.join(id)) {
-        for e in rd.flatten() {
-            if e.file_name().to_string_lossy() != keep {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
-        }
+/// How many hash folders besides the current one a plugin keeps. A session (which can
+/// outlive an app restart in tmux) keeps the folder it was started with as its
+/// `--plugin-dir` and may read a skill's body later, so recent ones stay; the bound keeps
+/// developer mode, which writes one folder per edit, from growing without end.
+pub const KEEP_OLD_SNAPSHOTS: usize = 8;
+
+/// PURE. Which of a plugin's folders (`(name, modified)`) to remove: hash-named folders
+/// other than `current`, past the `KEEP_OLD_SNAPSHOTS` most recently modified. `current`
+/// is always kept; a name that is not a hash (a staging leftover) is not counted here.
+fn snapshots_to_remove(entries: &[(String, std::time::SystemTime)], current: &str) -> Vec<String> {
+    let mut others: Vec<&(String, std::time::SystemTime)> = entries
+        .iter()
+        .filter(|(n, _)| n != current && is_hash(n))
+        .collect();
+    others.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    others
+        .into_iter()
+        .skip(KEEP_OLD_SNAPSHOTS)
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// The hash folders of `<base>/<id>/` that `snapshots_to_remove` picks, removed; failures
+/// ignored (Windows may hold one open). Callers hold the lock.
+fn remove_other_hashes(base: &Path, id: &str, current: &str) {
+    let dir = base.join(id);
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let entries: Vec<(String, std::time::SystemTime)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let modified = e.metadata().and_then(|m| m.modified()).ok()?;
+            Some((e.file_name().to_string_lossy().into_owned(), modified))
+        })
+        .collect();
+    for name in snapshots_to_remove(&entries, current) {
+        let _ = std::fs::remove_dir_all(dir.join(name));
     }
 }
 
@@ -590,19 +624,56 @@ mod tests {
     }
 
     #[test]
-    fn approval_sweeps_the_plugins_other_hashes_and_leaves_other_plugins_alone() {
+    fn approval_sweeps_the_plugins_old_hashes_and_leaves_other_plugins_alone() {
         let b = base();
         let s = vec![("a".to_string(), b"A".to_vec())];
-        ensure_snapshot_in(&b, "hello", H1, &manifest(), &s).unwrap();
+        // Nine older folders of "hello", written oldest first, and one of "other".
+        let old: Vec<String> = (1..=9).map(|i| format!("{i:08x}")).collect();
+        for h in &old {
+            ensure_snapshot_in(&b, "hello", h, &manifest(), &s).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         ensure_snapshot_in(&b, "other", H1, &manifest(), &s).unwrap();
         approve_snapshot_in(&b, "hello", H2, &manifest(), &s).unwrap();
-        assert_eq!(names_in(&b.join("hello")), vec![H2]);
+        let mut want: Vec<String> = old[1..].to_vec();
+        want.push(H2.to_string());
+        want.sort();
+        assert_eq!(names_in(&b.join("hello")), want, "the oldest one went");
         assert_eq!(names_in(&b.join("other")), vec![H1]);
         // Uninstall takes every hash.
         remove_snapshot_in(&b, "hello");
         assert!(!b.join("hello").exists());
         assert!(b.join("other").join(H1).exists());
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn the_current_and_eight_newest_other_snapshots_are_kept() {
+        use std::time::{Duration, SystemTime};
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        // The current folder is the OLDEST; eleven others, "a1" newest .. "a11" oldest.
+        let mut entries = vec![("c0".to_string(), at(0))];
+        for i in 1..=11u64 {
+            entries.push((format!("a{i}"), at(100 - i)));
+        }
+        entries.push((".new-x".to_string(), at(0)));
+        entries.push(("Not-hex".to_string(), at(0)));
+        let mut gone = snapshots_to_remove(&entries, "c0");
+        gone.sort();
+        assert_eq!(gone, vec!["a10", "a11", "a9"]);
+        assert_eq!(KEEP_OLD_SNAPSHOTS, 8);
+        // With ten others, the 9th and 10th newest go.
+        let ten: Vec<_> = entries
+            .iter()
+            .filter(|(n, _)| n != "a11")
+            .cloned()
+            .collect();
+        let mut gone = snapshots_to_remove(&ten, "c0");
+        gone.sort();
+        assert_eq!(gone, vec!["a10", "a9"]);
+        // Eight or fewer others: nothing goes.
+        assert!(snapshots_to_remove(&entries[..9], "c0").is_empty());
     }
 
     #[test]
