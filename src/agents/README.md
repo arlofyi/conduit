@@ -27,6 +27,8 @@ Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`
 | `agents.css` carries the part of Tailwind's base reset the components assume, scoped to `.agents-root` | Conduit runs Tailwind without its reset; unscoped it would restyle the whole app. `.agents-root` is also on `DIALOG_SURFACE` and `POPOVER_SURFACE`, which are drawn in a portal |
 | The Hire dialog says what an agent can do HERE | Inside Conduit an agent has no leads to ask and reads no repo (see `sidecars/agents/README.md`) |
 | `Avatar` centres its letter with grid, not flex | Conduit's WebKit drew the letter bottom-left in a small flex box (measured) |
+| `features/artifact/PageDock.tsx` loads its frame from the engine (`pageUrl`, checked by `pageFrame.ts`) instead of filling it from a string; `lib/sealArtifact.ts` is no longer called by it | A frame filled from a string takes on the window's own policy, and Conduit's allows no inline script. The engine seals and serves the page (`sidecars/agents`, `routes/artifactPages.ts`). `src/iframe.seam.test.ts` keeps this the app's only frame |
+| `features/dock/Dock.tsx` has `ChatWithDock`, and the dock is mounted inside `AgentView` and `LeadView`, not in a shell; `dockWidth.ts` holds the drag arithmetic; the width key is `conduit.dock.width` | Beside the workspace or the canvas a dock would change the box every terminal is fitted to |
 | Four DOM tests name `happy-dom` themselves | Rooms' suite runs in happy-dom; Conduit's default is node |
 
 ## A project's Lead
@@ -53,7 +55,7 @@ its key and is never shown. Design: `docs/superpowers/specs/2026-12-08-services-
 ## Cut
 
 Not copied, with a comment where each was cut: the services tab in an agent's pane, the product dialog,
-started-session cards, artifact cards and the dock, task and doc links, rooms, the in-app
+started-session cards, task and doc links, rooms, the in-app
 browser, Rooms' own shell, settings and theme picker.
 
 ## Two things that will bite

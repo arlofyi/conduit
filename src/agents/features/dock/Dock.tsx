@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { ErrorBoundary } from "@agents/components/ui";
+import { PageDock } from "@agents/features/artifact/PageDock";
 import { DockProvider } from "./DockProvider";
 import { useDock } from "./useDock";
 
@@ -7,7 +8,7 @@ import { useDock } from "./useDock";
 export function Dock() {
   const { docked } = useDock();
 
-  if (!docked) return null;
+  if (docked?.kind === "page") return <PageDock artifact={docked.artifact} />;
   return null;
 }
 
