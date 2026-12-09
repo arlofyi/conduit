@@ -5,6 +5,9 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — pictures in a chat on the phone could not be opened.** An image in a session
+  chat or a general chat was a cropped square with no tap. Tapping it now opens it full
+  screen, where it can be zoomed, saved and shared.
 - **Fixed — a sudo request on the phone could cover the whole app with nothing to press.**
   The request stayed over every screen after the connection dropped, when neither button
   could work, and Android's back button meant Deny. It is now shown only while connected

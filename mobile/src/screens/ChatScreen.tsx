@@ -16,7 +16,7 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useIsFocused } from "@react-navigation/native";
+import { useIsFocused, useNavigation, type NavigationProp } from "@react-navigation/native";
 import { useLive, useUsagePolling } from "../bridge/LiveProvider";
 import type { WireDiff } from "../bridge/protocol";
 import { AgentAvatar, useReduceMotion } from "../components/AgentAvatar";
@@ -49,10 +49,11 @@ import { outputPreview } from "../logic/chatView";
 import { mix, readableInk } from "../logic/color";
 import { callVerb, groupFeed, groupLabel, type Call, type FeedRow } from "../logic/feed";
 import { holdPosition, isPinned, newItemCount, newKeys, shouldFollow } from "../logic/follow";
-import { imageDataUri } from "../logic/image";
+import { chatPictureName, imageDataUri } from "../logic/image";
+import { cachePicture } from "../data/pictureCache";
 import { cardView, entryForToolUse, nextExpiry, sameCard, trailingEntries, type CardView } from "../logic/pending";
 import { layoutThread, sameFeedRow, type ThreadRow } from "../logic/thread";
-import type { ChatProps } from "../navigation";
+import type { ChatProps, RootStackParamList } from "../navigation";
 import { hq } from "../theme/hq";
 import { useTheme } from "../theme/ThemeContext";
 import { MIN_TOUCH, MONO, TYPE } from "../theme/type";
@@ -903,15 +904,33 @@ function CommandOutput({ text }: { text: string }) {
 
 function ImageRow({ item }: { item: ImageItem }) {
   const { palette: p } = useTheme();
+  const navigation = useNavigation<NavigationProp<RootStackParamList>>();
   const uri = imageDataUri(item.mediaType, item.data);
+  // Written to the cache once per row, on the first tap: the viewer, Save and Share read a file.
+  const cached = useRef<{ uri: string; mime: string } | null>(null);
   if (uri) {
+    const open = () => {
+      try {
+        cached.current ??= cachePicture(uri);
+        navigation.navigate("ImageView", { uri: cached.current.uri, name: chatPictureName(item.mediaType), mime: cached.current.mime });
+      } catch (err) {
+        diag.error("chat", "image.openFailed", err);
+        Alert.alert("Couldn't open the picture", err instanceof Error ? err.message : String(err));
+      }
+    };
     return (
-      <Image
-        source={{ uri }}
-        resizeMode="cover"
-        accessibilityLabel="Image"
-        style={{ alignSelf: "flex-end", width: 220, height: 220, borderRadius: 12, marginRight: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: p.border }}
-      />
+      <Pressable
+        onPress={open}
+        accessibilityRole="imagebutton"
+        accessibilityLabel="Image. Opens full screen to zoom, save or share"
+        style={({ pressed }) => ({ alignSelf: "flex-end", marginRight: 8, opacity: pressed ? 0.8 : 1 })}
+      >
+        <Image
+          source={{ uri }}
+          resizeMode="cover"
+          style={{ width: 220, height: 220, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: p.border }}
+        />
+      </Pressable>
     );
   }
   return (
