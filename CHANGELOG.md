@@ -5,6 +5,24 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — a card on the task board can be worked by hand.** Open a card to edit its title,
+  its description (Markdown, drawn formatted) and its labels, delete it, release a session's
+  claim on it (the panel says who holds it and whether the lease is still running), or start
+  the staged workflow. If a session changed the same text while you were editing, the panel
+  says so before your save replaces it.
+- **Added — board columns can be changed.** The board's Columns button adds, renames,
+  reorders and removes columns. Removing a column that holds cards asks which column they
+  move to and moves them first. A card that names a column the board does not have now
+  shows under "No column" instead of disappearing.
+- **Added — the board can be turned off for a project's sessions.** Opening a project's
+  board has always given the sessions started in it the board's task tools, with no way
+  back. The board's toolbar and Settings → General now list that and can turn it off.
+- **Fixed — adding a card could add it twice.** Pressing Enter in the new-card box could
+  add the card a second time, and Escape could add it once.
+- **Fixed — board actions failed without a word.** A card that could not be added, moved or
+  answered at a gate now says why, in place, and the typed title is kept. A board that
+  cannot be read says so instead of showing "Loading board" for good. A blocked card no
+  longer offers Approve and Request changes buttons that could not work.
 - **Added — language servers in the editor.** For TypeScript, JavaScript and Rust:
   completion as you type, hover, parameter hints, go to definition (F12 or ⌘-click, across
   files) and errors as you type. Conduit uses the server the project or your computer
