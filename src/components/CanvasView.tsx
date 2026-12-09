@@ -1301,7 +1301,7 @@ function CanvasMenu({
               onClick={onRemoveFromBoard}
               title="Takes the card off the canvas. The session keeps running."
             >
-              Remove from board
+              Remove from canvas
             </button>
             <button
               className="danger"
