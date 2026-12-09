@@ -775,7 +775,9 @@ impl LspHost {
             Err(e) => {
                 crate::jobs::kill_tree(server.pid);
                 // A rustup stand-in for a component that is not installed exits at once.
-                return Err(if kind == Kind::Rust && e.contains("stopped") {
+                // Whether the first write lands before or after it is gone decides which
+                // error arrives ("stopped" or "not reading", a broken pipe); both mean it.
+                return Err(if kind == Kind::Rust && server_is_gone(&e) {
                     Box::new(Status::plain(
                         "missing",
                         Some(kind),
@@ -931,6 +933,12 @@ fn stop(server: &Arc<Server>) {
     });
 }
 
+/// The server's process ended: what `request` says when it stopped before answering, or
+/// when the write to it found the pipe closed.
+fn server_is_gone(error: &str) -> bool {
+    error.contains("stopped") || error.contains("not reading")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1007,7 +1015,10 @@ mod tests {
     #[test]
     fn the_root_is_the_nearest_marked_folder_inside_the_project() {
         let has =
-            |hits: &'static [&'static str]| move |p: &Path| hits.contains(&p.to_str().unwrap());
+            // Windows joins with a backslash; the markers are written with slashes.
+            |hits: &'static [&'static str]| {
+                move |p: &Path| hits.contains(&p.to_str().unwrap().replace('\\', "/").as_str())
+            };
         let file = Path::new("/p/app/src/a.ts");
         let project = Path::new("/p");
         assert_eq!(
@@ -1321,6 +1332,15 @@ done
         host.close(&path);
         std::thread::sleep(Duration::from_secs(1));
         assert_eq!(host.running(), 0);
+    }
+
+    #[test]
+    fn a_server_that_exited_reads_as_gone_whichever_error_came_first() {
+        assert!(server_is_gone("language server stopped"));
+        assert!(server_is_gone(
+            "language server is not reading: Broken pipe (os error 32)"
+        ));
+        assert!(!server_is_gone("timed out waiting for initialize"));
     }
 
     #[cfg(unix)]
