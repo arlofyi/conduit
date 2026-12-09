@@ -394,6 +394,23 @@ dragged in from the sidebar.
   parse failure, and takes a one-time `.bak` snapshot of the unreadable value on the next
   write rather than silently overwriting it).
 - Design: `docs/superpowers/specs/2026-09-08-canvas-orchestration-board-design.md`.
+- **Nothing is pruned before the store has loaded** (`boardFor` in `canvas.ts`): with no
+  projects yet every card's session reads as gone, and the prune then wrote an empty board
+  over the saved one. Only the main window persists a prune; other windows may not have a
+  session yet.
+- **`readCanvas` repairs the shape** (`parseCanvas`): a blob that parses but has a
+  non-finite pan or zoom, or a node with no `projectId`, must not reach placement.
+- **Another window's board is adopted through the `storage` event** (`adoptBoard`: their
+  nodes and sections, this window's pan and zoom). Each window used to write its whole
+  copy, so the last writer erased the other's cards.
+- **Board input is gated on `overBoard`** (CanvasView): plain-wheel pan, dragover and drop
+  act only when the pointer is over the board, because the handlers are bound at the
+  common ancestor, which also holds the tab row and the rail. Board keys (undo, redo,
+  delete, Escape) do nothing while a dialog is open (`modalOpen`, `keyboardGuards.ts`).
+- **Fit and 100% land on the zoom ladder** (`fitSnapped`, `resetZoom` in
+  `terminalZoom.ts`). A zoom off the ladder is a fractional font size.
+- **A card whose terminal is not mounted in this window draws a summary body**
+  (`mountedInWindow`), never an empty frame.
 
 ## Where Docs lives
 
@@ -995,6 +1012,22 @@ themselves; prefs are Settings → Sessions (`SessionSettings.tsx`, stored as
 - **Updates:** `installUpdate` is `download()` → `prepare_for_update` (kill_all) →
   `install()`, because on Windows `install()` exits the process with no quit path.
 - Design: `docs/superpowers/specs/2026-10-16-session-lifecycle-and-hygiene-design.md`.
+- **"The person sends text to this session" is `sendToSession(sessionId, text)`**
+  (`src/sessionSend.ts`; the decision is `planSend` in `sessionSendRule.ts`, pure, tested).
+  It never throws and answers `{ ok: true }` or `{ ok: false, reason, message }`; on a
+  failure the caller keeps the text and shows `message`. A stopped, parked or not-started
+  session is started through the store's `startSession`/`unparkSession` and
+  `ensureSpawned`; the message then rides the start's first prompt, or is typed once the
+  process exists. `pty_kept_alive` (Rust) says whether a process survives in tmux from an
+  earlier run, in which case the start is an attach and the text is typed. A new surface
+  with a composer and no terminal must call this, never `pty_write` by itself: a write to a
+  session with no process was dropped in silence.
+- **Idle auto-stop spares only what is on screen** (`sessionsOnScreen` in `inFront.ts`,
+  fed the current route): a pane's active tab on its project's panes page, or a card on
+  the canvas page. It used to spare every layout's active tab on any page.
+- **`restartSession` is stop plus start with focus left alone.** `stopSession` moves focus
+  off the stopped tab (`refocusAwayFromStopped`), which a restart must not do. Anything
+  that restarts (the Session tab's Apply, the phone's restart) uses `restartSession`.
 
 ## Where the terminal renderer choice lives
 
@@ -2070,6 +2103,29 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   override back withholds Claude's own task tools from everyone. The `todos` hook verb and
   fleet's todo counters stay (other agents emit them; `fleet_list` reports them).
 - Design: `docs/superpowers/specs/2026-12-08-right-column-design.md`.
+- **The tab lists are `TOP_TABS` and `BOTTOM_TABS` in `rightTabs.ts`, and nothing else
+  lists a tab.** The types, the strip, the stored-tab check (`activeTabOr`) and the tests
+  all read them. Search was once in the strip and the type but not in the list the stored
+  tab was checked against, so the tab and Find in Files fell back to Files every time. A
+  test fails if a tab the strip draws is not accepted as a stored tab.
+- **The Activity segment on screen is kept** (`ActivityTab`'s `showing`): `pickSegment`
+  runs only when the shown segment has gone. A first job appearing must not move a person
+  off Decisions.
+- **Changes is kept with the folder it was read in** (`changeRead` in `RightColumn.tsx`).
+  Rows from the last session's folder must never be clickable in the new one: a click or
+  Discard acts on a relative path. Until a read for the folder on screen lands the view
+  says "Reading changes…", never "No changes".
+- **`gitChanges.ts` turns git's spellings into paths** (`realChanges`): a quoted name and
+  `old -> new` are not file paths. Rust still sends the raw porcelain line.
+- **The file tree relists from the Changes read** (`dirsToRelist` -> `bumpDir`): a path
+  that entered or left the list relists the folders above it, so files an agent makes show
+  without Refresh and open folders stay open. Do not bump `refreshKey` for this: that
+  remounts the tree and folds it shut. Files git ignores still need Refresh.
+- **File-tree paths go through `src/paths.ts`** (`joinPath`, `isUnder`, `canMoveInto`,
+  `atOrUnder`, `movedPath`), never a hand-written "/". Windows lists backslashes, and a
+  "/"-joined twin keys a second tab for one file.
+- **Renaming or deleting a FOLDER asks about every unsaved file under it**
+  (`renamePath`/`deletePath` in the store), and open tabs under a renamed folder follow it.
 
 ## Where the pane header lives
 
@@ -2101,6 +2157,10 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   is one unlayered file with no scoping.
 - The pill beside the status is the session's agent. Rooms shows "in Conduit" there, which
   says nothing inside Conduit.
+- **The tab keys walk the tabs the row draws** (`shownTabs`, `cycleShownRef`, `shownTabAt`
+  in `sessionHeader.ts`, with the same `offTabs` test as the row). Ctrl+Tab and the digit
+  keys once counted hidden stopped tabs, so the third tab on screen was not key 3 and
+  Ctrl+Tab landed on, and started, a session the row did not show.
 
 ## Where editor saving lives
 
@@ -2134,6 +2194,10 @@ the buffers themselves are `src/monaco/registry.ts`.
   add one: `editor-backups` was written beside it by mistake and removed.
 - **Large-file options are set on every model attach, both ways** (`isLargeFile`): one
   editor instance swaps models, so reduced options would stick to the next small file.
+- **A remembered first read is reused only while its buffer exists** (`fileReadCache.ts`).
+  A read that made no buffer (an error, a binary file) is never reused, and closing a
+  file's last tab means the next open reads it again. The cache once kept an error for the
+  whole run.
 
 ## Where search and replace live
 
@@ -2232,6 +2296,16 @@ draws them; `git.rs` supplies hunks and blame.
 - NOT built: rename, find references, code actions, formatting through the server,
   workspace symbols. Windows and Linux compile the host; nothing there has run a server.
   rust-analyzer has not been run here (the rustup component is not installed).
+- **A stop is matched to its files by identity, never by path** (`stoppedOwns` in
+  `lspModel.ts`): the `kind`, `root` and `pid` that `Status` carries against the
+  `lsp-stopped` payload. Roots nest, so "the file is under the stopped root" also forgot
+  the files of a server still running. The root is the string Rust made both times, so the
+  separator does not matter. The pid keeps a late stop from an old server off its
+  replacement's files.
+- **The chip follows `lsp-stopped`** (state `stopped`, with Restart), and a missing server's
+  install line is drawn as text with a Copy button (`.lsp-install-line`), not a hover title.
+- **`completionItem/resolve` goes to the server that made the item** (kept on the item),
+  never the first running one.
 
 ## Where the pane grid lives
 
@@ -2734,6 +2808,9 @@ burned". OpenRouter is prepaid credit, and that difference is structural, not co
   `/model --provider` can only reach providers ALREADY in the config, so one endpoint per
   agent left the provider half of a live switch unreachable. See "Where the endpoint pool
   lives" below.
+- **What Apply does is `applyPlan`** (`modelApply.ts`, pure, tested): a stopped or parked
+  session only stores the choice for its next start (Apply once started it), a busy agent
+  waits, an idle one restarts through `restartSession`.
 
 ## Where the endpoint pool lives
 
@@ -2858,6 +2935,13 @@ running on"; this answers "what does it know and what can it reach".
   `ESSENTIAL_SKILLS` is kept for whatever surface eventually does offer the switch:
   `save_disabled_skills` drops those SILENTLY, so a control offered for one would flip, save,
   and come back on with no error anywhere.
+- **A save re-reads the file first** (`saveVerdict` in `agentDoc.ts`): if it changed since
+  the reader opened (the agent writes its own memory), nothing is written and the person
+  is offered "Save mine anyway". Rust's writers have no stat check, so this narrows the
+  window and does not close it. The backdrop closes the reader only when the press began
+  there and nothing is unsaved.
+- **A service row's address is never drawn here either** (`mcpRowDetail`): it carries the
+  key. The row reads "connected service".
 
 ## Where agent routing lives
 
