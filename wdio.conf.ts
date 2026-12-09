@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
 
 import { createContinuityDb } from "./e2e/continuityFixture";
 import { e2eDataDirName } from "./src/e2eDataDirName";
@@ -28,8 +30,26 @@ import { e2eDataDirName } from "./src/e2eDataDirName";
  *   CONDUIT_E2E_DATA_DIR_NAME=ConduitTauri-e2e-<name> TAURI_WEBDRIVER_PORT=<port> pnpm test:e2e
  * (the name must match /^ConduitTauri-e2e[-\w]*$/; loading this config refuses anything else).
  */
-export const E2E_DATA_DIR = e2eDataDirName(process.env.CONDUIT_E2E_DATA_DIR_NAME);
+/**
+ * One name per CHECKOUT, unless the run names its own. Two checkouts of this repository (a
+ * main checkout and a worktree, each with an agent in it) run this suite on one machine at
+ * the same time, and with one shared name they shared everything: each run's `onPrepare`
+ * deleted the other's data directory under its running app, both apps answered on the same
+ * WebDriver port so a run could drive the OTHER checkout's window, and `onComplete` killed
+ * the other run's tmux sessions. The default tag is the checkout's path, hashed; CI has one
+ * checkout and keeps the plain name its cache and logs already use.
+ */
+const CHECKOUT_TAG = process.env.CI ? "" : `-${createHash("sha1").update(resolve(".")).digest("hex").slice(0, 8)}`;
+const NAMED = process.env.CONDUIT_E2E_DATA_DIR_NAME;
+export const E2E_DATA_DIR = e2eDataDirName(NAMED || `ConduitTauri-e2e${CHECKOUT_TAG}`);
+/** What tells this run's temp folders from another's: everything after the plain name. */
+const E2E_TAG = E2E_DATA_DIR.slice("ConduitTauri-e2e".length);
 process.env.CONDUIT_DATA_DIR_NAME = E2E_DATA_DIR;
+// The app's embedded WebDriver server (`@wdio/tauri-service` reads this; default 4445).
+// A run that named its own folder names its own port too (above).
+if (!NAMED && CHECKOUT_TAG && !process.env.TAURI_WEBDRIVER_PORT) {
+  process.env.TAURI_WEBDRIVER_PORT = String(4500 + (parseInt(CHECKOUT_TAG.slice(1, 5), 16) % 400));
+}
 
 /**
  * A hermetic continuity database for every spec. The app reads `CONTINUITY_DB_PATH`
@@ -38,11 +58,7 @@ process.env.CONDUIT_DATA_DIR_NAME = E2E_DATA_DIR;
  * the workers each evaluate this module and must agree; `onPrepare` creates it fresh.
  * Only the specs write it -- the app never does.
  */
-export const E2E_CONTINUITY_DB = join(
-  tmpdir(),
-  E2E_DATA_DIR === "ConduitTauri-e2e" ? "conduit-e2e-continuity" : `${E2E_DATA_DIR}-continuity`,
-  "continuity.db",
-);
+export const E2E_CONTINUITY_DB = join(tmpdir(), `conduit-e2e-continuity${E2E_TAG}`, "continuity.db");
 process.env.CONTINUITY_DB_PATH = E2E_CONTINUITY_DB;
 
 /**
@@ -51,8 +67,18 @@ process.env.CONTINUITY_DB_PATH = E2E_CONTINUITY_DB;
  * (`-O exit`) does nothing. Fixed path for the same reason as the database above;
  * `onPrepare` writes it. POSIX only: the Machines spec skips itself on Windows.
  */
-export const E2E_BIN_DIR = join(tmpdir(), "conduit-e2e-bin");
+export const E2E_BIN_DIR = join(tmpdir(), `conduit-e2e-bin${E2E_TAG}`);
 if (platform() !== "win32") process.env.PATH = `${E2E_BIN_DIR}:${process.env.PATH ?? ""}`;
+
+/**
+ * Where the app under test installs the `conduit` command. The specs install it and one
+ * removes it again, and without this that was the developer's own command in
+ * `~/.local/bin`. The app reads this only in a build with the `wdio` feature
+ * (`cli_shim::install_dir`), so it does nothing to a released app. The specs call the
+ * command by the full path `install_cli_shim` reports, so it need not be on PATH.
+ */
+export const E2E_CLI_DIR = join(tmpdir(), `conduit-e2e-cli${E2E_TAG}`);
+if (platform() !== "win32") process.env.CONDUIT_E2E_CLI_DIR = E2E_CLI_DIR;
 
 /**
  * The service SPAWNS this path, so on macOS it must be the executable inside the bundle
@@ -118,6 +144,22 @@ export const config: WebdriverIO.Config = {
   mochaOpts: { ui: "bdd", timeout: 180_000 },
 
   /**
+   * Prove the window under test is THIS run's app before any spec trusts it. On a
+   * developer machine other Conduit builds run at the same time (the installed app, another
+   * checkout's dev build), and a session attached to one of those passes or fails for
+   * reasons that have nothing to do with the code under test, and writes into that app.
+   * The plugins folder is inside the data directory, so its path names which app answered.
+   */
+  async before() {
+    const dir = (await browser.execute(() =>
+      (window as any).__TAURI__.core.invoke("open_plugins_dir"),
+    )) as string;
+    if (!dir.includes(E2E_DATA_DIR)) {
+      throw new Error(`the window under test is not the e2e app: its data is at ${dir}`);
+    }
+  },
+
+  /**
    * Start from an empty app. The previous run's projects survive in state.json and
    * share this spec's project NAME, so counting sidebar rows by name would see them and
    * the "not added twice" assertion would fail for a reason that is not a bug.
@@ -154,6 +196,21 @@ export const config: WebdriverIO.Config = {
           (e as Error).message
         }\n[e2e] the Continuity-view spec will be skipped; every other spec still runs.`,
       );
+    }
+  },
+
+  /**
+   * The specs start real agents, and a session's process lives in tmux, not in the app, so
+   * it outlives the run: two specs left two `claude` processes (about 220 MB each) behind
+   * every time. The socket is named for the harness's own data folder, so this can only
+   * ever end the harness's sessions. No tmux, or nothing running, is not an error.
+   */
+  onComplete() {
+    if (platform() === "win32") return;
+    try {
+      execFileSync("tmux", ["-L", `conduit-${E2E_DATA_DIR}`, "kill-server"], { stdio: "ignore" });
+    } catch {
+      // Nothing was left running.
     }
   },
 };

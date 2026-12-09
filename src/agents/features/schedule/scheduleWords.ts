@@ -49,25 +49,34 @@ export function isComplete(draft: ScheduleDraft): boolean {
   return draft.title.trim().length > 0 && draft.prompt.trim().length > 0 && hasDays;
 }
 
-/** Places to start from, so an empty form is not the first thing you meet. */
+/**
+ * Places to start from, so an empty form is not the first thing you meet.
+ *
+ * Reworded from Rooms' (src/agents/README.md). Inside Conduit a hired agent has its
+ * notes, its memory, the tasks in Work and, where Docs lets it in, the vault. It cannot
+ * list projects, read or start sessions, or ask a lead, so a prompt that names those is
+ * a run that spends the plan on a job it cannot do. A test keeps those words out.
+ */
 export const STARTERS: ScheduleDraft[] = [
   {
     title: "Morning review",
     prompt:
-      "Go through every project. For each, find what changed since your last review: tasks that moved, sessions that ran, anything stuck or waiting on me. " +
-      "Bring the board in line with what is really happening, update your notes, and tell me what needs me today.",
+      "Go through the open tasks in Work. Find what moved since your last review, what is stuck, and what is waiting on me. " +
+      "Bring each task's status in line with what you find, update your notes, and tell me what needs me today.",
     cadence: { kind: "daily", time: "09:00", weekdays: EVERY_DAY },
   },
   {
     title: "Drift check",
     prompt:
-      "Compare what each project is doing with what its plan and its docs say it should be doing. Ask the lead where you are unsure. " +
-      "Record each drift you find in that project's doc, and report only the ones that are new.",
+      "Compare the open tasks in Work with what my docs say the plan is. Where they disagree, add a comment to the task saying how. " +
+      "Report only the differences that are new since your last check, and ask me where you are unsure.",
     cadence: { kind: "daily", time: "18:00", weekdays: [1, 2, 3, 4, 5] },
   },
   {
     title: "Weekly summary",
-    prompt: "Write a doc summarising the week across every project: what shipped, what slipped, what is planned next. Then tell me the three things that matter most.",
+    prompt:
+      "Summarise the week from the tasks in Work and your notes: what was finished, what slipped, what is planned next. " +
+      "Save it as a doc if you can write docs. Then tell me the three things that matter most.",
     cadence: { kind: "daily", time: "17:00", weekdays: [5] },
   },
 ];

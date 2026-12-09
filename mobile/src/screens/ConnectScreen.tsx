@@ -1,13 +1,13 @@
 import { useIsFocused } from "@react-navigation/native";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, AppState, Linking, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, Linking, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { IS_SIMULATOR_OR_DEV, useLive, type PairTarget } from "../bridge/LiveProvider";
 import type { LoopbackFound } from "../bridge/probe";
 import type { WireMac } from "../bridge/protocol";
 import { BigTitle, Button, Card, Notice, Para, Row, ScreenHeader, SectionLabel } from "../components/form";
-import { connErrorText, qrErrorText } from "../logic/connCopy";
+import { connErrorText, forgetConfirm, qrErrorText } from "../logic/connCopy";
 import { isLoopbackMac, parseManualAddress } from "../logic/macs";
 import { parseQr } from "../logic/pairing";
 import type { ConnectProps } from "../navigation";
@@ -20,7 +20,7 @@ export function ConnectScreen({ navigation }: ConnectProps) {
   const { palette: p } = useTheme();
   const insets = useSafeAreaInsets();
   const live = useLive();
-  const { currentMac, conn, macs, notice, clearNotice, discover, discovered, pair, selectMac } = live;
+  const { currentMac, conn, macs, notice, clearNotice, discover, discovered, pair, selectMac, forget } = live;
   const [mode, setMode] = useState<Mode>("menu");
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<ScrollView>(null);
@@ -181,10 +181,30 @@ export function ConnectScreen({ navigation }: ConnectProps) {
                   first={i === 0}
                   title={m.macName}
                   subtitle={isLoopbackMac(m) ? `This computer (simulator) · port ${m.port}` : m.dnsName || m.ip}
+                  accessibilityLabel={`${m.macName}. Switch to this computer`}
                   onPress={() => {
                     clearNotice();
                     selectMac(m.deviceId);
                   }}
+                  // Forgetting is local, so a computer that is gone for good can be removed
+                  // here without switching to it first.
+                  right={
+                    <Pressable
+                      onPress={() => {
+                        const c = forgetConfirm(m.macName);
+                        Alert.alert(c.title, c.body, [
+                          { text: "Cancel", style: "cancel" },
+                          { text: "Forget", style: "destructive", onPress: () => void forget(m.deviceId) },
+                        ]);
+                      }}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Forget ${m.macName}`}
+                      style={({ pressed }) => ({ minHeight: MIN_TOUCH, paddingHorizontal: 8, justifyContent: "center", opacity: pressed ? 0.6 : 1 })}
+                    >
+                      <Text style={{ color: p.red, fontSize: TYPE.footnote, fontWeight: "600" }}>Forget</Text>
+                    </Pressable>
+                  }
                 />
               ))}
             </Card>

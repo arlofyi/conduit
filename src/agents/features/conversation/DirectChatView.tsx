@@ -5,6 +5,7 @@ import { Button, ErrorBoundary } from '@agents/components/ui';
 import { AgentPane, type AgentSection } from '@agents/features/agent/AgentPane';
 import type { Contact } from '@agents/features/workspace/useWorkspace';
 import { Composer } from "./Composer";
+import { ConnectionLine } from "./ConnectionLine";
 import { ConversationHeader } from "./ConversationHeader";
 import { MessageStream } from "./MessageStream";
 
@@ -44,6 +45,8 @@ export function DirectChatView({ contact }: { contact: Contact }) {
       <ErrorBoundary name="this conversation" resetKey={chat.id}>
         <MessageStream conversationId={chat.id} projectOf={projectOf} joining={joining} emptyState={welcome(project)} />
       </ErrorBoundary>
+
+      <ConnectionLine />
 
       {/* Keyed by chat, so each conversation gets its own draft and focus. */}
       <Composer

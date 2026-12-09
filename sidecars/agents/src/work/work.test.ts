@@ -353,7 +353,7 @@ describe("handing a task to a project's Lead inside Conduit", () => {
     expect(turns).toEqual([]);
   });
 
-  it("runs the Lead's own turn: Conduit's fleet server, no tracker tools, and the folders it must stay out of", async () => {
+  it("runs the Lead's own turn: Conduit's fleet server, the tracker's budget, and the folders it must stay out of", async () => {
     linked.add("p1");
     const inside = embeddedWork();
     const task = inside.create({ title: "Fix login", body: "Safari only.", assignee: "p1" }, YOU);
@@ -364,14 +364,14 @@ describe("handing a task to a project's Lead inside Conduit", () => {
     expect(turns[0]).toMatchObject({
       project: { id: "p1" },
       reason: "task_assigned",
-      budget: { appToolCalls: 0 },
+      budget: { appToolCalls: 12 },
       conduit: { outside: { name: "conduit-fleet", url: "http://127.0.0.1:8475/mcp?lead=p1&key=k" }, denied: ["/p1/.claude/worktrees/secret"] },
     });
 
     const { systemPrompt, prompt } = turns[0]!.prompts({ kind: "project", brief: null }, []);
     expect(systemPrompt).toContain("You are the Lead for arlo");
     expect(prompt).toContain("T-1: Fix login");
-    expect(prompt).toContain("you have no tool that changes this task");
+    expect(prompt).toContain("move it to In progress with update_task");
   });
 
   it("hands a task to a hired agent as it always did", () => {

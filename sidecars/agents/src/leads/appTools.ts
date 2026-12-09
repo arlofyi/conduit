@@ -70,10 +70,12 @@ export interface AppTools {
    */
   for(speaker: Project, reply?: ReplyBeingWritten): AppTool[];
   /**
-   * The one tool a Conduit project's Lead is given of these: writing a page. Its work
+   * Writing a page, for a Conduit project's Lead (beside the tracker's tools). Its work
    * with sessions goes through Conduit's fleet server, and a page reaches nothing.
    */
   artifactOnly(speaker: Project, reply?: ReplyBeingWritten): AppTool[];
+  /** The tools of this app a project's Lead has inside Conduit: the tracker's. */
+  forConduitLead(speaker: Project): AppTool[];
 }
 
 /**
@@ -107,9 +109,11 @@ interface Deps {
   browserAvailable?: () => boolean;
   /**
    * Running inside Conduit (config.ts `embedded`). Nobody is then offered a tool that
-   * reaches a session or a project's repo: listing, starting, messaging or reading a
-   * session, or asking a lead (which reads the repo, private worktrees included).
-   * Conduit has its own rules for those, and these tools do not go through them.
+   * reaches a session: listing, starting, messaging or reading one. Conduit has its own
+   * rules for those (the fleet server), and these tools do not go through them.
+   *
+   * Asking a lead, and having briefs written, ARE offered there. Both read a repo, and
+   * every repo read leaves private sessions' worktrees out (access.ts `guardedAccess`).
    */
   embedded?: boolean;
   /**
@@ -282,7 +286,8 @@ export function createAppTools({
     run: () => sessionsOf(project),
   });
 
-  const everything = (asker: Project): AppTool[] => [
+  /** Learning about a project from its lead: a question, or its brief. No session is touched. */
+  const asking = (asker: Project): AppTool[] => [
     {
       name: "ask_lead",
       description:
@@ -308,6 +313,10 @@ export function createAppTools({
         return ledger.readBrief(lead.id)?.body ?? `@${lead.handle} has no brief yet. write_briefs starts one.`;
       },
     },
+  ];
+
+  const everything = (asker: Project): AppTool[] => [
+    ...asking(asker),
     {
       name: "list_sessions",
       description:
@@ -558,12 +567,20 @@ export function createAppTools({
     artifactOnly(speaker, reply) {
       return reply ? [writeArtifact(speaker, reply)].map(answeringRefusals) : [];
     },
+    forConduitLead(speaker) {
+      // The tracker and nothing else of this app's: its sessions go through Conduit's fleet server.
+      return taskTools(db, work, speaker).map(answeringRefusals);
+    },
+
     for(speaker, reply) {
-      const attached = reply ? [writeArtifact(speaker, reply)] : [];
+      // Inside Conduit no screen shows a page an agent wrote, so nobody there is offered the tool:
+      // an agent that used it told the person about a card that never appeared.
+      const attached = reply && !embedded ? [writeArtifact(speaker, reply)] : [];
       // A connector works in its service. Of Rooms' own tools it only writes pages.
       if (speaker.kind === "connector") return attached.map(answeringRefusals);
 
-      const own = embedded ? [] : speaker.kind === "project" ? [listSessions(speaker)] : everything(speaker);
+      const own =
+        speaker.kind === "project" ? (embedded ? [] : [listSessions(speaker)]) : embedded ? asking(speaker) : everything(speaker);
       const remembering = speaker.kind === "hired" ? [saveNotesTool(speaker), ...memoryTools(speaker)] : [];
       // A hired agent works across everything and already has the web. A project's lead reads its repo.
       const browsing = speaker.kind === "hired" && browser && (browserAvailable?.() ?? true) ? browserTools(browser, speaker) : [];

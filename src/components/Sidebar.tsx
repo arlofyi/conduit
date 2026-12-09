@@ -1,7 +1,12 @@
+import { shareMenuLabel, shareNotice, shareTiming } from "../shareInProject";
+import { accountOptionLabel } from "../accountHealth";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "../confirmDialog";
+import { openProfileWindow, tellError } from "../tell";
+import { worktreeLeft } from "../plainError";
+import { moveRefusal, moveTargets } from "../sessionMove";
 import { menuItemsFor } from "../extensions/select";
 import { PluginMenuItems } from "../plugins/app/menuItems";
 import { invoke } from "@tauri-apps/api/core";
@@ -22,7 +27,7 @@ import {
   type Session,
 } from "../store";
 import type { RootChat as RootChatMeta } from "../rootChat";
-import { inProfile } from "../profiles";
+import { inProfile, profileNameProblem, profileRemovalPrompt } from "../profiles";
 import { useVisibleProjects } from "../hooks/useVisibleProjects";
 import {
   arrangeSidebar,
@@ -35,7 +40,15 @@ import {
   type ProductEntry,
 } from "../sidebarArrange";
 import { ProductDialog } from "./ProductDialog";
-import { AgentsSection, ConnectDialog, ServicesSection, useHireAgent, useLeadsAvailable, useMyOpenTasks } from "../agents/index";
+import {
+  AgentsSection,
+  ConnectDialog,
+  ServicesSection,
+  useAgentsProblem,
+  useHireAgent,
+  useLeadsAvailable,
+  useMyOpenTasks,
+} from "../agents/index";
 import { leadIsOpen, offersConductor, projectNameClick } from "../leadClick";
 import { heldSessions, needsYouCount } from "../nowList";
 import { hiddenIds, workCountTitle } from "../workSessions";
@@ -193,10 +206,9 @@ export async function deleteSession(
         await worktreeRemove(found.project.path, session.worktreePath, dirty);
       } catch (e) {
         console.error("Worktree removal failed:", e);
-        void invoke("notify_user", {
-          title: "Conduit",
-          body: `Worktree not removed: ${e}`,
-        }).catch((err) => console.error("notify_user failed:", err));
+        // The session is removed below either way, so say where its folder still is: it is
+        // the person's own path, and the only way they will find what was left behind.
+        tellError(worktreeLeft(session.worktreePath, e), e, "worktree-remove");
       }
     }
   }
@@ -237,6 +249,9 @@ export function Sidebar() {
   );
   const openStart = useMemo(() => openReposStart(entries), [entries]);
   const hireAgent = useHireAgent();
+  // No engine (not in this build, or it did not start): both "+" are off and say why.
+  // Their dialogs would otherwise take a name and a brief before saying it cannot work.
+  const agentsProblem = useAgentsProblem();
   const agentsEnabled = useStore((s) => s.agentsEnabled);
   const [connecting, setConnecting] = useState(false);
   const openProductDialog = useStore((s) => s.openProductDialog);
@@ -392,14 +407,14 @@ export function Sidebar() {
             General): nothing here then asks for the engine, so nothing starts it. */}
         {agentsEnabled && (
           <>
-        <SectionLabel addTitle="Hire an agent" onAdd={hireAgent}>
+        <SectionLabel addTitle="Hire an agent" onAdd={hireAgent} offBecause={agentsProblem}>
           Agents
         </SectionLabel>
         <AgentsSection />
         {/* Services you connected (Sentry, Linear, ...): each is a chat, as an agent is.
             The same services are switched on for coding agents under Settings, MCP
             servers; servers you add by hand live only there. */}
-        <SectionLabel addTitle="Connect a service" onAdd={() => setConnecting(true)}>
+        <SectionLabel addTitle="Connect a service" onAdd={() => setConnecting(true)} offBecause={agentsProblem}>
           Services
         </SectionLabel>
         <ServicesSection />
@@ -559,15 +574,29 @@ function SectionLabel({
   children,
   addTitle,
   onAdd,
+  offBecause,
 }: {
   children: React.ReactNode;
   addTitle: string;
   onAdd: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  /** Set when the "+" cannot work right now: it is drawn off and its tooltip is this. */
+  offBecause?: string | null;
 }) {
+  const off = !!offBecause;
   return (
     <div className="section-label">
       <span>{children}</span>
-      <button className="section-add" title={addTitle} aria-label={addTitle} onClick={onAdd}>
+      {/* aria-disabled, not disabled: WebKit shows no tooltip on a disabled button, and
+          the tooltip is where the reason is. */}
+      <button
+        className="section-add"
+        title={off ? `${addTitle}: not available. ${offBecause}` : addTitle}
+        aria-label={addTitle}
+        aria-disabled={off || undefined}
+        onClick={(e) => {
+          if (!off) onAdd(e);
+        }}
+      >
         <PlusIcon size={12} />
       </button>
     </div>
@@ -584,8 +613,14 @@ function ProfileBar() {
   const windowProfile = useStore((s) => s.windowProfile);
   const setActiveProfile = useStore((s) => s.setActiveProfile);
   const addProfile = useStore((s) => s.addProfile);
-  const [creating, setCreating] = useState(false);
+  const renameProfile = useStore((s) => s.renameProfile);
+  const removeProfile = useStore((s) => s.removeProfile);
+  const pushToast = useStore((s) => s.pushToast);
+  // "new" and "rename" both swap the dropdown for one text field.
+  const [editing, setEditing] = useState<null | "new" | "rename">(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const done = useRef(false);
+  const barRef = useRef<HTMLDivElement>(null);
 
   // In window mode the dropdown reflects THIS window's own pinned profile, never the
   // (main-only) `activeProfileId` -- a secondary window's `activeProfileId` is just
@@ -594,30 +629,74 @@ function ProfileBar() {
   // before this feature existed.
   const selected = WINDOWED ? windowProfile.profileId : activeProfileId;
   // A dangling id (its profile was removed under us) renders as Default.
-  const value = profiles.some((p) => p.id === selected) ? selected! : "";
+  const current = profiles.find((p) => p.id === selected) ?? null;
+  const value = current ? current.id : "";
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!barRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   const commit = (name: string) => {
     if (done.current) return;
     done.current = true;
-    setCreating(false);
-    if (name.trim()) void addProfile(name);
+    const mode = editing;
+    setEditing(null);
+    if (!name.trim()) return;
+    if (mode === "new") {
+      const problem = profileNameProblem(name, profiles, null);
+      if (problem) return pushToast(problem, "error");
+      void addProfile(name);
+    } else if (mode === "rename" && current && name.trim() !== current.name) {
+      void renameProfile(current.id, name).then((problem) => {
+        if (problem) pushToast(problem, "error");
+      });
+    }
+  };
+
+  const remove = async () => {
+    setMenuOpen(false);
+    if (!current) return;
+    const st = useStore.getState();
+    const known = new Set(st.profiles.map((p) => p.id));
+    const projects = st.projects.filter((p) => inProfile(p.profileId, current.id, known)).length;
+    const rooms = st.rootChats.filter((c) => inProfile(c.profileId, current.id, known)).length;
+    // Where this is being asked from decides what happens to THIS window (Rust
+    // `remove_profile`): a window opened for the profile is closed, the main one stays.
+    const here = !WINDOWED ? "switch" : windowProfile.isMain ? "main" : "own";
+    if (!(await confirmDialog(profileRemovalPrompt(current.name, projects, rooms, here)))) return;
+    if (!(await removeProfile(current.id))) pushToast("The profile could not be deleted.", "error");
   };
 
   return (
-    <div className="profile-bar">
-      {creating ? (
+    <div className="profile-bar" ref={barRef}>
+      {editing ? (
         <input
           className="profile-new-input"
           placeholder="Profile name"
+          defaultValue={editing === "rename" ? (current?.name ?? "") : ""}
+          aria-label={editing === "rename" ? "Rename profile" : "New profile name"}
           autoFocus
           spellCheck={false}
+          onFocus={(e) => e.currentTarget.select()}
           onKeyDown={(e) => {
             e.stopPropagation();
             if (e.key === "Enter") commit(e.currentTarget.value);
             else if (e.key === "Escape") {
               e.preventDefault();
               done.current = true;
-              setCreating(false);
+              setEditing(null);
             }
           }}
           onBlur={(e) => commit(e.currentTarget.value)}
@@ -638,16 +717,50 @@ function ProfileBar() {
               return;
             }
             if (target === windowProfile.profileId) return; // already this window
-            void invoke("open_profile_window", { profileId: target });
+            openProfileWindow(target);
           }}
         />
       )}
+      {/* Rename and delete act on the profile this window shows. Default is built in:
+          it is where a deleted profile's projects go, so it has neither. */}
+      {!editing && (
+        <button
+          className="profile-add-btn"
+          title={current ? `Rename or delete "${current.name}"` : "Default is built in: it cannot be renamed or deleted"}
+          aria-label="Profile actions"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          disabled={!current}
+          onClick={() => setMenuOpen((v) => !v)}
+        >
+          <EllipsisIcon size={12} />
+        </button>
+      )}
+      {menuOpen && current && (
+        <div className="context-menu profile-menu" role="menu">
+          <button
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              done.current = false;
+              setEditing("rename");
+            }}
+          >
+            Rename
+          </button>
+          <button role="menuitem" className="danger" onClick={() => void remove()}>
+            Delete profile
+          </button>
+        </div>
+      )}
       <button
         className="profile-add-btn"
-        title={creating ? "Cancel" : "New profile"}
+        title={editing ? "Cancel" : "New profile"}
         onClick={() => {
-          done.current = false;
-          setCreating((v) => !v);
+          setMenuOpen(false);
+          // Cancel must not be read as "commit" by the field's blur.
+          done.current = !!editing;
+          setEditing((v) => (v ? null : "new"));
         }}
       >
         <PlusIcon size={12} />
@@ -1111,12 +1224,16 @@ function SessionRow({
   const defaultAccounts = useStore((s) => s.defaultAccounts);
   // Which registered account this session resolves to (null = the env default / unconfigured).
   // Only shown once the user actually has accounts, so single-account users see no clutter.
+  const accountKeyNow = useMemo(
+    () => (accounts.length === 0 ? "default" : resolvedAccountKey(defaultAccounts, project, session)),
+    [accounts, defaultAccounts, project, session],
+  );
   const accountLabel = useMemo(() => {
-    if (accounts.length === 0) return null;
-    const key = resolvedAccountKey(defaultAccounts, project, session);
-    if (key === "default") return null;
-    return accounts.find((a) => a.id === key)?.label ?? null;
-  }, [accounts, defaultAccounts, project, session]);
+    if (accountKeyNow === "default") return null;
+    return accounts.find((a) => a.id === accountKeyNow)?.label ?? null;
+  }, [accounts, accountKeyNow]);
+  // Its folder is not on disk: the session really runs on the normal login.
+  const accountMissing = useStore((s) => s.missingAccounts.includes(accountKeyNow));
 
   // When the project is collapsed, keep "active work" in view: the selected session
   // and any row that shows a live status accessory (running / needs-you / compacting /
@@ -1232,8 +1349,23 @@ function SessionRow({
         </span>
       )}
       {!editing && accountLabel && (
-        <span className="account-chip" title={`Account: ${accountLabel}`}>
+        <span
+          className={accountMissing ? "account-chip missing" : "account-chip"}
+          title={
+            accountMissing
+              ? `Account: ${accountLabel}. Its folder was not found, so this session runs on your normal login.`
+              : `Account: ${accountLabel}`
+          }
+        >
           {accountLabel}
+        </span>
+      )}
+      {!editing && session.channels?.includes("project") && (
+        <span
+          className="share-chip"
+          title="Shares notes with this project's other sharing sessions (set from the session's menu)"
+        >
+          shared
         </span>
       )}
       {!editing && <TrustChip session={session} />}
@@ -1276,12 +1408,14 @@ function SessionRow({
   );
 }
 
-/** One room (a root chat) row. Reuses the session-row look; no live PTY, so the only state
- *  dot is "a turn is streaming right now". */
+/** One room (a root chat) row. Reuses the session-row look; no live PTY, so it shows two
+ *  states: "a turn is streaming right now", and "a reply arrived while you were elsewhere"
+ *  (`rootChatUnread`, cleared when the room is shown). */
 function RootChatRow({ chat }: { chat: RootChatMeta }) {
   const selected = useStore((s) => s.selectedRootChatId === chat.id);
   const editing = useStore((s) => s.editingRootChatId === chat.id);
   const running = useStore((s) => !!s.rootChatRunning[chat.id]);
+  const unread = useStore((s) => !!s.rootChatUnread[chat.id]);
   const openRootChat = useStore((s) => s.openRootChat);
   const openMenu = useStore((s) => s.openMenu);
   const startRootChatRename = useStore((s) => s.startRootChatRename);
@@ -1289,7 +1423,8 @@ function RootChatRow({ chat }: { chat: RootChatMeta }) {
   return (
     <div className="session-row-slot">
       <div
-        className={`session-row root-chat-row ${selected ? "selected" : ""}`}
+        className={`session-row root-chat-row ${selected ? "selected" : ""} ${unread ? "unread" : ""}`}
+        title={unread ? "New reply" : running ? "Working" : undefined}
         onClick={() => {
           if (!editing) void openRootChat(chat.id);
         }}
@@ -1319,6 +1454,7 @@ function RootChatRow({ chat }: { chat: RootChatMeta }) {
         ) : (
           <span className="name">{chat.title}</span>
         )}
+        {unread && !running && <span className="root-chat-unread" aria-label="New reply" />}
       </div>
     </div>
   );
@@ -1527,6 +1663,7 @@ function SessionContextMenu() {
   const privateMode = useStore((s) => s.privateMode);
   const accounts = useStore((s) => s.accounts);
   const setSessionAccount = useStore((s) => s.setSessionAccount);
+  const missingAccounts = useStore((s) => s.missingAccounts);
   const stopSession = useStore((s) => s.stopSession);
   const toggleKeepRunning = useStore((s) => s.toggleKeepRunning);
   const toggleAutoApprove = useStore((s) => s.toggleAutoApprove);
@@ -1535,6 +1672,9 @@ function SessionContextMenu() {
   const pushToast = useStore((s) => s.pushToast);
   const live = useStore((s) => s.live);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const moveSessionToProject = useStore((s) => s.moveSessionToProject);
+  const shownProjects = useVisibleProjects();
   const products = useStore((s) => s.products);
   const setProductColor = useStore((s) => s.setProductColor);
   const removeProduct = useStore((s) => s.removeProduct);
@@ -1544,6 +1684,7 @@ function SessionContextMenu() {
   // Reset the inline account expander whenever the menu target changes.
   useEffect(() => {
     setAccountOpen(false);
+    setMoveOpen(false);
   }, [menu?.sessionId]);
 
   useEffect(() => {
@@ -1649,6 +1790,17 @@ function SessionContextMenu() {
             closeMenu();
           }}
         />
+        {/* The way to the project's own page. Where a Lead is available the name opens
+            the Lead, and a project with no session row had no click that showed its panes. */}
+        <button
+          onClick={() => {
+            useStore.getState().selectProject(menu.projectId);
+            closeMenu();
+          }}
+          title="Show this project's panes"
+        >
+          Open project
+        </button>
         <button onClick={() => startProjectRename(menu.projectId)}>Rename</button>
         {boardEnabled && (
           <button
@@ -1769,10 +1921,7 @@ function SessionContextMenu() {
             },
       );
       if (!privateMode && !siloed) {
-        void invoke("notify_user", {
-          title: "Conduit",
-          body: "Marked sensitive. Enable Private mode (Settings → Security) for the silo to take effect.",
-        }).catch(() => {});
+        pushToast("Marked sensitive. Turn on Private mode (Settings, Security) for the silo to take effect.");
       }
     }
     closeMenu();
@@ -1796,6 +1945,27 @@ function SessionContextMenu() {
         seedMemory: menuSession.seedMemory ?? null,
         effort: menuSession.effort ?? null,
       });
+      // Rust reads the switch at spawn, so say when it takes hold, and offer the restart
+      // only where it costs nothing (between turns).
+      const target = menuSession;
+      const projectId = menu.projectId;
+      void invoke<boolean>("pty_is_running", { sessionId: sid })
+        .catch(() => false)
+        .then((hasProcess) => {
+          const st = useStore.getState();
+          const timing = shareTiming({
+            stopped: !!target.stopped,
+            hasProcess,
+            status: st.live[sid]?.status,
+          });
+          st.pushToast(
+            shareNotice(target.name, !sharedInProject, timing),
+            "info",
+            timing === "offer-restart"
+              ? { label: "Restart now", run: () => void useStore.getState().restartSession(projectId, sid) }
+              : undefined,
+          );
+        });
     }
     closeMenu();
   };
@@ -1915,7 +2085,7 @@ function SessionContextMenu() {
         onClick={toggleShareInProject}
         title="Join this project's horizontal mailbox: post/read short data-only notes with other opted-in sessions via fleet_note/fleet_inbox"
       >
-        {sharedInProject ? "Stop sharing in project" : "Share in project"}
+        {shareMenuLabel(sharedInProject)}
       </button>
       {eligibleAccounts.length > 0 && (
         <>
@@ -1940,19 +2110,60 @@ function SessionContextMenu() {
                 <button
                   key={a.id}
                   className={menuSession?.accountId === a.id ? "sel" : ""}
+                  disabled={missingAccounts.includes(a.id) && menuSession?.accountId !== a.id}
+                  title={missingAccounts.includes(a.id) ? `${a.configDir} was not found` : undefined}
                   onClick={() => {
                     void setSessionAccount(sid, a.id);
                     closeMenu();
                   }}
                 >
                   {menuSession?.accountId === a.id ? "✓ " : ""}
-                  {a.label}
+                  {accountOptionLabel(a.label, missingAccounts.includes(a.id))}
                 </button>
               ))}
             </div>
           )}
         </>
       )}
+      {menuSession &&
+        (() => {
+          // Same rules as the agents' `session_move` tool; Rust decides again at the call.
+          const why = moveRefusal(menuSession);
+          const from = findSession(projects, sid)?.project;
+          const targets = from ? moveTargets(shownProjects, from.id) : [];
+          const off = why ?? (targets.length === 0 ? "There is no other project to move it to." : null);
+          return (
+            <>
+              <button
+                disabled={!!off}
+                title={off ?? "Move this session, with its conversation, to another project"}
+                onClick={() => setMoveOpen((v) => !v)}
+              >
+                Move to project {moveOpen ? "▾" : "▸"}
+              </button>
+              {moveOpen && !off && (
+                <div className="context-submenu">
+                  {targets.map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => {
+                        closeMenu();
+                        void moveSessionToProject(sid, p.id).then((refused) =>
+                          pushToast(
+                            refused ?? `Moved ${menuSession.name} to ${p.name}. It is still stopped.`,
+                            refused ? "error" : "info",
+                          ),
+                        );
+                      }}
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          );
+        })()}
       <button
         onClick={() => {
           const found = findSession(projects, sid);

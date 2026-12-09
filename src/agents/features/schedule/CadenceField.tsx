@@ -44,7 +44,7 @@ export function CadenceField({ value, onChange }: CadenceFieldProps) {
       </div>
 
       <p className="tw:text-note tw:text-mid">
-        {value.kind === "daily" && value.weekdays.length === 0 ? "Pick at least one day." : `${describeCadence(value)}, while Rooms is open.`}
+        {value.kind === "daily" && value.weekdays.length === 0 ? "Pick at least one day." : `${describeCadence(value)}, while Conduit is open.`}
       </p>
     </fieldset>
   );

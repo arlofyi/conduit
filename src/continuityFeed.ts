@@ -62,6 +62,13 @@ export function timeAgo(iso: string, nowMs: number): string {
   return `${Math.floor(hours / 24)}d`;
 }
 
+/** A row's timestamp for the detail dialog: this computer's own date and time. Continuity
+ *  stores ISO text in UTC; one that will not parse is shown as it is. */
+export function whenLine(iso: string, format: (d: Date) => string = (d) => d.toLocaleString()): string {
+  const then = Date.parse(iso);
+  return Number.isNaN(then) ? iso : format(new Date(then));
+}
+
 /** id of a replaced decision -> the decision that replaced it, for the detail modal.
  *  Only resolves within the loaded page; a pointer past the row cap is simply dropped. */
 export function supersededMap(decisions: FeedDecision[]): Record<string, FeedDecision> {

@@ -48,6 +48,16 @@ export function blocksGlobalShortcut(target: EventTarget | null): boolean {
 }
 
 /**
+ * True while a dialog covers the page (Settings, the New Session dialog, a picture viewer:
+ * anything that marks itself `aria-modal`). A page's own window-level keys must stay out of
+ * the way then. The canvas's did not: Escape closed Settings AND left the canvas, and
+ * Delete with a button of the dialog focused took the selected cards off the board behind it.
+ */
+export function modalOpen(doc: { querySelector(selector: string): unknown } | undefined): boolean {
+  return !!doc?.querySelector('[aria-modal="true"]');
+}
+
+/**
  * True when the app is running on a Mac. Pass `navigator.platform || navigator.userAgent`.
  * `navigator.platform` is deprecated and occasionally empty in a webview, which is why the
  * caller ORs in the user agent; taking the resolved string keeps this pure and testable.

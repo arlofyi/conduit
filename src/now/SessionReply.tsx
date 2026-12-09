@@ -14,7 +14,7 @@ type Phase =
 
 /**
  * Write to a session from the Now page. Enter sends, Shift+Enter is a new line, Escape
- * leaves the field. What "send" does is decided in `nowList.replyPlan`; this only shows
+ * leaves the field. What "send" does is decided in `sessionSendRule.planSend`; this only shows
  * the outcome, and a message that was not delivered stays in the box.
  */
 export const SessionReply = memo(function SessionReply({
@@ -26,7 +26,7 @@ export const SessionReply = memo(function SessionReply({
 }: {
   sessionId: string;
   sessionName: string;
-  /** The session has no process; a Claude one is started with the message. */
+  /** The session has no process; it is started with the message. */
   asleep?: boolean;
   autoFocus?: boolean;
   onSent?: () => void;
@@ -98,7 +98,7 @@ export const SessionReply = memo(function SessionReply({
       )}
       {phase.kind === "refused" && (
         <p role="alert" className="tw:m-0 tw:flex tw:flex-wrap tw:items-center tw:gap-2 tw:text-label tw:text-warn">
-          <span className="tw:min-w-0">Not sent. {phase.reason}</span>
+          <span className="tw:min-w-0">{phase.reason}</span>
           {phase.canStart && (
             <Button
               variant="secondary"

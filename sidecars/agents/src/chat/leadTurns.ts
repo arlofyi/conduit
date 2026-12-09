@@ -227,7 +227,7 @@ export function createLeadTurns({ db, ledger, runtime, briefs, accessOf, appTool
     });
 
     // Decided once, as the turn begins: what is offered is also what the prompt speaks of.
-    const offered = turn.conduit ? appTools.artifactOnly(project, replyBeingWritten) : [...appTools.for(project, replyBeingWritten), ...(turn.pass ? [pass] : [])];
+    const offered = turn.conduit ? [...appTools.forConduitLead(project), ...appTools.artifactOnly(project, replyBeingWritten)] : [...appTools.for(project, replyBeingWritten), ...(turn.pass ? [pass] : [])];
     const prompts = turn.prompts(knowledge, history);
 
     const wake = runtime.wake({
@@ -237,9 +237,9 @@ export function createLeadTurns({ db, ledger, runtime, briefs, accessOf, appTool
       systemPrompt: withBrowser(prompts.systemPrompt, offered),
       access,
       limits: turn.budget?.limits ?? (project.kind === "project" ? REPLY_LIMITS : ASKING_REPLY_LIMITS),
-      // A Lead inside Conduit works through Conduit's tools. Rooms' tracker and docs are
-      // not shown there, so their tools are not offered and its prompt does not name them.
-      // The one it keeps is writing a page, which Conduit does show, beside this chat.
+      // A Lead inside Conduit works through Conduit's tools. Of this app's it has the tracker,
+      // which the person sees on Conduit's Work page, and writing a page, which Conduit shows
+      // beside this chat. Rooms' docs are not shown there, so their tools are not offered.
       appTools: offered,
       outside: turn.conduit?.outside,
       appToolCalls: turn.budget?.appToolCalls,

@@ -1,3 +1,4 @@
+import { showSessionRow, skipUnlessPainting } from "./sidebar";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -83,22 +84,15 @@ describe("pages are real pages", () => {
     const project = join(realpathSync(mkdtempSync(join(tmpdir(), "conduit-e2e-route-"))), "route-project");
     mkdirSync(project, { recursive: true });
     execFileSync(status.path, [project, "--agent", "claude", "--name", "route-session"], { env });
-    await browser.waitUntil(
-      async () =>
-        (await browser.execute(() =>
-          Array.from(document.querySelectorAll(".session-row")).some((r) =>
-            (r.textContent ?? "").includes("route-session"),
-          ),
-        )) as boolean,
-      { timeout: 30_000, timeoutMsg: "the session never appeared in the sidebar" },
-    );
+    await showSessionRow("route-session");
     const projects = await invoke<Project[]>("load_projects");
     const found = projects.find((p) => p.name === "route-project")?.sessions[0];
     if (!found) throw new Error("the session was not created");
     session = found;
   });
 
-  it("shows the project with its companion shell", async () => {
+  it("shows the project with its companion shell", async function () {
+    await skipUnlessPainting(this);
     await browser.waitUntil(async () => (await hash()).startsWith("#/project/"), {
       timeout: 15_000,
       timeoutMsg: "the project page never became the route",
@@ -128,12 +122,15 @@ describe("pages are real pages", () => {
     });
   });
 
-  it("comes back to the same, still-running shell", async () => {
+  it("comes back to the same, still-running shell", async function () {
     await clickSessionRow("route-session");
     await browser.waitUntil(async () => (await hash()).startsWith("#/project/"), {
       timeout: 10_000,
       timeoutMsg: "clicking the session did not return to the project",
     });
+    // The navigation is checked either way (the next test goes back from here); the shell
+    // half needs a painting window.
+    await skipUnlessPainting(this);
     // The process lived in Rust while no terminal was mounted: its history is intact, and
     // it still takes input once the new mount has attached.
     expect(shellText(session.id)).toContain("ROUTE_MARK_1");

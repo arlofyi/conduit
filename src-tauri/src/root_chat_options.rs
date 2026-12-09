@@ -453,6 +453,61 @@ pub fn validate_settings(
     Ok(())
 }
 
+/// The user-scope MCP server names in a Claude profile (None = the default profile).
+pub fn user_mcp_names_for(config_dir: Option<&str>) -> Vec<String> {
+    claude_profile_paths(config_dir)
+        .and_then(|(json, _)| std::fs::read_to_string(json).ok())
+        .map(|t| user_mcp_names(&t))
+        .unwrap_or_default()
+}
+
+/// "" (or absent) means "the agent's default".
+fn non_empty(s: &Option<String>) -> Option<String> {
+    s.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Validate and store a chat's model / effort / research / MCP choices. ONE body for the
+/// phone's `rootchatsettings` frame (bridge.rs) and the desktop's `set_root_chat_settings`
+/// command, so the two cannot accept different things. Each `None` = leave unchanged; an
+/// empty model or effort clears it. The error is phrased for the user.
+pub fn apply_settings(
+    store: &crate::store::Store,
+    chat_id: &str,
+    model: &Option<String>,
+    effort: &Option<String>,
+    research: Option<bool>,
+    mcps: &Option<Vec<String>>,
+) -> Result<crate::store::RootChat, String> {
+    let Some(chat) = store.root_chat(chat_id) else {
+        return Err("unknown chat".into());
+    };
+    let known = match mcps {
+        Some(list) if !list.is_empty() => {
+            user_mcp_names_for(store.root_chat_config_dir(chat_id).as_deref())
+        }
+        _ => Vec::new(),
+    };
+    validate_settings(
+        chat.agent,
+        model.as_deref().map(str::trim),
+        effort.as_deref().map(str::trim),
+        mcps.as_deref(),
+        &known,
+    )?;
+    store
+        .set_root_chat_settings(
+            chat_id,
+            model.as_ref().map(|_| non_empty(model)),
+            effort.as_ref().map(|_| non_empty(effort)),
+            research,
+            mcps.clone(),
+        )
+        .ok_or_else(|| "unknown chat".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

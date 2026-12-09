@@ -27,6 +27,8 @@ export async function writeFirstBrief(
   runtime: LeadRuntime,
   ledger: Ledger,
   onStep?: OnStep,
+  /** Folders inside the repo that may not be read (access.ts `DeniedIn`). */
+  denied: readonly string[] = [],
 ): Promise<Brief> {
   // Only a project has a repo to write this from. A product's brief is written from its repos' briefs (briefs.ts).
   if (!project.repoPath) throw new Error(`${project.handle} has no repo of its own.`);
@@ -38,7 +40,7 @@ export async function writeFirstBrief(
     reason: "refresh_brief",
     systemPrompt: briefSystemPrompt(project),
     prompt: briefPrompt(project, facts),
-    access: { kind: "repo", roots: [project.repoPath], maxReads: BRIEF_READS },
+    access: { kind: "repo", roots: [project.repoPath], maxReads: BRIEF_READS, denied },
     limits: BRIEF_LIMITS,
   });
 

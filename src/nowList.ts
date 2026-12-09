@@ -342,43 +342,16 @@ export function heldOwner(routeName: string, listedOnNow: boolean): "now" | "doc
 
 // ---- Replying ----
 
-export type ReplyPlan =
-  | { kind: "send" }
-  /** The process is not running: start it with the text as its first message. */
-  | { kind: "start-and-send" }
-  | { kind: "refuse"; reason: string; canStart: boolean };
-
 /**
- * What sending text to a session does. A reply is never dropped: with no process it
- * either starts the session with the text as its first message (Claude takes one at
- * start, also when resuming) or it is refused with the reason.
- *
- * `running` is Rust's answer (`pty_is_running`); `spawning` is this window having asked for
- * a start that has not produced a process yet.
+ * The one thing the Now page decides for itself before handing a reply to the shared
+ * `sendToSession` (`src/sessionSend.ts`): an agent that has exited leaves its terminal at a
+ * shell prompt, where a message would run as a command. Everything else (type it, start the
+ * session with it, or say why not) is `sessionSendRule.planSend`, the rule every sender uses.
  */
-export function replyPlan(i: {
-  running: boolean;
-  spawning: boolean;
-  agent: string;
-  agentLabel?: string;
-  /** The agent exited and its terminal is at a shell prompt, where text would run as a command. */
-  ended?: boolean;
-}): ReplyPlan {
-  if (i.ended) {
-    return {
-      kind: "refuse",
-      reason: "Its agent has exited and the terminal is at a shell prompt, where a message would run as a command. Open the session to start the agent again.",
-      canStart: false,
-    };
-  }
-  if (i.running) return { kind: "send" };
-  if (i.spawning) return { kind: "refuse", reason: "This session is still starting. Try again in a moment.", canStart: false };
-  if (i.agent === "claude") return { kind: "start-and-send" };
-  return {
-    kind: "refuse",
-    reason: `This session is not running, and ${i.agentLabel ?? i.agent} cannot be handed a message as it starts. Start it, then reply.`,
-    canStart: true,
-  };
+export function replyRefusal(i: { ended?: boolean }): string | null {
+  return i.ended
+    ? "Not sent. Its agent has exited and the terminal is at a shell prompt, where a message would run as a command. Open the session to start the agent again."
+    : null;
 }
 
 // ---- Keyboard ----

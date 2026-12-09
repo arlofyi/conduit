@@ -96,3 +96,12 @@ export function jobsTabLabel(jobs: Pick<Job, "running">[]): string {
 export function runningJobCount(jobs: Pick<Job, "running">[]): number {
   return jobs.filter((j) => j.running).length;
 }
+
+/** What quitting does to running jobs, for the quit question. A job is a child of Conduit
+ *  and ends with it, unlike a session kept alive in the background. Null when none run. */
+export function quitJobsLine(running: number): string | null {
+  if (running <= 0) return null;
+  return running === 1
+    ? "1 job started with conduit run is still running and will be stopped."
+    : `${running} jobs started with conduit run are still running and will be stopped.`;
+}

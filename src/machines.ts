@@ -156,6 +156,14 @@ export function accessLabel(m: Pick<Machine, "allProjects" | "projectIds">, proj
   return `${known.length} projects`;
 }
 
+/**
+ * Whether anyone can use the machine: the badge is dimmed only when no project can.
+ * A machine open to every project has an empty `projectIds` and must not read as unused.
+ */
+export function accessIsEmpty(m: Pick<Machine, "allProjects" | "projectIds">, projectNames: Record<string, string>): boolean {
+  return !m.allProjects && !m.projectIds.some((id) => projectNames[id]);
+}
+
 /** How a command ended, as the log's short label and whether it went wrong. */
 export function runOutcome(run: Pick<MachineRun, "state" | "exitCode">): { label: string; tone: "ok" | "bad" | "wait" } {
   switch (run.state) {

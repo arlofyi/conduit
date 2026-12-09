@@ -1,27 +1,29 @@
-import type { BoardCard as Card, Stage } from "../store";
+import type { BoardCard as Card } from "../store";
 import { useStore } from "../store";
+import { NEEDS_YOU, canResolveGate, stageLabel, whoLabel } from "../board";
 import { GateAction } from "./GateAction";
 
-const HUMAN_GATES: Stage[] = ["business_clarification", "blocked", "verification"];
-
 export function BoardCard({
-  card, projectId, onDragStart, onOpen,
+  card, projectId, sessions, selected, onDragStart, onOpen,
 }: {
   card: Card;
   projectId: string;
+  sessions: { id: string; name: string }[];
+  selected?: boolean;
   onDragStart: (id: string) => void;
   onOpen?: (cardId: string) => void;
 }) {
   const claim = card.claim;
-  const who = claim ? (claim.by === "human" ? "you" : claim.by) : null;
+  const who = claim ? whoLabel(claim.by, sessions) : null;
   const wf = card.workflow;
-  const atGate = wf ? HUMAN_GATES.includes(wf.stage) : false;
+  const needsYou = wf ? NEEDS_YOU.includes(wf.stage) : false;
   const view = useStore((s) => s.continuity[projectId]);
   const presence = view?.presence.find((p) => p.sessionId === card.claim?.by) ?? null;
   const hasHandoff = !!view?.handoffs.some((h) => h.cardId === card.id);
   return (
     <div
-      className="board-card"
+      className={`board-card${selected ? " selected" : ""}`}
+      data-card-id={card.id}
       draggable
       onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; onDragStart(card.id); }}
       onClick={() => onOpen?.(card.id)}
@@ -32,11 +34,11 @@ export function BoardCard({
           {card.labels.map((l) => <span key={l} className="board-label">{l}</span>)}
         </div>
       )}
-      {wf && <span className="board-stage">{wf.stage.replace(/_/g, " ")}</span>}
-      {atGate && <span className="board-gate">needs you</span>}
-      {hasHandoff && <span className="board-handoff-badge" title="Handoff waiting — click to read">↪</span>}
+      {wf && <span className="board-stage">{stageLabel(wf.stage)}</span>}
+      {needsYou && <span className="board-gate">needs you</span>}
+      {hasHandoff && <span className="board-handoff-badge" title="Handoff waiting. Click to read it.">↪</span>}
       {who && (
-        <span className={`board-claim ${claim!.by === "human" ? "human" : "ai"}`}>{who}</span>
+        <span className={`board-claim ${claim!.by === "human" ? "human" : "ai"}`} title={`Claimed by ${who}`}>{who}</span>
       )}
       {claim && (
         <span
@@ -44,7 +46,7 @@ export function BoardCard({
           title={presence ? `live: ${presence.status}` : "not live"}
         />
       )}
-      {atGate && wf && <GateAction projectId={projectId} cardId={card.id} stage={wf.stage} />}
+      {wf && canResolveGate(wf.stage) && <GateAction projectId={projectId} cardId={card.id} stage={wf.stage} />}
     </div>
   );
 }

@@ -1,9 +1,12 @@
 {
+  "identifier": "com.conduit.tauri.e2e",
   "app": {
     "withGlobalTauri": true
   },
   "bundle": {
     "createUpdaterArtifacts": false,
-    "targets": ["app"]
+    "targets": [
+      "app"
+    ]
   }
 }

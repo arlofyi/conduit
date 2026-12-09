@@ -12,6 +12,8 @@ is a readable diff. The engine they talk to is `sidecars/agents` (started by
 Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`,
 `useHireAgent`, for a project's Lead `LeadView` and `useLeadsAvailable`, and for the task
 tracker `WorkView`, `WorkHostContext`, `useMyOpenTasks` and `useTaskSessions`.
+`useHireAgent`, `useHiredAgents` (the count and the Hire function for the first-steps list on
+Now; null with no engine), and for a project's Lead `LeadView` and `useLeadsAvailable`.
 
 ## What differs from Rooms
 
@@ -47,6 +49,13 @@ tracker `WorkView`, `WorkHostContext`, `useMyOpenTasks` and `useTaskSessions`.
 | `features/work/outside.ts` (new): `useMyOpenTasks`, `useTaskSessions` | The sidebar's count, the Now page, and the bridge that reports a finished session read the tracker without showing it |
 | Work's `localStorage` keys are `conduit.work.*` | Rooms' are `rooms.work.*` |
 | `components/Markdown.tsx` is Rooms' file at the pinned commit | A task's description is drawn with it; nothing else here needed it before |
+| `lib/useProseClicks.ts` is mounted once in `AgentsProvider`; a link opens through Conduit's `open_external` and is never followed by the window (`lib/proseLink.ts`); Copy goes through `lib/copyText.ts` (`clipboard_write_text`); a browser that could not be opened is handed to the host (`AgentsProvider`'s `onLinkFailed`), which says so in a toast | Rooms opens links in its in-app browser, which was cut. Conduit's routes live in the address hash, so a followed link would change the page or replace the app |
+| `lib/conduitWords.ts` rewords the engine's failure sentences and "its own room" where they are drawn (`MessageGroup`, `HireDialog`, `MemoryTab`) | The engine says "The lead could not start." for a hired agent. Reworded here so the engine stays Rooms' text; a test fails when a sentence is no longer in the engine's source |
+| `features/schedule/scheduleWords.ts` `STARTERS`: the three starter schedules ask for tasks in Work, notes and docs | Rooms' starters say "every project", "sessions that ran", "the board" and "ask the lead": tools a hired agent does not have inside Conduit. A test keeps those words out |
+| On-screen sentences that named rooms, tags, leads to ask or "this Mac" say what is true in Conduit (`HireDialog`, `InstructionsTab`, `PersonaTab`, `MemoryTab`, `SchedulesPage`, `CadenceField`, `ConnectDialog`) | No rooms and no tagging here; the engine runs on three systems |
+| `features/conversation/ConnectionLine.tsx` (+ `connectionWords.ts`) above the composer of an agent's, a service's and a Lead's chat | A reply that stopped because the engine went away said nothing |
+| `api/awayReplies.ts`, called from `api/workspaceEvents.ts` when the stream comes back | The unread mark was set only from a live event, so a reply that settled while the stream was down was never marked |
+| `useConnectedServices` keeps a service whose check failed, and gives `signInService` / `checkService` | Settings → MCP servers is the only place a service can be signed in to again or disconnected, so it must list every one |
 
 ## A project's Lead
 

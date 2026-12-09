@@ -1,12 +1,16 @@
 import { browserKey } from "./browserKey";
 import { TOGGLE_BROWSER_DOCK } from "./agents/features/dock/toggleEvent";
+import { quitJobsLine, runningJobCount, type Job } from "./jobs";
 import { useEffect, useRef, useState, useCallback } from "react";
+import { browserFailure } from "./plainError";
+import { tellError } from "./tell";
 import type { SessionMoved } from "./appControl";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "./confirmDialog";
+import { lateAnswerNotice, stopConfirmMessage } from "./fleetStop";
 import {
   useStore,
   findSession,
@@ -34,7 +38,7 @@ import {
   tabSwitchDigit,
 } from "./keyboardGuards";
 
-import { type ChatItem } from "./rootChat";
+import { forkNotice, type ChatItem } from "./rootChat";
 import { type PendingDecision } from "./rootProposals";
 import { awaitsUser, holdsOffWorking, needsKind, notificationStatus } from "./statusRules";
 import { hookCwd } from "./sessionDirRule";
@@ -48,13 +52,26 @@ import { useSessionStarter } from "./hooks/useSessionStarter";
 import { useSessionContext } from "./hooks/useSessionContext";
 import { getLastFocusedEditor } from "./monaco/setup";
 import { Sidebar } from "./components/Sidebar";
+import { ChevronRightIcon } from "./components/Icons";
 import { PageSwitch } from "./pages/PageSwitch";
 import { useRoute } from "./router/useRoute";
 import { router } from "./router/history";
 import { navKey } from "./navKey";
 import { paneKey } from "./paneKey";
+import {
+  menuAllowedUnderWelcome,
+  pageKindOf,
+  shortcutAction,
+  type ShortcutCommand,
+} from "./shortcutScope";
+
+/** What `cmd` does on the page showing right now (see src/shortcutScope.ts). */
+const scopeOf = (cmd: ShortcutCommand) => shortcutAction(pageKindOf(router.current()), cmd);
 // "./agents/index", not "./agents": that name is src/agents.ts, the agent CLI list.
 import { AgentsProvider } from "./agents/index";
+import { ServiceSync } from "./hooks/useServiceSync";
+import { writeLine } from "./docs/agentAccess";
+import { useDocsStore } from "./docs/docsStore";
 import { Welcome } from "./welcome/Welcome";
 import { WorkSessionBridge } from "./components/WorkSessionBridge";
 import { UpdateNotice } from "./components/UpdateNotice";
@@ -134,6 +151,12 @@ function admitAsk(a: PendingAsk) {
   s.addAsk(a);
 }
 
+/** A link in an agent's text could not be opened: the agents screens have no toast of
+ *  their own, so they hand the address here. Module-level, so its identity is stable. */
+function linkFailed(url: string): void {
+  tellError(browserFailure(url));
+}
+
 export default function App() {
   // Poll Claude + agy usage at the app root so it refreshes for every account regardless of
   // which agent is selected or whether the sidebar is collapsed (both would unmount a
@@ -175,6 +198,23 @@ export default function App() {
   // Single app-level poll: silently reload clean open files an agent edits on disk.
   useFileWatch();
   useAutoSave();
+  // View -> Canvas / Task Board / Continuity View are greyed while their view is switched
+  // off (Settings, General). The menu is one per app, so this is sent on every change and
+  // again whenever this window takes focus (another window may have sent its own).
+  const canvasOn = useStore((s) => s.canvasEnabled);
+  const boardOn = useStore((s) => s.boardEnabled);
+  const continuityOn = useStore((s) => s.continuityViewEnabled);
+  useEffect(() => {
+    const send = () =>
+      void invoke("set_view_menu", {
+        canvas: canvasOn,
+        board: boardOn,
+        continuity: continuityOn,
+      }).catch(() => {});
+    send();
+    window.addEventListener("focus", send);
+    return () => window.removeEventListener("focus", send);
+  }, [canvasOn, boardOn, continuityOn]);
 
   // Hot exit's crash net: debounced backups of dirty buffers to the app-data dir.
   useHotExit();
@@ -250,6 +290,8 @@ export default function App() {
         // `inThisWindow` finds every card's (missing) profile trivially matching this
         // window's (null) default and accepts it -- every OTHER window's cards too, in
         // every window, until the next reload happened to lose the race the other way.
+        // An account whose folder is gone (moved, a drive unplugged) is said once.
+        void useStore.getState().checkAccountFolders();
         void useStore.getState().loadPendingDecisions((projectId) => {
           const st = useStore.getState();
           const cardProfile = () => st.projects.find((p) => p.id === projectId)?.profileId;
@@ -286,6 +328,9 @@ export default function App() {
       // The welcome covers the app: its shortcuts would act on panes nobody can see.
       if (!useStore.getState().welcomedAt) return;
       if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
+        // Off a panes page there are no tabs on screen: the key is left alone (`cycleTab`
+        // asks the same table, so the Window menu's items agree).
+        if (scopeOf("cycle-tab").do !== "run") return;
         e.preventDefault();
         e.stopPropagation();
         useStore.getState().cycleTab(e.shiftKey ? -1 : 1);
@@ -293,6 +338,7 @@ export default function App() {
       }
       const digit = tabSwitchDigit(e, isMacPlatform(navigator.platform || navigator.userAgent));
       if (digit !== null) {
+        if (scopeOf("tab-digit").do !== "run") return;
         e.preventDefault();
         useStore.getState().activateTabAt(digit);
         return;
@@ -325,9 +371,13 @@ export default function App() {
       if (e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "b") {
         const st = useStore.getState();
         if (!st.selectedProjectId || !st.boardEnabled) return;
+        // Only where that project is on screen (its pages, its Lead): under a room or Now
+        // the key would open the board of a project nobody is looking at.
+        if (scopeOf("toggle-board").do !== "run") return;
         e.preventDefault();
         // setCenterMode also closes the global canvas (three-way exclusion).
         st.toggleCenterMode(st.selectedProjectId);
+        return;
       }
       // ⇧⌘K: toggle the Continuity view for the selected project.
       if (e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
@@ -337,6 +387,7 @@ export default function App() {
         // terminal's, and an editable field keeps its own keys on every platform.
         const isMac = /Mac|iPhone|iPod|iPad/i.test(navigator.platform || navigator.userAgent);
         if (isInTerminal(e.target) ? !isMac : isEditableTarget(e.target)) return;
+        if (scopeOf("toggle-continuity").do !== "run") return;
         e.preventDefault();
         st.toggleCenterMode(st.selectedProjectId, "continuity");
         return;
@@ -381,6 +432,8 @@ export default function App() {
     const mac = isMacPlatform(navigator.platform || navigator.userAgent);
     const go = (dir: "back" | "forward") => (dir === "back" ? router.back() : router.forward());
     const onKey = (e: KeyboardEvent) => {
+      // Under the welcome a page change would happen where nobody can see it.
+      if (!useStore.getState().welcomedAt) return;
       // xterm's own input is a textarea, so "a text field" is decided AFTER "a terminal".
       const inTerminal = isInXterm(e.target);
       const dir = navKey(e, {
@@ -399,6 +452,7 @@ export default function App() {
     const onMouse = (e: MouseEvent) => {
       if (e.button !== 3 && e.button !== 4) return;
       e.preventDefault();
+      if (!useStore.getState().welcomedAt) return;
       if (e.type === "mouseup") go(e.button === 3 ? "back" : "forward");
     };
     window.addEventListener("keydown", onKey, true);
@@ -570,12 +624,21 @@ export default function App() {
       ({ payload }) => {
         const found = findSession(useStore.getState().projects, payload.session);
         const name = found ? `"${found.session.name}"` : "A session";
+        // Stays for its reading time (`toastLifeMs`), and offers the session itself: the
+        // instruction is to run /resume THERE.
         useStore
           .getState()
           .pushToast(
             `${name} couldn't reopen its previous conversation, so Claude started a new one. ` +
-              `The previous one is still on disk — run /resume in that session to go back to it.`,
+              `The previous one is still on disk. Run /resume in that session to go back to it.`,
             "error",
+            found
+              ? {
+                  label: "Open session",
+                  run: () =>
+                    void useStore.getState().selectSession(found.project.id, found.session.id),
+                }
+              : undefined,
           );
       },
     );
@@ -599,12 +662,17 @@ export default function App() {
       if (!inThisWindow(chatProfile, st.windowProfile.profileId, st.profiles)) return;
       st.rootChatItemArrived(payload.chatId, payload.item);
     });
-    const unDone = listen<{ chatId: string }>("root-chat-done", ({ payload }) => {
+    const unDone = listen<{
+      chatId: string;
+      stopped?: boolean;
+      isError?: boolean;
+      result?: string;
+    }>("root-chat-done", ({ payload }) => {
       phoneTurns.delete(payload.chatId);
       const st = useStore.getState();
       const chatProfile = () => st.rootChats.find((c) => c.id === payload.chatId)?.profileId;
       if (!inThisWindow(chatProfile, st.windowProfile.profileId, st.profiles)) return;
-      st.rootChatDone(payload.chatId);
+      st.rootChatDone(payload.chatId, payload);
     });
     const unErr = listen<{ chatId: string; message: string }>(
       "root-chat-error",
@@ -661,7 +729,7 @@ export default function App() {
       if (!inThisWindow(cardProfile, st.windowProfile.profileId, st.profiles)) return;
       st.decisionArrived(payload);
     });
-    const unCreated = listen<{ id: string; title: string; seed: string }>(
+    const unCreated = listen<{ id: string; title: string; seed: string; parentId?: string }>(
       "root-chat-created",
       ({ payload }) => {
         // The `chat_fork` MCP tool tells the model its seed was "seeded" as the new
@@ -676,10 +744,19 @@ export default function App() {
           .getState()
           .loadRootChats()
           .then(() => {
-            if (!payload.seed) return;
             const st = useStore.getState();
             const chatProfile = () => st.rootChats.find((c) => c.id === payload.id)?.profileId;
             if (!inThisWindow(chatProfile, st.windowProfile.profileId, st.profiles)) return;
+            // Say where the new row came from: it is about to start spending a turn.
+            // Only for a fork (`parentId`): a room made on a phone uses this event too.
+            if (payload.parentId) {
+              const parent = st.rootChats.find((c) => c.id === payload.parentId);
+              st.pushToast(forkNotice(parent?.title, payload.title ?? "New Chat"), "info", {
+                label: "Open",
+                run: () => void useStore.getState().openRootChat(payload.id),
+              });
+            }
+            if (!payload.seed) return;
             void st.sendRootChat(payload.id, payload.seed);
           });
       },
@@ -724,6 +801,24 @@ export default function App() {
   useEffect(() => {
     const unlisten = getCurrentWebviewWindow().listen<string>("menu", ({ payload }) => {
       const st = useStore.getState();
+      // The welcome covers the app (the key handler above returns early for the same
+      // reason): only items that show above it, or change the whole window, still act.
+      if (!st.welcomedAt && !menuAllowedUnderWelcome(payload)) return;
+      // What this item does on the page that is showing (`shortcutScope.ts`): the store's
+      // "last project" is still set under a room, Now, Docs or the canvas, and an item
+      // that acted on it would change something nobody can see. `gated` runs the item's
+      // own action only where the table says so, and says why when a menu pick does nothing.
+      const gated = (cmd: ShortcutCommand, run: () => void) => {
+        const a = scopeOf(cmd);
+        if (a.do === "run") run();
+        else if (a.do === "none" && a.hint) st.pushToast(a.hint);
+        return a;
+      };
+      const frontTab = () => {
+        const layout = st.selectedProjectId ? st.layouts[st.selectedProjectId] : undefined;
+        const g = activeGroup(layout);
+        return g?.tabs.find((t) => t.ref === g.activeRef);
+      };
       switch (payload) {
         case "settings":
           st.setShowSettings(true);
@@ -744,26 +839,24 @@ export default function App() {
         case "nav-forward":
           router.forward();
           break;
-        case "save": {
-          const layout = st.selectedProjectId ? st.layouts[st.selectedProjectId] : undefined;
-          const g = activeGroup(layout);
-          const tab = g?.tabs.find((t) => t.ref === g.activeRef);
-          if (tab?.kind === "file") void st.saveFile(tab.ref);
+        case "save":
+          gated("save", () => {
+            const tab = frontTab();
+            if (tab?.kind === "file") void st.saveFile(tab.ref);
+          });
           break;
-        }
         case "save-all":
-          void st.saveAll();
+          gated("save-all", () => void st.saveAll());
           break;
         case "reopen-tab":
-          st.reopenClosedTab();
+          gated("reopen-tab", () => st.reopenClosedTab());
           break;
-        case "reveal-active": {
-          const layout = st.selectedProjectId ? st.layouts[st.selectedProjectId] : undefined;
-          const g = activeGroup(layout);
-          const tab = g?.tabs.find((t) => t.ref === g.activeRef);
-          if (tab?.kind === "file") st.revealInTree(tab.ref);
+        case "reveal-active":
+          gated("reveal-active", () => {
+            const tab = frontTab();
+            if (tab?.kind === "file") st.revealInTree(tab.ref);
+          });
           break;
-        }
         case "next-tab":
           st.cycleTab(1);
           break;
@@ -791,30 +884,65 @@ export default function App() {
           st.setFontZoom(0);
           break;
         case "toggle-maximize":
-          if (st.selectedProjectId) st.toggleMaximizeGroup(st.selectedProjectId);
+          gated("toggle-maximize", () => {
+            if (st.selectedProjectId) st.toggleMaximizeGroup(st.selectedProjectId);
+          });
           break;
-        case "toggle-board":
-          if (st.selectedProjectId && st.boardEnabled) st.toggleCenterMode(st.selectedProjectId);
+        // View -> Now / Work / Docs / Canvas / Board / Continuity (`VIEW_PAGE_MENU_IDS`).
+        // Rust greys out Canvas, Board and Continuity while their switch is off
+        // (`set_view_menu`), and each case checks again: the menu is one per app and a
+        // second window may have changed the switch a moment ago.
+        case "view-now":
+          st.openGlobalView("now");
+          break;
+        case "view-work":
+          st.openGlobalView("work");
+          break;
+        case "view-docs":
+          st.openGlobalView("docs");
+          break;
+        case "view-canvas":
+          if (!st.canvasEnabled) st.pushToast("The canvas is switched off in Settings, General.");
+          else st.setCanvasOpen(!st.canvasOpen);
+          break;
+        case "view-board":
+          if (!st.boardEnabled) st.pushToast("The task board is switched off in Settings, General.");
+          else
+            gated("toggle-board", () => {
+              if (st.selectedProjectId) st.toggleCenterMode(st.selectedProjectId);
+            });
+          break;
+        case "view-continuity":
+          if (!st.continuityViewEnabled)
+            st.pushToast("The Continuity view is switched off in Settings, General.");
+          else
+            gated("toggle-continuity", () => {
+              if (st.selectedProjectId) st.toggleCenterMode(st.selectedProjectId, "continuity");
+            });
           break;
         case "command-palette":
           setPalette("commands");
           break;
         case "quick-open":
-          setPalette("quickopen");
+          // Only for a project whose files are on screen, and only when it still exists:
+          // the palette draws nothing without one, and would then sit open and unseen.
+          gated("quick-open", () => {
+            if (st.projects.some((p) => p.id === st.selectedProjectId)) setPalette("quickopen");
+            else st.pushToast("Open a project first.");
+          });
           break;
         case "find-in-files":
-          st.openSearch();
+          gated("find-in-files", () => st.openSearch());
           break;
         case "format-document":
-          void st.formatActiveDocument();
+          gated("format-document", () => void st.formatActiveDocument());
           break;
-        case "toggle-diff": {
-          const layout = st.selectedProjectId ? st.layouts[st.selectedProjectId] : undefined;
-          const g = activeGroup(layout);
-          const tab = g?.tabs.find((t) => t.ref === g.activeRef);
-          if (tab?.kind === "file") st.requestDiff(tab.ref, "toggle");
+        case "toggle-diff":
+          gated("toggle-diff", () => {
+            const tab = frontTab();
+            if (tab?.kind === "file") st.requestDiff(tab.ref, "toggle");
+          });
           break;
-        }
         case "quit": {
           // Rust forwards quit here when it saw a nonzero dirty count OR a running agent
           // (menu.rs quit arm / CloseRequested handler). Two gates: (1) a running-agent confirm
@@ -829,6 +957,19 @@ export default function App() {
             // The frontend `live` map can lag the Rust hook mirror; consult the authoritative
             // Rust signal too so a real running agent never gets silently killed on quit.
             const rustRunning = await invoke<boolean>("any_agent_running").catch(() => false);
+            // Jobs are killed on quit (Rust holds the quit for them too).
+            const jobsLine = quitJobsLine(
+              runningJobCount(await invoke<Job[]>("jobs_list").catch(() => [] as Job[])),
+            );
+            if (running.length === 0 && !rustRunning && jobsLine) {
+              const okJobs = await ask(`${jobsLine} Quit?`, {
+                title: "Conduit",
+                kind: "warning",
+                okLabel: "Quit Anyway",
+                cancelLabel: "Cancel",
+              });
+              if (!okJobs) return;
+            }
             if (running.length > 0 || rustRunning) {
               const names = running.map((s) => s.name).join(", ");
               const who = names || "an agent";
@@ -841,10 +982,11 @@ export default function App() {
               const persists = cur.persistSessions && cur.tmuxAvailable !== false;
               const subject = plural ? `${running.length} sessions are` : `${who} is`;
               const suffix = names && plural ? ` (${names})` : "";
+              const jobsTail = jobsLine ? ` ${jobsLine}` : "";
               const okRun = await ask(
-                persists
+                (persists
                   ? `${subject} still working${suffix}. Quit? ${plural ? "They" : "It"} will keep running in the background, and Conduit will reattach next launch.`
-                  : `${subject} still working${suffix}. Quit and stop ${plural ? "them" : "it"}? Conversation history is kept.`,
+                  : `${subject} still working${suffix}. Quit and stop ${plural ? "them" : "it"}? Conversation history is kept.`) + jobsTail,
                 {
                   title: "Conduit",
                   kind: persists ? "info" : "warning",
@@ -891,15 +1033,39 @@ export default function App() {
           break;
         }
         case "close-tab": {
-          const layout = st.selectedProjectId ? st.layouts[st.selectedProjectId] : undefined;
-          const g = activeGroup(layout);
-          if (st.selectedProjectId && g && g.activeRef)
-            void st.requestCloseTab(st.selectedProjectId, g.id, g.activeRef);
+          const a = gated("close-tab", () => {
+            const layout = st.selectedProjectId ? st.layouts[st.selectedProjectId] : undefined;
+            const g = activeGroup(layout);
+            if (st.selectedProjectId && g && g.activeRef)
+              void st.requestCloseTab(st.selectedProjectId, g.id, g.activeRef);
+          });
+          // Off the panes, Cmd+W closes what IS on screen: the room, Now, the chat, the
+          // canvas, or a project's board, and never a tab under it.
+          if (a.do === "leave") st.leavePage();
           break;
         }
-        case "new-session":
-          if (st.selectedProjectId) void st.addSession(st.selectedProjectId);
+        case "new-session": {
+          const a = gated("new-session", () => {
+            if (st.selectedProjectId) void st.addSession(st.selectedProjectId);
+          });
+          // A Lead stays on screen, so its project's New Session dialog is asked for
+          // (the sidebar row owns it, as for the first-steps list on Now).
+          if (a.do === "dialog" && st.selectedProjectId) {
+            const projectId = st.selectedProjectId;
+            if (st.sidebarCollapsed) st.toggleSidebar();
+            st.sendCommand({ kind: "new-session", projectId, conductor: false });
+            // A row that is not drawn (inside a closed product) never takes the command;
+            // it is dropped so it cannot open a dialog later, out of nowhere.
+            setTimeout(() => {
+              const pending = useStore.getState().pendingCommand;
+              if (pending?.kind === "new-session" && pending.projectId === projectId) {
+                useStore.getState().clearCommand();
+                useStore.getState().pushToast("Open the project in the sidebar to start a session in it.");
+              }
+            }, 500);
+          }
           break;
+        }
         case "open-project":
           void (async () => {
             const dir = await open({ directory: true, multiple: false, title: "Add Project" });
@@ -1027,13 +1193,32 @@ export default function App() {
       else if (payload.action === "start") void st.requestSessionStart(projectId, sessionId);
       else if (payload.action === "delete") void st.removeSession(projectId, sessionId);
       else if (payload.action === "restart") {
-        void (async () => {
-          await st.stopSession(projectId, sessionId);
-          await useStore.getState().startSession(projectId, sessionId);
-        })();
+        void st.restartSession(projectId, sessionId);
       } else if (payload.action === "rename" && payload.name) {
         void st.renameSession(projectId, sessionId, payload.name);
       }
+    });
+    return () => {
+      void un.then((f) => f());
+    };
+  }, []);
+
+  // An agent changed a note in the vault (docs_mcp.rs). Heard here, not on the Docs page:
+  // an agent mostly writes while the person is in a project, and two of the three kinds of
+  // caller write with nobody watching. The toast's button opens the note in Docs.
+  useEffect(() => {
+    const un = listen<{ who: string; tool: string; path: string }>("docs-agent-wrote", ({ payload }) => {
+      const st = useStore.getState();
+      if (!st.windowProfile.isMain) return;
+      st.pushToast(`${writeLine(payload)}. Settings → Docs can put the earlier text back.`, "info", {
+        label: "Open",
+        run: () => {
+          void useDocsStore
+            .getState()
+            .openFromOutside(payload.path)
+            .then(() => useStore.getState().openGlobalView("docs"));
+        },
+      });
     });
     return () => {
       void un.then((f) => f());
@@ -1075,7 +1260,7 @@ export default function App() {
 
   // Conductor fleet events emitted by the in-app MCP server.
   useEffect(() => {
-    const unSpawn = listen<{ projectId: string; session: Session; task?: string }>(
+    const unSpawn = listen<{ projectId: string; session: Session; task?: string; focus?: boolean }>(
       "fleet-spawn",
       ({ payload }) => {
         const st = useStore.getState();
@@ -1085,7 +1270,7 @@ export default function App() {
         // (Task 9), so appending it here too would be redundant, and opening a tab in
         // this window's layout for a project it doesn't show would be outright wrong.
         if (inThisWindow(spawnProfile, st.windowProfile.profileId, st.profiles)) {
-          st.mergeSpawnedSession(payload.projectId, payload.session, payload.task);
+          st.mergeSpawnedSession(payload.projectId, payload.session, payload.task, payload.focus === true);
         }
         feedFleet("fleet.spawn", { session: payload.session.id });
       },
@@ -1096,6 +1281,8 @@ export default function App() {
       name: string;
       branch: string;
       dirty: boolean;
+      by?: string;
+      timeoutSecs?: number;
     }>("conductor-confirm", ({ payload }) => {
       const st = useStore.getState();
       const workerProfile = () => findSession(st.projects, payload.sessionId)?.project.profileId;
@@ -1106,17 +1293,17 @@ export default function App() {
       if (!inThisWindow(workerProfile, st.windowProfile.profileId, st.profiles)) {
         return;
       }
-      // Stop kills the worker's running process; its worktree files stay on disk.
-      const where = payload.branch ? ` (${payload.branch})` : "";
-      const msg = payload.dirty
-        ? `The Conductor wants to stop "${payload.name}"${where}.\n\nIt has uncommitted changes — those stay on disk, but its running process will be terminated. Allow?`
-        : `The Conductor wants to stop "${payload.name}"${where}. Its running process will be terminated. Allow?`;
-      void confirmDialog(msg).then((approved) =>
-        invoke("conductor_confirm_response", {
+      // Stop ends the worker's running process; its worktree files stay on disk. Rust
+      // waits `timeoutSecs` and then answers "no" itself, and the native dialog cannot be
+      // closed from here, so a "yes" given too late is told it stopped nothing.
+      void confirmDialog(stopConfirmMessage(payload)).then(async (approved) => {
+        const delivered = await invoke<boolean>("conductor_confirm_response", {
           requestId: payload.requestId,
           approved,
-        }).catch(() => {}),
-      );
+        }).catch(() => false);
+        const late = lateAnswerNotice(payload, approved, delivered === true);
+        if (late) useStore.getState().pushToast(late, "error");
+      });
     });
     return () => {
       void unSpawn.then((f) => f());
@@ -1283,6 +1470,9 @@ export default function App() {
       const st = useStore.getState();
       const id = globalSelectedSessionId(st);
       if (id && st.live[id]?.status === "needsInput") st.setStatus(id, "idle");
+      // A drive can go while the app is behind another window. One stat per account, and
+      // only when accounts are registered at all.
+      if (st.accounts.length > 0) void st.checkAccountFolders();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
@@ -1331,10 +1521,30 @@ export default function App() {
           Mounted ALWAYS and unconditionally. It sits above the page, so mounting or
           unmounting it on a condition would remount the page under it: every visible
           terminal would detach and re-attach, and the agents' own caches would reset. */}
-      <AgentsProvider selectedAgentId={openAgentId} onOpenAgent={openAgent} enabled={agentsEnabled}>
+      <AgentsProvider
+        selectedAgentId={openAgentId}
+        onOpenAgent={openAgent}
+        enabled={agentsEnabled}
+        onLinkFailed={linkFailed}
+      >
       {/* Draws nothing. Reports a finished session to the task it works on. */}
       <WorkSessionBridge />
+      {/* Connected services <-> the MCP list. Always mounted, draws nothing. */}
+      <ServiceSync />
       {!sidebarCollapsed && <Sidebar />}
+      {/* The sidebar's way back when it is hidden. Without it the only ways were the View
+          menu and the palette, and on Windows and Linux a window may show no menu bar. A
+          narrow strip beside the page, never over it: a terminal owns its own pixels. */}
+      {sidebarCollapsed && (
+        <button
+          className="sidebar-rail"
+          title="Show sidebar"
+          aria-label="Show sidebar"
+          onClick={() => useStore.getState().toggleSidebar()}
+        >
+          <ChevronRightIcon size={10} />
+        </button>
+      )}
       {!welcomedAt && <Welcome />}
       {!sidebarCollapsed && (
         <div

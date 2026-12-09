@@ -1,9 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
+import { explain } from "../tell";
 import { findSession, useStore } from "../store";
-import { agentMeta } from "../agents";
-import { runtimeOf } from "../sessionRuntime";
-import { pasteAndSubmit } from "../terminalInput";
-import { replyPlan } from "../nowList";
+import { replyRefusal } from "../nowList";
+import { sendToSession as sendShared } from "../sessionSend";
 import { confirmDialog } from "../confirmDialog";
 import { DONE_HOLDOFF_MS } from "../statusRules";
 
@@ -14,52 +12,22 @@ export type SendResult =
 const refuse = (reason: string, canStart = false): SendResult => ({ ok: false, reason, canStart });
 
 /**
- * Send text to a session as the person, from the Now page. What happens is `replyPlan`
- * (pure, tested): a running session gets it typed and submitted exactly as the rich
- * session view sends it; a Claude session with no process is started with the text as its
- * first message; anything else is refused with the reason. Nothing is dropped silently.
+ * Send text to a session as the person, from the Now page. It goes through the shared
+ * `sendToSession` (`src/sessionSend.ts`), the one function the rich session view uses too,
+ * so a reply from here and a message from there cannot behave differently. The Now page
+ * adds one refusal of its own (`replyRefusal`). Nothing is dropped silently: a message
+ * that did not reach the agent stays in the box with the reason.
  */
 export async function sendToSession(sessionId: string, text: string): Promise<SendResult> {
   const st = useStore.getState();
   const found = findSession(st.projects, sessionId);
-  if (!found) return refuse("This session no longer exists.");
-  const { project, session } = found;
-  const stopped = session.stopped ?? false;
-  // Rust's answer, not the window's guess: the process may have been started or reaped
-  // by something this window never saw.
-  const alive = stopped ? false : await invoke<boolean>("pty_is_running", { sessionId }).catch(() => false);
-  const plan = replyPlan({
-    running: alive,
-    spawning: !alive && !stopped && runtimeOf(sessionId).spawned,
-    agent: session.agent,
-    agentLabel: agentMeta(session.agent).label,
-    ended: !stopped && st.live[sessionId]?.ended,
-  });
-  if (plan.kind === "refuse") return refuse(plan.reason, plan.canStart);
-  if (plan.kind === "send") {
-    try {
-      await invoke("pty_write", { sessionId, data: pasteAndSubmit(text) });
-      return { ok: true, started: false };
-    } catch {
-      return refuse("The message did not reach the session's terminal. Open the session and try there.");
-    }
-  }
-  // Start it with the text as its first message. A first message already waiting (a
-  // worker's brief that was never delivered) must not be replaced, and ours would be
-  // dropped behind it, so that is refused instead.
-  if (st.pendingPrompts[sessionId] !== undefined) {
-    return refuse("This session still has its first brief waiting to be delivered. Start it, then reply.", true);
-  }
-  st.restorePendingPrompt(sessionId, text);
-  try {
-    await st.requestSessionStart(project.id, sessionId);
-  } catch (e) {
-    // Not started: take the message back, so it is not delivered at some later start
-    // while the box still shows it as unsent.
-    useStore.getState().takePendingPrompt(sessionId);
-    return refuse(`The session could not be started (${String(e)}).`, true);
-  }
-  return { ok: true, started: true };
+  if (!found) return refuse("This session no longer exists. Your message was not sent.");
+  const stopped = found.session.stopped ?? false;
+  const refusal = replyRefusal({ ended: !stopped && st.live[sessionId]?.ended });
+  if (refusal) return refuse(refusal);
+  const result = await sendShared(sessionId, text);
+  if (result.ok) return { ok: true, started: result.how === "started" };
+  return refuse(result.message, result.reason === "start-failed");
 }
 
 /** Start a stopped or parked session where it sits: nothing is selected or navigated. */
@@ -70,7 +38,7 @@ export async function startSession(sessionId: string): Promise<void> {
   try {
     await st.requestSessionStart(found.project.id, sessionId);
   } catch (e) {
-    st.pushToast(`Could not start ${found.session.name}: ${String(e)}`, "error");
+    st.pushToast(explain(`start ${found.session.name}`, e, "now-start"), "error");
   }
 }
 
@@ -81,7 +49,7 @@ export async function stopSessionAsked(projectId: string, sessionId: string, nam
   try {
     await useStore.getState().stopSession(projectId, sessionId);
   } catch (e) {
-    useStore.getState().pushToast(`Could not stop ${name}: ${String(e)}`, "error");
+    useStore.getState().pushToast(explain(`stop ${name}`, e, "now-stop"), "error");
   }
 }
 

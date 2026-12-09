@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
+import { showSessionRow } from "./sidebar";
 import { E2E_CONTINUITY_DB, e2eDataDir } from "../wdio.conf";
 import { insertMessage, insertSession } from "./continuityFixture";
 
@@ -126,6 +127,7 @@ describe("the Continuity view", () => {
    *  buttons live in it). Opening the hibernated session resumes it; nothing below needs
    *  the agent itself. */
   async function selectProject() {
+    await showSessionRow("Alpha");
     await waitFor(
       () =>
         browser.execute((want: string) => {

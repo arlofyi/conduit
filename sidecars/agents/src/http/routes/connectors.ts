@@ -14,6 +14,7 @@ import { getProject } from "../../store/projects";
 import type { AppContext } from "../context";
 import { HttpError, invalid, notFound } from "../errors";
 import { passThroughPath } from "../../connectors/passThrough";
+import { hostWords } from "../../conduit/hostWords";
 
 const token = z.string().trim().min(8, "That token is too short.").max(4_000).optional();
 
@@ -42,6 +43,8 @@ const connectBody = z.union([
  */
 export function connectorRoutes(ctx: AppContext): Hono {
   const app = new Hono();
+  // The app the browser tab sends the person back to (conduit/hostWords.ts).
+  const { app: appName } = hostWords(ctx.config.embedded);
 
   function respond(connectorId: string): ConnectorResponse {
     const agent = getProject(ctx.db, connectorId);
@@ -103,15 +106,15 @@ export function connectorRoutes(ctx: AppContext): Hono {
     const { state, code, error } = c.req.query();
 
     if (error || !state || !code) {
-      return c.html(page("Sign-in was not finished", "Nothing was connected. You can close this tab and try again from Conduit Rooms."), 400);
+      return c.html(page("Sign-in was not finished", `Nothing was connected. You can close this tab and try again from ${appName}.`), 400);
     }
 
     try {
       const agent = await ctx.connectors.signedIn(state, code);
-      return c.html(page(`${agent.displayName} is connected`, "You can close this tab and go back to Conduit Rooms."));
+      return c.html(page(`${agent.displayName} is connected`, `You can close this tab and go back to ${appName}.`));
     } catch (failure) {
       console.error("[sidecar] a sign-in could not be finished:", failure);
-      return c.html(page("Sign-in could not be finished", "The service did not hand over a sign-in. Try again from Conduit Rooms."), 400);
+      return c.html(page("Sign-in could not be finished", `The service did not hand over a sign-in. Try again from ${appName}.`), 400);
     }
   });
 

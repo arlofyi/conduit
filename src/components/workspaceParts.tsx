@@ -5,8 +5,8 @@
 // foreign-profile placeholders, drop zones) and the canvas chrome strip.
 // Nothing here mounts or places a terminal; that is TerminalStack.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { copyText, openProfileWindow, revealPath } from "../tell";
 import {
   useStore,
   activeGroup,
@@ -41,10 +41,11 @@ import { CanvasControls } from "./CanvasView";
 import { effectiveCenterMode } from "../centerViews";
 import { ContextMeter } from "./ContextMeter";
 import { ContextRing } from "./ContextRing";
-import { modelLabel, statusWord, tabShown } from "../sessionHeader";
+import { modelLabel, offTabs, statusWord, tabShown } from "../sessionHeader";
 import { AGENTS } from "../agents";
 import { useOrchestrationDisplay } from "../hooks/useOrchestrationDisplay";
 import { TerminalIcon, FileIcon, CodeIcon, CloseIcon } from "./Icons";
+import { Button } from "./ui";
 import { desktopOs, revealLabel, shiftShortcut } from "../platform";
 
 /** Payload carried by a native tab drag (shared between the workspace and GroupTabStrip). */
@@ -439,7 +440,7 @@ export function PaneStackLayers({
             >
               <span>This session lives in another profile's window.</span>
               <button
-                onClick={() => void invoke("open_profile_window", { profileId: foreignProfileId })}
+                onClick={() => openProfileWindow(foreignProfileId)}
               >
                 Open that window
               </button>
@@ -718,8 +719,7 @@ export function GroupTabStrip({
     : null;
 
   /** A session that has been turned off. Its tab is left off the row (`tabShown`). */
-  const isOff = (t: WsTab): boolean =>
-    t.kind === "session" && !!findSession(projects, t.ref)?.session.stopped;
+  const isOff = offTabs((id) => !!findSession(projects, id)?.session.stopped);
 
   const label = (t: WsTab): string =>
     t.kind === "session"
@@ -900,12 +900,11 @@ export function GroupTabStrip({
             className={`crumb-path ${copiedPath ? "copied" : ""}`}
             title={`${wd}\nClick to copy`}
             onClick={() => {
-              void invoke("clipboard_write_text", { text: wd })
-                .then(() => {
-                  setCopiedPath(true);
-                  window.setTimeout(() => setCopiedPath(false), 1200);
-                })
-                .catch(() => {});
+              void copyText(wd, "the path").then((ok) => {
+                if (!ok) return;
+                setCopiedPath(true);
+                window.setTimeout(() => setCopiedPath(false), 1200);
+              });
             }}
           >
             {copiedPath ? "Copied" : <bdo dir="ltr">{prettyPath(wd, home)}</bdo>}
@@ -1130,7 +1129,9 @@ export function TabContextMenu({
           <button
             onClick={() => {
               onClose();
-              void navigator.clipboard.writeText(menu.tab.ref).catch(() => {});
+              // Through Rust: WebKit refuses the web clipboard outside a user gesture, and
+              // closing the menu first has already left it.
+              void copyText(menu.tab.ref, "the path").then((ok) => ok && useStore.getState().pushToast("Path copied."));
             }}
           >
             Copy Path
@@ -1138,9 +1139,9 @@ export function TabContextMenu({
           <button
             onClick={() => {
               onClose();
-              void navigator.clipboard
-                .writeText(relativePathOf(project, menu.tab.ref))
-                .catch(() => {});
+              void copyText(relativePathOf(project, menu.tab.ref), "the path").then(
+                (ok) => ok && useStore.getState().pushToast("Relative path copied."),
+              );
             }}
           >
             Copy Relative Path
@@ -1156,10 +1157,8 @@ export function TabContextMenu({
           <button
             onClick={() => {
               onClose();
-              void invoke("reveal_path", { path: menu.tab.ref }).catch((e) => {
-                // e.g. the file was deleted on disk — surface it, don't look broken.
-                void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
-              });
+              // e.g. the file was deleted on disk: said in the window, not left looking broken.
+              revealPath(menu.tab.ref);
             }}
           >
             {revealLabel(desktopOs(navigator.userAgent))}
@@ -1182,14 +1181,25 @@ export function TabContextMenu({
   );
 }
 
-export function EmptyState() {
+/**
+ * A project's panes with nothing in them. `onNewSession`, when given, is drawn as the one
+ * button that fills them: before it this was two lines of text that named the sidebar.
+ */
+export function EmptyState({ onNewSession }: { onNewSession?: () => void }) {
   return (
     <div className="empty-state">
       <TerminalIcon size={40} className="big-icon" />
       <div className="title">No session open</div>
       <div className="sub">
-        Pick a session in the sidebar to open it here, or add a project and spin one up.
+        Pick a session in the sidebar to open it here, or start a new one in this project.
       </div>
+      {onNewSession && (
+        <div className="empty-state-actions">
+          <Button variant="primary" size="md" onClick={onNewSession}>
+            New session
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { explain, tellError } from "../tell";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { autocompletion, completionKeymap, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
@@ -17,6 +18,7 @@ import { completionAt, noteOptions, tagOptions } from "./editor/complete";
 import { livePreview, type PreviewContext } from "./editor/previewPlugin";
 import { encodeText } from "./editor/textCodec";
 import { contextFor, followLink, loadVaultImage, NoteReader } from "./NoteReader";
+import { editorLine } from "./lineTarget";
 import { renderNote } from "./reading";
 import { createResolver, type LinkResolver } from "./syntax";
 import type { Mode } from "./tabs";
@@ -25,7 +27,7 @@ import type { NoteRead, VaultIndex } from "./types";
 type WriteOutcome = { kind: "saved"; mtimeMs: number; size: number } | { kind: "conflict"; mtimeMs: number; size: number } | { kind: "missing" };
 
 function fail(e: unknown): void {
-  useStore.getState().pushToast(String(e), "error");
+  tellError(explain("finish that in your vault", e, "docs"));
 }
 
 // Colours for code inside fenced blocks, from Conduit's tokens.
@@ -85,6 +87,7 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
 
   const lastDiff = useDocsStore((s) => s.lastDiff);
   const heading = useDocsStore((s) => (s.tabs.active === tabId ? s.openHeading : null));
+  const hitLine = useDocsStore((s) => (s.tabs.active === tabId ? s.openLine : null));
   const openTick = useDocsStore((s) => s.openTick);
   const isNote = /\.md$/i.test(path);
 
@@ -419,6 +422,19 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
       }
     }
   }, [heading, openTick, mode, load.state]);
+
+  // Jump to a line (a matched line in search). Reading mode finds it itself (NoteReader).
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || hitLine === null || mode === "reading" || load.state !== "editing") return;
+    const line = view.state.doc.line(editorLine(hitLine, view.state.doc.lines));
+    view.dispatch({
+      // The whole line selected: it is what was searched for, and Live Preview then shows its source.
+      selection: { anchor: line.from, head: line.to },
+      effects: EditorView.scrollIntoView(line.from, { y: "center" }),
+    });
+    view.focus();
+  }, [hitLine, openTick, mode, load.state]);
 
   const editing = load.state === "editing";
   return (

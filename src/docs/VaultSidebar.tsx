@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useDocsStore, type LeftTab } from "./docsStore";
@@ -97,7 +98,7 @@ function SearchTab() {
             setError(null);
           }
         })
-        .catch((e) => !stale && setError(String(e)));
+        .catch((e) => !stale && setError(explain("search your vault", e, "docs-search")));
     }, SEARCH_DEBOUNCE_MS);
     return () => {
       stale = true;
@@ -128,7 +129,7 @@ function SearchTab() {
             {folderOf(h.path) !== "" && <span className="docs-hit-folder">{folderOf(h.path)}</span>}
           </button>
           {h.lines.map((l) => (
-            <button key={l.line} className="docs-hit-line" onClick={() => open(h.path)}>
+            <button key={l.line} className="docs-hit-line" onClick={() => open(h.path, null, { line: l.line })}>
               {l.text}
             </button>
           ))}

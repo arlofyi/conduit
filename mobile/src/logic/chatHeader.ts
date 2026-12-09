@@ -50,6 +50,12 @@ export function headerState(status: SessionStatus): HeaderState {
   return status === "running" ? "running" : "idle";
 }
 
+/** A turn is in flight: working, or compacting (unless it is waiting on the reader). The chat
+ * header's Stop and the session sheet's Interrupt both read this, so they cannot disagree. */
+export function turnRunning(state: HeaderState, compacting: boolean | undefined): boolean {
+  return state === "running" || (compacting === true && state !== "needs");
+}
+
 const STATE_TEXT: Record<HeaderState, string> = {
   needs: "waiting on you",
   running: "working…",

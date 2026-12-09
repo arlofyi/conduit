@@ -551,6 +551,24 @@ impl PtyManager {
         self.sessions.contains_key(session_id)
     }
 
+    /// Whether tmux still holds this session's agent from an earlier attach, so the next
+    /// spawn would ATTACH to a program that is already running instead of starting it.
+    /// The frontend asks before it sends a message to a session with no PTY: an attach
+    /// ignores the spawn's first prompt, so the message has to be typed instead. Always
+    /// false without tmux (Windows, tmux missing, persistence off).
+    pub fn kept_alive(&self, session_id: &str) -> bool {
+        #[cfg(not(windows))]
+        {
+            self.persistence_active()
+                .is_some_and(|tmux| crate::tmux::has_session(tmux, session_id))
+        }
+        #[cfg(windows)]
+        {
+            let _ = session_id;
+            false
+        }
+    }
+
     /// Attach a terminal to a session that is already running: send it the first frame,
     /// make it the session's sink, and nudge the size so a full-screen program repaints.
     /// True when the session was live and is now attached; false (nothing changed) when it

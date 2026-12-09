@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLive } from "../bridge/LiveProvider";
 import { GlassCircle, Icon } from "../components/Glass";
 import { useListSelection } from "../data/ListSelection";
-import { ALL_PROFILES, profileName, relativeTime, resolveProfile } from "../logic/chatList";
+import { ALL_PROFILES, profileName, relativeTime, selectedProfile } from "../logic/chatList";
 import { agentLabel, chatsForProfile, needsAgentChoice, scopeSummary, startAgents, type RootChat } from "../logic/general";
 import type { GeneralProps } from "../navigation";
 import { useTheme } from "../theme/ThemeContext";
@@ -64,7 +64,7 @@ export function GeneralScreen({ navigation }: GeneralProps) {
     return () => clearInterval(t);
   }, []);
 
-  const sel = view ? resolveProfile(view, profileSel === undefined ? view.activeProfileId : profileSel) : null;
+  const sel = view ? selectedProfile(view, profileSel) : null;
   const rows = useMemo(() => (rootChats ? chatsForProfile(rootChats, sel, view) : []), [rootChats, sel, view]);
 
   const [refreshing, setRefreshing] = useState(false);

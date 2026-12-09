@@ -1,4 +1,4 @@
-import { buildDocHtml, hasMermaid, injectImage, inlineScript, installDocRules, isLocalSrc, parseDocMessage, slug, type DocTheme, type MdParser } from "./docHtml";
+import { buildDocHtml, hasMermaid, injectImage, inlineScript, installDocRules, isLocalSrc, parseDocMessage, slug, type DocTheme, type MdParser, docScript } from "./docHtml";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MarkdownIt = require("markdown-it");
@@ -80,5 +80,86 @@ describe("parseDocMessage", () => {
     expect(parseDocMessage('{"t":"image","data":"data:image/svg+xml,<svg>"}')).toBeNull();
     expect(parseDocMessage('{"t":"nav"}')).toBeNull();
     expect(parseDocMessage("not json")).toBeNull();
+  });
+});
+
+// The page script runs in a WebView; here it runs against the few DOM calls it makes.
+describe("the page script's diagrams", () => {
+  const THEME = { dark: false, bg: "#fff", surface: "#eee", text: "#000", textMid: "#444", textDim: "#888", border: "#ccc", accent: "#00f", code: "#f5f5f5" };
+  type El = { tag: string; className: string; textContent: string; innerHTML: string; attrs: Record<string, string>; parentNode: El | null; nextSibling: null; children: El[] } & Record<string, unknown>;
+  function el(tag: string): El {
+    const e = {
+      tag,
+      className: "",
+      textContent: "",
+      innerHTML: "",
+      attrs: {} as Record<string, string>,
+      parentNode: null as El | null,
+      nextSibling: null,
+      children: [] as El[],
+      setAttribute(k: string, v: string) {
+        e.attrs[k] = v;
+      },
+      insertBefore(n: El) {
+        n.parentNode = e as El;
+        e.children.push(n);
+      },
+      replaceChild(n: El, old: El) {
+        n.parentNode = e as El;
+        e.children[e.children.indexOf(old)] = n;
+      },
+    };
+    return e as unknown as El;
+  }
+  function run(sources: string[], mermaid: unknown) {
+    const body = el("body");
+    const codes = sources.map((src) => {
+      const pre = el("pre");
+      const code = el("code");
+      code.textContent = src;
+      code.parentNode = pre;
+      pre.parentNode = body;
+      body.children.push(pre);
+      return code;
+    });
+    const posted: string[] = [];
+    const document = {
+      addEventListener() {},
+      createElement: el,
+      getElementById: () => null,
+      querySelectorAll: (q: string) => (q.includes("language-mermaid") ? codes : []),
+      documentElement: { style: {} },
+    };
+    const window = { mermaid, ReactNativeWebView: { postMessage: (m: string) => posted.push(m) } } as Record<string, unknown>;
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    new Function("window", "document", docScript(THEME))(window, document);
+    return { body, posted };
+  }
+
+  it("names each diagram by its own position, not by how many there are", async () => {
+    const mermaid = { initialize() {}, render: (id: string) => Promise.resolve({ svg: `<svg id="${id}"/>` }) };
+    const { body, posted } = run(["graph TD;A-->B", "graph TD;C-->D", "graph TD;E-->F"], mermaid);
+    await new Promise((r) => setTimeout(r, 0));
+    const figs = body.children.filter((c) => c.className === "mermaid-diagram");
+    expect(figs.map((f) => f.attrs["data-name"])).toEqual(["diagram 1", "diagram 2", "diagram 3"]);
+    expect(posted.map((m) => JSON.parse(m).t)).toEqual(["ready"]);
+  });
+
+  it("says so under each fence when the diagram library did not load", () => {
+    const { body } = run(["graph TD;A-->B", "graph TD;C-->D"], undefined);
+    const notes = body.children.filter((c) => c.className === "mermaid-error");
+    expect(notes).toHaveLength(2);
+    expect(notes[0].textContent).toContain("did not load");
+  });
+
+  it("says why one diagram failed and still draws the others", async () => {
+    const mermaid = {
+      initialize() {},
+      render: (id: string) => (id === "m1" ? Promise.reject(new Error("Parse error on line 2\nmore")) : Promise.resolve({ svg: "<svg/>" })),
+    };
+    const { body } = run(["nonsense", "graph TD;A-->B"], mermaid);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(body.children.filter((c) => c.className === "mermaid-error").map((n) => n.textContent)).toEqual(["Diagram not drawn: Parse error on line 2"]);
+    expect(body.children.filter((c) => c.className === "mermaid-diagram").map((f) => f.attrs["data-name"])).toEqual(["diagram 2"]);
   });
 });

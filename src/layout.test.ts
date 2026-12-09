@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import sharedPalette from "../src-tauri/src/project_palette.json";
 import {
+  addTabInBackground,
   cycleTabRef,
   isMixedLayout,
   layoutProjectIds,
@@ -533,5 +534,36 @@ describe("openBeside in a grid", () => {
     expect(box.n.left).toBeCloseTo(box.top.left + box.top.width);
     expect(box.n.left + box.n.width).toBeLessThanOrEqual(box.side.left + 1e-6);
     expect(box.below.width).toBeCloseTo(box.top.width + box.n.width);
+  });
+});
+
+describe("addTabInBackground", () => {
+  it("adds the tab to the active pane and keeps what was in front", () => {
+    const before = L();
+    const r = addTabInBackground(before, { kind: "session", ref: "w1" });
+    const active = r.groups.find((g) => g.id === r.activeGroupId)!;
+    const was = before.groups.find((g) => g.id === before.activeGroupId)!;
+    expect(active.tabs.map((t) => t.ref)).toContain("w1");
+    expect(active.activeRef).toBe(was.activeRef);
+    expect(r.activeGroupId).toBe(before.activeGroupId);
+    // The input is not mutated.
+    expect(was.tabs.map((t) => t.ref)).not.toContain("w1");
+  });
+  it("leaves a tab that is already open exactly where it is", () => {
+    const before = L();
+    expect(addTabInBackground(before, { kind: "session", ref: "s1" })).toBe(before);
+  });
+  it("makes the tab active in a pane that shows nothing", () => {
+    const empty: ProjectLayout = {
+      groups: [{ id: "g1", tabs: [], activeRef: null }],
+      activeGroupId: "g1",
+      weights: [1],
+    };
+    const r = addTabInBackground(empty, { kind: "session", ref: "w1" });
+    expect(r.groups[0].activeRef).toBe("w1");
+  });
+  it("returns the layout unchanged when there is no pane", () => {
+    const none: ProjectLayout = { groups: [], activeGroupId: "", weights: [] };
+    expect(addTabInBackground(none, { kind: "session", ref: "w1" })).toBe(none);
   });
 });

@@ -136,7 +136,9 @@ export function WorkspacePage({
             />
           </TerminalStack>
 
-          {nothingVisible && <EmptyState />}
+          {nothingVisible && (
+            <EmptyState onNewSession={() => void useStore.getState().addSession(projectId)} />
+          )}
 
           {/* The board and the Continuity view paint over the still-mounted stack. */}
           {mode === "board" && <ProjectViewOverlay projectId={projectId} view="board" />}

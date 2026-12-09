@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { useStore } from "../store";
-import { type CanvasState, pruneCanvas } from "../canvas";
+import { type CanvasState, boardFor } from "../canvas";
 import { emptyHistory, pushHistory, redo as redoHistory, undo as undoHistory } from "../canvasHistory";
 
 /**
@@ -54,14 +54,18 @@ export function useCanvas(): {
     [projects],
   );
 
-  const canvas = useMemo(() => pruneCanvas(stored, liveIds), [stored, liveIds]);
+  // Not pruned until the project list has loaded: see boardFor.
+  const loaded = useStore((s) => s.stateLoaded);
+  const isMain = useStore((s) => s.windowProfile.isMain);
+  const canvas = useMemo(() => boardFor(stored, loaded, liveIds), [stored, loaded, liveIds]);
 
   // Persist a pruning so a removed session does not reappear on reload. Guarded on identity:
   // `pruneCanvas` returns the SAME object when nothing changed, so an unguarded write would
-  // loop forever.
+  // loop forever. Main window only (the rule the shells list follows): a second window
+  // that has not yet heard of a session made elsewhere would otherwise save its card away.
   useEffect(() => {
-    if (canvas !== stored) write(canvas);
-  }, [canvas, stored, write]);
+    if (isMain && canvas !== stored) write(canvas);
+  }, [canvas, stored, write, isMain]);
 
   const snapshot = useCallback(() => {
     boardHistory = pushHistory(boardHistory, canvas);

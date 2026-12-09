@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { tellCouldNot } from "../tell";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useStore } from "../store";
 import { joinPath } from "../paths";
@@ -12,11 +13,14 @@ export interface Change {
 
 export function ChangesView({
   changes,
+  loading,
   projectId,
   dir,
   onDiscarded,
 }: {
   changes: Change[];
+  /** No read for `dir` has landed yet. "No changes" would be a claim nobody has checked. */
+  loading?: boolean;
   projectId: string;
   /** Directory the change paths are relative to (project root or worktree). */
   dir: string;
@@ -48,7 +52,7 @@ export function ChangesView({
     try {
       await invoke<string>("git_discard_file", { dir, path: c.path });
     } catch (e) {
-      void invoke("notify_user", { title: "Discard Changes", body: String(e) }).catch(() => {});
+      tellCouldNot(`discard the changes to ${c.path}`, e, "git-discard");
       return;
     }
     // A dirty open buffer is reloaded immediately — the user just chose to discard,
@@ -61,14 +65,15 @@ export function ChangesView({
     onDiscarded();
   };
 
+  if (loading) return <p className="placeholder">Reading changes…</p>;
   if (changes.length === 0)
     return <p className="placeholder">No changes against HEAD.</p>;
   return (
     <div className="panel-scroll">
-      {changes.map((c, i) => (
+      {changes.map((c) => (
         <div
           className="mono-row clickable"
-          key={i}
+          key={c.path}
           onClick={() => openDiff(c)}
           title="Open diff with HEAD"
         >

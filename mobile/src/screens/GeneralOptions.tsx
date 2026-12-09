@@ -28,7 +28,7 @@ import { GlassCircle, Icon } from "../components/Glass";
 import { useListSelection } from "../data/ListSelection";
 import { secureBackend } from "../data/secureBackend";
 import { agentInfo } from "../logic/agents";
-import { ALL_PROFILES, resolveProfile } from "../logic/chatList";
+import { ALL_PROFILES, selectedProfile } from "../logic/chatList";
 import { glyphInk, mix } from "../logic/color";
 import {
   agentLabel,
@@ -46,6 +46,7 @@ import {
   RESEARCH_EXPLAINER,
   sameScope,
   settingsOf,
+  settingsSaveState,
   settingsPatch,
   startAgents,
   startSettings,
@@ -62,6 +63,9 @@ import { ScopeEditor } from "./GeneralScopeScreen";
 import { Group, GroupLabel, SheetRow } from "./Sheets";
 
 // ---- starting a chat ----
+
+/** Said in the new-chat sheet while the link is down: nothing can start, so no spinner. */
+const NEW_CHAT_OFFLINE = "Not connected to your computer. The chat starts when it is back.";
 
 /** SecureStore key: the agent "+" started a chat on last time, pre-selected next time. */
 const LAST_AGENT_KEY = "generalChatAgent";
@@ -99,7 +103,7 @@ export function useStartChat(onStarted: (chat: RootChat) => void) {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busy = useRef(false);
-  const sel = view ? resolveProfile(view, profileSel === undefined ? view.activeProfileId : profileSel) : null;
+  const sel = view ? selectedProfile(view, profileSel) : null;
   const ready = conn.phase === "ready";
 
   const start = useCallback(
@@ -165,9 +169,9 @@ export function GeneralNewScreen({ navigation }: GeneralNewProps) {
       {!choosing ? (
         <>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginHorizontal: 32, marginVertical: 14 }}>
-            {error ? null : <ActivityIndicator color={p.textMid} />}
+            {error || !ready ? null : <ActivityIndicator color={p.textMid} />}
             <Text style={{ flex: 1, fontSize: TYPE.footnote, color: error ? p.red : p.textMid }}>
-              {error ?? (opts ? "Starting the chat…" : "Asking your computer which agents it has…")}
+              {error ?? (!ready ? NEW_CHAT_OFFLINE : opts ? "Starting the chat…" : "Asking your computer which agents it has…")}
             </Text>
           </View>
           {error ? <PrimaryButton label="Try again" busy={starting} disabled={starting || !ready} onPress={() => void start(agents[0].id)} /> : null}
@@ -192,6 +196,8 @@ export function GeneralNewScreen({ navigation }: GeneralNewProps) {
           </Group>
           {error ? (
             <Text style={{ marginHorizontal: 32, marginBottom: 12, fontSize: TYPE.footnote, color: p.red }}>{error}</Text>
+          ) : !ready ? (
+            <Hint>{NEW_CHAT_OFFLINE}</Hint>
           ) : (
             <Hint>The chat starts with no projects attached. Attach them, or change the model and effort, from the chat once it's open.</Hint>
           )}
@@ -290,12 +296,12 @@ export function GeneralSettingsScreen({ navigation, route }: GeneralSettingsProp
   const [error, setError] = useState<string | null>(null);
   const older = opts !== null && !opts.live;
   const runChanged = patch !== null && !older;
-  const canSave = conn.phase === "ready" && !saving && (runChanged || scopeChanged);
+  const { canSave, guardClose, reason: saveBlocked } = settingsSaveState({ ready: conn.phase === "ready", saving, dirty: runChanged || scopeChanged });
 
   // Closing (the X, a swipe, back) with unsaved changes asks first, as the file editor does.
   // A successful save leaves on its own, so `leaving` lets that one through.
   const leaving = useRef(false);
-  usePreventRemove(canSave, ({ data }) => {
+  usePreventRemove(guardClose, ({ data }) => {
     if (leaving.current) return navigation.dispatch(data.action);
     Alert.alert("Discard your changes?", "They haven't been saved to your computer.", [
       { text: "Keep editing", style: "cancel" },
@@ -332,6 +338,7 @@ export function GeneralSettingsScreen({ navigation, route }: GeneralSettingsProp
   const footer = chat ? (
     <>
       {error ? <Text style={{ marginHorizontal: 32, marginBottom: 8, fontSize: TYPE.footnote, color: p.red }}>{error}</Text> : null}
+      {saveBlocked ? <Text style={{ marginHorizontal: 32, marginBottom: 8, fontSize: TYPE.footnote, color: p.textMid }}>{saveBlocked}</Text> : null}
       <PrimaryButton label="Save" busy={saving} disabled={!canSave} onPress={save} />
     </>
   ) : null;
@@ -339,7 +346,7 @@ export function GeneralSettingsScreen({ navigation, route }: GeneralSettingsProp
   return (
     <TallSheet title="Chat settings" onClose={() => navigation.goBack()} footer={footer}>
       {!chat || !settings ? (
-        <Hint>This chat isn't on your computer any more.</Hint>
+        <Hint>{rootChats === null ? (conn.phase === "ready" ? "Loading this chat…" : "Not connected to your computer.") : "This chat isn't on your computer any more."}</Hint>
       ) : (
         <>
           <GroupLabel>Attached</GroupLabel>

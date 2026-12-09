@@ -257,6 +257,8 @@ export function useFileDiff(sessionId: string, path: string | null, working: boo
 const TIMELINE_POLL_MS = 15_000;
 
 /** When every session was working over the last few hours, for the lanes on Now. */
+// NOT for Conduit: the engine answers 404 for this route when embedded (it reads every
+// session, private ones included). Kept so the file stays a readable diff from Rooms.
 export function useTimeline(hours: number) {
   return useSWR<TimelineResponse, Error>(timelineRoutes.timeline(hours), getJson, {
     refreshInterval: TIMELINE_POLL_MS,
@@ -282,6 +284,8 @@ const NOW_POLL_MS = 4_000;
  * words, what it is doing and what it has stopped on, and the schedules
  * coming up. Sessions Rooms hosts also say when they change (workspaceEvents.ts).
  */
+// NOT for Conduit: the engine answers 404 for this route when embedded (it reads every
+// session, private ones included). Kept so the file stays a readable diff from Rooms.
 export function useNowBoard() {
   return useSWR<NowResponse, Error>(nowRoutes.now(), getJson, { refreshInterval: NOW_POLL_MS, keepPreviousData: true });
 }

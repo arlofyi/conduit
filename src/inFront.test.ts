@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectLayout } from "./store";
 import type { Route } from "./router/routes";
-import { continuityViewOpen, sessionInFront } from "./inFront";
+import { continuityViewOpen, sessionInFront, sessionsOnScreen } from "./inFront";
 
 // Two groups; the active one (g2) shows session s2, the other shows s1.
 const layout: ProjectLayout = {
@@ -99,5 +99,39 @@ describe("continuityViewOpen", () => {
       { name: "docs" },
     ];
     for (const r of others) expect(continuityViewOpen(r)).toBe(false);
+  });
+});
+
+describe("sessionsOnScreen", () => {
+  const layouts = { p: layout };
+  it("is the active session of every pane on a panes page", () => {
+    expect([...sessionsOnScreen(panes, layouts, ["c1"])].sort()).toEqual(["s1", "s2"]);
+  });
+  it("leaves out a pane whose active tab is a file", () => {
+    const l: ProjectLayout = {
+      ...layout,
+      groups: [layout.groups[0], { ...layout.groups[1], activeRef: "/repo/a.ts" }],
+    };
+    expect([...sessionsOnScreen(panes, { p: l }, [])]).toEqual(["s1"]);
+  });
+  it("is the canvas's cards on the canvas", () => {
+    expect([...sessionsOnScreen({ name: "canvas" }, layouts, ["c1", "c2"])]).toEqual(["c1", "c2"]);
+  });
+  it("is nothing under a cover, on the task board or at home, whatever project was last", () => {
+    const covers: Route[] = [
+      { name: "now" },
+      { name: "work" },
+      { name: "docs" },
+      { name: "home" },
+      { name: "room", chatId: "r" },
+      { name: "agent", agentId: "a" },
+      { name: "lead", projectId: "p" },
+      { name: "project", projectId: "p", mode: "board" },
+      { name: "project", projectId: "p", mode: "continuity" },
+    ];
+    for (const r of covers) expect(sessionsOnScreen(r, layouts, ["c1"]).size).toBe(0);
+  });
+  it("is nothing for a project with no layout", () => {
+    expect(sessionsOnScreen({ name: "project", projectId: "zz", mode: "panes" }, layouts, []).size).toBe(0);
   });
 });

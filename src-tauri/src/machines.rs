@@ -1158,7 +1158,9 @@ impl Machines {
     pub fn forget_password(&self, id: &str) -> Result<MachineView, String> {
         let m = self.require(id)?;
         keychain::forget(id);
-        self.note_password(id, false);
+        // Asked, not assumed: `forget` does not say whether the Keychain let the entry go,
+        // and the window shows "no password saved" from this answer.
+        self.note_password(id, keychain::has(id));
         hang_up(&self.ssh_bin, &m);
         self.changed();
         Ok(self.view(m))

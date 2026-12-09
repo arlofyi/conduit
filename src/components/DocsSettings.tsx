@@ -1,5 +1,7 @@
+import { explain } from "../tell";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { desktopOs, revealLabel } from "../platform";
 import { useStore } from "../store";
@@ -27,7 +29,7 @@ function AgentAccessSection() {
   useEffect(() => {
     invoke("vault_agent_access")
       .then((a) => setAccess(readAccess(a)))
-      .catch((e) => setError(String(e)));
+      .catch((e) => setError(explain("read who may use your vault", e, "docs-settings")));
   }, []);
 
   const ids = projects.map((p) => p.id);
@@ -35,7 +37,7 @@ function AgentAccessSection() {
     const clean = pruned(next, ids);
     setAccess(clean);
     setError(null);
-    invoke("vault_set_agent_access", { access: clean }).catch((e) => setError(String(e)));
+    invoke("vault_set_agent_access", { access: clean }).catch((e) => setError(explain("save that setting", e, "docs-settings")));
   };
 
   return (
@@ -90,6 +92,14 @@ function AgentWrites() {
   useEffect(() => {
     void load();
   }, [lastDiff]);
+  // `lastDiff` only moves while the Docs page is open (it is fed by that page's listener).
+  // This page is usually opened from somewhere else, so it hears the write itself.
+  useEffect(() => {
+    const un = listen("docs-agent-wrote", () => void load());
+    return () => {
+      void un.then((off) => off());
+    };
+  }, []);
 
   if (writes.length === 0) return null;
   const now = Date.now();
@@ -121,7 +131,7 @@ function AgentWrites() {
               onClick={() =>
                 invoke<string>("vault_agent_restore", { id: w.id })
                   .then(() => (setNote(`Put back the earlier text of ${w.path}.`), load()))
-                  .catch((e) => setNote(String(e)))
+                  .catch((e) => setNote(explain("bring that note back", e, "docs-restore")))
               }
             >
               Restore the text from before
@@ -159,7 +169,7 @@ export function DocsSettings() {
     try {
       await attach(path);
     } catch (e) {
-      setError(String(e));
+      setError(explain("open that vault", e, "docs-settings"));
     }
   };
 
@@ -177,7 +187,7 @@ export function DocsSettings() {
             <div className="docs-gate-actions">
               <button
                 className="docs-btn"
-                onClick={() => invoke("reveal_path", { path: current }).catch((e) => setError(String(e)))}
+                onClick={() => invoke("reveal_path", { path: current }).catch((e) => setError(explain("show that folder", e, "reveal")))}
               >
                 {revealLabel(desktopOs(navigator.userAgent))}
               </button>

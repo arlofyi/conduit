@@ -40,6 +40,8 @@ import {
   preferredAgent,
   startAgents,
   startSettings,
+  settingsSaveState,
+  SETTINGS_OFFLINE,
 } from "./general";
 
 const view: WireProjectsView = {
@@ -377,5 +379,24 @@ describe("skill suggestions", () => {
   it("inserting leaves the command and a space", () => {
     expect(insertSkill("review")).toBe("/review ");
     expect(insertSkill("/review")).toBe("/review ");
+  });
+});
+
+describe("settingsSaveState", () => {
+  it("saves only when connected, idle and changed", () => {
+    expect(settingsSaveState({ ready: true, saving: false, dirty: true }).canSave).toBe(true);
+    expect(settingsSaveState({ ready: true, saving: true, dirty: true }).canSave).toBe(false);
+    expect(settingsSaveState({ ready: true, saving: false, dirty: false }).canSave).toBe(false);
+    expect(settingsSaveState({ ready: false, saving: false, dirty: true }).canSave).toBe(false);
+  });
+  it("asks before closing whenever there are unsaved changes, connected or not", () => {
+    expect(settingsSaveState({ ready: false, saving: false, dirty: true }).guardClose).toBe(true);
+    expect(settingsSaveState({ ready: true, saving: true, dirty: true }).guardClose).toBe(true);
+    expect(settingsSaveState({ ready: true, saving: false, dirty: false }).guardClose).toBe(false);
+  });
+  it("says why Save is off while not connected, and nothing otherwise", () => {
+    expect(settingsSaveState({ ready: false, saving: false, dirty: true }).reason).toBe(SETTINGS_OFFLINE);
+    expect(settingsSaveState({ ready: false, saving: false, dirty: false }).reason).toBeNull();
+    expect(settingsSaveState({ ready: true, saving: false, dirty: true }).reason).toBeNull();
   });
 });

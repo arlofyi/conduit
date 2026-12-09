@@ -41,6 +41,20 @@ export function mergeSnapshot(list: SudoRequest[], snapshot: SudoRequest[], reso
   return out;
 }
 
+/**
+ * Whether the password field may take the keyboard when its card appears. The card arrives
+ * by itself, often while the person is typing to an agent: a field that took focus then
+ * swallowed that typing, and their next Enter sent it to sudo as a password attempt (which
+ * a lockout policy counts). So it takes focus only when nothing that accepts typing has it.
+ * `active` describes `document.activeElement`.
+ */
+export function passwordMayTakeFocus(active: { tag: string; editable: boolean } | null): boolean {
+  if (!active) return true;
+  if (active.editable) return false;
+  // xterm's keyboard target is a textarea, so a focused terminal is covered here.
+  return !["INPUT", "TEXTAREA", "SELECT"].includes(active.tag.toUpperCase());
+}
+
 /** The card's question, in words. */
 export function cardTitle(r: SudoRequest): string {
   return r.needsPassword ? `${r.projectName} needs sudo` : `Allow sudo for ${r.projectName}?`;

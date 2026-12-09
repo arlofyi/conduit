@@ -94,6 +94,18 @@ function describe(target: RouteTarget): string {
   return target.model ? `${target.agent} (${target.model})` : target.agent;
 }
 
+/** One link of a chain as it stands right now: usable, not installed, or low on quota.
+ *  The same test `pickTarget` applies, exported so Settings can badge each row with the
+ *  verdict the New Session dialog and a decision card will reach. */
+export function targetHealth(
+  target: RouteTarget,
+  avail: AvailabilityMap,
+  threshold: number,
+): "ok" | "missing" | "low" {
+  const why = blocker(target, avail, threshold);
+  return why === null ? "ok" : why === "missing" ? "missing" : "low";
+}
+
 /**
  * Walk a chain and take the first target that is installed and not out of quota.
  *
@@ -161,4 +173,33 @@ export function pickTarget(
     fellBack: firstInstalled !== chain[0],
     exhausted: true,
   };
+}
+
+/**
+ * The model a route contributes to a session being created as `agent`: the routed
+ * target's model, and only while `agent` IS the routed target's agent.
+ *
+ * Derived, never kept as state. It used to be a state value cleared by hand on each way
+ * the agent could change, and two ways were missed: ticking Agent Teams (or Conductor)
+ * forced the agent to Claude and still sent the routed agent's model id to it, and going
+ * back to the routed agent after picking another left the note naming a model that was no
+ * longer sent.
+ */
+export function routedModelFor(agent: AgentId, decision: RouteDecision | null): string | null {
+  const t = decision?.target;
+  return t && t.agent === agent ? (t.model ?? null) : null;
+}
+
+/** True when a route picked an agent and the session is being created as another one. */
+export function routeOverridden(agent: AgentId, decision: RouteDecision | null): boolean {
+  const t = decision?.target;
+  return !!t && t.agent !== agent;
+}
+
+/** "1st", "2nd", "3rd", "4th", "11th", "21st": a position in a fallback chain, in words a person reads. */
+export function ordinal(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  const suffix = n % 10 === 1 ? "st" : n % 10 === 2 ? "nd" : n % 10 === 3 ? "rd" : "th";
+  return `${n}${suffix}`;
 }

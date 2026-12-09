@@ -1,5 +1,5 @@
 import type { WireProjectsView, WireViewSession } from "../bridge/protocol";
-import { chatHeader, headerState, modelLabel, subline } from "./chatHeader";
+import { chatHeader, headerState, modelLabel, subline, turnRunning } from "./chatHeader";
 
 function sess(over: Partial<WireViewSession> & { id: string }): WireViewSession {
   return {
@@ -125,5 +125,15 @@ describe("chatHeader", () => {
     expect(h.initials).toBe("?");
     expect(h.state).toBe("idle");
     expect(h.subline).toBe("idle");
+  });
+});
+
+describe("turnRunning", () => {
+  it("is true while working, and while compacting unless the session waits on the reader", () => {
+    expect(turnRunning("running", false)).toBe(true);
+    expect(turnRunning("idle", true)).toBe(true);
+    expect(turnRunning("needs", true)).toBe(false);
+    expect(turnRunning("idle", undefined)).toBe(false);
+    expect(turnRunning("needs", false)).toBe(false);
   });
 });

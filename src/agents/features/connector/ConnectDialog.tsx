@@ -87,8 +87,9 @@ function ConnectFlow({ onClose, onConnected }: Omit<ConnectDialogProps, "open">)
     <div className="tw:flex tw:min-h-0 tw:flex-col">
       <div className="tw:flex tw:flex-col tw:gap-3 tw:px-[22px] tw:pb-3">
         <p className="tw:text-note tw:leading-normal tw:text-mid">
-          A connected service joins your rooms like a lead. Ask it what is going on there, or to do something, and
-          it works through the service's own tools. Every one here is run by the company behind it.
+          A connected service gets a chat of its own in the sidebar. Ask it what is going on there, or to do
+          something, and it works through the service's own tools. Your coding agents can be given the same tools in
+          Settings, under MCP servers. Every one here is run by the company behind it.
         </p>
 
         <label className="tw:flex tw:h-[30px] tw:items-center tw:gap-2 tw:rounded-control tw:border tw:border-line tw:bg-sidebar tw:px-2 tw:transition-colors tw:duration-[120ms] tw:focus-within:border-accent tw:hover:border-accent-line">
@@ -104,7 +105,12 @@ function ConnectFlow({ onClose, onConnected }: Omit<ConnectDialogProps, "open">)
         </label>
 
         {connect.error && <Notice tone="error">{connect.error.message}</Notice>}
-        {signingIn && !signedIn && <WaitingForSignIn agent={signingIn} />}
+        {signingIn && !signedIn && (
+          <WaitingForSignIn
+            agent={signingIn}
+            problem={connectors.data?.connectors.find((connector) => connector.projectId === signingIn.id)?.problem ?? null}
+          />
+        )}
       </div>
 
       {/* A fixed height, so the dialog does not jump as a search narrows the list. */}
@@ -113,7 +119,9 @@ function ConnectFlow({ onClose, onConnected }: Omit<ConnectDialogProps, "open">)
 
         {catalog.error && (
           <Notice tone="error" actions={<Button onClick={() => void catalog.mutate()}>Try again</Button>}>
-            The collection could not be loaded.
+            {/* The engine's own reason (not built in, could not start) beside ours: this dialog
+                also opens from Settings, MCP servers, where nothing else says it. */}
+            The list of services could not be loaded. {catalog.error.message}
           </Notice>
         )}
 
@@ -166,8 +174,29 @@ function ConnectFlow({ onClose, onConnected }: Omit<ConnectDialogProps, "open">)
   );
 }
 
-function WaitingForSignIn({ agent }: { agent: Project }) {
+/**
+ * `problem` is what the engine stored when the service refused the sign-in (it does not
+ * reject for that; it keeps the sentence). Shown here, or the notice would go on saying
+ * "finish signing in" about a sign-in that never opened.
+ */
+function WaitingForSignIn({ agent, problem }: { agent: Project; problem: string | null }) {
   const signIn = useSignIn(agent.id);
+  const reason = signIn.error?.message ?? problem;
+
+  if (reason) {
+    return (
+      <Notice
+        tone="error"
+        actions={
+          <Button loading={signIn.isMutating} onClick={() => void signIn.trigger().catch(() => undefined)}>
+            Try again
+          </Button>
+        }
+      >
+        {reason}
+      </Notice>
+    );
+  }
 
   return (
     <Notice
@@ -196,6 +225,13 @@ interface ServiceCardProps {
 }
 
 function ServiceCard({ entry, connector, busy, blocked, onConnect }: ServiceCardProps) {
+  // Here and not in the button, so the reason a sign-in failed has the card's width to
+  // be read in. With no connector the id names nothing and is never triggered.
+  const signIn = useSignIn(connector?.projectId ?? "none");
+  // The engine stores why the service refused (`problem`) and answers 200; a failure to
+  // reach the engine at all is the mutation's own error.
+  const signInProblem =
+    connector && connector.status !== "connected" ? (signIn.error?.message ?? connector.problem) : null;
   const [token, setToken] = useState("");
   const [askingToken, setAskingToken] = useState(false);
   const needsToken = entry.auth === "token";
@@ -220,7 +256,11 @@ function ServiceCard({ entry, connector, busy, blocked, onConnect }: ServiceCard
         </div>
 
         {connector ? (
-          <ConnectedMark connector={connector} />
+          <ConnectedMark
+            connector={connector}
+            busy={signIn.isMutating}
+            onSignIn={() => void signIn.trigger().catch(() => undefined)}
+          />
         ) : (
           <Button
             loading={busy}
@@ -231,6 +271,12 @@ function ServiceCard({ entry, connector, busy, blocked, onConnect }: ServiceCard
           </Button>
         )}
       </div>
+
+      {signInProblem && (
+        <p role="alert" className="tw:select-text tw:text-label tw:leading-[1.35] tw:text-bad">
+          {signInProblem}
+        </p>
+      )}
 
       {askingToken && !connector && entry.token && (
         <form onSubmit={submit} className="tw:flex tw:animate-rise-in tw:flex-col tw:gap-2">
@@ -266,9 +312,7 @@ function ServiceCard({ entry, connector, busy, blocked, onConnect }: ServiceCard
 }
 
 /** How a service you already connected stands. One still waiting on its sign-in can be sent there again. */
-function ConnectedMark({ connector }: { connector: Connector }) {
-  const signIn = useSignIn(connector.projectId);
-
+function ConnectedMark({ connector, busy, onSignIn }: { connector: Connector; busy: boolean; onSignIn: () => void }) {
   if (connector.status === "connected") {
     return (
       <span className="tw:inline-flex tw:animate-pop-in tw:items-center tw:gap-1 tw:text-label tw:text-good">
@@ -278,7 +322,7 @@ function ConnectedMark({ connector }: { connector: Connector }) {
   }
 
   return (
-    <Button loading={signIn.isMutating} onClick={() => void signIn.trigger().catch(() => undefined)}>
+    <Button loading={busy} onClick={onSignIn}>
       Sign in
     </Button>
   );

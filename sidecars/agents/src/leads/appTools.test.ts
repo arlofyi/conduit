@@ -21,6 +21,7 @@ import { createAccessOf } from "./access";
 import { createBriefs } from "./briefs";
 import { allowingAppTools, createWebGuard } from "./repoGuard";
 import type { AppTool, LeadRuntime, WakeRequest } from "./runtime";
+import { EMBEDDED_HIRED_TOOLS } from "./prompts";
 import { createWork } from "../work/work";
 
 function setup(embedded = false, browserAvailable?: boolean, browserWatched = false) {
@@ -158,18 +159,34 @@ describe("who gets which app tools", () => {
 });
 
 describe("inside Conduit", () => {
-  // Conduit decides who may read a session or a project (private sessions, the input
-  // gate). Until these tools go through Conduit's own doors, an agent there has none
-  // that reach a session or a repo.
-  it("gives a hired agent its notes, its memory, the tracker and docs, and nothing that reaches a session or a repo", () => {
+  // Conduit decides who may reach a session (private sessions, the input gate), so an
+  // agent there has no tool that does. It can ask a lead and have briefs written: those
+  // read a repo through the guard that leaves private worktrees out (access.ts).
+  it("gives a hired agent its notes, its memory, the tracker, docs and a lead to ask, and nothing that reaches a session", () => {
     const { appTools, agent } = setup(true);
-    expect(names(appTools.for(agent))).toEqual([...DOCS, ...TRACKER, "history", "recall", "save_notes"].sort());
+    expect(names(appTools.for(agent))).toEqual(
+      [...DOCS, ...TRACKER, "ask_lead", "history", "read_brief", "recall", "save_notes", "write_briefs"].sort(),
+    );
   });
 
-  it("still lets it attach a page to its reply", () => {
+  it("gives a project's Lead the tracker and nothing else of this app's", () => {
+    const { appTools, db } = setup(true);
+    expect(names(appTools.forConduitLead(getProject(db, "p1")!))).toEqual([...TRACKER].sort());
+  });
+
+  it("offers exactly the tools its prompt there names (prompts.ts EMBEDDED_HIRED_TOOLS)", () => {
     const { appTools, agent } = setup(true);
     const reply = { conversationId: "c1", messageId: "m1" };
-    expect(names(appTools.for(agent, reply))).toContain("write_artifact");
+    expect(names(appTools.for(agent, reply))).toEqual([...EMBEDDED_HIRED_TOOLS].sort());
+  });
+
+  it("offers nobody a page to write: Conduit has no screen that shows one", async () => {
+    const { appTools, agent, connectors } = setup(true);
+    const reply = { conversationId: "c1", messageId: "m1" };
+    const { agent: service } = await connectors.connect({ catalogId: "context7" });
+
+    expect(names(appTools.for(agent, reply))).not.toContain("write_artifact");
+    expect(names(appTools.for(service, reply))).toEqual([]);
   });
 
   const BROWSER = ["browser_click", "browser_open", "browser_read", "browser_type"];

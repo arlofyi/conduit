@@ -120,9 +120,13 @@ describe("Settings -> Machines", () => {
     const path = `/mcp?session=no-such-session&key=${key}`;
 
     // The server takes the first free port in its range; a page's Origin is refused first.
+    // Another Conduit on this computer (the installed app, a dev build) holds the lower
+    // ports and refuses an Origin the same way, so the app under test is the one port
+    // that also takes THIS data folder's key.
     let port = 0;
     for (let candidate = 8517; candidate <= 8537 && !port; candidate++) {
-      if ((await post(candidate, path, call, { Origin: "http://evil.example" }))?.status === 403) port = candidate;
+      if ((await post(candidate, path, call, { Origin: "http://evil.example" }))?.status !== 403) continue;
+      if ((await post(candidate, path, call))?.status === 200) port = candidate;
     }
     expect(port).toBeGreaterThan(0);
 

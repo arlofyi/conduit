@@ -5,11 +5,23 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
-- **Added — the Work page.** Work is now a task tracker for you, your hired agents and each
-  project's Lead: a board and a list, quick add, filters, subtasks, comments and hand-off.
-  A task can start a session in its project, its card shows that session's state, and
-  handing a task to a project runs its Lead. The open task stays open across Back, Forward
-  and a reload, and the sidebar counts the tasks that are with you.
+- **Added — the Work page.** Work in the sidebar is now a task tracker for you and your
+  agents: a board you drag cards across or a list, grouped by state, project, owner or
+  priority, with search, filters, subtasks, labels, due dates, comments and each task's
+  history. Press C (or use "Work: new task" in the command palette) and write a task in
+  one line, for example `Fix login redirect !high @me due:fri +auth`. Press ? on the page
+  for its keys. An open task has its own address, so Back, Forward and a reload keep it.
+  The page needs Agents switched on (Settings → General) and says so when they are off.
+- **Added — tasks your agents can see and make.** A hired agent or a project's Lead can be
+  given a task, and the tasks agents make while they work appear on the page as they are
+  made. "Hand to" tells the agent or Lead the task is with to take it on now, and offers
+  its chat. A Lead can start sessions for the task; the task itself stays yours to move.
+- **Added — start a session on a task.** A task on a project has "Start a session": Conduit
+  opens a new session in that project with the task as its brief. The card then shows what
+  that session is doing (working, needs you, done), the task opens the session, and when
+  the session's turn ends the task moves to In review with a note. A private session is
+  shown only as "a private session".
+- **Added — a count beside Work.** The sidebar shows how many open tasks are with you.
 - **Added — a Now page you can work from.** Now shows what is waiting on you, what is running and what finished, across the projects this window shows, with a summary line and a count for each. A session that needs you says how long it has waited and what for.
 - **Added — answer from Now.** A question or a tool permission Conduit is holding is answered on the session's own card on Now, with the same choices as before. While Now is showing, that item is drawn there and not also in the corner of the window. Work a room proposes to start is listed there too.
 - **Added — reply to a session without opening it.** A waiting, finished or idle session has a message box on Now. A stopped Claude session is started with your message as its first prompt; when a message cannot be delivered, the page says why and keeps your text.
@@ -17,6 +29,408 @@ All notable changes to Conduit are documented here. This project uses
 - **Added — more on Now.** Working sessions show what they are doing, for how long, how full their context is and their running jobs. Finished sessions show the agent's last words, a failed turn says what failed, and "Mark seen" clears one without opening it. A side column shows the account limits closest to running out, running jobs, the next scheduled runs of hired agents, and Claude's service status when there is a problem. Idle, stopped and not yet started sessions are under "Earlier".
 - **Added — keyboard on Now.** J and K (or the arrows) move between cards, Enter opens the session, P peeks, R replies, 1 to 9 answer a held question, E marks a finished session seen.
 - **Changed — the number beside Now.** It now also counts a session whose question or permission Conduit is holding, from the moment it is held, so it always equals the session cards under "Needs you".
+- **Added — a hired agent can ask a project's Lead, and have project briefs written.** A
+  hired agent used to know your projects by name only, and had no way to learn more. It can
+  now put a question to a project's Lead, which reads the code to answer; read a project's
+  whole brief; and have the Leads of projects with no brief write theirs. It still cannot
+  open a file, run a command, or reach a session itself.
+- **Added — a project's Lead can use the Work page's tasks.** It can list, read, create,
+  update and comment on tasks, so a task handed to a Lead is moved and commented on by the
+  Lead that took it.
+- **Fixed — a project brief or a persona could read a private session's worktree.** Only the
+  Lead's own replies kept out of them. Every read of a repo by an agent now leaves private
+  sessions' worktrees out, and reads nothing when Conduit cannot say which they are.
+- **Fixed — an agent's letter sat at the corner of its avatar.** The letter is now drawn in
+  the middle of the box, and is no smaller than 8px, so a sidebar avatar can be read.
+- **Fixed — a task could only be dragged into a column that already held one.** On the Work
+  board an empty column never took the drop: the card went to the nearest card in the column
+  beside it. The column under the pointer now decides.
+- **Fixed — small things that looked wrong on screen.** The empty canvas's two hint lines
+  ran into each other and under the "Needs you" rail; they now sit one under the other,
+  centred in the visible board. On Work, the Sort button no longer wraps onto two lines in a
+  narrow window. Settings, Routing called the third choice "3th". Settings, MCP servers drew
+  each agent's name under the next agent's mark; a heading is now the mark over the name. In
+  a narrow pane the agent pill no longer draws over the first view button. Now no longer
+  shows a "Needs you 0" heading under "All quiet". About describes Conduit as it is today.
+- **Fixed — running the end-to-end tests could change the installed app's own settings.** The
+  test build had the same app identifier as the real one, and the web view keeps per-window
+  settings (the last project, the canvas, the Work layout) by identifier, so a test run wrote
+  into the installed app's. The test build now has its own identifier. Two checkouts running
+  the tests at the same time also no longer share a data folder or drive each other's window.
+- **Fixed — a file that could not be created, renamed, moved or deleted said nothing in the window.**
+  The reason went out as a system notification, which is not shown when notifications are
+  off or a Focus mode is on. It is now a message in the window, in plain words ("something
+  with that name is already there"), and the name you typed stays in the row so you can
+  change it. Discarding changes, showing the diff, "Reveal in Finder", "Open in VS Code"
+  and a worktree that could not be removed say theirs the same way; the last one says
+  where the folder still is.
+- **Fixed — error messages showed the system's raw text.** Lines such as "Permission denied
+  (os error 13)" or a full path are replaced by a sentence saying what did not happen and
+  what to do, in the file tree, Settings (Mobile, Docs, Plugins, Command Code,
+  Orchestration, Machines), Docs, the task board, Now and a pane that could not start. The
+  original text is kept in Settings → About → Diagnostics.
+- **Fixed — "Copy Path" and "Copy Relative Path" on a file tab could copy nothing.** They
+  now copy every time and say "Path copied". Copying the diagnostics report, the tmux
+  install line and the orchestration rules is fixed the same way.
+- **Fixed — a link that could not be opened in the browser did nothing.** Conduit now says
+  so and names the site. A mail link in a document copies the address, where it used to
+  do nothing at all.
+- **Fixed — "Open that window" and the profile menu did nothing when the window could not be opened.**
+  They now say it could not be opened.
+- **Fixed — pasting a picture into a terminal could do nothing.** When the picture cannot
+  be saved for the agent to read, Conduit says so.
+- **Fixed — a session that never started in the background was only noted in the log.**
+  After its third failed try Conduit names the session and says to open it or stop and
+  start it again.
+- **Fixed — a service that refused to sign in showed only a "Sign in" button.** The reason
+  the service gave ("could not be reached", "did not accept that token") is shown under
+  the service, and the "finish signing in" notice turns into the reason with "Try again".
+  The list of services says why it could not be loaded.
+- **Fixed — "Hire an agent" and "Connect a service" opened forms that could not work.** In a
+  build without the agents engine, or when it did not start, both "+" buttons are off and
+  their tooltip says why, instead of taking a name and a brief first.
+- **Changed — the starter schedules for a hired agent.** "Morning review", "Drift check" and
+  "Weekly summary" now ask for the tasks in Work, the agent's notes and your docs. They
+  used to ask it to go through every project's sessions and to ask a lead, which a hired
+  agent cannot do in Conduit.
+- **Fixed — after "Restart without plugins" the Plugins page had no way back.** Its restart
+  button offered "Restart without plugins" again. It now reads "Restart with plugins", and
+  the notice says how plugins come back.
+- **Fixed — a Markdown file forgot whether it showed Preview or Source.** Splitting the pane,
+  dragging the tab to another pane, or visiting another page and coming back reset it to
+  the default. The choice is now kept for the run; two panes on the same file can still
+  show source in one and the preview in the other.
+- **Changed — the canvas is called the canvas.** Its setting, its tooltips and "Remove from
+  canvas" no longer call it a board, which is the name of the task board.
+- **Changed — the language-server chip names the server.** "Start rust-analyzer" or "Start
+  TypeScript server", with the server in the tooltip and in the question asked before it
+  starts; a missing or failed server is named in the chip too.
+- **Fixed — the agents engine could be asked for every session's last words.** Two of its
+  addresses (for another app's Now page and timeline) read each session's conversation,
+  private sessions included. No Conduit screen used them; inside Conduit they are now
+  closed.
+- **Fixed — opening a room while its reply was arriving could drop the lines already shown.**
+  A running turn's lines are kept until the saved conversation has caught up with them.
+- **Fixed — a room opened in a second window while its turn ran showed no activity mark and no Stop.**
+  The window now asks whether a turn is running when the room is opened.
+- **Fixed — approving a dispatch for a project in another profile jumped to a project the sidebar did not list.**
+  The work still starts; the message says which profile the project is in instead of
+  moving you there.
+- **Fixed — quitting ended running `conduit run` jobs without asking.**
+  The quit question now counts running jobs and says they will be stopped.
+- **Fixed — what a session reported back to its orchestrator could only be read by agents.**
+  The Activity tab has a Fleet section once a session has reported: the brief each
+  started session was given, the result it handed back with its outcome and files (click
+  a file to open it, click the name to open the session), and the notes between sharing
+  sessions. It is kept for the current run of Conduit and says so.
+- **Fixed — "Share in project" did not say when it takes hold or which sessions share.**
+  The menu item says it applies on the next start, a message after the change offers to
+  restart a session that is between turns, and a sharing session carries a "shared" mark
+  on its sidebar row.
+- **Fixed — a Lead or Conductor could not give more work to a session that had been stopped.**
+  A finished session is stopped after a few minutes, and a follow-up to it was refused
+  with no way to start it. Sending to a stopped session now starts it again with its
+  conversation and tells the orchestrator to send once it is up.
+- **Fixed — the limit on how many sessions an orchestrator may start was shown nowhere.**
+  Settings → Orchestration has a "Limits in force" section: sessions per project, new
+  sessions per minute, the time to answer a stop request, and how many of the limit each
+  project is using. It says plainly that the Planned settings do not change these. The
+  page's scope can be set to any project, not only the one open behind Settings.
+- **Fixed — removing an account, or choosing another default account, made its Claude sessions start over.**
+  The conversation of every Claude session that moves is now copied to the account it
+  moves to, as it already was when you moved one session by hand, and a message says how
+  many were copied.
+- **Fixed — an account whose folder had been moved or deleted was still shown and offered as usable.**
+  Its sessions were quietly running on your normal login. Settings → Accounts now marks it
+  "folder not found", the session's account chip turns amber and says where the session
+  really runs, the account can no longer be newly chosen, and a message says so once when
+  it is found missing.
+- **Fixed — a room that started another room gave it access to every project.** The new
+  room keeps its parent's projects, agent, model and other settings, and a message says
+  which room started it.
+- **Fixed — ticking Agent Teams or Conductor after a route picked another agent sent that agent's model to Claude.**
+  The model a route picks is now used only while the session is that route's agent. The
+  note under "What is this session for?" says when you have chosen a different agent.
+- **Fixed — a "Start it" card showed only the first 220 characters of the work it would start.**
+  "Show all" opens the whole brief. The card also says which room asked (click it to open
+  that room) and how long ago, and the session it starts is named from the brief instead
+  of "Dispatched".
+- **Fixed — a "Start it" card did not follow a routing change.** A card that said no agent
+  was available now updates as soon as a route is saved in Settings → Routing, and it says
+  which agents are missing instead of one fixed sentence.
+- **Fixed — a card for a request that had expired came back every time "Start it" failed.**
+  It is removed, with a message that nothing was started.
+- **Fixed — Settings → Routing showed every agent in a list as usable.** Each row is marked
+  "not installed" or "low on quota" when session creation would skip it, and each kind of
+  work says which agent it would use right now. The lists can be set for any project from
+  the page, not only the one open behind Settings. A route that fails to save says so.
+- **Fixed — a stop you allowed for an orchestrator destroyed the session's scrollback and left it looking alive.**
+  Allowing a Conductor's or a Lead's request to stop a session now does exactly what your
+  own Stop does: the session is marked stopped, its tab and sidebar dot follow, its
+  scrollback is kept, and it no longer starts again by itself at the next launch.
+- **Fixed — the stop question said "The Conductor" when a Lead had asked.** It names who
+  asked, says the question is answered "no" after 60 seconds, and an Allow given after that
+  now says nothing was stopped instead of doing nothing in silence.
+- **Fixed — each session an orchestrator started took the pane you were in.** A session
+  started by a Conductor, a Lead or a phone now opens its tab without coming to the front.
+  A session you start from a "Start it" card still opens in front.
+- **Fixed — long messages disappeared after four seconds.** An error stays at least ten
+  seconds and any message stays long enough to read. "Couldn't reopen its previous
+  conversation" now also has an "Open session" button.
+- **Fixed — clicking a link in a room's reply replaced the whole app with that page.** A web
+  link now opens in your browser and a `#heading` link scrolls to it. A link to a file says
+  that a room cannot open it, instead of loading a blank page with no way back.
+- **Fixed — pressing Stop in a room printed "error: claude exited with signal 9".** The
+  thread now ends with "stopped". A turn that ends with an error and no reply at all now
+  shows that error instead of nothing.
+- **Fixed — deleting a room left its running turn going.** The turn is stopped with the
+  room, and Conduit's copy of the conversation is no longer written back after the delete.
+- **Fixed — a room gave no sign that its reply had arrived.** A room whose turn ended while
+  you were on another page is marked in the sidebar until you open it.
+- **Fixed — text typed in a room was lost on leaving the page.** The unsent message is kept
+  per room and is there when you come back.
+- **Fixed — every diagram in a document on the phone was saved under the last one's name.**
+  Each is now "diagram 1", "diagram 2" and so on. A document whose diagram library did not
+  load says so under each diagram instead of showing bare code.
+- **Fixed — the phone's update card cut its own instructions short.** A message such as
+  "Allow Conduit to install apps on the page that just opened, then come back and tap
+  Update again" was one truncated line. It is now shown in full. "Check now" no longer
+  forgets a finished download: "Open the installer again" stays for that build.
+- **Fixed — tapping "needs you" in the phone's "Since ..." line could show nothing.** The
+  line counts every profile and the list shows one. When the session that needs you is in
+  another profile, the tap now shows all profiles.
+- **Fixed — a general chat's settings sheet on the phone dropped edits made while not connected.**
+  Closing the sheet asked "Discard your changes?" only when Save could work, so with the
+  link down it closed without asking. It now asks whenever there are unsaved changes, and
+  says under Save why it is off. The new-chat sheet says "Not connected" instead of
+  showing "Starting the chat…" with a spinner that could not finish.
+- **Added — forget any paired computer from the phone's Connect screen.** Each computer in
+  "Paired with this phone" has its own Forget, so one that is gone for good can be removed
+  without switching to it first.
+- **Fixed — the pairing QR stayed on screen after a phone had scanned it.** A code works
+  once, so a second phone scanning the same picture was refused. Settings → Mobile now
+  takes the code down the moment it is scanned, says which phone scanned it and what to do
+  next, and then how the pairing ended, with "Pair another phone" for a new code.
+- **Fixed — the phone's new-session sheet offered projects from other profiles.** The
+  Sessions list shows one profile; its "+" sheet listed every profile's projects, so a
+  session started in one of them did not appear in the list you went back to. The sheet now
+  offers the same profile's projects, and says so when the profile has none.
+- **Fixed — pictures in a chat on the phone could not be opened.** An image in a session
+  chat or a general chat was a cropped square with no tap. Tapping it now opens it full
+  screen, where it can be zoomed, saved and shared.
+- **Fixed — a sudo request on the phone could cover the whole app with nothing to press.**
+  The request stayed over every screen after the connection dropped, when neither button
+  could work, and Android's back button meant Deny. It is now shown only while connected
+  and comes back when the connection does; "Not now" (and back) sets it aside without
+  answering, and a "sudo request waiting" chip brings it back.
+- **Fixed — the phone said "Interrupted by you" when nothing was sent.** With the link to
+  your computer down, Interrupt in a session's sheet wrote the interruption into the chat
+  and showed the session as idle while the agent kept working. It now records an interrupt
+  only when it went out, and the row is off, with the reason, while not connected.
+- **Fixed — Compact, Clear and a command's Run vanished when the phone was not connected.**
+  The session sheet closed as if the command had been sent. Those rows are now off while
+  not connected, and a command that could not be sent keeps the sheet open and says so. A
+  message whose send fails keeps its text and attachments in the composer, and a new
+  session that could not be requested says "Not connected" at once instead of "it may have
+  started" twelve seconds later.
+- **Fixed — the session sheet on the phone went stale while open.** Interrupt stayed after
+  the turn ended, and Compact and Clear were missing for a session opened before the list
+  had loaded. The sheet now follows the session as it changes.
+- **Added — Start, Restart and Delete in the phone's session sheet.** A stopped session can
+  be started from its sheet, a running one restarted (which is how a changed model, effort
+  or account is applied to a session that is mid-turn), and a session deleted without going
+  back to the list. Delete keeps the conversation and any worktree on your computer.
+- **Fixed — the `conduit` command could not be updated or removed.** A command installed
+  by Conduit 0.57 to 0.60 was read as someone else's file, so Settings showed it as not
+  installed and both Install and Remove refused with "already exists and was not written
+  by Conduit". It is recognised again and updates in place.
+- **Added — a card on the task board can be worked by hand.** Open a card to edit its title,
+  its description (Markdown, drawn formatted) and its labels, delete it, release a session's
+  claim on it (the panel says who holds it and whether the lease is still running), or start
+  the staged workflow. If a session changed the same text while you were editing, the panel
+  says so before your save replaces it.
+- **Added — board columns can be changed.** The board's Columns button adds, renames,
+  reorders and removes columns. Removing a column that holds cards asks which column they
+  move to and moves them first. A card that names a column the board does not have now
+  shows under "No column" instead of disappearing.
+- **Added — a machine's saved password can be removed.** A machine that signs in with a
+  password has a "Forget password" button in its form. Before, a saved password could only
+  be replaced.
+- **Added — the board can be turned off for a project's sessions.** Opening a project's
+  board has always given the sessions started in it the board's task tools, with no way
+  back. The board's toolbar and Settings → General now list that and can turn it off.
+- **Fixed — adding a card could add it twice.** Pressing Enter in the new-card box could
+  add the card a second time, and Escape could add it once.
+- **Fixed — a damaged saved setting could blank the window.** A stored MCP server list of
+  the wrong shape stopped Conduit at launch with an empty window, and a damaged canvas
+  could break the canvas page. Saved settings are now read field by field: a bad value
+  falls back to its default, and an MCP list that cannot be read is kept as a backup
+  instead of being written over.
+- **Fixed — no editor errors on Linux when Conduit was started from the desktop.** The
+  project's type checker was looked for through zsh when the app had no `$SHELL`, and a
+  stock Ubuntu has no zsh. It now uses the account's own shell, like every other lookup.
+- **Fixed — the window could not be dragged by its empty header areas.** The blank part of
+  a tab row, the sidebar's top strip and the welcome's top strip are drag areas, but the
+  window was not allowed to start a drag. Main and profile windows now are.
+- **Fixed — board actions failed without a word.** A card that could not be added, moved or
+  answered at a gate now says why, in place, and the typed title is kept. A board that
+  cannot be read says so instead of showing "Loading board" for good. A blocked card no
+  longer offers Approve and Request changes buttons that could not work.
+- **Added — room options on the desktop.** A room's composer now carries a chip naming its
+  real agent and mode. It opens the room's options: agent (for a room with no messages
+  yet), model, effort, research mode, which of your MCP servers it may use (names only) and
+  which projects it can see. They were only settable from the phone.
+- **Added — rename and delete a profile.** The profile bar has a menu for both. Deleting
+  says first what happens to the profile's projects, rooms and open window.
+- **Added — move a session to another project.** A session's menu has "Move to project".
+  It is offered for a stopped session with no worktree that is not a Conductor, and says
+  why otherwise.
+- **Added — model, effort, endpoint and "sensitive" when making a session.** The New
+  Session dialog takes a model id, a reasoning effort and a pooled endpoint for agents that
+  accept them, and can mark the session sensitive before it first starts.
+- **Added — pages in the View menu.** Now, Work, Docs, and (when switched on) Canvas, and
+  Board and Continuity for the current project.
+- **Added — Open project and Open workspace.** Where a project's name opens its Lead, the
+  project's menu has "Open project" and the Lead page has "Open workspace".
+- **Added — a button to bring back a hidden sidebar.** A narrow strip at the window's left
+  edge shows it again.
+- **Fixed — the default agent applies everywhere.** A session made without the dialog (the
+  menu, a shortcut, the palette) starts on the agent chosen in Settings, not always Claude.
+- **Fixed — shortcuts act on the page you see.** Close tab, new tab, next and previous tab,
+  Quick Open and the other pane keys no longer act on a hidden project while a room, Now,
+  Docs, an agent's chat, a Lead, the canvas or Home shows. Cmd+W there leaves the page.
+  Menu items do nothing while the welcome covers the app.
+- **Fixed — idle auto-stop and "the session on screen".** A hidden project's active tab no
+  longer counts as on screen while another page shows, so it is stopped like any other.
+- **Fixed — About says what the update check found.** Not checked yet, current as of a
+  time, failed with the reason, or an update you postponed. An install that fails is
+  explained in plain words.
+- **Fixed — Help, "Conduit on GitHub" opens the repository.**
+- **Fixed — the welcome and Home.** The welcome no longer says Now is where you start.
+  Home's empty state has buttons: add a project, go to Now, open the last project. "Show it
+  again" no longer brings back First steps after you hid it. First steps counts hired
+  agents and its "Hire an agent" button works.
+- **Fixed — Settings search and the command palette.** Search finds the controls on every
+  page, the palette lists every Settings page, Settings opens on General and reopens on the
+  page you left, and the Model endpoints page points at the Session tab's Model section.
+- **Fixed — removals ask first.** Removing an agent account, a plugin or an MCP server now
+  says what it costs before doing it.
+- **Fixed — Open plugins folder opens the folder.** It used to do nothing.
+- **Fixed — failures that were silent.** "Mark sensitive" that could not be saved no longer
+  shows as applied. The product dialog, the Mobile page, Quick Open and "Detect accounts"
+  say when something failed or found nothing.
+- **Changed — "Use only this endpoint" on Local models.** The switch was labelled "Local
+  only", which is not true for OpenRouter or a remote server.
+- **Fixed — Copy and links in agent replies.** The Copy button on a code block in a hired
+  agent's, a service's or a Lead's reply now copies the block (and says so if it could not).
+  A link in a reply opens in your browser; no link there can move Conduit's own window any
+  more.
+- **Fixed — a service in trouble stays on the MCP page.** A connected service whose check
+  failed used to vanish from Settings → MCP servers, and its only Disconnect button went
+  with it. It now stays as a row that says why it is not working, with Check again and
+  Disconnect. A connected service that has no row (the engine is off its usual port) is
+  listed too.
+- **Fixed — signing in to a service again.** A service that needs you to sign in again now
+  has a Sign in button on its row in Settings → MCP servers; the message that sent you to
+  the sidebar, where there was none, now names that page. No agent can be switched on for a
+  service while it cannot answer.
+- **Fixed — disconnecting a service asks first.** The ✕ on a service's row now says what is
+  forgotten and how many agents lose it before anything is disconnected.
+- **Fixed — a connected service reaches your agents without opening Settings.** A service
+  connected from the sidebar was only added to the MCP list, and a disconnected one only
+  taken out of your agents, once Settings → MCP servers was opened. Both now happen as soon
+  as the service changes.
+- **Fixed — Open plugins folder opens it.** Settings → Plugins: the button now shows the
+  plugins folder in your file manager, and the page shows the folder's path with a Copy path
+  button and says how a plugin is installed.
+- **Fixed — removing a plugin asks first.** Remove now names the folder that will be deleted
+  and waits for your answer, and warns when the plugin is in developer mode. A removal, or
+  any other action on that page, that fails now says why on the page.
+- **Fixed — a plugin command that fails says so.** A plugin's command that throws or fails
+  after it was picked from the command palette or run by its hotkey now shows a line naming
+  the command, instead of doing nothing.
+- **Fixed — you are told when an agent changes a note, wherever you are.** The line saying
+  an agent created or changed a note only appeared while the Docs page was open. It now
+  appears on any page, with an Open button that shows the note in Docs, and the list of
+  agent changes in Settings → Docs updates while that page is open.
+- **Fixed — a search result in Docs opens at its line.** Clicking a matched line in Docs
+  search now goes to that line: the editor selects it in Live Preview and Source, and
+  Reading mode scrolls to the paragraph that holds it (or the heading above it) and marks it
+  for a moment. A note that is already open is shown in its own tab, not a second one.
+- **Fixed — a hired agent is told what it can do in Conduit.** A hired agent and a connected
+  service were still briefed as if they were in Conduit Rooms: told to start sessions, ask a
+  project's lead and make pages with tools they do not have here. They are now told what
+  they have: the web, their notes and memory, the task tracker, and your notes when Settings
+  → Docs lets hired agents in. The page-writing tool is no longer offered, because no screen
+  showed what it made.
+- **Fixed — wording left over from Conduit Rooms.** Sentences in the Agents screens that
+  spoke of rooms, tagging, asking a lead or "this Mac" now say what is true in Conduit, on
+  all three systems. A failed reply from a hired agent or a service no longer says "The lead
+  could not start", and a service's own sign-in page names Conduit.
+- **Fixed — what memory needs is said plainly.** The Hire dialog promised every agent a
+  memory. An agent's memory needs Ollama running on this computer; without it nothing new is
+  remembered. The dialog and the Memory tab now say so.
+- **Fixed — a chat says when it lost the agents engine.** If the agents engine stopped while
+  an agent, a service or a Lead was replying, the reply just stopped. The chat now says it
+  lost touch and is reconnecting. A reply that finished while the connection was down is
+  marked unread in the sidebar when it comes back.
+- **Fixed — a machine open to all projects is not shown as unused.** In Settings → Machines,
+  the access badge of a machine open to every project was dimmed like one no project can
+  use.
+- **Fixed — a sudo card no longer takes the keyboard from what you are typing.** On Linux,
+  the card asking for your password appeared with its field focused. If you were typing to
+  an agent, the rest of your text went into the field and Enter sent it to sudo as a
+  password attempt. The field now takes focus only when you are not typing anywhere else.
+- **Fixed — a question with several parts can go back a step.** A question card with more
+  than one part moved on as soon as you picked an answer, with no way to change it. It now
+  has Back.
+- **Fixed — a decision or message opened from Activity closes with Esc and shows a readable
+  time.** The detail window in the right column's Activity tab ignored Esc and printed the
+  raw timestamp.
+- **Fixed — Find in Files opens.** The Search tab in the right column, and Edit → Find in
+  Files (⇧⌘F), went straight back to Files. They now show the search panel.
+- **Fixed — a chat message to a stopped session is no longer lost.** In the rich session
+  view, sending a message to a session that is stopped or still waiting from the last run
+  used to clear the text and do nothing. Sending now starts the session and delivers the
+  message; if it cannot be delivered, the text stays in the box with the reason under it.
+  The box also says when the session is stopped.
+- **Fixed — closing one file no longer switches off errors in another.** In a repository
+  with nested projects (a `tsconfig.json` inside a package), closing the last file of one
+  language server made files held by another server lose their errors and completion.
+- **Fixed — a language server that stops says so.** The chip in the editor went on naming
+  the server as running after it crashed. It now reads "Language server stopped" with
+  "Start again" beside it; a failed start offers "Try again".
+- **Fixed — the install line for a missing language server can be copied.** It was only in
+  a tooltip. It is now shown beside "No language server" with Copy and "Check again".
+- **Fixed — reopening a file reads it again.** A file that could not be read, was binary or
+  was too large to edit kept that answer until Conduit was restarted, even after the file
+  was fixed and its tab closed and reopened.
+- **Fixed — completion details come from the right language server.** With a Rust and a
+  TypeScript server both running, the documentation for a suggestion could be asked of the
+  wrong one and come back empty.
+- **Fixed — tab keys follow the tabs you can see.** Ctrl+Tab and ⌘1 to ⌘9 (Alt+1 to 9 on
+  Windows and Linux) counted the hidden tabs of stopped sessions, so ⌘2 could land on a
+  stopped session instead of the second tab in the row.
+- **Fixed — the Activity tab stays on what you are reading.** It switched from Decisions to
+  Jobs by itself when the first job started.
+- **Fixed — the task board says when a change was refused.** A card that could not be
+  added, moved or approved failed without a word; adding now also keeps the title you typed.
+- **Fixed — Idle sessions stop while another page is open.** With Now, Docs, an agent chat, a Lead or the task board showing, the last project's open tabs counted as being watched and were never stopped by the idle rule. Only sessions actually drawn on screen are spared now.
+- **Fixed — The canvas keeps its cards through a reload.** Reloading the app while the canvas was showing emptied the board, because cards were checked against a session list that had not loaded yet.
+- **Fixed — Two windows no longer erase each other's canvas changes.** A card, note or section added in one window was lost the next time another window saved the board. Each window now takes in what the other saved and keeps its own pan and zoom.
+- **Fixed — Fit and the zoom reset on the canvas keep things in view.** Fit could land the cards off to one side on a board laid out far from its origin, and resetting to 100% threw the view somewhere else. Both now work about the middle of the view.
+- **Fixed — The canvas leaves the tab row and the Needs you list alone.** Scrolling over either panned the board instead, and dropping a session on the tab row also put a card on the board, half out of sight.
+- **Fixed — Escape and Delete on the canvas stay out of dialogs.** With Settings or another dialog open over the canvas, Escape also left the canvas and Delete could take the selected cards off the board.
+- **Fixed — A canvas card from another profile shows its summary.** In a profile window, a card whose session belongs to another profile had an empty body; it now shows status and activity like a zoomed-out card.
+- **Fixed — Saving agent memory or a skill no longer overwrites what the agent just wrote.** The file is read again before a save; if it changed since you opened it, you are told and can still save yours. A stray click outside the editor, or a text selection dragged past its edge, no longer closes it and discards unsaved text, and switching session closes it rather than saving into the other session.
+- **Fixed — The Agent profile never shows a connected service's address.** That address carries the service's key; the row now reads "connected service".
+- **Fixed — Changing model, reasoning or account no longer starts a stopped session or moves you off its tab.** A stopped or not-yet-started session keeps the change for its next start. Applying to a running one restarts it with its tab still in front.
+- **Fixed — The Subagents list keeps updating for background subagents.** It stopped reading once the main turn ended, so work that carried on in the background looked frozen.
+- **Fixed — The Files tab shows files an agent adds, removes or renames.** The tree listed a folder once and kept that until Refresh, which also folded every folder shut. It now lists the affected folders again when the set of changed files moves, and open folders stay open. Files git ignores still need Refresh.
+- **Fixed — Changes rows for renamed files and for names with spaces or accents open the right file.** Git writes those as `old -> new` or in quotes, and the row opened (and Discard was given) that text instead of the path.
+- **Fixed — Changes never shows another session's files.** After switching session the previous folder's rows stayed up until the new read finished, and a click or Discard then acted in the new folder. The list says "Reading changes…" until the read for the folder on screen has landed.
+- **Fixed — Renaming or deleting a folder asks about unsaved files inside it.** Only the folder itself was checked, so a delete took edited open files with it and a rename left their tabs on paths that were gone. Open tabs under a renamed folder now follow it.
+- **Fixed — File tree paths on Windows.** New files, renames, moves and Reveal in tree built paths with a forward slash, which gave one file two tabs and made Reveal do nothing.
 
 ## 0.61.0 — 2026-12-09
 
@@ -363,23 +777,6 @@ All notable changes to Conduit are documented here. This project uses
   conversation: the history stays visible, and the next message continues where the room
   left off. Existing rooms are copied on launch. A room whose transcript was already deleted
   before this version cannot be recovered. Antigravity rooms are unchanged.
-- **Added — the Work page.** Work in the sidebar is now a task tracker for you and your
-  agents: a board you drag cards across or a list, grouped by state, project, owner or
-  priority, with search, filters, subtasks, labels, due dates, comments and each task's
-  history. Press C (or use "Work: new task" in the command palette) and write a task in
-  one line, for example `Fix login redirect !high @me due:fri +auth`. Press ? on the page
-  for its keys. An open task has its own address, so Back, Forward and a reload keep it.
-  The page needs Agents switched on (Settings → General) and says so when they are off.
-- **Added — tasks your agents can see and make.** A hired agent or a project's Lead can be
-  given a task, and the tasks agents make while they work appear on the page as they are
-  made. "Hand to" tells the agent or Lead the task is with to take it on now, and offers
-  its chat. A Lead can start sessions for the task; the task itself stays yours to move.
-- **Added — start a session on a task.** A task on a project has "Start a session": Conduit
-  opens a new session in that project with the task as its brief. The card then shows what
-  that session is doing (working, needs you, done), the task opens the session, and when
-  the session's turn ends the task moves to In review with a note. A private session is
-  shown only as "a private session".
-- **Added — a count beside Work.** The sidebar shows how many open tasks are with you.
 
 ## 0.60.2 — 2026-12-09
 

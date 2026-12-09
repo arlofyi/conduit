@@ -140,7 +140,7 @@ export function ContinuityView({ projectId }: { projectId: string }) {
           })}
         </div>
         {!snap.available && tab === "graph" && (
-          <span className="continuity-unavail">Continuity isn't running for this project — showing sessions only.</span>
+          <span className="continuity-unavail">Continuity isn't running for this project. Showing sessions only.</span>
         )}
       </div>
       {/* The graph stays mounted behind the tables so pins, pan and zoom survive a tab switch. */}

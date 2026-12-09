@@ -262,10 +262,147 @@ pub fn move_session_account(store: &Store, session_id: &str, account_id: Option<
     }
 }
 
+/// Run `change`, a store write that can move sessions from one account to another
+/// WITHOUT naming them (removing an account, choosing another default), and carry each
+/// Claude session's conversation to the account it resolves to afterwards. Returns how
+/// many conversations were copied.
+///
+/// `move_session_account` does this for the one session it is told about. These other
+/// ways moved every session that inherited the account, and each of them then found
+/// nothing to `--resume` at its next start and began a new conversation.
+pub fn carrying_conversations(store: &Store, change: impl FnOnce()) -> usize {
+    // Read BEFORE the change: where each Claude session's transcript is now.
+    let before: Vec<(String, Option<std::path::PathBuf>, String)> = store
+        .list()
+        .iter()
+        .flat_map(|p| p.sessions.iter())
+        .filter(|s| s.agent == AgentId::Claude)
+        .map(|s| {
+            (
+                s.id.clone(),
+                crate::pty::session_projects_dir(store, &s.id),
+                store.claude_conversation_id(&s.id),
+            )
+        })
+        .collect();
+    change();
+    let mut carried = 0;
+    for (id, from, conversation) in before {
+        let to = crate::pty::session_projects_dir(store, &id);
+        let (Some(from), Some(to)) = (from, to) else {
+            continue;
+        };
+        // Same store, or an account whose folder is gone: nothing to copy from.
+        if from == to || !from.is_dir() {
+            continue;
+        }
+        match carry_transcript(&from, &to, &conversation) {
+            Ok(true) => carried += 1,
+            Ok(false) => {}
+            Err(e) => crate::diag::warn(
+                "accounts",
+                format!("could not carry a conversation to the new account: {e}"),
+            ),
+        }
+    }
+    carried
+}
+
+/// Ids of the registered accounts whose folder is not there (moved, deleted, a drive
+/// unplugged). `claude_profile_env` gives such an account no redirect, so a session set
+/// to it runs on the normal login; the window marks it instead of offering it as usable.
+pub fn missing_accounts(accounts: &[Account]) -> Vec<String> {
+    accounts
+        .iter()
+        .filter(|a| !Path::new(&a.config_dir).is_dir())
+        .map(|a| a.id.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn an_account_whose_folder_is_gone_is_reported_missing() {
+        let here = tmp("acct-here");
+        let accounts = vec![
+            Account {
+                id: "kept".into(),
+                label: "Kept".into(),
+                config_dir: here.to_string_lossy().into_owned(),
+                agents: vec![AgentId::Claude],
+            },
+            Account {
+                id: "gone".into(),
+                label: "Gone".into(),
+                config_dir: here.join("never-made").to_string_lossy().into_owned(),
+                agents: vec![AgentId::Claude],
+            },
+        ];
+        assert_eq!(missing_accounts(&accounts), vec!["gone".to_string()]);
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    /// Changing the default account moves every session that inherits it. Both accounts
+    /// are temp folders, so the test never reads or writes the real `~/.claude`.
+    #[test]
+    fn a_default_change_carries_the_conversations_of_the_sessions_it_moves() {
+        let data = tmp("carry-data");
+        let a_dir = tmp("carry-a");
+        let b_dir = tmp("carry-b");
+        let store = Store::for_test(&data);
+        let a = store
+            .add_account("A".into(), a_dir.to_string_lossy().into_owned())
+            .unwrap();
+        let b = store
+            .add_account("B".into(), b_dir.to_string_lossy().into_owned())
+            .unwrap();
+        store.set_default_account(AgentId::Claude, Some(a.id.clone()));
+        let project = store.add_project("/repo".into(), store.active_profile());
+        let inherits = store
+            .add_session(
+                &project.id,
+                "inherits".into(),
+                false,
+                AgentId::Claude,
+                crate::store::SessionRole::Worker,
+            )
+            .unwrap();
+        let pinned = store
+            .add_session(
+                &project.id,
+                "pinned".into(),
+                false,
+                AgentId::Claude,
+                crate::store::SessionRole::Worker,
+            )
+            .unwrap();
+        store.set_session_account(&pinned.id, Some(a.id.clone()));
+        let slug = a_dir.join("projects").join("-repo");
+        fs::create_dir_all(&slug).unwrap();
+        fs::write(slug.join(format!("{}.jsonl", inherits.id)), "one\n").unwrap();
+        fs::write(slug.join(format!("{}.jsonl", pinned.id)), "two\n").unwrap();
+
+        let carried = carrying_conversations(&store, || {
+            store.set_default_account(AgentId::Claude, Some(b.id.clone()))
+        });
+
+        // Only the session that followed the default moved; the pinned one stayed on A.
+        assert_eq!(carried, 1);
+        let dest = b_dir.join("projects").join("-repo");
+        assert_eq!(
+            fs::read_to_string(dest.join(format!("{}.jsonl", inherits.id))).unwrap(),
+            "one\n"
+        );
+        assert!(!dest.join(format!("{}.jsonl", pinned.id)).exists());
+        // The original is copied, never moved.
+        assert!(slug.join(format!("{}.jsonl", inherits.id)).is_file());
+        for d in [data, a_dir, b_dir] {
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
 
     fn acct(id: &str, label: &str, agents: &[AgentId]) -> Account {
         Account {

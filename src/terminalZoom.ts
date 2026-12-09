@@ -8,7 +8,7 @@
 // So zoom quantizes. A gesture moves continuously and snaps to a rung on settle.
 // Design: docs/superpowers/specs/2026-09-08-canvas-orchestration-board-design.md
 
-import { LIVE_ZOOM_MIN, MAX_ZOOM, clampZoom } from "./canvas";
+import { LIVE_ZOOM_MIN, MAX_ZOOM, clampZoom, fit, zoomAt, type CanvasState } from "./canvas";
 
 /**
  * Every font size the canvas is willing to render at, in CSS pixels.
@@ -62,4 +62,30 @@ export function fontForZoom(zoom: number, base: number): number {
     if (Math.abs(f / base - z) < Math.abs(best / base - z)) best = f;
   }
   return best;
+}
+
+/**
+ * Fit everything in view, at a zoom the terminals can be drawn at.
+ *
+ * `fit` centres the content for the zoom IT chose. Swapping in the snapped zoom and keeping
+ * that pan moved the content: every point shifts by its own coordinate times the change in
+ * zoom, so on a board whose cards sit far from the origin a Fit landed them off to one side,
+ * or outside the view. The change of zoom is made about the middle of the view instead,
+ * which is where `fit` put the middle of the content.
+ */
+export function fitSnapped(
+  state: CanvasState,
+  viewportW: number,
+  viewportH: number,
+  base: number,
+): CanvasState {
+  const f = fit(state, viewportW, viewportH);
+  const snapped = snapZoom(f.zoom, base);
+  return snapped === f.zoom ? f : zoomAt(f, snapped / f.zoom, viewportW / 2, viewportH / 2);
+}
+
+/** Back to 100%, about the middle of the view, so what the person is looking at stays put.
+ *  Setting the zoom alone zooms about the board's origin and throws the view elsewhere. */
+export function resetZoom(state: CanvasState, viewportW: number, viewportH: number): CanvasState {
+  return zoomAt(state, 1 / state.zoom, viewportW / 2, viewportH / 2);
 }

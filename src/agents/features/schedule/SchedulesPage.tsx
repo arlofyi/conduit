@@ -31,7 +31,7 @@ export function SchedulesPage({ agent }: { agent: Project }) {
     <>
       <header className="tw:flex tw:items-center tw:gap-3 tw:pb-3">
         <p className="tw:min-w-0 tw:flex-1 tw:text-note tw:leading-normal tw:text-mid">
-          What {agent.displayName} does on its own, on a clock. Each run is reported in its room.
+          What {agent.displayName} does on its own, on a clock. Each run is reported in its chat.
         </p>
         {schedules.length > 0 && (
           <Button variant="primary" disabled={full} title={full ? `An agent has at most ${SCHEDULES_PER_AGENT}.` : undefined} onClick={() => setWriting({ schedule: null, start: BLANK_SCHEDULE })}>

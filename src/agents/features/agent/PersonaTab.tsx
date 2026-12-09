@@ -60,7 +60,7 @@ function PersonaView({ persona, onEdit }: { persona: Persona; onEdit: () => void
     <div className="tw:flex tw:flex-col tw:gap-4">
       <div className="tw:flex tw:items-center tw:gap-2">
         <p className="tw:min-w-0 tw:flex-1 tw:text-badge tw:text-dim">
-          Version {persona.version}, written by {persona.writtenBy === "user" ? "you" : "the lead"},{" "}
+          Version {persona.version}, written by {persona.writtenBy === "user" ? "you" : "Claude"},{" "}
           {formatFull(persona.writtenAt)}
         </p>
         <Button onClick={onEdit}>Edit</Button>
@@ -77,8 +77,8 @@ function PersonaView({ persona, onEdit }: { persona: Persona; onEdit: () => void
       )}
 
       <p className="tw:text-note tw:leading-normal tw:text-dim">
-        A message in a room that tags nobody is matched against every member's persona. The closer a topic here is
-        to how you would phrase the question, the more reliably this agent answers it.
+        A persona says in a few lines what this agent is for and what is not its job. Keep the topics in the words
+        you would use when asking.
       </p>
     </div>
   );
