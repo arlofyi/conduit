@@ -1,0 +1,63 @@
+name: Site
+
+# Rebuilds conduitproject.com after a release, so its changelog page, release count and
+# latest-version text follow the app without a manual step.
+#
+# The site is the `gh-pages` branch: sources in src/, built by `node build.mjs` (no
+# dependencies), and the built files are committed, because GitHub Pages serves the branch
+# as it is. This job runs that build with the tag's own CHANGELOG.md and pushes the result.
+#
+# A full release (`vX.Y.Z`) rebuilds. A prerelease (`vX.Y.Z-rc1`) does not: it is not
+# something the site should announce. Run it by hand to rebuild from `main` at any time,
+# for example after editing the docs sources on gh-pages.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Two releases close together must not push over each other.
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # build.mjs reads two things from the app's side of the repository: CHANGELOG.md
+      # (given as a path here, so a tag is read as tagged even if main has moved on) and
+      # the files its docs embed with `::source`, which it looks up on `main`.
+      - name: Fetch the app's sources
+        run: |
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git branch -f main origin/main
+          git show "${GITHUB_SHA}:CHANGELOG.md" > "${RUNNER_TEMP}/CHANGELOG.md"
+
+      - name: Build
+        run: node build.mjs "${RUNNER_TEMP}/CHANGELOG.md"
+
+      - name: Publish
+        run: |
+          if git diff --quiet && [ -z "$(git status --porcelain)" ]; then
+            echo "Nothing changed."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(site): rebuild for ${GITHUB_REF_NAME}"
+          git push origin HEAD:gh-pages
