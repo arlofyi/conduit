@@ -1014,46 +1014,51 @@ mod tests {
 
     #[test]
     fn the_root_is_the_nearest_marked_folder_inside_the_project() {
-        let has =
-            // Windows joins with a backslash; the markers are written with slashes.
-            |hits: &'static [&'static str]| {
-                move |p: &Path| hits.contains(&p.to_str().unwrap().replace('\\', "/").as_str())
-            };
-        let file = Path::new("/p/app/src/a.ts");
-        let project = Path::new("/p");
+        // An absolute path needs a drive on Windows; the markers below are written as on
+        // POSIX and compared with either separator and no drive.
+        let at = |s: &str| {
+            if cfg!(windows) && s.starts_with('/') {
+                PathBuf::from(format!("C:{s}"))
+            } else {
+                PathBuf::from(s)
+            }
+        };
+        let has = |hits: &'static [&'static str]| {
+            move |p: &Path| {
+                let p = p.to_str().unwrap().replace('\\', "/");
+                hits.contains(&p.strip_prefix("C:").unwrap_or(&p))
+            }
+        };
+        let file = at("/p/app/src/a.ts");
+        let project = at("/p");
         assert_eq!(
             root_for(
                 Kind::TypeScript,
-                file,
-                project,
+                &file,
+                &project,
                 has(&["/p/app/tsconfig.json", "/p/package.json"])
             ),
-            Some(PathBuf::from("/p/app"))
+            Some(at("/p/app"))
         );
         assert_eq!(
-            root_for(Kind::TypeScript, file, project, has(&[])),
-            Some(PathBuf::from("/p"))
+            root_for(Kind::TypeScript, &file, &project, has(&[])),
+            Some(at("/p"))
         );
         // A marker ABOVE the project is not looked at.
         assert_eq!(
-            root_for(
-                Kind::Rust,
-                Path::new("/p/x.rs"),
-                project,
-                has(&["/Cargo.toml"])
-            ),
-            Some(PathBuf::from("/p"))
+            root_for(Kind::Rust, &at("/p/x.rs"), &project, has(&["/Cargo.toml"])),
+            Some(at("/p"))
         );
         assert_eq!(
-            root_for(Kind::Rust, Path::new("/elsewhere/x.rs"), project, has(&[])),
+            root_for(Kind::Rust, &at("/elsewhere/x.rs"), &project, has(&[])),
             None
         );
         assert_eq!(
-            root_for(Kind::Rust, Path::new("/p/../etc/x.rs"), project, has(&[])),
+            root_for(Kind::Rust, &at("/p/../etc/x.rs"), &project, has(&[])),
             None
         );
         assert_eq!(
-            root_for(Kind::Rust, Path::new("x.rs"), project, has(&[])),
+            root_for(Kind::Rust, Path::new("x.rs"), &project, has(&[])),
             None
         );
     }
