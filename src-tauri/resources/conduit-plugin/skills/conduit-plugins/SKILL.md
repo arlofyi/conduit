@@ -223,19 +223,24 @@ plugin). The approval dialog lists what you give them.
   characters) to either a stdio server (`command`, `args`, `env`) or an http server
   (`url`, with `command` empty). In a stdio server the command is a program name on the
   person's `PATH` or `${pluginDir}/<a file listed in "files">` (an absolute or relative path
-  as the command is refused), and `${pluginDir}` in `command`, `args` and `env` values is
-  replaced by your plugin's own folder, but only at the START of a value and only followed by
-  `/` and a listed file (see "Listing files the approval covers"). `${pluginDir}` alone is
-  refused; the folder reaches the server as the environment variable `CONDUIT_PLUGIN_DIR`.
-  `env` may not set `PATH`. It is not replaced in a `url`.
+  as the command is refused). `${pluginDir}/<a listed file>` in `command`, `args` and `env`
+  values names the APPROVED copy of that file, which Conduit keeps in its own data folder,
+  never your live plugin folder; it may appear only at the START of a value and only
+  followed by `/` and a listed file (see "Listing files the approval covers"). `${pluginDir}`
+  alone is refused. The server gets two environment variables: `CONDUIT_PLUGIN_FILES`, the
+  folder holding the approved copies (when you list files), and `CONDUIT_PLUGIN_DIR`, your
+  live plugin folder. `env` may not set `PATH`. It is not replaced in a `url`.
 - Agents see a server as `plugin-<id with every `.` as `_`>_<name>`: `plugin-hello-agents_api`
   for plugin `hello-agents`, server `api`. That name must fit the limit below, so a long
   plugin id leaves little room for the server's name. A plugin whose id contains `..`
   offers no servers.
 - **A server script is part of what the person approves only if you list it.** Put the
   script in `files` and name it as `${pluginDir}/<file>`: the manifest is refused
-  otherwise. What the listed program reads or runs afterwards is not covered, so keep
-  servers small and say what they do in the plugin's description.
+  otherwise. The agent's CLI then launches the approved copy, every time it starts the
+  server. Only listed files are copied, so a script that loads a sibling (`require("./lib/x")`)
+  needs that sibling listed too. What the listed program reads at run time from
+  `CONDUIT_PLUGIN_DIR` (unlisted data) is not covered, so keep servers small and say what
+  they do in the plugin's description.
 - Private sessions get no plugin servers and no plugin tools (they still get skills), and
   neither does a session that has its own MCP server list.
 
@@ -563,17 +568,28 @@ under `files` in the manifest. Those files are part of what the person approves,
   program name found on the person's `PATH` (`node`, `python3`, `sh`) or
   `${pluginDir}/<a listed file>`. An absolute or relative path as the command is refused.
   This applies to a service and to a `contributes.mcpServers` stdio server alike.
-- **`${pluginDir}` is replaced by the plugin's own folder, but only at the START of a
-  value, followed by `/` and a listed file.** `"--config", "${pluginDir}/config.json"` is
-  right; `"--config=${pluginDir}/config.json"` is refused, and so is `${pluginDir}` alone
-  (the folder) in `args` and `env` values, because `node ${pluginDir}` would run an
-  unlisted `index.js`. `env` may not set `PATH`. A program that needs the folder reads the
-  environment variable `CONDUIT_PLUGIN_DIR`, which a service and a stdio MCP server both get. (A service's `CONDUIT_PLUGIN_DIR` is
-  always Conduit's; a stdio MCP server's manifest `env` may set its own, which then wins.)
-- **What listing does not cover:** files a listed program reads or runs afterwards (its
-  `node_modules`, data files, another script it starts), and a literal absolute path typed
-  into an argument or env value (only `${pluginDir}` references are checked). Bundle what you need into one
-  listed file, and keep data in the plugin's `saveData`.
+- **`${pluginDir}/<a listed file>` names the APPROVED copy of that file, and may appear
+  only at the START of a value, followed by `/` and a listed file.** When the person
+  approves the plugin (and in Developer mode, whenever your files change), Conduit copies
+  every listed file, byte for byte as hashed, to
+  `<data folder>/plugin-agent/<id>/<hash>/files/<path>` (a script is made executable there),
+  and `${pluginDir}` is replaced by that `files` folder, absolute. So what runs is exactly what
+  the person approved, even if your live folder is edited a moment later.
+  `"--config", "${pluginDir}/config.json"` is right; `"--config=${pluginDir}/config.json"` is
+  refused, and so is `${pluginDir}` alone (the folder) in `args` and `env` values, because
+  `node ${pluginDir}` would run an unlisted `index.js`. `env` may not set `PATH`.
+- **Two folders reach a program as environment variables**, a service and a stdio MCP
+  server alike: `CONDUIT_PLUGIN_FILES`, the `files` folder of approved copies (set when you
+  list files), and `CONDUIT_PLUGIN_DIR`, your LIVE plugin folder. A program that needs a
+  sibling file must list it, and find it next to itself or under `CONDUIT_PLUGIN_FILES`
+  (only listed files are copied). Unlisted data read through `CONDUIT_PLUGIN_DIR` is NOT
+  covered by the approval: anything may have changed it. (A service's variables are always
+  Conduit's; a stdio MCP server's manifest `env` may set its own, which then wins.)
+- **What listing does not cover:** files a listed program reads or runs afterwards from
+  anywhere but its approved copies (its `node_modules`, data files in your live folder,
+  another program it starts), and a literal absolute path typed into an argument or env
+  value (only `${pluginDir}` references are checked). Bundle what you need into listed
+  files, and keep data in the plugin's `saveData`.
 
 ### Limits
 
@@ -606,16 +622,22 @@ The approval dialog shows the command line, so the person sees what will run.
 
 ### How it runs
 
-- **It belongs to Conduit, not to a window.** It runs while the plugin is on, approved
-  and unchanged, even with every window closed, and stops when the plugin is turned off,
-  removed, edited without approval, or Conduit quits. Its whole process group is ended.
-  Stopping sends SIGTERM and, after 3 s, SIGKILL; at quit, and on Windows, it is ended at
-  once.
+- **It belongs to no single window.** It runs while the plugin is on, approved and
+  unchanged and Conduit is open. Closing a window does not stop it; closing the LAST window
+  quits Conduit, which does. It also stops when the plugin is turned off, removed or edited
+  without approval. Its whole process group is ended. Stopping sends SIGTERM and, after
+  3 s, SIGKILL; at quit, and on Windows, it is ended at once.
+- **It runs the approved copy of your listed files** (see "Listing files the approval
+  covers"): `${pluginDir}/service.sh` is the copy Conduit made when the person approved the
+  plugin, not the file in your live folder.
 - **Its environment** is Conduit's own, minus `npm_config_prefix`, plus your `env` and
-  `CONDUIT_PLUGIN_ID`, `CONDUIT_PLUGIN_DIR` (the plugin folder), `CONDUIT_PLUGIN_DATA`
-  (the path of the plugin's `data.json`) and `CONDUIT_PARENT_PID` (Conduit's process id).
-  Its working directory is the person's home folder, not the plugin folder: use
-  `CONDUIT_PLUGIN_DIR` to find your files.
+  `CONDUIT_PLUGIN_ID`, `CONDUIT_PLUGIN_FILES` (the folder of approved copies, when you list
+  files), `CONDUIT_PLUGIN_DIR` (your live plugin folder: unlisted data, not covered by the
+  approval), `CONDUIT_PLUGIN_DATA` (the path of the plugin's `data.json`) and
+  `CONDUIT_PARENT_PID` (Conduit's process id). Its `PATH` is the person's login-shell
+  `PATH`. Its working directory is the person's home folder (an empty folder in Conduit's
+  data folder if there is no home folder), not the plugin folder: use `${pluginDir}/<file>`
+  or `CONDUIT_PLUGIN_FILES` for your listed files.
 - **It gets no token and no address of Conduit's, and it is not an MCP server.** Agents
   cannot call it. It reaches Conduit only through your plugin's window code
   (`this.app.service` below). To let agents use it, register a tool with `addTool` whose
@@ -623,17 +645,22 @@ The approval dialog shows the command line, so the person sees what will run.
 - **Conduit checks again before every start**, including a restart after a crash, that the
   plugin is still approved and unchanged, and every 30 s while a service runs. An edited
   plugin's service is stopped at the next check, and the edited program never starts.
+- **In Developer mode** the service runs the copy made of your current files, and when you
+  edit a listed file it is restarted on a fresh copy within the 30 s re-check (or at once
+  when the Plugins page's Rescan runs).
 - **Restarts.** A service that exits, with any exit code, is started again after 1 s, then
   2, 4, 8 and so on up to 60 s. A run of 60 s or more starts the delay over. If it exits 5
   times within 300 s it is marked `failed` and left alone until the person turns the plugin
   off and on, approves it again, or presses Restart on the Plugins page (or you call
   `restart`).
-- **If Conduit itself crashes or is force-killed, Conduit does not stop your service.**
-  Write it to exit when its standard input closes (Conduit holds the only write end, so it
-  closes then), and optionally to watch `CONDUIT_PARENT_PID`. When the plugin is turned off or
-  Conduit quits normally, Conduit ends the service's whole process group, children
-  included; only a crash of Conduit itself leaves them, and a service that ignores both
-  signals can survive that crash, so a relaunch may run a second copy beside it.
+- **If Conduit itself crashes or is force-killed, Conduit does not stop your service at
+  that moment.** Write it to exit when its standard input closes (Conduit holds the only
+  write end, so it closes then), and optionally to watch `CONDUIT_PARENT_PID`. When the
+  plugin is turned off or Conduit quits normally, Conduit ends the service's whole process
+  group, children included. A copy that survives a crash is ended, with its process group,
+  the next time Conduit starts (macOS and Linux; Conduit records each service's process
+  and checks it is still that process before ending it). On Windows nothing is recorded:
+  a survivor runs until it exits, so exiting on end of input matters most there.
 
 ### Talking to it
 
@@ -641,14 +668,17 @@ Lines of UTF-8 text, each ended by a newline. Conduit reads none of the content:
 protocol is yours.
 
 - What the service prints to standard output, line by line, reaches your plugin's code in
-  every window where the plugin runs, through `onMessage`.
+  every window where the plugin runs, through `onMessage`. A plugin open in several windows
+  receives each line once PER WINDOW: do side effects (a toast, a file write, a reply)
+  only where `this.app.window.isMain` is true.
 - `send(line)` writes one line (no newline inside it) to the service's standard input. It
   is refused when the service is not running.
 - What it prints to standard error is its log: the last 64 KiB are kept in memory and
   shown under "Show log" on the Plugins page. Nothing of a service's output is written to
   Conduit's own log file.
-- With no window open, output is not queued for a window. Conduit keeps the most recent
-  lines, and `recent()` returns them.
+- Output is not queued for a window where the plugin is not running yet (a window still
+  opening, a plugin still starting). Conduit keeps the most recent lines, and `recent()`
+  returns them to a plugin instance that starts later.
 
 ```js
 const off = this.app.service.onMessage((line) => this.app.log(line));
@@ -665,7 +695,9 @@ await this.app.service.restart();
   `onMessage` and `onStatus` return the function that removes the listener; stopping the
   plugin removes it too.
 - Lines that arrive while the plugin restarts are not delivered to `onMessage`; call
-  `recent()` in `onload` to catch up. After the plugin stops these methods reject.
+  `recent()` in `onload` to catch up. After the plugin stops, `status`, `recent`, `send`
+  and `restart` reject, and `onMessage` and `onStatus` add nothing and return a function
+  that does nothing.
 - Without a `service` in the manifest, `status()` says `off` and `send` and `restart`
   reject.
 - `recent`, `send` and `restart` are refused while the plugin is off, changed since
@@ -723,7 +755,9 @@ you must not write.
 - Only this computer's own addresses are refused: `localhost`, names ending `.localhost`,
   `127.x`, `0.0.0.0`, `::1` and `::`, and odd numeric spellings of an address (`127.1`,
   `2130706433`, `0x7f.1`, with the message `Write a numeric host as four numbers, like
-  192.0.2.1.`). Addresses on the local network (`10.x`, `192.168.x`) are not refused.
+  192.0.2.1.`). The check reads the address as typed: a redirect, or a name whose DNS
+  points at this computer, is not caught. Addresses on the local network (`10.x`,
+  `192.168.x`) are not refused.
 - There is no agent tool for installing a plugin: it is the person's act.
 
 ### Limits

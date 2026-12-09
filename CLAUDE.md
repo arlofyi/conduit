@@ -2447,12 +2447,15 @@ the constants by `skill.test.ts`.
 - **Sessions read a snapshot, never the live folder, and the snapshot is
   content-addressed:** `<dataDir>/plugin-agent/<id>/<bundle hash>/`
   (`.claude-plugin/plugin.json` named `conduit-plugin-<id with "." as "-">`,
-  `skills/<name>/SKILL.md`). The live folder is writable by every agent, so reading it at
+  `skills/<name>/SKILL.md`, and `files/<path>` for every path in the manifest's `files`,
+  mode 0o700 on unix). The live folder is writable by every agent, so reading it at
   session start would hand them an unapproved skill. Approval writes `<id>/<consented hash>`;
   developer mode (`read_app_plugin`) writes `<id>/<live hash>`, the deliberate bypass
-  developer mode is everywhere else. `contributors` returns, per plugin with skills, the
-  folder for the hash `may_run` just accepted, and writes it from the bundle bytes in hand
-  if it is missing (a cleaned data dir heals). Why a hash folder and not one folder per
+  developer mode is everywhere else. `contributors` returns, per plugin with skills or
+  files, the folder for the hash `may_run` just accepted (`snapshot` only when it has skills:
+  only that becomes a `--plugin-dir`; `files` when it lists files), and writes it from the
+  bundle bytes in hand if it is missing (a cleaned data dir heals; a folder written before
+  files were copied gets its `files/` added, the one addition ever made to an existing one). Why a hash folder and not one folder per
   plugin: with one folder, a dev reload wrote an agent's edited skill into it, the agent put
   the file back, developer mode went off, the hash matched again and every new session got
   the UNAPPROVED skill. A folder is built in a `.new-<uuid>` sibling and renamed in only
@@ -2463,8 +2466,10 @@ the constants by `skill.test.ts`.
   (Windows may hold one open; `snapshots_to_remove` decides, pure and tested; non-hash names
   are the staging sweep's): a session, which can outlive an app restart in tmux, keeps the
   folder it started with as its `--plugin-dir` and may read a skill's body later, and the
-  bound stops developer mode, one folder per edit, from growing without end. Uninstall
-  removes the whole `<id>/`; an approval with no skills removes it too. The
+  bound stops developer mode, one folder per edit, from growing without end. A running
+  service's folder is always the current hash (a service restarts when the hash changes),
+  so the sweep never takes it. Uninstall removes the whole `<id>/`; an approval with no
+  skills and no files removes it too. The
   snapshot protects against edits in the plugins folder, NOT against a process that writes
   Conduit's own data directory: the same limit as `consentedHash` in `state.json`.
 - **Which plugins may run is memoized for 2 s** (`contributors_cached`, one memo shared by
@@ -2487,13 +2492,18 @@ the constants by `skill.test.ts`.
   at most `MAX_SERVER_KEY_CHARS` (40) characters: `validate_manifest` refuses a longer one,
   naming it. A plugin whose id contains `..` offers none (two ids could otherwise collide;
   a `diag::warn_once` names the plugin and server). A stdio server's `command` is a bare
-  program name or `${pluginDir}/<a file in "files">`, and `${pluginDir}` in `args`/`env`
-  is the plugin's own folder, absolute, only at the START of a value; not in a `url`. The
-  folder itself reaches the server as `CONDUIT_PLUGIN_DIR` (see "Where plugin services and
-  git install live").
-- **A server's script is approved only if it is listed in `files`** (stage 5). The manifest
-  is refused otherwise, so what a server runs from the plugin folder is what was hashed.
-  What a listed program reads or runs afterwards is still not covered; do not claim it is.
+  program name or `${pluginDir}/<a file in "files">`, and `${pluginDir}` in
+  `command`/`args`/`env` (only at the START of a value; not in a `url`) expands to the
+  snapshot's `files/` folder, absolute: the APPROVED copy, never the live folder. The server
+  gets `CONDUIT_PLUGIN_FILES` (that folder) and `CONDUIT_PLUGIN_DIR` (the live folder) unless
+  its manifest `env` names them. A server that names `${pluginDir}` while the copy is missing
+  is left out of the block (`warn_once`), never pointed at the live folder.
+- **What a server runs is the approved bytes** (stage 5). Its script must be listed in
+  `files` (the manifest is refused otherwise), and the agent's CLI launches the copy in the
+  snapshot, on every start and reconnect for the life of the session, so an edit of the
+  live folder after the hash check never runs. The limit: only LISTED files are copied and
+  covered; what a listed program reads at run time (unlisted data through
+  `CONDUIT_PLUGIN_DIR`, its `node_modules`, a program it starts) is not; do not claim it is.
 - **The `conduit-plugins` server (`plugin_mcp.rs`) is the SIXTH.** Ports `8580..=8600`
   (the end of `CONDUIT_RESERVED`), key scope `plugins` (`url_key`), `Origin` refused first
   and then the key, before any body byte. It takes a sink, not an `AppHandle`, so
@@ -2552,31 +2562,50 @@ constants by `skill.test.ts`.
   file). `${pluginDir}` may appear only at the START of a value; `${pluginDir}` ALONE (the
   folder) is refused in args and env values, because `node ${pluginDir}` runs an unlisted
   `index.js` and `NODE_PATH=${pluginDir}` loads unlisted files; `env` may not set `PATH`.
-  A program that needs the folder reads `CONDUIT_PLUGIN_DIR`. Trap: `--config=${pluginDir}/x`
-  is refused with a hint to write two values. Not covered: a literal absolute path typed
-  into an argument, and anything a covered program opens at run time.
-- **A service is Rust's, not a window's**, because a window dies with the app on macOS
-  while sessions live on, and stage 3's `spawn` belongs to the window that started it. It
-  runs exactly while the plugin passes `plugin_app::may_run` and the launch is not a
-  no-plugins one. Its working directory is the user's HOME, not the plugin folder; it gets
-  `CONDUIT_PLUGIN_ID`, `CONDUIT_PLUGIN_DIR`, `CONDUIT_PLUGIN_DATA` and `CONDUIT_PARENT_PID`.
-  It gets no Conduit token or address and is not an MCP server: a plugin that wants agents
-  to reach it registers a tool whose handler talks to it.
+  `${pluginDir}/<listed file>` EXPANDS to the snapshot's copy (`<dataDir>/plugin-agent/<id>/
+  <hash>/files/<path>`, see "Where plugin agent contributions live"), for a service and a
+  stdio server alike: what runs is the approved bytes. A program reads the copy's folder as
+  `CONDUIT_PLUGIN_FILES` and the LIVE plugin folder (data, unlisted assets) as
+  `CONDUIT_PLUGIN_DIR`. Trap: `--config=${pluginDir}/x` is refused with a hint to write two
+  values. Not covered: a literal absolute path typed into an argument, unlisted files (a
+  sibling a listed script loads must be listed too, or it is missing from the copy), and
+  anything a covered program opens at run time.
+- **A service is Rust's, not a window's**: it belongs to no single window, because stage 3's
+  `spawn` belongs to the window that started it. It runs exactly while the plugin passes
+  `plugin_app::may_run`, the launch is not a no-plugins one, and Conduit is open: closing a
+  window does not stop it, closing the LAST window is the quit path, which does. Its working
+  directory is the user's HOME (an empty `<dataDir>/plugin-service-cwd` when there is none),
+  never the plugin folder; its PATH is the login shell's (`build` drops any manifest PATH);
+  it gets `CONDUIT_PLUGIN_ID`, `CONDUIT_PLUGIN_FILES` (when it lists files),
+  `CONDUIT_PLUGIN_DIR`, `CONDUIT_PLUGIN_DATA` and `CONDUIT_PARENT_PID`, which win over the
+  manifest's `env`. `wanted`/`still_runnable` hand it the snapshot for the hash they just
+  checked (written from the bundle bytes in hand if missing), and `build` expands
+  `${pluginDir}` against it. It gets no Conduit token or address and is not an MCP server:
+  a plugin that wants agents to reach it registers a tool whose handler talks to it.
+- **What the person approves is shown as written, values included.** The approval dialog
+  and the Plugins row show the service's command line and each stdio server's (with
+  `${pluginDir}` unexpanded) and their environment as `NAME=value` (`envPairs` in
+  `service.ts`, values cut at `ENV_VALUE_MAX` 80 characters, React text only). The listed
+  descriptor's manifest is parsed from the bundle's own `manifest_raw` (`descriptor_from`),
+  so the dialog cannot show one manifest while approving another's hash.
 - **`sync` makes the registry match the rule**, and every caller must reach it: startup
   (not in safe mode), `approve_app_plugin`, `set_plugin_enabled` (via `reset_and_sync_soon`
   when enabling, so a `failed` service gets a fresh start), `set_plugin_dev`,
   `remove_plugin`, the crash-marker disable in `plugin_boot_state`, `plugin_update_git`,
   `plugin_service_sync` (the Rescan button) and the 30 s supervisor tick. Commands call
   `sync_soon` (own thread, coalesced) so none waits on a stop. A new command that changes
-  what may run must call it.
+  what may run must call it. `restart` of a plugin with no registered service starts it if
+  it qualifies (`Services::lookup`), else answers `NOT_QUALIFIED` or `NO_SERVICE`.
 - **Before EVERY start, including a restart after a crash, the plugin is re-checked**
   (`still_wanted`): enabled, approved or developer mode, files unchanged, same hash the
-  service was started for. The 30 s re-check is what notices an edit while no window is
-  open; it reads and hashes every enabled plugin that declares a service, so it is skipped
+  service was started for. The 30 s re-check is what notices an edit that no window's
+  plugin code would notice (developer mode's reload runs in a window; a service does not);
+  it reads and hashes every enabled plugin that declares a service, so it is skipped
   (`recheck_needed`) only when nothing is registered, the enabled set is what the last pass
   saw, and none of them declared a service. An edited plugin's old program may run up to
-  30 s longer; the edited one never runs. Between hashing and exec there is an inherent
-  window of milliseconds.
+  30 s longer; the edited one never runs. There is no window between hashing and exec for
+  listed files: the program runs the snapshot written from the hashed bytes, in Conduit's
+  data directory, which agents do not write.
 - **Restarts:** after 1 s, 2, 4 ... capped at 60 s (`BACKOFF_*`); a run of `STABLE_RUN_MS`
   60 s resets it; `FAIL_EXITS` 5 exits inside `FAIL_WINDOW_MS` 300 s mark it `failed` and it
   stays so until a `sync` with a reason (turning off and on, re-approval, Restart). Exit
@@ -2590,11 +2619,19 @@ constants by `skill.test.ts`.
   under `ctl` after the rest of its group is killed, so a signal never reaches a recycled
   pid. `remove_plugin` is: disable the record (so no sync restarts it), stop and WAIT, then
   delete the folder, on the blocking pool.
-- **Known limit: if Conduit crashes or is force-killed, a service is NOT stopped by
-  Conduit.** There is no startup sweep, so a relaunch can run a second copy beside a
-  survivor. The service's stdin is a pipe only Conduit held, so a service that exits on
-  end of input is gone; `CONDUIT_PARENT_PID` is there to watch; Linux also asks the kernel
-  (`PR_SET_PDEATHSIG`). The manual tells authors to write it that way.
+- **If Conduit crashes or is force-killed, a service is not stopped at that moment.** The
+  service's stdin is a pipe only Conduit held, so a service that exits on end of input is
+  gone; `CONDUIT_PARENT_PID` is there to watch; Linux also asks the kernel
+  (`PR_SET_PDEATHSIG`, which signals the service's MAIN process only). The manual tells
+  authors to write it that way. **A survivor is killed at the next launch of the same data
+  dir, not before (unix):** every spawn records `<dataDir>/plugin-services/<id>.json`
+  (`{ pid, startTime }`, 0600 via `machines::write_private`; deleted when the child is
+  reaped, only if it still names that pid, and by `stop_all_now`), and `start` runs
+  `sweep_survivors` before the first sync: SIGKILL to the group of a recorded pid that is
+  alive with the SAME start time and leads its own group (`survivor_to_kill`, pure), then
+  the record goes. The start time is `ps -o pgid=,lstart=` (`observe_process`), the way
+  `agent_activity` reads processes, on macOS and Linux alike. Windows records and sweeps
+  nothing (no process group, no start-time reader there): a survivor runs until it exits.
 - **Test seam: the supervisor takes a sink, not an `AppHandle`**, and `Timings` (defaults
   are the constants) so a test can run a stand-in shell script through start, a line each
   way, a crash and restart, stop and "the group dies with it" in milliseconds.
@@ -2611,7 +2648,9 @@ constants by `skill.test.ts`.
   computer's own addresses are refused with `That address is this computer.` (`localhost`,
   names ending `.localhost`, `127.x`, `0.0.0.0`, `::1`, `::`), and odd numeric spellings
   (`127.1`, `2130706433`, `0x7f.1`) with `Write a numeric host as four numbers, like
-  192.0.2.1.`; local-network addresses (`10.x`, `192.168.x`) are NOT refused Argv: `-c core.hooksPath=<empty folder>` (a clone would run
+  192.0.2.1.`; a trailing dot is ignored). The check reads the address as TYPED: a redirect
+  or a DNS name that points at this computer is not caught. Local-network addresses (`10.x`,
+  `192.168.x`) are NOT refused. Argv: `-c core.hooksPath=<empty folder>` (a clone would run
   post-checkout), `-c protocol.allow=never -c protocol.https.allow=always` (git's own
   allow list, so it also holds on a REDIRECT to ssh/git/file), `-c credential.helper=` and
   `GIT_TERMINAL_PROMPT=0`/`GIT_ASKPASS=` (a repository needing a sign-in fails with a
@@ -2622,7 +2661,10 @@ constants by `skill.test.ts`.
   argv entry after `--` so the address never reaches a shell. The environment is cleaned of
   every `GIT_*` variable and given an empty HOME for the clone, with `GIT_CONFIG_GLOBAL`
   an empty file and `GIT_CONFIG_NOSYSTEM`, so neither the user's config nor Conduit's own
-  env steers git. `CLONE_SECS` 120 limit.
+  env steers git (`scrub_env`, tested through `Command::get_envs`, never by planting
+  variables with `std::env::set_var`, which would reach every test in the binary). `CLONE_SECS` 120 limit; while git writes, more than
+  twice `MAX_TREE_BYTES` or twice `MAX_TREE_FILES` entries kills it (`TOO_LARGE`). git's
+  last stderr line is shown only after `scrub_addresses` and `clean_text`.
 - **Tree checks before anything is put in place:** `.git` removed; refused if it holds a
   symlink, a non-file/folder, more than `MAX_TREE_FILES` 5,000 entries or
   `MAX_TREE_BYTES` 64 MiB; `manifest.json` at the root must parse and validate; its id
@@ -2630,7 +2672,9 @@ constants by `skill.test.ts`.
   renames, then re-reads the manifest). `.conduit-source.json` (url, ref, commit,
   installedAt; shown as `source` on the descriptor) is written into the folder and is not
   hashed or executed.
-- **The plugin arrives OFF and unapproved** (no record), and install runs nothing of it.
+- **The plugin arrives OFF and unapproved** (no record), and install runs nothing of it. A
+  record whose folder is gone is stale and is DROPPED before the install, never reused
+  (`install_for_store`): an old approval must not cover new files under the same id.
   **An update changes nothing until the files are about to be replaced**: a failure in the
   download or the checks leaves the plugin as it was, on if it was on. Only then
   (`update_for_store`, the `before` step) it turns the plugin OFF, clears developer mode and
@@ -2643,8 +2687,12 @@ constants by `skill.test.ts`.
 - **Unverified:** the Windows and Linux arms of the service and git code compile under CI
   only and nothing there has run a service; no real remote has been tried (redirects, slow
   hosts, huge repositories; only local repositories); nothing was tried against a live
-  `claude` with a plugin service's MCP-style pieces; the 30 s re-check's cost with many
-  plugins is unmeasured; `e2e/plugin-service.e2e.ts` has not been run by its author.
+  `claude` with a plugin service's MCP-style pieces, nor a live `claude` launching a stdio
+  server from the snapshot's `files/`; the 30 s re-check's cost with many plugins is
+  unmeasured; the startup sweep on Linux (`ps -o lstart=` from procps) has only CI behind
+  it. `e2e/plugin-service.e2e.ts` passed 6 of 6 for its author after the in-page script fix;
+  its assertion that the service runs the approved copy, not the live folder, was added
+  later and has not been run.
 - Design: `docs/superpowers/specs/2026-12-09-app-plugins-stage-5-design.md`.
 
 ## Where the continuity panels live

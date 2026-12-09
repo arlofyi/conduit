@@ -249,16 +249,37 @@ differs, each with the reason.
 - **The status field is `sinceMs`, epoch milliseconds** (when the state last changed), not a
   duration.
 - **The approval dialog shows the command as written** (`${pluginDir}` unexpanded) and the
-  names of the environment variables, not their values.
+  environment as `NAME=value` (each value cut at 80 characters), for the service and for
+  each contributed stdio server, in the dialog and on the Plugins row. Names alone hid what
+  the person was approving (a value can point a program at another file).
 - **Line events to windows are capped at 200 per second per service**; extra lines are
   counted as dropped and still kept for `recent()`, so a chatty service cannot flood the
   window thread that carries keystrokes.
 - **Services are killed at quit by a `closed` flag** checked at start and again after the
   spawn, and a service mid-stop is killed too: otherwise a start racing a quit could leave a
   process behind.
-- **There is no startup sweep after a crash (a known limit).** A service is not stopped when
-  Conduit itself crashes; it should exit on end of input, and a relaunch can run a second
-  copy beside one that does not.
+- **A crash survivor is ended at the next launch** (reversing an earlier "no startup
+  sweep"). Each spawn records `{ pid, startTime }` in `<dataDir>/plugin-services/<id>.json`;
+  at startup a recorded process that is alive with the same start time and leads its own
+  process group has its group SIGKILLed before the first sync. macOS and Linux; Windows
+  records nothing. A service should still exit on end of input, which ends it at once.
+- **A service runs as long as it is on and Conduit is open, not "even with every window
+  closed".** Closing the last window is the quit path, which stops every service; a service
+  belongs to no single window, so closing one window does not stop it.
+- **What a plugin program runs is the approved copy.** `${pluginDir}/<listed file>` expands
+  to `<dataDir>/plugin-agent/<id>/<hash>/files/<path>` (the content-addressed snapshot,
+  which now also holds the listed files, mode 0o700), for services and stdio MCP servers
+  alike, never to the live folder. An agent's CLI relaunches a stdio server on reconnect for
+  the life of a session, long after the hash check, so expanding to the live folder ran
+  whatever was there by then. `CONDUIT_PLUGIN_DIR` stays the live folder (unlisted data,
+  not covered) and `CONDUIT_PLUGIN_FILES` names the copy's folder. Only listed files are
+  copied.
+- **A service's working directory without a home folder is an empty folder under the data
+  directory**, never the plugin folder; its PATH never comes from the manifest.
+- **A stale record is dropped at install.** A record whose plugin folder is gone is removed
+  before a git install, so an old approval never covers the new files.
+- **The descriptor's manifest is parsed from the hashed bytes**, so the dialog cannot show
+  one manifest while approving another's hash.
 - **An update turns the plugin off and clears developer mode before the swap**, for every
   kind of plugin (not only "needs approval again"): the old approval must not cover new
   code, and a developer-mode plugin would otherwise run it at once. A failure before the
