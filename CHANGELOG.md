@@ -324,6 +324,20 @@ All notable changes to Conduit are documented here. This project uses
   used to clear the text and do nothing. Sending now starts the session and delivers the
   message; if it cannot be delivered, the text stays in the box with the reason under it.
   The box also says when the session is stopped.
+- **Fixed — closing one file no longer switches off errors in another.** In a repository
+  with nested projects (a `tsconfig.json` inside a package), closing the last file of one
+  language server made files held by another server lose their errors and completion.
+- **Fixed — a language server that stops says so.** The chip in the editor went on naming
+  the server as running after it crashed. It now reads "Language server stopped" with
+  "Start again" beside it; a failed start offers "Try again".
+- **Fixed — the install line for a missing language server can be copied.** It was only in
+  a tooltip. It is now shown beside "No language server" with Copy and "Check again".
+- **Fixed — reopening a file reads it again.** A file that could not be read, was binary or
+  was too large to edit kept that answer until Conduit was restarted, even after the file
+  was fixed and its tab closed and reopened.
+- **Fixed — completion details come from the right language server.** With a Rust and a
+  TypeScript server both running, the documentation for a suggestion could be asked of the
+  wrong one and come back empty.
 
 ## 0.60.1 — 2026-12-08
 

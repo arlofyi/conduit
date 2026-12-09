@@ -8211,6 +8211,24 @@ span.srch-twist {
   margin-right: 8px;
   color: var(--text-dim);
 }
+/* The line that installs a missing language server: text that can be selected and copied. */
+.lsp-install-line {
+  flex: 0 1 auto;
+  min-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono-font);
+  font-size: 10.5px;
+  color: var(--text-mid);
+  background: var(--hover);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
 .blame-chip {
   flex: 0 1 auto;
   min-width: 0;

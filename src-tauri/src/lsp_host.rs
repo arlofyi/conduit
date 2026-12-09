@@ -499,6 +499,14 @@ pub struct Status {
     pub signature_triggers: Vec<String>,
     /// The server answers `textDocument/diagnostic`: the editor asks after each change.
     pub pull_diagnostics: bool,
+    /// Which server holds the file, for a running one: its kind (the `server` of
+    /// `lsp-stopped`), the folder it is rooted at (the same string `lsp-stopped` carries)
+    /// and its process id. The editor matches a stop against these, never against paths:
+    /// roots nest, and a server that stopped can be replaced at the same root before its
+    /// `lsp-stopped` is delivered.
+    pub kind: Option<String>,
+    pub root: Option<String>,
+    pub pid: Option<u32>,
 }
 
 impl Status {
@@ -510,6 +518,9 @@ impl Status {
             triggers: Vec::new(),
             signature_triggers: Vec::new(),
             pull_diagnostics: false,
+            kind: kind.map(|k| k.name().to_string()),
+            root: None,
+            pid: None,
         }
     }
 }
@@ -737,7 +748,11 @@ impl LspHost {
             }
             sink(
                 "lsp-stopped",
-                json!({ "server": reader.kind.name(), "root": reader.root.to_string_lossy() }),
+                json!({
+                    "server": reader.kind.name(),
+                    "root": reader.root.to_string_lossy(),
+                    "pid": reader.pid,
+                }),
             );
         });
 
@@ -786,6 +801,9 @@ impl LspHost {
             pull_diagnostics: caps
                 .and_then(|c| c.get("diagnosticProvider"))
                 .is_some_and(|d| !d.is_null()),
+            kind: Some(kind.name().to_string()),
+            root: Some(root.to_string_lossy().into_owned()),
+            pid: Some(server.pid),
         };
         if let Ok(mut servers) = self.servers.lock() {
             servers.insert(
