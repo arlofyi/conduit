@@ -192,6 +192,7 @@ plugin). The approval dialog lists what you give them.
 
 ```json
 {
+  "files": ["server.js"],
   "contributes": {
     "skills": ["hello"],
     "mcpServers": {
@@ -207,7 +208,7 @@ plugin). The approval dialog lists what you give them.
   `skills/hello/SKILL.md`. A skill name is lowercase letters, digits and `-`, up to 64
   characters. A skill folder that is a symbolic link is refused.
 - **Skills are part of what the person approves.** Conduit pins approval to your manifest,
-  `main.js`, styles and every declared `SKILL.md`: change one and the plugin stops and asks
+  `main.js`, styles, every declared `SKILL.md` and every file in `files`: change one and the plugin stops and asks
   again. A copy of the approved skills is what sessions read, never your live folder, so an
   edit you make afterwards reaches no session until the person approves it. (In developer
   mode sessions get a copy of your live files, made on every start: the same deliberate
@@ -217,17 +218,21 @@ plugin). The approval dialog lists what you give them.
   them.
 - `contributes.mcpServers` maps a name (lowercase letters, digits and `-`, up to 32
   characters) to either a stdio server (`command`, `args`, `env`) or an http server
-  (`url`, with `command` empty). In a stdio server `${pluginDir}` in `command`, `args` and
-  `env` values is replaced by your plugin's own folder (absolute). It is not replaced in a
-  `url`.
+  (`url`, with `command` empty). In a stdio server the command is a program name on the
+  person's `PATH` or `${pluginDir}/<a file listed in "files">` (an absolute or relative path
+  as the command is refused), and `${pluginDir}` in `command`, `args` and `env` values is
+  replaced by your plugin's own folder, but only at the START of a value and only followed by
+  `/` and a listed file (see "Listing files the approval covers"). `${pluginDir}` alone is
+  refused; the folder reaches the server as the environment variable `CONDUIT_PLUGIN_DIR`.
+  `env` may not set `PATH`. It is not replaced in a `url`.
 - Agents see a server as `plugin-<id with every `.` as `_`>_<name>`: `plugin-hello-agents_api`
   for plugin `hello-agents`, server `api`. That name must fit the limit below, so a long
   plugin id leaves little room for the server's name. A plugin whose id contains `..`
   offers no servers.
-- **A server script inside your folder is not part of what the person approved.** Only the
-  manifest, `main.js`, styles and declared skills are pinned, so anything that can edit that
-  script can change what the server does. Keep servers small and say what they do in the
-  plugin's description.
+- **A server script is part of what the person approves only if you list it.** Put the
+  script in `files` and name it as `${pluginDir}/<file>`: the manifest is refused
+  otherwise. What the listed program reads or runs afterwards is not covered, so keep
+  servers small and say what they do in the plugin's description.
 - Private sessions get no plugin servers and no plugin tools (they still get skills), and
   neither does a session that has its own MCP server list.
 
@@ -345,8 +350,8 @@ A plugin can reach only its own data. Do not write `data.json` by hand while the
    as Full access and switched off. **Rescan** re-reads the folder.
 2. The person switches it on and approves it in the dialog. If it fails to start, its row
    says why ("Could not start: ..."). Fix the file and ask them to approve again.
-3. Approval is pinned to the files. After any edit to `manifest.json`, `main.js` or
-   `styles.css`, the plugin stops and its row asks for approval again, unless the person
+3. Approval is pinned to the files. After any edit to `manifest.json`, `main.js`,
+   `styles.css`, a declared skill or a file listed in `files`, the plugin stops and its row asks for approval again, unless the person
    has turned on **Developer mode** for it on that row. Then it reloads by itself as you
    edit. Developer mode is theirs to turn on; ask them if you will iterate.
 4. If a plugin breaks the app, **Restart without plugins** on the Plugins page (or starting
@@ -415,8 +420,8 @@ await this.app.fs.remove(p.plugin + "/out", { recursive: true });
 - A write to a symlinked file writes through the link: the file it points to gets the new
   contents and the link stays a link (a dotfiles-managed `~/.zshrc` keeps pointing at its
   repository). Where the link leads must be writable too.
-- Do not write the plugin's own `manifest.json`, `main.js` or `styles.css`: approval is
-  pinned to them, so the plugin stops and asks the person again. Keep settings in
+- Do not write the plugin's own `manifest.json`, `main.js`, `styles.css`, skills or listed
+  `files`: approval is pinned to them, so the plugin stops and asks the person again. Keep settings in
   `saveData`, and other files in a subfolder of the plugin's folder.
 
 ### Running programs
@@ -532,19 +537,186 @@ await this.app.secrets.delete("api-token");
 - **Redirects followed:** 5.
 - **Secret value:** about 1.9 KiB (macOS Keychain only for now; an error on other platforms).
 
+## Listing files the approval covers
+
+A plugin that ships a program (a service, or an MCP server's script) lists the files it runs
+under `files` in the manifest. Those files are part of what the person approves, as
+`main.js` is:
+
+```json
+{ "files": ["service.sh", "lib/protocol.js"] }
+```
+
+- A path is relative to the plugin folder, written with `/`, and each part may use only
+  letters, digits, `.`, `_` and `-`. No `.` or `..` part, no leading `/`, and no part may
+  end with `.`. A listed file must be a regular file reached through real folders (no
+  symbolic link anywhere on the way).
+- `data.json`, `.conduit-source.json` and `manifest.json` cannot be listed (Conduit writes
+  the first two; the manifest is always covered). A path listed twice is refused, upper and
+  lower case counting as the same.
+- Editing a listed file, or adding or removing one, stops the plugin and asks the person to
+  approve again, exactly as for `main.js`. A manifest with no `files` is approved as before.
+- **A program run from the plugin folder must be listed.** A `command` is either a bare
+  program name found on the person's `PATH` (`node`, `python3`, `sh`) or
+  `${pluginDir}/<a listed file>`. An absolute or relative path as the command is refused.
+  This applies to a service and to a `contributes.mcpServers` stdio server alike.
+- **`${pluginDir}` is replaced by the plugin's own folder, but only at the START of a
+  value, followed by `/` and a listed file.** `"--config", "${pluginDir}/config.json"` is
+  right; `"--config=${pluginDir}/config.json"` is refused, and so is `${pluginDir}` alone
+  (the folder) in `args` and `env` values, because `node ${pluginDir}` would run an
+  unlisted `index.js`. `env` may not set `PATH`. A program that needs the folder reads the
+  environment variable `CONDUIT_PLUGIN_DIR`, which a service and a stdio MCP server both get.
+- **What listing does not cover:** files a listed program reads or runs afterwards (its
+  `node_modules`, data files, another script it starts). Bundle what you need into one
+  listed file, and keep data in the plugin's `saveData`.
+
+### Limits
+
+- **Files listed:** 64.
+- **One listed file:** 4 MiB.
+- **Listed files together:** 16 MiB.
+
 ## A background program
 
-A plugin whose manifest has a `service` (`command`, optional `args` and `env`) gets one program
-that Conduit keeps running for as long as the plugin is on. Use `this.app.service`:
+A plugin whose manifest has a `service` gets ONE program that Conduit keeps running for as
+long as the plugin is on and approved. Only a full-access plugin can have one.
+
+```json
+{
+  "runtime": "app",
+  "apiVersion": 1,
+  "files": ["service.sh"],
+  "service": {
+    "command": "sh",
+    "args": ["${pluginDir}/service.sh"],
+    "env": { "MODE": "plain" }
+  }
+}
+```
+
+`command` is a program name on the person's `PATH` or `${pluginDir}/<a listed file>`; `args`
+and `env` are optional. The rules under "Listing files the approval covers" apply (the
+program must be covered, `${pluginDir}` only at the start of a value, no `PATH` in `env`).
+The approval dialog shows the command line, so the person sees what will run.
+
+### How it runs
+
+- **It belongs to Conduit, not to a window.** It runs while the plugin is on, approved
+  and unchanged, even with every window closed, and stops when the plugin is turned off,
+  removed, edited without approval, or Conduit quits. Its whole process group is ended.
+  Stopping sends SIGTERM and, after 3 s, SIGKILL; at quit, and on Windows, it is ended at
+  once.
+- **Its environment** is Conduit's own, minus `npm_config_prefix`, plus your `env` and
+  `CONDUIT_PLUGIN_ID`, `CONDUIT_PLUGIN_DIR` (the plugin folder), `CONDUIT_PLUGIN_DATA`
+  (the path of the plugin's `data.json`) and `CONDUIT_PARENT_PID` (Conduit's process id).
+  Its working directory is the person's home folder, not the plugin folder: use
+  `CONDUIT_PLUGIN_DIR` to find your files.
+- **It gets no token and no address of Conduit's, and it is not an MCP server.** Agents
+  cannot call it. It reaches Conduit only through your plugin's window code
+  (`this.app.service` below). To let agents use it, register a tool with `addTool` whose
+  handler talks to the service.
+- **Conduit checks again before every start**, including a restart after a crash, that the
+  plugin is still approved and unchanged, and every 30 s while a service runs. An edited
+  plugin's service is stopped at the next check, and the edited program never starts.
+- **Restarts.** A service that exits, with any exit code, is started again after 1 s, then
+  2, 4, 8 and so on up to 60 s. A run of 60 s or more starts the delay over. If it exits 5
+  times within 300 s it is marked `failed` and left alone until the person turns the plugin
+  off and on, approves it again, or presses Restart on the Plugins page (or you call
+  `restart`).
+- **If Conduit itself crashes or is force-killed, Conduit does not stop your service.**
+  Write it to exit when its standard input closes (Conduit holds the only write end, so it
+  closes then), and optionally to watch `CONDUIT_PARENT_PID`. Do not start background
+  children of your own: they would outlive a stop. A service that ignores both can survive
+  a crash, and a relaunch may then run a second copy beside it.
+
+### Talking to it
+
+Lines of UTF-8 text, each ended by a newline. Conduit reads none of the content: the
+protocol is yours.
+
+- What the service prints to standard output, line by line, reaches your plugin's code in
+  every window where the plugin runs, through `onMessage`.
+- `send(line)` writes one line (no newline inside it) to the service's standard input. It
+  is refused when the service is not running.
+- What it prints to standard error is its log: the last 64 KiB are kept in memory and
+  shown under "Show log" on the Plugins page. Nothing of a service's output is written to
+  Conduit's own log file.
+- With no window open, output is not queued for a window. Conduit keeps the most recent
+  lines, and `recent()` returns them.
 
 ```js
 const off = this.app.service.onMessage((line) => this.app.log(line));
-this.registerEvent(this.app.service.onStatus((s) => { if (s.state === "failed") this.app.toast("The service failed"); }));
+this.registerEvent(this.app.service.onStatus((s) => { if (s.state === "failed") this.app.toast("The service failed", "error"); }));
 await this.app.service.send("ping");
-const status = await this.app.service.status();
+const status = await this.app.service.status(); // { state, pid, restarts, sinceMs, lastExit, droppedLines }
+const missed = await this.app.service.recent();
+await this.app.service.restart();
 ```
 
-- `status()`, `recent()`, `send(line)`, `restart()`, `onMessage(cb)` and `onStatus(cb)`.
-- `send` writes one line: no newline in it, at most 1 MiB.
-- Without a `service` in the manifest, `status()` says `off` and `send` and `restart` reject.
-- Lines that arrive while the plugin restarts are not delivered to `onMessage`; call `recent()` in `onload` to catch up. After the plugin stops these methods reject.
+- `status()` answers `state` (`off`, `starting`, `running`, `backoff` or `failed`), `pid`,
+  `restarts`, `sinceMs` (time in this state), `lastExit` (text) and `droppedLines`.
+- `recent()`, `send(line)`, `restart()`, `onMessage(cb)` and `onStatus(cb)` are the rest.
+  `onMessage` and `onStatus` return the function that removes the listener; stopping the
+  plugin removes it too.
+- Lines that arrive while the plugin restarts are not delivered to `onMessage`; call
+  `recent()` in `onload` to catch up. After the plugin stops these methods reject.
+- Without a `service` in the manifest, `status()` says `off` and `send` and `restart`
+  reject.
+- `recent`, `send` and `restart` are refused while the plugin is off, changed since
+  approval, or in a launch without plugins, like every call that reaches the computer;
+  `status` is not (it says `off`).
+
+### Limits
+
+- **One line:** 1 MiB (longer is dropped and counted in `droppedLines`; `send` refuses it).
+- **Lines delivered to windows:** 200 per second; more are counted in `droppedLines` and
+  still kept for `recent()`.
+- **Lines kept for `recent()`:** 200, and 256 KiB together.
+- **Log kept:** 64 KiB of standard error.
+- **First restart delay:** 1 s.
+- **Longest restart delay:** 60 s.
+- **A run that resets the delay:** 60 s.
+- **Exits before `failed`:** 5, within 300 s.
+- **Time to stop before SIGKILL:** 3 s.
+- **Re-check of the files:** every 30 s.
+
+### Platforms
+
+The example `service.sh` needs `sh`, so it works on macOS and Linux. Windows is built but
+has never run a service: write a service for it in a program that exists there (`node`).
+
+## Installing from git
+
+The person installs a plugin from a repository with Settings, Plugins, **Install from
+Git...**. They type an address and may name a branch or tag. For your plugin to be
+installable:
+
+- The repository is public and its address starts with `https://` (no `ssh`, `git://`,
+  `file://`, no user name, password or token in the address). A repository that needs a
+  sign-in cannot be installed.
+- `manifest.json` is at the repository root, with your files built and committed as they
+  run. Conduit runs no `npm install` and no build.
+- The repository holds no symbolic link, at most 5000 files and folders and at most
+  64 MiB, and downloads within 120 s. Its `.git` folder is not kept.
+- The plugin's `id` must not belong to a plugin already installed. Install never replaces
+  a plugin.
+
+The person's address, branch and the commit installed are recorded in
+`.conduit-source.json` in the plugin folder, which is not part of the approval and which
+you must not write.
+
+- **Install runs nothing of yours.** The plugin arrives switched off and unapproved; the
+  person turns it on through the usual approval dialog.
+- **An update** (the **Update** button on a plugin installed this way) downloads the same
+  address again and keeps the plugin's `data.json`. It turns the plugin OFF and turns
+  Developer mode off before the new files go in, and the person must switch it on and
+  approve the new files again. If anything fails the old version is put back, still off,
+  and the error says so. Nothing of the new version runs before approval.
+- The address must be a public host: `localhost`, `127.x` and `::1` are refused.
+- There is no agent tool for installing a plugin: it is the person's act.
+
+### Limits
+
+- **Download time:** 120 s.
+- **Files and folders in the repository:** 5000.
+- **Repository size:** 64 MiB.

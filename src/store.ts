@@ -2015,6 +2015,11 @@ interface AppState {
   enablePlugin: (id: string, grants: PluginPermission[], version: string) => Promise<void>;
   disablePlugin: (id: string) => Promise<void>;
   removePlugin: (id: string) => Promise<void>;
+  /** Install a plugin from a public https git address; resolves to its id. It arrives off and
+   *  unapproved. Rust's refusal is thrown as its own sentence. */
+  installPluginFromGit: (url: string, ref?: string) => Promise<string>;
+  /** Update a plugin installed from git. Stops it in this window first; it needs approval again. */
+  updatePluginFromGit: (id: string) => Promise<void>;
   setAllPluginsEnabled: (enabled: boolean) => Promise<void>;
   /** This window's plugin boot verdict (safe mode, the plugin that crashed last start). */
   pluginBoot: BootState | null;
@@ -3462,6 +3467,37 @@ export const useStore = create<AppState>((set, get) => {
         await get().refreshPlugins();
       });
       announcePluginsChanged(get().windowProfile.label);
+    },
+    installPluginFromGit: async (url, ref) => {
+      const gitRef = ref?.trim() ? ref.trim() : null;
+      let id: string;
+      try {
+        id = await invoke<string>("plugin_install_git", { url: url.trim(), gitRef });
+      } catch (e) {
+        throw new Error(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+      }
+      await get().refreshPlugins();
+      announcePluginsChanged(get().windowProfile.label);
+      return id;
+    },
+    updatePluginFromGit: async (id) => {
+      let failure: unknown = null;
+      await appPluginHost.exclusive(async () => {
+        // The new files replace the running ones: stop this window's copy first.
+        await stopPluginById(get().plugins, id);
+        try {
+          await invoke("plugin_update_git", { id });
+        } catch (e) {
+          failure = e;
+        }
+        await get().refreshPlugins();
+      });
+      // A failed update put the old folder back: bring its (still approved) code back up here.
+      if (failure !== null) await syncAppPlugins();
+      announcePluginsChanged(get().windowProfile.label);
+      if (failure !== null) {
+        throw new Error(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : String(failure));
+      }
     },
     setPluginBoot: (boot) => set({ pluginBoot: boot }),
     approveAppPlugin: async (id) => {

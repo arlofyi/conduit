@@ -48,7 +48,11 @@ export interface PluginDescriptor {
   record: PluginRecord | null;
   /** Hash of the plugin's files as they are on disk now. */
   contentHash: string;
+  /** Where it was installed from (Install from Git); null for a folder placed by hand. */
+  source?: PluginSource | null;
 }
+
+export interface PluginSource { url: string; ref: string; commit: string; installedAt: number }
 
 export type PluginRuntimeStatus =
   | "disabled" | "running" | "errored" | "incompatible" | "needs-consent" | "needs-approval";

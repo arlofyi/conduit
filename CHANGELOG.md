@@ -5,6 +5,13 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — plugins can run in the background.** A full-access plugin can keep one program
+  of its own running for as long as it is on, even with every window closed. The approval
+  dialog shows the program, the files it runs are part of what you approve, and the Plugins
+  page shows its state and log.
+- **Added — install a plugin from Git.** Settings → Plugins → Install from Git takes an
+  https address. Nothing of the plugin runs until you turn it on and approve it; an update
+  turns the plugin off and asks for approval again.
 - **Added — plugins can equip your agents.** A full-access plugin can now give the coding
   agents in your sessions skills, MCP servers and tools of its own. The approval dialog
   lists what it gives them. Skills are part of what you approve: if they change, the plugin

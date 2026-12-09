@@ -12,7 +12,10 @@ A full-access ("app runtime") plugin that equips the coding agents in your sessi
   window is open and the plugin is running; private sessions get no plugin tools.
 - **No MCP server** (`mcpServers` is empty): a real one needs a program this example cannot
   assume. A server is `{ "command", "args", "env" }` or `{ "url" }`, and reaches agents as
-  `plugin-hello-agents_<name>`; `${pluginDir}` in a stdio server is your plugin's folder.
+  `plugin-hello-agents_<name>`. A stdio server's `command` is a program name on PATH or
+  `${pluginDir}/<a file listed in "files">`, so its script is part of what you approve;
+  `${pluginDir}` may appear only at the start of a value, and the plugin folder itself
+  reaches the program as `CONDUIT_PLUGIN_DIR`.
 
 Install: copy this folder into `<data dir>/plugins/hello-agents`, open Settings -> Plugins,
 switch it on and approve it. It runs as part of Conduit with full access, so read `main.js`

@@ -1,0 +1,16 @@
+{
+  "id": "hello-service",
+  "name": "Hello service",
+  "version": "1.0.0",
+  "author": "Conduit",
+  "description": "Keeps a small background program running and talks to it.",
+  "minAppVersion": "0.60.1",
+  "main": "main.js",
+  "runtime": "app",
+  "apiVersion": 1,
+  "files": ["service.sh"],
+  "service": {
+    "command": "sh",
+    "args": ["${pluginDir}/service.sh"]
+  }
+}

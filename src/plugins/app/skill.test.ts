@@ -22,6 +22,9 @@ const RUST = {
   plugins: "src-tauri/src/plugins.rs",
   mcp: "src-tauri/src/plugin_mcp.rs",
   agent: "src-tauri/src/plugin_agent.rs",
+  files: "src-tauri/src/plugin_files.rs",
+  service: "src-tauri/src/plugin_service.rs",
+  git: "src-tauri/src/plugin_git.rs",
 } as const;
 /** Where the frontend's tool handler timeout lives (it imports the store, so it is read as text). */
 const INDEX_PATH = "src/plugins/index.ts";
@@ -254,7 +257,7 @@ describe("the conduit-plugins manual, native part", () => {
 
   it("never promises a 64 KiB secret", () => {
     // MAX_SECRET_BYTES is only an upper bound; one `security -i` line holds about 1.9 KiB.
-    expect(skill).not.toContain("64 KiB");
+    expect(native).not.toContain("64 KiB");
   });
 });
 
@@ -342,5 +345,135 @@ describe("the conduit-plugins manual, agents part", () => {
     const mcp = read(RUST.mcp);
     expect(MAX_TOOLS).toBe(rustConst(mcp, "MAX_TOOLS_PER_PLUGIN"));
     expect(FULL_NAME_MAX).toBe(rustConst(mcp, "MAX_FULL_TOOL_NAME"));
+  });
+});
+
+// ---- Stage 5: listed files, the background program, install from git ----
+
+/** The part of the manual under a `## ` heading, up to the next one. */
+function section(skill: string, heading: string): string {
+  const at = skill.indexOf(heading);
+  if (at < 0) return "";
+  const rest = skill.slice(at + heading.length);
+  const next = rest.search(/^## /m);
+  return next < 0 ? rest : rest.slice(0, next);
+}
+
+/** The manual's limits lines for one part, each checked against a Rust constant. `secs`
+ *  marks constants Rust counts in whole seconds (the manual writes "30 s"). */
+function checkLimits(
+  part: string,
+  pinned: [label: string, file: string, constant: string, secs?: boolean][],
+): void {
+  const lines = part.split("\n").filter((l) => l.startsWith("- **") && /:\*\*/.test(l));
+  const limitsAt = part.indexOf("### Limits");
+  expect(limitsAt, "no ### Limits").toBeGreaterThan(0);
+  const inLimits = part.slice(limitsAt).split("\n").filter((l) => l.startsWith("- **"));
+  for (const [label, file, constant, secs] of pinned) {
+    const line = lines.find((l) => l.startsWith(`- **${label}:**`));
+    expect(line, `no limits line "${label}"`).toBeDefined();
+    const want = rustConst(read(file), constant);
+    expect(lineValue(line!.slice(`- **${label}:**`.length)), label).toBe(secs ? want * 1000 : want);
+  }
+  const unpinned = inLimits.filter((l) => !pinned.some(([label]) => l.startsWith(`- **${label}:**`)));
+  expect(unpinned).toEqual([]);
+}
+
+describe("the conduit-plugins manual, stage 5", () => {
+  const skill = read(SKILL_PATH);
+  const dts = read(DTS_PATH);
+  const filesPart = section(skill, "## Listing files the approval covers");
+  const servicePart = section(skill, "## A background program");
+  const gitPart = section(skill, "## Installing from git");
+
+  it("has the three parts", () => {
+    expect(filesPart.length).toBeGreaterThan(1000);
+    expect(servicePart.length).toBeGreaterThan(2000);
+    expect(gitPart.length).toBeGreaterThan(800);
+  });
+
+  it("states the listed-files limits as the numbers Rust enforces", () => {
+    checkLimits(filesPart, [
+      ["Files listed", RUST.files, "MAX_FILES"],
+      ["One listed file", RUST.files, "MAX_FILE_BYTES"],
+      ["Listed files together", RUST.files, "MAX_FILES_TOTAL_BYTES"],
+    ]);
+  });
+
+  it("states the service limits as the numbers Rust enforces", () => {
+    checkLimits(servicePart, [
+      ["One line", RUST.service, "MAX_LINE_BYTES"],
+      ["Lines delivered to windows", RUST.service, "MAX_LINES_PER_SEC"],
+      ["Lines kept for `recent()`", RUST.service, "RECENT_LINES"],
+      ["Log kept", RUST.service, "STDERR_TAIL_BYTES"],
+      ["First restart delay", RUST.service, "BACKOFF_START_MS"],
+      ["Longest restart delay", RUST.service, "BACKOFF_MAX_MS"],
+      ["A run that resets the delay", RUST.service, "STABLE_RUN_MS"],
+      ["Exits before `failed`", RUST.service, "FAIL_EXITS"],
+      ["Time to stop before SIGKILL", RUST.service, "STOP_GRACE_MS"],
+      ["Re-check of the files", RUST.service, "RECHECK_SECS", true],
+    ]);
+    // The lines that carry a second number: bytes kept, and the failure window.
+    expect(servicePart).toContain(`and ${rustConst(read(RUST.service), "RECENT_BYTES") / 1024} KiB together`);
+    expect(servicePart).toContain(`within ${rustConst(read(RUST.service), "FAIL_WINDOW_MS") / 1000} s`);
+  });
+
+  it("states the install limits as the numbers Rust enforces", () => {
+    checkLimits(gitPart, [
+      ["Download time", RUST.git, "CLONE_SECS", true],
+      ["Files and folders in the repository", RUST.git, "MAX_TREE_FILES"],
+      ["Repository size", RUST.git, "MAX_TREE_BYTES"],
+    ]);
+    // The prose repeats them.
+    const git = read(RUST.git);
+    expect(gitPart).toContain(`at most ${rustConst(git, "MAX_TREE_FILES")} files`);
+    expect(gitPart).toContain(`${rustConst(git, "MAX_TREE_BYTES") / 1024 / 1024} MiB`);
+    expect(gitPart).toContain(`${rustConst(git, "CLONE_SECS")} s`);
+  });
+
+  it("names the environment variables Rust gives a service, and the source file it writes", () => {
+    const svc = read(RUST.service);
+    for (const v of ["CONDUIT_PLUGIN_ID", "CONDUIT_PLUGIN_DIR", "CONDUIT_PLUGIN_DATA", "CONDUIT_PARENT_PID"]) {
+      expect(svc, v).toContain(`"${v}"`);
+      expect(servicePart, v).toContain(v);
+    }
+    expect(skill).toContain("`CONDUIT_PLUGIN_DIR`");
+    expect(gitPart).toContain(".conduit-source.json");
+    expect(read(RUST.git)).toContain('".conduit-source.json"');
+    expect(read(RUST.files)).toContain('".conduit-source.json"');
+  });
+
+  it("teaches every member of Service and of ServiceStatus that conduit.d.ts declares", () => {
+    const members = methodsIn(braced(dts, /export interface Service \{/));
+    expect(members.sort()).toEqual(["onMessage", "onStatus", "recent", "restart", "send", "status"]);
+    const spans = inlineSpans(splitFences(servicePart).prose).join(" ");
+    const code = splitFences(servicePart).fences.join("\n");
+    for (const m of members) {
+      expect(new RegExp(`\\b${m}\\b`).test(spans + " " + code), m).toBe(true);
+    }
+    const body = braced(dts, /export interface ServiceStatus \{/);
+    const fields = Array.from(body.matchAll(/^\s*([A-Za-z_]\w*)\??\s*:/gm), (m) => m[1]);
+    expect(fields.sort()).toEqual(["droppedLines", "lastExit", "pid", "restarts", "sinceMs", "state"]);
+    for (const f of fields) expect(servicePart, f).toContain(f);
+    for (const st of ["off", "starting", "running", "backoff", "failed"]) expect(servicePart).toContain(`\`${st}\``);
+  });
+
+  it("states the rulings the program rules rest on", () => {
+    expect(skill).toContain("An absolute or relative path as the command is refused");
+    expect(servicePart).toContain("working directory is the person's home folder");
+    expect(servicePart).toContain("does not stop your service");
+    expect(servicePart).toContain("standard input closes");
+    expect(filesPart).toContain("only at the START of a\n  value");
+    // The rules are Rust's: the strings the manual leans on exist there.
+    const files = read(RUST.files);
+    expect(files).toContain('"data.json", ".conduit-source.json", "manifest.json"');
+    expect(files).toContain("may not set PATH");
+    expect(files).toContain("may only appear at the start of a value");
+    expect(read(RUST.service)).toContain("dirs::home_dir()");
+  });
+
+  it("no longer teaches the stage 4 rules that stage 5 replaced", () => {
+    expect(skill).not.toContain("is not part of what the person approved");
+    expect(skill).not.toContain("`${pluginDir}` in `command`, `args` and\n  `env` values is replaced by your plugin's own folder (absolute)");
   });
 });

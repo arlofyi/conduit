@@ -5,6 +5,8 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { useStore } from "../store";
 import { PluginConsentDialog } from "./PluginConsentDialog";
 import { AppPluginConsentDialog } from "./AppPluginConsentDialog";
+import { PluginInstallDialog } from "./PluginInstallDialog";
+import { sourceLabel } from "../plugins/sourceLabel";
 import { refreshAndSyncPlugins } from "../plugins";
 import { appPluginHost } from "../plugins/app/host";
 import { canApprove, rowState } from "../plugins/app/boot";
@@ -114,11 +116,16 @@ export function PluginsPanel() {
   const setAll = useStore((s) => s.setAllPluginsEnabled);
   const approveAppPlugin = useStore((s) => s.approveAppPlugin);
   const setPluginDev = useStore((s) => s.setPluginDev);
+  const installPluginFromGit = useStore((s) => s.installPluginFromGit);
+  const updatePluginFromGit = useStore((s) => s.updatePluginFromGit);
   const boot = useStore((s) => s.pluginBoot);
   const [consent, setConsent] = useState<PluginManifest | null>(null);
   const [appConsentId, setAppConsentId] = useState<string | null>(null);
   const [restartError, setRestartError] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
+  const [updating, setUpdating] = useState<string | null>(null);
+  const [updateError, setUpdateError] = useState<{ id: string; message: string } | null>(null);
   const appConsent = appConsentId ? (plugins.find((p) => p.id === appConsentId) ?? null) : null;
   const appConsentLive = !!appConsent && runtimeOf(appConsent) === "app";
   // The plugin was removed or changed runtime while the dialog was open: close it.
@@ -162,6 +169,19 @@ export function PluginsPanel() {
     setAppConsentId(null);
   };
 
+  const update = async (id: string) => {
+    if (updating) return;
+    setUpdating(id);
+    setUpdateError(null);
+    try {
+      await updatePluginFromGit(id);
+    } catch (e) {
+      setUpdateError({ id, message: typeof e === "string" ? e : e instanceof Error ? e.message : String(e) });
+    } finally {
+      setUpdating(null);
+    }
+  };
+
   const onToggle = (d: PluginDescriptor) => {
     if (d.record?.enabled) { void disablePlugin(d.id); return; }
     if (runtimeOf(d) === "app") { setAppConsentId(d.id); return; }
@@ -197,6 +217,7 @@ export function PluginsPanel() {
         >
           Rescan
         </Button>
+        <Button variant="secondary" disabled={safeMode} onClick={() => setInstallOpen(true)}>Install from Git…</Button>
         <Button variant="danger" onClick={() => void setAll(false)}>Disable all</Button>
         <Button variant="secondary" disabled={restarting} onClick={() => void restartSafe()}>Restart without plugins</Button>
       </ButtonRow>
@@ -216,6 +237,17 @@ export function PluginsPanel() {
                 <div className="plugin-sub">
                   {d.manifest ? `v${d.manifest.version} — ${statusOf(d)}` : d.problems[0]}
                 </div>
+                {d.source && (
+                  <div className="plugin-source tw:mt-0.5 tw:flex tw:items-center tw:gap-2 tw:text-note tw:text-dim">
+                    <span>{sourceLabel(d.source)}</span>
+                    <Button variant="secondary" disabled={safeMode || updating !== null} onClick={() => void update(d.id)}>
+                      {updating === d.id ? "Updating…" : "Update"}
+                    </Button>
+                  </div>
+                )}
+                {updateError?.id === d.id && (
+                  <div role="alert" className="plugin-update-error tw:mt-1 tw:text-note tw:text-bright">{updateError.message}</div>
+                )}
                 {isApp && d.manifest && agentGifts(d.manifest).map((g) => (
                   <div key={g} className="tw:mt-0.5 tw:text-note tw:text-mid">Gives agents: {g}</div>
                 ))}
@@ -272,6 +304,13 @@ export function PluginsPanel() {
         })}
         {plugins.length === 0 && <li className="plugin-row empty">No plugins installed.</li>}
       </ul>
+      {installOpen && (
+        <PluginInstallDialog
+          safeMode={safeMode}
+          onInstall={async (url, ref) => { await installPluginFromGit(url, ref); }}
+          onClose={() => setInstallOpen(false)}
+        />
+      )}
       {appConsent && appConsentLive && (
         <AppPluginConsentDialog
           name={appConsent.manifest?.name ?? appConsent.id}
