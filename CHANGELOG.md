@@ -336,6 +336,15 @@ All notable changes to Conduit are documented here. This project uses
   connected from the sidebar was only added to the MCP list, and a disconnected one only
   taken out of your agents, once Settings → MCP servers was opened. Both now happen as soon
   as the service changes.
+- **Fixed — Open plugins folder opens it.** Settings → Plugins: the button now shows the
+  plugins folder in your file manager, and the page shows the folder's path with a Copy path
+  button and says how a plugin is installed.
+- **Fixed — removing a plugin asks first.** Remove now names the folder that will be deleted
+  and waits for your answer, and warns when the plugin is in developer mode. A removal, or
+  any other action on that page, that fails now says why on the page.
+- **Fixed — a plugin command that fails says so.** A plugin's command that throws or fails
+  after it was picked from the command palette or run by its hotkey now shows a line naming
+  the command, instead of doing nothing.
 
 ## 0.60.1 — 2026-12-08
 

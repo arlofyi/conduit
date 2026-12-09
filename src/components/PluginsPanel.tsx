@@ -9,6 +9,8 @@ import { appPluginHost } from "../plugins/app/host";
 import { canApprove, rowState } from "../plugins/app/boot";
 import { runtimeOf } from "../plugins/types";
 import type { PluginDescriptor, PluginManifest, PluginPermission } from "../plugins/types";
+import { failureLine, removeQuestion } from "../plugins/panelWords";
+import { confirmDialog } from "../confirmDialog";
 import { Badge, Button, ButtonRow, Notice, Switch } from "./ui";
 
 function statusOf(d: PluginDescriptor): string {
@@ -51,7 +53,60 @@ export function PluginsPanel() {
     () => plugins.map((d) => `${d.id}:${appPluginHost.status(d.id)}:${appPluginHost.errorOf(d.id) ?? ""}`).join("|"),
   );
 
-  useEffect(() => { void refreshAndSyncPlugins(); }, []);
+  // Something the person asked for did not happen: said on the page, never only in the console.
+  const [actionError, setActionError] = useState<string | null>(null);
+  /** Runs one action; a refusal (from Rust, or a plugin that would not stop) is shown. */
+  const run = (what: string, action: () => Promise<unknown>) => {
+    setActionError(null);
+    void action().catch((e) => setActionError(failureLine(what, e)));
+  };
+
+  useEffect(() => { run("read the plugins folder", () => refreshAndSyncPlugins()); }, []);
+
+  // Where a plugin goes. Shown, because putting a folder there is how one is installed.
+  const [dir, setDir] = useState<string | null>(null);
+  const [dirCopied, setDirCopied] = useState(false);
+  useEffect(() => {
+    void invoke<string>("open_plugins_dir").then(setDir, () => setDir(null));
+  }, []);
+  useEffect(() => {
+    if (!dirCopied) return;
+    const t = setTimeout(() => setDirCopied(false), 1400);
+    return () => clearTimeout(t);
+  }, [dirCopied]);
+
+  const openDir = () =>
+    run("open the plugins folder", async () => {
+      // The command also makes the folder if it is not there yet.
+      const path = await invoke<string>("open_plugins_dir");
+      setDir(path);
+      await invoke("reveal_path", { path });
+    });
+
+  const copyDir = () =>
+    run("copy the path", async () => {
+      if (!dir) return;
+      await invoke("clipboard_write_text", { text: dir });
+      setDirCopied(true);
+    });
+
+  const [removing, setRemoving] = useState<string | null>(null);
+  const remove = async (d: PluginDescriptor) => {
+    if (removing) return;
+    const name = d.manifest?.name ?? d.id;
+    if (!(await confirmDialog(removeQuestion({ id: d.id, name, dev: !!d.record?.dev }, dir)))) return;
+    setRemoving(d.id);
+    setActionError(null);
+    try {
+      await removePlugin(d.id);
+    } catch (e) {
+      setActionError(failureLine(`remove ${name}`, e));
+      // Part of the folder may be gone: show what is really there now.
+      void refresh().catch(() => {});
+    } finally {
+      setRemoving(null);
+    }
+  };
 
   const safeMode = !!boot?.safeMode;
   const mayApprove = canApprove(boot);
@@ -83,15 +138,17 @@ export function PluginsPanel() {
   };
 
   const onToggle = (d: PluginDescriptor) => {
-    if (d.record?.enabled) { void disablePlugin(d.id); return; }
+    const name = d.manifest?.name ?? d.id;
+    if (d.record?.enabled) { run(`turn off ${name}`, () => disablePlugin(d.id)); return; }
     if (runtimeOf(d) === "app") { setAppConsentId(d.id); return; }
     if (needsConsent(d)) { setConsent(d.manifest); return; }
-    void enablePlugin(d.id, (d.manifest?.permissions ?? []) as PluginPermission[], d.manifest!.version);
+    run(`turn on ${name}`, () => enablePlugin(d.id, (d.manifest?.permissions ?? []) as PluginPermission[], d.manifest!.version));
   };
 
   const grant = () => {
     if (!consent) return;
-    void enablePlugin(consent.id, (consent.permissions ?? []) as PluginPermission[], consent.version);
+    const granted = consent;
+    run(`turn on ${granted.name}`, () => enablePlugin(granted.id, (granted.permissions ?? []) as PluginPermission[], granted.version));
     setConsent(null);
   };
 
@@ -108,13 +165,25 @@ export function PluginsPanel() {
         <Notice tone="warn">{crashedName} was turned off because Conduit closed while it was starting.</Notice>
       )}
       <ButtonRow align="start">
-        <Button variant="secondary" onClick={() => void invoke<string>("open_plugins_dir").then((p) => console.log("plugins dir:", p))}>
+        <Button variant="secondary" onClick={openDir}>
           Open plugins folder
         </Button>
-        <Button variant="secondary" onClick={() => void refreshAndSyncPlugins()}>Rescan</Button>
-        <Button variant="danger" onClick={() => void setAll(false)}>Disable all</Button>
+        <Button variant="secondary" onClick={() => run("read the plugins folder", () => refreshAndSyncPlugins())}>Rescan</Button>
+        <Button variant="danger" onClick={() => run("turn every plugin off", () => setAll(false))}>Disable all</Button>
         <Button variant="secondary" disabled={restarting} onClick={() => void restartSafe()}>Restart without plugins</Button>
       </ButtonRow>
+      {actionError && <Notice tone="error">{actionError}</Notice>}
+      <div className="tw:mt-2 tw:flex tw:items-center tw:gap-2 tw:text-note tw:text-mid">
+        <span className="tw:shrink-0">To install a plugin, put its folder here and press Rescan:</span>
+        {dir ? (
+          <>
+            <code className="tw:min-w-0 tw:truncate tw:font-mono tw:text-bright tw:select-text" title={dir}>{dir}</code>
+            <Button variant="ghost" className="tw:shrink-0" onClick={copyDir}>{dirCopied ? "Copied" : "Copy path"}</Button>
+          </>
+        ) : (
+          <span>the plugins folder (its path could not be read).</span>
+        )}
+      </div>
       <ul className="plugins-list">
         {plugins.map((d) => {
           const isApp = runtimeOf(d) === "app";
@@ -146,7 +215,7 @@ export function PluginsPanel() {
                   <div className="tw:mt-1 tw:flex tw:items-center tw:gap-2 tw:text-note tw:text-mid">
                     <Switch
                       checked={!!d.record?.dev}
-                      onChange={(on) => void setPluginDev(d.id, on)}
+                      onChange={(on) => run(`change developer mode for ${d.manifest?.name ?? d.id}`, () => setPluginDev(d.id, on))}
                       label={`Developer mode for ${d.manifest?.name ?? d.id}`}
                     />
                     <span>
@@ -176,7 +245,9 @@ export function PluginsPanel() {
                     </Button>
                   )
                 )}
-                <Button variant="danger" onClick={() => void removePlugin(d.id)}>Remove</Button>
+                <Button variant="danger" disabled={removing !== null} onClick={() => void remove(d)}>
+                  {removing === d.id ? "Removing…" : "Remove"}
+                </Button>
               </div>
             </li>
           );
