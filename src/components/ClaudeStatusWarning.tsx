@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { openExternal } from "../tell";
 import { useStore } from "../store";
 
 // Dev-relevant components — a degradation here is worth warning about even if the
@@ -42,7 +42,7 @@ export function ClaudeStatusWarning() {
       // webview does with a new-window request, which differs on each system.
       onClick={(e) => {
         e.preventDefault();
-        void invoke("open_external", { url: link }).catch(() => {});
+        openExternal(link);
       }}
       title="Open status.claude.com"
     >

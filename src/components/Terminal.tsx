@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { tellError } from "../tell";
 import { Terminal as Xterm, type ILink, type IDisposable } from "@xterm/xterm";
 import {
   cellFromPoint,
@@ -509,7 +510,15 @@ export function TerminalView({
           if (r.kind === "text" && r.text) term.paste(r.text);
           else if (r.kind === "image" && r.path) term.paste(r.path);
         })
-        .catch(() => {});
+        .catch((e) => {
+          // The one way this fails is a picture on the clipboard that could not be written
+          // to a file for the agent to read. The paste key then used to do nothing at all.
+          tellError(
+            "Could not paste: the picture on the clipboard could not be saved as a file. Copy it again and paste once more.",
+            e,
+            "paste",
+          );
+        });
     };
 
     term.attachCustomKeyEventHandler((e) => {

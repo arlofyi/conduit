@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "../confirmDialog";
+import { openProfileWindow, tellError } from "../tell";
+import { couldNot } from "../plainError";
 import { moveRefusal, moveTargets } from "../sessionMove";
 import { menuItemsFor } from "../extensions/select";
 import { PluginMenuItems } from "../plugins/app/menuItems";
@@ -194,10 +196,13 @@ export async function deleteSession(
         await worktreeRemove(found.project.path, session.worktreePath, dirty);
       } catch (e) {
         console.error("Worktree removal failed:", e);
-        void invoke("notify_user", {
-          title: "Conduit",
-          body: `Worktree not removed: ${e}`,
-        }).catch((err) => console.error("notify_user failed:", err));
+        // The session is removed below either way, so say where its folder still is: it is
+        // the person's own path, and the only way they will find what was left behind.
+        tellError(
+          `${couldNot("remove the session's worktree", e).replace(/\.$/, "")}. It is still at ${session.worktreePath}.`,
+          e,
+          "worktree-remove",
+        );
       }
     }
   }
@@ -689,7 +694,7 @@ function ProfileBar() {
               return;
             }
             if (target === windowProfile.profileId) return; // already this window
-            void invoke("open_profile_window", { profileId: target });
+            openProfileWindow(target);
           }}
         />
       )}
@@ -1869,10 +1874,7 @@ function SessionContextMenu() {
             },
       );
       if (!privateMode && !siloed) {
-        void invoke("notify_user", {
-          title: "Conduit",
-          body: "Marked sensitive. Enable Private mode (Settings → Security) for the silo to take effect.",
-        }).catch(() => {});
+        pushToast("Marked sensitive. Turn on Private mode (Settings, Security) for the silo to take effect.");
       }
     }
     closeMenu();

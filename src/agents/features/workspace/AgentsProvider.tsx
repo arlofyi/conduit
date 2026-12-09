@@ -93,6 +93,8 @@ interface AgentsProviderProps {
    * terminal workspace, and taking it out would remount every terminal under it.
    */
   enabled: boolean;
+  /** A link in an agent's text could not be opened in the browser. The host says so. */
+  onLinkFailed?: (url: string) => void;
   children: ReactNode;
 }
 
@@ -108,12 +110,12 @@ export function AgentsProvider(props: AgentsProviderProps) {
   );
 }
 
-function Loaded({ selectedAgentId, onOpenAgent, enabled, children }: AgentsProviderProps) {
+function Loaded({ selectedAgentId, onOpenAgent, enabled, onLinkFailed, children }: AgentsProviderProps) {
   const projects = useProjects();
   const directChats = useDirectChats();
   const connection = useWorkspaceEvents(enabled);
   // Links and "Copy" buttons inside text an agent wrote. Once, for the whole window.
-  useProseClicks();
+  useProseClicks(onLinkFailed);
 
   // Switched on (or off) while running: everything read so far is for the other state.
   const { mutate: refetch } = useSWRConfig();

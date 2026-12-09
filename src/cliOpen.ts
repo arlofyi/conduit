@@ -8,10 +8,10 @@
  * This module imports the store, so a test must stub `localStorage` and `window` before
  * importing it (see cliOpen.test.ts).
  */
-import { invoke } from "@tauri-apps/api/core";
 import { AGENTS, type AgentId } from "./agents";
 import { eventInThisWindow, normalizeProfileId } from "./profiles";
 import { selectedSessionId, useStore, WINDOWED } from "./store";
+import { openProfileWindow } from "./tell";
 
 /** Guard wrapper for per-window listeners, binding the pure (and tested, profiles.test.ts)
  *  `eventInThisWindow` to `WINDOWED` and this window's live profile list. The item's
@@ -90,9 +90,7 @@ export async function applyCliOpenPayload(payload: CliOpenPayload): Promise<void
     const project = st.projects.find((p) => p.id === projectId);
     if (!inThisWindow(() => project?.profileId, st.windowProfile.profileId, st.profiles)) {
       const knownIds = new Set(st.profiles.map((p) => p.id));
-      void invoke("open_profile_window", {
-        profileId: normalizeProfileId(project?.profileId, knownIds),
-      });
+      openProfileWindow(normalizeProfileId(project?.profileId, knownIds));
       return;
     }
   }

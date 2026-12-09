@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useStore } from "../store";
+import { copyText } from "../tell";
 
 /**
  * "Sessions won't survive a quit, and here is why."
@@ -30,13 +31,11 @@ export function TmuxNotice() {
 
   const copy = () => {
     if (!install) return;
-    void navigator.clipboard
-      .writeText(install.command)
-      .then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-      })
-      .catch(() => {});
+    void copyText(install.command, "that command").then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
   };
 
   return (

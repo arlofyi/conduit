@@ -5,8 +5,8 @@
 // foreign-profile placeholders, drop zones) and the canvas chrome strip.
 // Nothing here mounts or places a terminal; that is TerminalStack.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { copyText, openProfileWindow, revealPath } from "../tell";
 import {
   useStore,
   activeGroup,
@@ -440,7 +440,7 @@ export function PaneStackLayers({
             >
               <span>This session lives in another profile's window.</span>
               <button
-                onClick={() => void invoke("open_profile_window", { profileId: foreignProfileId })}
+                onClick={() => openProfileWindow(foreignProfileId)}
               >
                 Open that window
               </button>
@@ -900,12 +900,11 @@ export function GroupTabStrip({
             className={`crumb-path ${copiedPath ? "copied" : ""}`}
             title={`${wd}\nClick to copy`}
             onClick={() => {
-              void invoke("clipboard_write_text", { text: wd })
-                .then(() => {
-                  setCopiedPath(true);
-                  window.setTimeout(() => setCopiedPath(false), 1200);
-                })
-                .catch(() => {});
+              void copyText(wd, "the path").then((ok) => {
+                if (!ok) return;
+                setCopiedPath(true);
+                window.setTimeout(() => setCopiedPath(false), 1200);
+              });
             }}
           >
             {copiedPath ? "Copied" : <bdo dir="ltr">{prettyPath(wd, home)}</bdo>}
@@ -1130,7 +1129,9 @@ export function TabContextMenu({
           <button
             onClick={() => {
               onClose();
-              void navigator.clipboard.writeText(menu.tab.ref).catch(() => {});
+              // Through Rust: WebKit refuses the web clipboard outside a user gesture, and
+              // closing the menu first has already left it.
+              void copyText(menu.tab.ref, "the path").then((ok) => ok && useStore.getState().pushToast("Path copied."));
             }}
           >
             Copy Path
@@ -1138,9 +1139,9 @@ export function TabContextMenu({
           <button
             onClick={() => {
               onClose();
-              void navigator.clipboard
-                .writeText(relativePathOf(project, menu.tab.ref))
-                .catch(() => {});
+              void copyText(relativePathOf(project, menu.tab.ref), "the path").then(
+                (ok) => ok && useStore.getState().pushToast("Relative path copied."),
+              );
             }}
           >
             Copy Relative Path
@@ -1156,10 +1157,8 @@ export function TabContextMenu({
           <button
             onClick={() => {
               onClose();
-              void invoke("reveal_path", { path: menu.tab.ref }).catch((e) => {
-                // e.g. the file was deleted on disk — surface it, don't look broken.
-                void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
-              });
+              // e.g. the file was deleted on disk: said in the window, not left looking broken.
+              revealPath(menu.tab.ref);
             }}
           >
             {revealLabel(desktopOs(navigator.userAgent))}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desktopOs, shiftShortcut } from "../platform";
 import { invoke } from "@tauri-apps/api/core";
+import { tellCouldNot } from "../tell";
 import type * as Monaco from "monaco-editor";
 import { monaco, languageFor, setLastFocusedEditor } from "../monaco/setup";
 import { LARGE_FILE_LINES, isLargeFile } from "../autoSave";
@@ -829,10 +830,7 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
       .catch((e) => {
         if (!alive) return;
         setDiffOn(false);
-        void invoke("notify_user", {
-          title: "Diff",
-          body: String(e),
-        }).catch(() => {});
+        tellCouldNot("show what changed in this file", e, "editor-diff");
       });
 
     return () => {

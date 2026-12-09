@@ -10,6 +10,8 @@ import { schemeOf } from "./markdown";
 import { renderMermaidIn } from "./mermaidRender";
 import { svgDataUrl, useLightbox } from "./lightbox";
 import { useStore } from "./store";
+import { mailAddress } from "./plainError";
+import { copyText, openExternal } from "./tell";
 
 const LINK_CLASS = "file-link";
 
@@ -132,8 +134,17 @@ export function handleRichClick(
     e.preventDefault();
     const href = a.getAttribute("href") ?? "";
     const scheme = schemeOf(href);
-    if (scheme === "http" || scheme === "https" || scheme === "mailto") {
-      void invoke("open_external", { url: href }).catch(() => {});
+    if (scheme === "http" || scheme === "https") {
+      openExternal(href);
+    } else if (scheme === "mailto") {
+      // `open_external` takes http(s) only, so this click used to do nothing at all. The
+      // address is what the person wanted from it.
+      const address = mailAddress(href);
+      if (address) {
+        void copyText(address, "the address").then(
+          (ok) => ok && useStore.getState().pushToast("Mail address copied."),
+        );
+      }
     } else if (href.startsWith("#")) {
       const want = decodeURIComponent(href.slice(1)).toLowerCase();
       const root = a.closest(".md-preview, .hq-scroll") ?? document;

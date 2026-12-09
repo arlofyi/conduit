@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { openExternal } from "../tell";
 import { listen } from "@tauri-apps/api/event";
 import { Button, Notice, SettingRow } from "./ui";
 import {
@@ -90,7 +91,7 @@ export function MobilePanel() {
         control={
           row?.action ? (
             row.action === "install" ? (
-              <Button variant="secondary" onClick={() => void invoke("open_external", { url: "https://tailscale.com/download" })}>
+              <Button variant="secondary" onClick={() => openExternal("https://tailscale.com/download")}>
                 Install Tailscale
               </Button>
             ) : (

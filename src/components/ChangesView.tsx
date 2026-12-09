@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { tellCouldNot } from "../tell";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useStore } from "../store";
 import { joinPath } from "../paths";
@@ -51,7 +52,7 @@ export function ChangesView({
     try {
       await invoke<string>("git_discard_file", { dir, path: c.path });
     } catch (e) {
-      void invoke("notify_user", { title: "Discard Changes", body: String(e) }).catch(() => {});
+      tellCouldNot(`discard the changes to ${c.path}`, e, "git-discard");
       return;
     }
     // A dirty open buffer is reloaded immediately — the user just chose to discard,
