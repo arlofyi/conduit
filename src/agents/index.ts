@@ -28,6 +28,6 @@ export { disconnectService, useConnectedServices, type ConnectedServiceView } fr
 // Work: the task tracker, what it asks of Conduit, and what Conduit reads of it elsewhere.
 export { WorkView } from "./features/work/WorkView";
 export { WorkHostContext, type HostProject, type TaskSession, type WorkHost } from "./features/work/host";
-export { useMyOpenTasks, useTaskSessions } from "./features/work/outside";
+export { useMyOpenTasks, useMyOpenTasksOrUnknown, useTaskSessions } from "./features/work/outside";
 // Schedules, for the Now page's "Up next". Only when the engine has answered.
 export { useAgentSchedules, type AgentSchedules } from "./features/schedule/useAgentSchedules";

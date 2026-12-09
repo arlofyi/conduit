@@ -33,6 +33,17 @@ export function useMyOpenTasks(hiddenProjectIds: ReadonlySet<string> = NO_PROJEC
 }
 
 /**
+ * The same list for a page that must tell "none open" from "cannot say": `null` until the
+ * first read has answered and while a read is failing. Conduit's Now page draws no tasks
+ * panel for `null` and an empty one for `[]`.
+ */
+export function useMyOpenTasksOrUnknown(hiddenProjectIds: ReadonlySet<string> = NO_PROJECTS): TaskRef[] | null {
+  const tasks = useTasks();
+  const mine = useMyOpenTasks(hiddenProjectIds);
+  return tasks.error || !tasks.data ? null : mine;
+}
+
+/**
  * For the bridge that tells the engine a session finished its turn (Conduit's
  * WorkSessionBridge): the sessions open tasks point at, and the call that reports one.
  * The engine moves that session's task to In review once, and ignores a session no task has.
