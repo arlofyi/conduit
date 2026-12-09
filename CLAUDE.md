@@ -718,6 +718,15 @@ Rust: `browser_lib.rs`.
   Otherwise the browser's routes answer `browser_unavailable` (404) and a hired agent is
   not offered the tools. `GET /api/browser/availability` always answers. The dock believes
   a refusal at once, over an answer from a moment ago (`browserDockShows`).
+- **An agent with the browser is told to use it, in three places, because one was not
+  enough.** A line in `browser_open`'s description went unread twice (2026-12-09): an
+  agent that knows WebFetch reaches for it by habit. So `withBrowser` (`prompts.ts`,
+  applied in `leadTurns.ts`, the one place a turn's prompt and tools meet) adds a "Your
+  browser" section to the system prompt of any turn given the browser's tools; and while
+  an agent's chat is on show (`POST /api/browser/shown`, sent in order by
+  `setBrowserShown` from `Dock.tsx`), `preferring` (`repoGuard.ts`) answers the turn's
+  FIRST WebFetch with "open it with browser_open". Only the first: a deny with no way
+  through would strand the agent on a page headless Chrome cannot open.
 - **`chromePaths.json` is read by the engine and by Rust** (`include_str!`), so the
   welcome, Settings and the engine agree on where Chrome is looked for. Chrome is found,
   never installed. A place under an unset Windows variable is left out, never looked for
@@ -728,11 +737,11 @@ Rust: `browser_lib.rs`.
   General use `src/browserSetup.ts` / `welcome/setupRows.ts`; the dock uses
   `agents/features/browser/setupRows.ts`, because `src/agents` imports nothing of
   Conduit's. Change the wording in both.
-- **NOT verified, all waiting on a build by hand:** the loopback frame under the real
-  policy in a bundled app (`tauri dev` applies no policy); `playwright-core` loaded from
-  disk INSIDE the Bun-compiled engine (if it fails, the fallback is to speak Chrome's
-  protocol directly and drop the library and its installer); the real download; `tar` on
-  Windows; `assertStandsAlone` with the new loader.
+- **Verified by running a debug build on macOS (2026-12-09):** the driver's download and
+  install, `playwright-core` loaded from disk inside the Bun-compiled engine driving
+  Chrome, and `assertStandsAlone` with the loader. **NOT verified:** an artifact page
+  drawing in its frame under the real policy (`tauri dev` applies none); `tar` and
+  everything else on Windows and Linux.
 - Design: `docs/superpowers/specs/2026-12-09-artifacts-and-browser-design.md`.
 
 ## Where services live
