@@ -90,7 +90,7 @@ import {
 } from "./rootProposals";
 import { projectsNeedingRoutes, type RoutesByProject } from "./pendingDecisionRouting";
 import { inProfile, mountedInWindow, type Profile, type WindowProfile } from "./profiles";
-import { type CanvasState, emptyCanvas, migrateNotes } from "./canvas";
+import { type CanvasState, adoptBoard, emptyCanvas, migrateNotes, parseCanvas } from "./canvas";
 import type { ContinuityFeed } from "./continuityFeed";
 import {
   BOARD_ENABLED_KEY,
@@ -1106,21 +1106,8 @@ function readCanvas(): CanvasState {
   try {
     const raw = localStorage.getItem(CANVAS_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<CanvasState>;
-      // Valid JSON is not necessarily the right SHAPE -- `'{"nodes":[]}'`, `'[]'` and `'5'`
-      // all parse fine, and used to come back with no `pan`/`zoom` at all, which threw the
-      // first time anything read `canvas.pan.x`. Spreading emptyCanvas() first fills
-      // whatever a malformed value is missing, regardless of shape; `nodes` below still
-      // wins and tolerates `parsed.nodes` being absent or not an array in the first place.
-      const nodes = parsed?.nodes;
-      // A node written before the board went global carries no project, and a session id
-      // alone does not locate one. Dropping it costs a placement on a per-machine file;
-      // keeping it would mean every consumer handling a node it cannot resolve.
-      return {
-        ...emptyCanvas(),
-        ...parsed,
-        nodes: (Array.isArray(nodes) ? nodes : []).filter((n) => typeof n.projectId === "string"),
-      };
+      // Shape repair and the pre-global node filter live in parseCanvas (canvas.ts).
+      return parseCanvas(raw);
     }
     // First run after the board went global. Notes cross; node placements do not, because
     // they were auto-generated. The OLD key is deliberately left in place rather than
@@ -5810,4 +5797,21 @@ export async function worktreeRemove(
   force: boolean,
 ): Promise<void> {
   await invoke("worktree_remove", { repoPath, worktreePath, force });
+}
+
+// Another window saved the board. Each window keeps it in memory and saves the whole of it,
+// so a window that never heard of the other's cards erased them with its next pan. Only a
+// readable value is adopted: a removed or unreadable key says nothing about what is on the
+// board. The `storage` event fires in the OTHER windows only, never the one that wrote.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key !== CANVAS_KEY || e.newValue === null) return;
+    let theirs: CanvasState;
+    try {
+      theirs = parseCanvas(e.newValue);
+    } catch {
+      return;
+    }
+    useStore.setState((st) => ({ canvas: adoptBoard(st.canvas, theirs) }));
+  });
 }

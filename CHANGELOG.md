@@ -346,6 +346,12 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — the task board says when a change was refused.** A card that could not be
   added, moved or approved failed without a word; adding now also keeps the title you typed.
 - **Fixed — Idle sessions stop while another page is open.** With Now, Docs, an agent chat, a Lead or the task board showing, the last project's open tabs counted as being watched and were never stopped by the idle rule. Only sessions actually drawn on screen are spared now.
+- **Fixed — The canvas keeps its cards through a reload.** Reloading the app while the canvas was showing emptied the board, because cards were checked against a session list that had not loaded yet.
+- **Fixed — Two windows no longer erase each other's canvas changes.** A card, note or section added in one window was lost the next time another window saved the board. Each window now takes in what the other saved and keeps its own pan and zoom.
+- **Fixed — Fit and the zoom reset on the canvas keep things in view.** Fit could land the cards off to one side on a board laid out far from its origin, and resetting to 100% threw the view somewhere else. Both now work about the middle of the view.
+- **Fixed — The canvas leaves the tab row and the Needs you list alone.** Scrolling over either panned the board instead, and dropping a session on the tab row also put a card on the board, half out of sight.
+- **Fixed — Escape and Delete on the canvas stay out of dialogs.** With Settings or another dialog open over the canvas, Escape also left the canvas and Delete could take the selected cards off the board.
+- **Fixed — A canvas card from another profile shows its summary.** In a profile window, a card whose session belongs to another profile had an empty body; it now shows status and activity like a zoomed-out card.
 
 ## 0.60.1 — 2026-12-08
 

@@ -136,6 +136,61 @@ export function pruneCanvas(state: CanvasState, liveSessionIds: Set<string>): Ca
 }
 
 /**
+ * The board to draw: the stored one, pruned against the sessions that exist.
+ *
+ * `loaded` is whether the project list has arrived from Rust. Before that the list is empty,
+ * which is "not known yet", never "every session was deleted": pruning against it dropped
+ * every card, and the caller then saved the empty board. A reload while the canvas showed
+ * (the crash screen's Reload button keeps the address) cost the whole arrangement.
+ */
+export function boardFor(
+  stored: CanvasState,
+  loaded: boolean,
+  liveSessionIds: Set<string>,
+): CanvasState {
+  return loaded ? pruneCanvas(stored, liveSessionIds) : stored;
+}
+
+/**
+ * Read a stored board. Throws on text that is not JSON; fills in whatever a parseable but
+ * wrongly shaped value lacks (`'{"nodes":[]}'`, `'[]'` and `'5'` all parse, and used to come
+ * back with no `pan`/`zoom`, which threw at the first `canvas.pan.x`).
+ *
+ * A node written before the board went global carries no project, and a session id alone
+ * does not locate one. Dropping it costs a placement on a per-machine file; keeping it
+ * would mean every consumer handling a node it cannot resolve.
+ */
+export function parseCanvas(raw: string): CanvasState {
+  const parsed = JSON.parse(raw) as Partial<CanvasState> | null;
+  const nodes = parsed?.nodes;
+  const base = emptyCanvas();
+  const obj = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  const pan = obj.pan;
+  return {
+    ...base,
+    ...obj,
+    // A camera that is not numbers would put NaN into every transform on the page.
+    pan:
+      pan && Number.isFinite(pan.x) && Number.isFinite(pan.y) ? { x: pan.x, y: pan.y } : base.pan,
+    zoom: typeof obj.zoom === "number" && Number.isFinite(obj.zoom) ? clampZoom(obj.zoom) : base.zoom,
+    nodes: (Array.isArray(nodes) ? nodes : []).filter(
+      (n) => n && typeof n.projectId === "string",
+    ),
+  };
+}
+
+/**
+ * Another window saved the board: take what is ON it, keep this window's own camera.
+ *
+ * Each window holds the board in memory and saves the whole of it, so without this the
+ * window that saved last erased every card, note and section the other had added. Pan and
+ * zoom stay this window's: where one window is looking is not the other's business.
+ */
+export function adoptBoard(mine: CanvasState, theirs: CanvasState): CanvasState {
+  return { ...theirs, pan: mine.pan, zoom: mine.zoom };
+}
+
+/**
  * Put a session on the board at (x, y).
  *
  * Idempotent: a session already present keeps its existing position, so a second drop is

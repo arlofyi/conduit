@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  adoptBoard,
+  boardFor,
+  parseCanvas,
   CARD_H,
   CARD_W,
   MIN_CARD_H,
@@ -619,5 +622,65 @@ describe("freeNodeSlot", () => {
     s = addSection(s, "s1", cx - 400, cy - 400, 800, 800, "Everything");
     const { x, y } = freeNodeSlot(s, cx, cy, CARD_W, CARD_H);
     expect({ x, y }).toEqual({ x: cx - CARD_W / 2, y: cy - CARD_H / 2 });
+  });
+});
+
+describe("boardFor", () => {
+  const board = addNodeAt(emptyCanvas(), "s1", "p1", 10, 20);
+
+  it("prunes nothing before the project list has loaded", () => {
+    // An empty id set here is "not known yet". Pruning against it emptied the board, and
+    // the caller saved that.
+    expect(boardFor(board, false, new Set())).toBe(board);
+  });
+
+  it("prunes a card whose session is gone once the list has loaded", () => {
+    expect(boardFor(board, true, new Set()).nodes).toEqual([]);
+    expect(boardFor(board, true, new Set(["s1"]))).toBe(board);
+  });
+});
+
+describe("parseCanvas", () => {
+  it("fills in what a wrongly shaped value lacks", () => {
+    for (const raw of ["[]", "5", "null", '{"nodes":[]}', '{"nodes":7}']) {
+      expect(parseCanvas(raw)).toEqual(emptyCanvas());
+    }
+  });
+
+  it("drops a node with no project and keeps the rest", () => {
+    const raw = JSON.stringify({
+      nodes: [{ ref: "a", x: 1, y: 2 }, { ref: "b", projectId: "p", x: 3, y: 4 }, null],
+      pan: { x: 5, y: 6 },
+      zoom: 0.5,
+      notes: [{ id: "n", x: 0, y: 0, w: 10, h: 10, text: "hi" }],
+    });
+    const c = parseCanvas(raw);
+    expect(c.nodes).toEqual([{ ref: "b", projectId: "p", x: 3, y: 4 }]);
+    expect(c.pan).toEqual({ x: 5, y: 6 });
+    expect(c.zoom).toBe(0.5);
+    expect(notesOf(c)).toHaveLength(1);
+  });
+
+  it("replaces a camera that is not numbers", () => {
+    const c = parseCanvas('{"nodes":[],"pan":{"x":"a"},"zoom":null}');
+    expect(c.pan).toEqual({ x: 0, y: 0 });
+    expect(c.zoom).toBe(1);
+    expect(parseCanvas('{"zoom":50}').zoom).toBe(2);
+  });
+
+  it("throws on text that is not JSON, so the caller can keep the original", () => {
+    expect(() => parseCanvas("{nope")).toThrow();
+  });
+});
+
+describe("adoptBoard", () => {
+  it("takes the other window's content and keeps this window's camera", () => {
+    const mine = { ...emptyCanvas(), pan: { x: 100, y: 200 }, zoom: 1.5 };
+    const theirs = addNote(addNodeAt(emptyCanvas(), "s1", "p1", 1, 2), "n1", 3, 4);
+    const out = adoptBoard(mine, { ...theirs, pan: { x: -9, y: -9 }, zoom: 0.3 });
+    expect(out.nodes).toEqual(theirs.nodes);
+    expect(notesOf(out)).toEqual(notesOf(theirs));
+    expect(out.pan).toEqual({ x: 100, y: 200 });
+    expect(out.zoom).toBe(1.5);
   });
 });

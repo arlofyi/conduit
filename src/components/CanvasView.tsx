@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useStore, type Session } from "../store";
+import { useStore, WINDOWED, type Session } from "../store";
+import { mountedInWindow } from "../profiles";
 import { ContextRing } from "./ContextRing";
 import { useOrchestrationDisplay } from "../hooks/useOrchestrationDisplay";
 import { TERM_BASE_FONT } from "./Terminal";
-import { snapZoom } from "../terminalZoom";
+import { fitSnapped, resetZoom, snapZoom } from "../terminalZoom";
 import {
   type Box,
   CARD_H,
@@ -24,7 +25,6 @@ import {
   boxOfNote,
   boxOfSection,
   containsBox,
-  fit,
   linkEndpoints,
   linkNote,
   membersOf,
@@ -50,7 +50,7 @@ import {
   zoomAt,
 } from "../canvas";
 import { meterLevel, meterTitle } from "../contextMeter";
-import { blocksGlobalShortcut, isEditableTarget, isInTerminal } from "../keyboardGuards";
+import { blocksGlobalShortcut, isEditableTarget, isInTerminal, modalOpen } from "../keyboardGuards";
 import { hasSessionDrag, readSessionDrag, resolveProjectColor } from "../layout";
 import { useCanvas } from "../hooks/useCanvas";
 import { AgentGlyph, glyphStateFor } from "./AgentGlyph";
@@ -60,6 +60,15 @@ import { deleteSession } from "./Sidebar";
 /** How far a pointer has to move before a gesture counts as a drag rather than a click —
  *  shared by object-click-to-select and the marquee's own click/drag split. */
 const CLICK_DRAG_THRESHOLD_PX = 3;
+
+/** Whether an event landed on the board itself: the underlay, or a terminal in the stack
+ *  painted over it. The listeners below sit on the parent the two share, which also holds
+ *  the tab row and the "Needs you" list, and those keep their own wheel and their own drops. */
+function overBoard(underlay: HTMLElement, target: EventTarget | null): boolean {
+  const t = target as Element | null;
+  if (!t || typeof t.closest !== "function") return false;
+  return underlay.contains(t) || t.closest(".term-stack") !== null;
+}
 
 /**
  * The spatial view of the board: one node per curated session, each showing that session's
@@ -107,6 +116,12 @@ export function CanvasUnderlay({
   const sessionContext = useStore((s) => s.sessionContext);
   const contextDisplay = useOrchestrationDisplay(projects.map((p) => p.id));
   const autoProjectColors = useStore((s) => s.autoProjectColors);
+  // A profile window mounts terminals only for its own profile's projects (CanvasPage), but
+  // the board is shared by every window. A card whose terminal this window does not mount
+  // shows its summary at every zoom, or its body would be an empty hole.
+  const profiles = useStore((s) => s.profiles);
+  const windowProfileId = useStore((s) => s.windowProfile.profileId);
+  const knownProfileIds = useMemo(() => new Set(profiles.map((p) => p.id)), [profiles]);
   // canvas/setCanvas/snapshot/undo/redo all come from useCanvas — the ONE seam every board
   // edit flows through, which is what lets CanvasControls (a sibling component, its own
   // call to this same hook below) share the same undo/redo timeline without either
@@ -212,6 +227,8 @@ export function CanvasUnderlay({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (blocksGlobalShortcut(e.target)) return;
+      // A dialog over the board owns the keyboard (see modalOpen).
+      if (modalOpen(document)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && !e.shiftKey && e.key.toLowerCase() === "z") {
         e.preventDefault();
@@ -281,8 +298,9 @@ export function CanvasUnderlay({
     // fit() returns an arbitrary zoom; snapping it to a font-ladder rung is what keeps the
     // host box (logical x zoom) agreeing with the size the glyphs actually rasterize at —
     // between rungs they disagree by up to ~4.5%, a visible gap or a clipped column.
-    const f = fit(canvas, el.clientWidth, el.clientHeight);
-    setCanvas({ ...f, zoom: snapZoom(f.zoom, TERM_BASE_FONT + useStore.getState().fontZoom) });
+    setCanvas(
+      fitSnapped(canvas, el.clientWidth, el.clientHeight, TERM_BASE_FONT + useStore.getState().fontZoom),
+    );
   }, [canvas, setCanvas]);
 
   // Fit once so the board never opens on empty space with the cards off-screen. Only when
@@ -365,6 +383,9 @@ export function CanvasUnderlay({
         return;
       }
       if ((e.target as Element | null)?.closest?.(".term-host")) return; // terminal scrollback
+      // The tab row and the "Needs you" list are inside this same parent and scroll by
+      // themselves; a wheel over them is theirs, not a pan.
+      if (!overBoard(el, e.target)) return;
       e.preventDefault();
       setCanvas({ ...canvas, pan: { x: canvas.pan.x - e.deltaX, y: canvas.pan.y - e.deltaY } });
     };
@@ -388,6 +409,12 @@ export function CanvasUnderlay({
       // selection, another app's drop source) must fall through to default browser
       // behaviour rather than being swallowed by a preventDefault it never asked for.
       if (!hasSessionDrag(e.dataTransfer)) return;
+      // The tab row takes this drag itself (it opens the session as a tab), and a card
+      // dropped on the "Needs you" list would land underneath it.
+      if (!overBoard(el, e.target)) {
+        setDropActive((prev) => (prev ? false : prev));
+        return;
+      }
       e.preventDefault();
       // MUST match the sidebar row's effectAllowed ("move", shared with the sidebar->pane
       // drag). The browser computes the drag operation as the intersection of the
@@ -413,6 +440,7 @@ export function CanvasUnderlay({
     };
     const onDrop = (e: DragEvent) => {
       setDropActive(false);
+      if (!overBoard(el, e.target)) return;
       const payload = readSessionDrag(e.dataTransfer);
       if (!payload) return;
       e.preventDefault();
@@ -933,10 +961,14 @@ export function CanvasUnderlay({
           const projColor = ownerProject
             ? resolveProjectColor(ownerProject.id, ownerProject.color, autoProjectColors)
             : null;
+          const hasTerminal =
+            showTerminals &&
+            !!ownerProject &&
+            mountedInWindow(ownerProject, WINDOWED, windowProfileId, knownProfileIds);
           return (
             <div
               key={node.ref}
-              className={`canvas-card status-${status} ${showTerminals ? "live" : "compact"} ${
+              className={`canvas-card status-${status} ${hasTerminal ? "live" : "compact"} ${
                 isSelected("node", node.ref) ? "selected" : ""
               }`}
               style={{ left: node.x, top: node.y, width: nodeW(node), height: nodeH(node) }}
@@ -969,7 +1001,7 @@ export function CanvasUnderlay({
               {/* The card IS the view below the legibility floor and during zoom gestures,
                   so it carries what the terminal would have told you. All DOM text, hence
                   crisp at any zoom -- which is the point of hiding the raster at all. */}
-              {!showTerminals && (
+              {!hasTerminal && (
                 <div className="canvas-card-body rich">
                   <div className="canvas-card-row">
                     <span className={`canvas-card-status ${status}`}>{statusLabel(status)}</span>
@@ -1358,6 +1390,8 @@ export function CanvasControls({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (isInTerminal(e.target)) return;
+      // Escape closes the dialog on top; it must not also leave the canvas under it.
+      if (modalOpen(document)) return;
       if (isEditableTarget(e.target)) {
         (e.target as HTMLElement).blur?.();
         return;
@@ -1403,8 +1437,14 @@ export function CanvasControls({
           if (!el) return;
           // Snap to a font-ladder rung — see fitToContent's own comment for why an
           // unsnapped fit() zoom disagrees with what the terminals actually rasterize at.
-          const f = fit(canvas, el.clientWidth, el.clientHeight);
-          setCanvas({ ...f, zoom: snapZoom(f.zoom, TERM_BASE_FONT + useStore.getState().fontZoom) });
+          setCanvas(
+            fitSnapped(
+              canvas,
+              el.clientWidth,
+              el.clientHeight,
+              TERM_BASE_FONT + useStore.getState().fontZoom,
+            ),
+          );
         }}
         title="Fit everything in view"
       >
@@ -1412,7 +1452,12 @@ export function CanvasControls({
       </button>
       <button
         className="canvas-btn"
-        onClick={() => setCanvas({ ...canvas, zoom: 1 })}
+        onClick={() => {
+          const el = viewportRef.current;
+          setCanvas(
+            el ? resetZoom(canvas, el.clientWidth, el.clientHeight) : { ...canvas, zoom: 1 },
+          );
+        }}
         title="Reset zoom to 100%"
       >
         {Math.round(canvas.zoom * 100)}%
