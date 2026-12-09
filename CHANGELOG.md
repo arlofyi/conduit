@@ -345,6 +345,7 @@ All notable changes to Conduit are documented here. This project uses
   Jobs by itself when the first job started.
 - **Fixed — the task board says when a change was refused.** A card that could not be
   added, moved or approved failed without a word; adding now also keeps the title you typed.
+- **Fixed — Idle sessions stop while another page is open.** With Now, Docs, an agent chat, a Lead or the task board showing, the last project's open tabs counted as being watched and were never stopped by the idle rule. Only sessions actually drawn on screen are spared now.
 
 ## 0.60.1 — 2026-12-08
 
