@@ -5,6 +5,9 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — forget any paired computer from the phone's Connect screen.** Each computer in
+  "Paired with this phone" has its own Forget, so one that is gone for good can be removed
+  without switching to it first.
 - **Fixed — the pairing QR stayed on screen after a phone had scanned it.** A code works
   once, so a second phone scanning the same picture was refused. Settings → Mobile now
   takes the code down the moment it is scanned, says which phone scanned it and what to do
