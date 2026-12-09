@@ -2946,6 +2946,51 @@ agent tags, per-agent + per-project defaults), the new-session dialog picker, an
 right-click "Account" submenu in `Sidebar.tsx`. Design:
 `docs/superpowers/specs/2026-07-12-multi-account-orchestration-design.md`.
 
+## Where the shell's shared rules live
+
+Small pure modules the app shell reads, each with a colocated test. Added by the 2026-12-09
+shell sweep; every one exists because the same decision was being made in two places.
+
+- **`src/shortcutScope.ts` decides what a key or menu item does on each page**
+  (`pageKindOf`, `shortcutAction`). The menu listener and the keyboard handler in `App.tsx`
+  and the store's `cycleTab` / `activateTabAt` all ask it. A key that acts on "the tab in
+  front" does nothing unless a project's panes page shows; Cmd+W on a cover leaves it
+  (`leavePage`, through `coverExit`). `menuAllowedUnderWelcome` is what lets a menu item
+  through while the welcome covers the app. A new menu id that acts on a session must be
+  added there, or it acts on the hidden last project.
+- **The View menu's page items are `view-now`, `view-work`, `view-docs`, `view-canvas`,
+  `view-board`, `view-continuity`** (`menu.rs` `ViewPageItems`, no accelerators). The window
+  calls `set_view_menu` whenever canvas, board or Continuity is switched or the project
+  changes, which enables or disables the last three.
+- **`agentForNewSession` (`src/agents.ts`)** is the one place "which agent does a new
+  session get" is answered. Do not write `agent ?? "claude"` at a creation site.
+- **A room's options have ONE validator, `root_chat_options::apply_settings`**, behind both
+  the phone's `rootchatset` and the desktop's `set_root_chat_settings` command. The lists
+  the desktop offers come from `root_chat_options_list` (Rust's own lists; MCP server NAMES
+  only). `src/rootChatOptions.ts` words the chip and the lists. A room's agent can only be
+  chosen while it has no messages: the dialog replaces the empty room with a new one.
+- **A session move has ONE body, `app_mcp::move_with_conversation`**, behind the agent
+  tool `session_move` and the sidebar's `move_session_to_project`. `src/sessionMove.ts`
+  repeats Rust's refusals (stopped, no worktree, not a Conductor) only to word the disabled
+  menu item; Rust decides.
+- **Profiles:** `rename_profile` and `remove_profile`; `src/profiles.ts`
+  (`profileRemovalPrompt`, `profileNameProblem`) words the confirm. The Default profile is
+  never offered for deletion.
+- **`paletteSettingsRows()` (`src/settingsNav.ts`) is the palette's list of Settings
+  pages**, built from the same sections the Settings nav draws; a test fails if a page is
+  missing. A control added to a page needs its words in that page's `keywords`.
+- **`src/newSessionOptions.ts`** decides which of model, effort and endpoint the New
+  Session dialog offers for an agent. Effort and "sensitive" are written by `addSession`
+  BEFORE the session is listed, because its terminal spawns once it is and reads both once.
+  A session that could not be marked sensitive is removed, never started unmarked.
+- **`onScreenSessions` (`src/sessionLifecycle.ts`)** is "the session on screen" for idle
+  auto-stop, taken from the route. The store's last project is not the page showing.
+- **`aboutUpdateStatus` (`src/updateMessages.ts`)** words About's update line from
+  `lastUpdateCheck`; never print "up to date" without a check that said so.
+- All Rust added by this sweep (`rename_profile`, `set_root_chat_settings`,
+  `set_root_chat_scope`, `root_chat_options_list`, `move_session_to_project`,
+  `set_view_menu`, the `add_root_chat` agent argument) was written without compiling.
+
 ## Where the launch selection lives
 
 Which project a cold start lands on. `store.load()` used to take `projects[0]`, so the
