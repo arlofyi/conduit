@@ -1,6 +1,6 @@
 import { EVERY_DAY } from "@rooms/shared";
 import { describe, expect, it } from "vitest";
-import { isComplete, until } from "./scheduleWords";
+import { STARTERS, isComplete, until } from "./scheduleWords";
 
 const now = new Date(2026, 10, 25, 8, 0);
 const at = (day: number, hours: number, minutes = 0) => new Date(2026, 10, day, hours, minutes).toISOString();
@@ -27,5 +27,17 @@ describe("a schedule that can be saved", () => {
     expect(isComplete(draft)).toBe(true);
     expect(isComplete({ ...draft, title: "  " })).toBe(false);
     expect(isComplete({ ...draft, cadence: { ...draft.cadence, weekdays: [] } })).toBe(false);
+  });
+});
+
+describe("STARTERS", () => {
+  // Inside Conduit a hired agent has no tool that lists projects, reads or starts a
+  // session, or asks a lead (sidecars/agents/src/leads/appTools.ts, `embedded`). A starter
+  // that names one is a schedule that cannot do its job.
+  it("asks only for what a hired agent can do inside Conduit", () => {
+    for (const starter of STARTERS) {
+      expect(starter.prompt, starter.title).not.toMatch(/\bsessions?\b|\blead\b|\bboard\b|every project|each project|\brooms?\b/i);
+      expect(isComplete(starter), starter.title).toBe(true);
+    }
   });
 });
