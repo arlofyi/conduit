@@ -3571,6 +3571,18 @@ fn set_auto_save_menu(app: tauri::AppHandle, checked: bool) {
     }
 }
 
+/// Grey out View → Canvas, Task Board and Continuity View while their view is switched
+/// off in Settings. The window calls this once it has read the three switches and on
+/// every change; the menu is one per app, and the switches are per machine.
+#[tauri::command]
+fn set_view_menu(app: tauri::AppHandle, canvas: bool, board: bool, continuity: bool) {
+    if let Some(items) = app.try_state::<menu::ViewPageItems<tauri::Wry>>() {
+        let _ = items.canvas.set_enabled(canvas);
+        let _ = items.board.set_enabled(board);
+        let _ = items.continuity.set_enabled(continuity);
+    }
+}
+
 #[tauri::command(async)]
 fn stat_file(path: String) -> fsops::FileStat {
     fsops::stat_file(&path)
@@ -4660,6 +4672,7 @@ pub fn run() {
             read_file,
             write_file,
             set_auto_save_menu,
+            set_view_menu,
             stat_file,
             create_file,
             create_dir,

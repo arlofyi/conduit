@@ -37,12 +37,14 @@ import {
   followActiveTab,
   isWorkspaceRoute,
   mirrorOf,
+  centerModeOf,
   projectModeOf,
   projectRoute,
   routeOfGlobalView,
   sameMirror,
   type Mirror,
 } from "./routeMirror";
+import { pageKindOf, shortcutAction } from "./shortcutScope";
 import { parseAutoSaveMode, saveRefusal, type AutoSaveMode } from "./autoSave";
 import { parseLspChoices, parseLspPref, type LspChoice, type LspPref } from "./lsp/lspModel";
 import { insertTabAt, joinGroup, openBeside, repairLayout } from "./layout";
@@ -1732,6 +1734,8 @@ interface AppState {
   removeRootChat: (id: string) => Promise<void>;
   openRootChat: (id: string) => Promise<void>;
   closeRootChat: () => void;
+  /** Leave the page showing when it is not a project's panes (see the action). */
+  leavePage: () => void;
   sendRootChat: (id: string, text: string) => Promise<void>;
   stopRootChat: (id: string) => Promise<void>;
   setWorkspaceRoot: (v: string) => void;
@@ -3924,6 +3928,18 @@ export const useStore = create<AppState>((set, get) => {
     // Leaves a room, a Now/Work/Docs view, an agent's chat, a Lead or a plugin's page for
     // the workspace under it (else home), as clearing both cover fields did before routes.
     // It never closed the canvas, and still does not.
+    // "Close what is on screen" for a page that is not a project's panes (Cmd+W there):
+    // a cover goes back to the workspace under it, the canvas to the last project, a
+    // board or Continuity view to its project's panes. Home and panes: nothing to leave.
+    leavePage: () => {
+      const here = router.current();
+      const kind = pageKindOf(here);
+      if (kind === "cover" || kind === "lead") go(leaveCover());
+      else if (kind === "canvas") go(canvasExit());
+      else if (here.name === "project" && kind === "projectView")
+        go(routeToProject(here.projectId, "panes"));
+    },
+
     closeRootChat: () => {
       const here = router.current().name;
       if (
@@ -4440,8 +4456,12 @@ export const useStore = create<AppState>((set, get) => {
       await Promise.all(Object.keys(s.dirty).map((p) => s.saveFile(p)));
     },
 
+    // Both tab switches act on the tabs in front, so only on a panes page
+    // (`shortcutScope.ts`). Under a room or Now, `selectedProjectId` is the LAST project:
+    // switching its tab there cleared a needs-you mark and unparked a session unseen.
     cycleTab: (delta) => {
       const s = get();
+      if (shortcutAction(pageKindOf(router.current()), "cycle-tab").do !== "run") return;
       if (!s.selectedProjectId) return;
       const g = activeGroup(s.layouts[s.selectedProjectId]);
       if (!g) return;
@@ -4451,6 +4471,7 @@ export const useStore = create<AppState>((set, get) => {
 
     activateTabAt: (index) => {
       const s = get();
+      if (shortcutAction(pageKindOf(router.current()), "tab-digit").do !== "run") return;
       if (!s.selectedProjectId) return;
       const g = activeGroup(s.layouts[s.selectedProjectId]);
       if (!g || g.tabs.length === 0) return;
@@ -5503,7 +5524,14 @@ export const useStore = create<AppState>((set, get) => {
         return { canvas: next };
       }),
     toggleCenterMode: (projectId, target = "board") => {
-      const cur = get().centerMode[projectId] ?? "terminals";
+      // "Current" is what is on SCREEN. From a page that is not this project's (its Lead,
+      // a palette row under a room) the stored mode may already be `target`, and toggling
+      // that would open the panes when the person asked for the board.
+      const here = router.current();
+      const cur =
+        here.name === "project" && here.projectId === projectId
+          ? centerModeOf(here.mode)
+          : "terminals";
       get().setCenterMode(projectId, toggledMode(cur, target, prefsOf()));
     },
     setBoard: (projectId, snapshot) =>
