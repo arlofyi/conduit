@@ -41,7 +41,7 @@ import { CanvasControls } from "./CanvasView";
 import { effectiveCenterMode } from "../centerViews";
 import { ContextMeter } from "./ContextMeter";
 import { ContextRing } from "./ContextRing";
-import { modelLabel, statusWord, tabShown } from "../sessionHeader";
+import { modelLabel, offTabs, statusWord, tabShown } from "../sessionHeader";
 import { AGENTS } from "../agents";
 import { useOrchestrationDisplay } from "../hooks/useOrchestrationDisplay";
 import { TerminalIcon, FileIcon, CodeIcon, CloseIcon } from "./Icons";
@@ -718,8 +718,7 @@ export function GroupTabStrip({
     : null;
 
   /** A session that has been turned off. Its tab is left off the row (`tabShown`). */
-  const isOff = (t: WsTab): boolean =>
-    t.kind === "session" && !!findSession(projects, t.ref)?.session.stopped;
+  const isOff = offTabs((id) => !!findSession(projects, id)?.session.stopped);
 
   const label = (t: WsTab): string =>
     t.kind === "session"

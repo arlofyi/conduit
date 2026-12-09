@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { WsTab } from "./store";
-import { modelLabel, nearestOnRef, statusWord, tabShown } from "./sessionHeader";
+import {
+  cycleShownRef,
+  modelLabel,
+  nearestOnRef,
+  offTabs,
+  shownTabAt,
+  shownTabs,
+  statusWord,
+  tabShown,
+} from "./sessionHeader";
 
 const s = (ref: string): WsTab => ({ kind: "session", ref });
 const f = (ref: string): WsTab => ({ kind: "file", ref });
@@ -79,5 +88,41 @@ describe("statusWord", () => {
     expect(statusWord("done", false).text).toBe("done");
     expect(statusWord(undefined, false).text).toBe("idle");
     expect(statusWord("idle", false).text).toBe("idle");
+  });
+});
+
+describe("the tab keys walk the tabs the row draws", () => {
+  // A, B (stopped, hidden), C, a file, D (stopped, hidden).
+  const tabs = [s("a"), s("b"), s("c"), f("/x.ts"), s("d")];
+  const off = offTabs((id) => id === "b" || id === "d");
+  it("draws the tabs that are on, and the active one even when it is off", () => {
+    expect(shownTabs(tabs, "a", off).map((t) => t.ref)).toEqual(["a", "c", "/x.ts"]);
+    expect(shownTabs(tabs, "b", off).map((t) => t.ref)).toEqual(["a", "b", "c", "/x.ts"]);
+  });
+  it("Ctrl+Tab steps over a hidden tab, both ways, and wraps", () => {
+    expect(cycleShownRef(tabs, "a", 1, off)).toBe("c");
+    expect(cycleShownRef(tabs, "c", -1, off)).toBe("a");
+    expect(cycleShownRef(tabs, "/x.ts", 1, off)).toBe("a");
+    expect(cycleShownRef(tabs, "a", -1, off)).toBe("/x.ts");
+  });
+  it("leaves a stopped active tab for its drawn neighbour", () => {
+    expect(cycleShownRef(tabs, "b", 1, off)).toBe("c");
+    expect(cycleShownRef(tabs, "b", -1, off)).toBe("a");
+  });
+  it("has nowhere to go with fewer than two tabs drawn", () => {
+    expect(cycleShownRef([s("a"), s("b")], "a", 1, off)).toBeNull();
+    expect(cycleShownRef([], null, 1, off)).toBeNull();
+  });
+  it("a digit is the Nth tab on the row, and 9 the last", () => {
+    expect(shownTabAt(tabs, "a", 1, off)).toBe("a");
+    expect(shownTabAt(tabs, "a", 2, off)).toBe("c"); // not hidden B
+    expect(shownTabAt(tabs, "a", 3, off)).toBe("/x.ts");
+    expect(shownTabAt(tabs, "a", 4, off)).toBeNull();
+    expect(shownTabAt(tabs, "a", 9, off)).toBe("/x.ts"); // not hidden D
+    expect(shownTabAt([], null, 1, off)).toBeNull();
+    expect(shownTabAt(tabs, "a", 0, off)).toBeNull();
+  });
+  it("a file tab is never off", () => {
+    expect(offTabs(() => true)(f("/x.ts"))).toBe(false);
   });
 });

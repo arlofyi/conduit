@@ -338,6 +338,9 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — completion details come from the right language server.** With a Rust and a
   TypeScript server both running, the documentation for a suggestion could be asked of the
   wrong one and come back empty.
+- **Fixed — tab keys follow the tabs you can see.** Ctrl+Tab and ⌘1 to ⌘9 (Alt+1 to 9 on
+  Windows and Linux) counted the hidden tabs of stopped sessions, so ⌘2 could land on a
+  stopped session instead of the second tab in the row.
 
 ## 0.60.1 — 2026-12-08
 

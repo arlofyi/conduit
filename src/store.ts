@@ -57,7 +57,7 @@ import {
   type GridNode,
   type Side,
 } from "./grid";
-import { nearestOnRef } from "./sessionHeader";
+import { cycleShownRef, nearestOnRef, offTabs, shownTabAt, type IsOff } from "./sessionHeader";
 import { pushDiff, popDiff, closeDiffs, diffQueueState, type PendingDiff } from "./ideBridge";
 import { chatDrafts, diffDrafts } from "./drafts";
 import { mergeSlices } from "./storeSync";
@@ -76,7 +76,6 @@ import {
 import * as registry from "./monaco/registry";
 import { list as listExtensions, subscribe as subscribeExtensions } from "./extensions/registry";
 import {
-  cycleTabRef,
   moveTab as reduceMoveTab,
   reopenTabAt as reduceReopenTabAt,
   splitTab as reduceSplitTab,
@@ -2520,8 +2519,7 @@ export const useStore = create<AppState>((set, get) => {
    *  what makes the tab go. Layout only: it must not unpark or start what it lands on. */
   const refocusAwayFromStopped = () => {
     const { projects, layouts } = get();
-    const isOff = (t: WsTab) =>
-      t.kind === "session" && !!findSession(projects, t.ref)?.session.stopped;
+    const isOff = stoppedTabs(projects);
     for (const [pid, l] of Object.entries(layouts)) {
       const moves = l.groups
         .map((g) => [g.id, nearestOnRef(g.tabs, g.activeRef, isOff)] as const)
@@ -4443,7 +4441,8 @@ export const useStore = create<AppState>((set, get) => {
       if (!s.selectedProjectId) return;
       const g = activeGroup(s.layouts[s.selectedProjectId]);
       if (!g) return;
-      const ref = cycleTabRef(g, delta);
+      // Along the tabs the row draws: a stopped session's hidden tab is not a stop.
+      const ref = cycleShownRef(g.tabs, g.activeRef, delta, stoppedTabs(s.projects));
       if (ref) s.setActiveTab(s.selectedProjectId, g.id, ref);
     },
 
@@ -4451,10 +4450,10 @@ export const useStore = create<AppState>((set, get) => {
       const s = get();
       if (!s.selectedProjectId) return;
       const g = activeGroup(s.layouts[s.selectedProjectId]);
-      if (!g || g.tabs.length === 0) return;
-      const i = index >= 9 ? g.tabs.length - 1 : index - 1;
-      if (i >= g.tabs.length) return;
-      s.setActiveTab(s.selectedProjectId, g.id, g.tabs[i].ref);
+      if (!g) return;
+      // The Nth tab ON THE ROW (9 = the last), not the Nth in the layout.
+      const ref = shownTabAt(g.tabs, g.activeRef, index, stoppedTabs(s.projects));
+      if (ref) s.setActiveTab(s.selectedProjectId, g.id, ref);
     },
 
     toggleMaximizeGroup: (projectId) =>
@@ -5716,6 +5715,11 @@ subscribeExtensions("themes", () => {
 // ---- selectors / helpers ----
 export function liveState(live: Record<string, LiveState>, id: string): LiveState {
   return live[id] ?? EMPTY_LIVE;
+}
+
+/** Which tabs' sessions are turned off, for the tab row's rules (`sessionHeader.ts`). */
+function stoppedTabs(projects: Project[]): IsOff {
+  return offTabs((id) => !!findSession(projects, id)?.session.stopped);
 }
 
 export function findSession(
