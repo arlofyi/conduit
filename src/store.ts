@@ -509,6 +509,26 @@ export interface LiveState {
   updatedAt?: number;
   /** What a `needsInput` session is waiting for. Only meaningful at that status. */
   needsKind?: import("./statusRules").NeedsKind;
+  /**
+   * When the session ENTERED its current status, epoch ms. `updatedAt` moves every time
+   * the same status is asserted again (each tool call re-asserts `running`, a repeated
+   * notification re-asserts `needsInput`); this does not, so "working 12 min" and
+   * "waiting 4 min" on the Now page mean what they say.
+   */
+  since?: number;
+  /**
+   * The turn that just ended died on an API error (Claude's `StopFailure`): its short
+   * kind (`rate_limit`, `unknown`, ...; `nowList.failureKind`). Cleared by the next status
+   * a hook asserts; kept when a finished session is merely marked seen.
+   */
+  failed?: string;
+  /**
+   * The agent's process said goodbye (`sessionend`) and nothing has started since. Under
+   * tmux its pane is then a bare shell, so text sent to the session would run as a shell
+   * command: the Now page refuses a reply while this is set. Cleared by `sessionstart`
+   * and by any later status.
+   */
+  ended?: boolean;
 }
 
 const EMPTY_LIVE: LiveState = { status: "idle" };
@@ -2268,6 +2288,10 @@ interface AppState {
    *  `doneSeenIn`). Keeps `updatedAt`, so looking at a session never restarts the clock
    *  idle auto-stop counts from. */
   markSeen: (id: string) => void;
+  /** Mark a `done` session's turn as having ended on an error (`StopFailure`). */
+  setFailed: (id: string, kind: string) => void;
+  /** Record that a session's agent exited (`sessionend`), or that one started again. */
+  setEnded: (id: string, ended: boolean) => void;
   /** Apply the Rust stale-working sweep's verdict to the frontend's own `live` map. */
   markStale: (ids: string[]) => void;
   setActivity: (id: string, activity: string | undefined) => void;
@@ -5022,13 +5046,38 @@ export const useStore = create<AppState>((set, get) => {
     cancelProjectRename: () => set({ editingProjectId: null }),
 
     setStatus: (id, status) =>
-      set((s) => ({
-        live: {
-          ...s.live,
-          // The kind belongs to ONE block: any new status ends it.
-          [id]: { ...(s.live[id] ?? EMPTY_LIVE), status, updatedAt: Date.now(), needsKind: undefined },
-        },
-      })),
+      set((s) => {
+        const cur = s.live[id];
+        const now = Date.now();
+        return {
+          live: {
+            ...s.live,
+            // The kind belongs to ONE block: any new status ends it. So does a failure:
+            // it describes the turn that ended, and the next status is a new fact.
+            [id]: {
+              ...(cur ?? EMPTY_LIVE),
+              status,
+              updatedAt: now,
+              since: cur?.status === status && cur.since !== undefined ? cur.since : now,
+              needsKind: undefined,
+              failed: undefined,
+              ended: undefined,
+            },
+          },
+        };
+      }),
+    setEnded: (id, ended) =>
+      set((s) => {
+        const cur = s.live[id];
+        if (!cur || !!cur.ended === ended) return {};
+        return { live: { ...s.live, [id]: { ...cur, ended: ended || undefined } } };
+      }),
+    setFailed: (id, kind) =>
+      set((s) => {
+        const cur = s.live[id];
+        if (cur?.status !== "done" || cur.failed === kind) return {};
+        return { live: { ...s.live, [id]: { ...cur, failed: kind } } };
+      }),
     setNeedsKind: (id, kind) =>
       set((s) => {
         const cur = s.live[id];

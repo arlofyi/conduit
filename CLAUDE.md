@@ -2969,6 +2969,59 @@ which project launched.
   is worse than none.
 - User-facing switch: `openBehavior` (`"last"` default | `"none"`), Settings → General.
 
+## Where the Now page lives
+
+`/now` is the page for acting on every session without opening it. Rules: `src/nowList.ts`
+(pure, tested, imports no store). Views: `src/now/`. Rust: `transcript_tail.rs`.
+
+- **Every decision is in `nowList.ts`**: which section a session is in and in what order
+  (`nowBoard`), the sidebar number (`needsYouCount`), the words for durations, the summary
+  and tally, who draws a held item (`heldOwner`), what a reply does (`replyPlan`), what a
+  key means (`nowKeyAction`). The views only draw.
+- **A session holding a question or permission is "Needs you" whatever its status.** A
+  held question leaves its session at `running` for about a minute (until `idle_prompt`).
+  `heldSessions` feeds both `nowBoard` and the sidebar's `needsYouCount`, so the number
+  beside Now equals the SESSION cards in that section. Proposals are cards there too and
+  are NOT in the number.
+- **One surface owns a held item** (`heldOwner`, asked through `now/useNowListed.ts`): on
+  the `now` route, a question, permission or proposal whose session or project Now lists
+  is drawn on its card and left out of `AskDock`, `PermissionDock` and `PendingDecisions`;
+  on every other route the docks are unchanged. Sudo, machine asks and pairing stay in
+  their docks on every route. The ask gate is untouched: `askGateOpen` already counts a
+  focused window.
+- **The cards embed `AskCard` / `PermissionCard` (`embedded`) and `DecisionCard`**, so the
+  answer model and its honest wording exist once. `embedded` drops the card's own name,
+  clock and 1 s timer; `.now-held` drops its frame.
+- **`LiveState.since` is when the status was ENTERED; `updatedAt` is re-stamped by every
+  tool call.** "Waiting 4 min" and "running 12 min" read `since`. `failed` (from
+  `stopfailure`, `failureKind`) and `ended` (from `sessionend`) are window-only and are
+  cleared by the next status.
+- **A reply goes through `now/nowActions.ts sendToSession`, the one place that types into
+  a session from this page.** Running: `pty_write` + `pasteAndSubmit`. No process and
+  Claude: the text becomes the session's first prompt (`restorePendingPrompt` +
+  `requestSessionStart`). Anything else is refused with the reason and the box keeps the
+  text. Never sent: to a session whose agent exited (`ended`: its tmux pane is a bare
+  shell and the text would run as a command), or to one showing a menu Conduit does not
+  hold (`needsWhat(...).canReply` false: text plus Enter answers a menu).
+- **`session_tail` reads the last 512 KB of a transcript, never the whole file**
+  (`session_transcript` reads all of it and SessionChat polls that). Last words are read
+  once per (session, status stamp) and cached (`useLastWords`); the peek panel reads on
+  open and on that session's hook events, never on a timer. Claude only, resolved through
+  `claude_conversation_id`.
+- **Peek mounts no terminal.** It draws `ChatRows`, the rich session view's own rows.
+- **Being on Now is not "in front" of any session**, so `done` stays until Open or
+  "Mark seen". Mark seen waits out `DONE_HOLDOFF_MS` (`markSeenAfterHoldoff`) so a late
+  tool hook cannot turn a seen session into a working one.
+- **Nothing on the page starts a session by itself.** Start, "Start and send" and Open are
+  clicks. One clock (`useClock`, 20 s) drives every duration; cards are memoized on their
+  own row's fields because the page re-renders on every hook event.
+- **"Up next" reads `/api/schedules` only** (`useAgentSchedules`), after the engine has
+  answered. Never `/api/now` or `/api/timeline`: those read every session's transcript.
+- **"Your tasks" is `NowTasksContext` (`now/tasks.ts`)**; with nothing provided the panel
+  and its tally cell are not drawn. `NowPage.tsx` is where a provider goes.
+- **The keys press the card's own buttons** (`data-now-action`), so a key cannot do what a
+  button cannot. Bare keys only, on the window in the bubble phase, never while typing.
+
 ## Where the welcome lives
 
 `src/welcome/` (the five steps, `FirstSteps.tsx` on Now, one stylesheet) + `setup_facts.rs`.

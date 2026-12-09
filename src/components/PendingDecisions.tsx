@@ -1,25 +1,21 @@
 import { useMemo } from "react";
 import { useStore } from "../store";
-import { summarize } from "../rootProposals";
+import { summarize, type PendingDecision } from "../rootProposals";
+import type { AvailabilityMap } from "../routing";
+import { useNowListed } from "../now/useNowListed";
 import { decisionRoute } from "../pendingDecisionRouting";
 import { agyRow, availabilityFrom, claudeRow, codexAvailabilityRows, commandCodeRow } from "../usageRows";
 
-/** Cards for work root chat wants to start. Rendered at the app root so an approval is
- *  reachable from anywhere, not only from the chat that asked. */
-export function PendingDecisions() {
-  const decisions = useStore((s) => s.pendingDecisions);
-  const approve = useStore((s) => s.approveDecision);
-  const deny = useStore((s) => s.denyDecision);
-  const decisionRoutes = useStore((s) => s.decisionRoutes);
+/** The account-health collapse and the low threshold every proposal card routes by: the
+ *  exact ones NewSessionDialog uses, so a card can never decide an agent is spent while
+ *  its meter still reads green. */
+export function useDecisionRouting(): { availability: AvailabilityMap; threshold: number } {
   const detected = useStore((s) => s.agents);
   const claudeUsage = useStore((s) => s.claudeUsage);
   const agyMap = useStore((s) => s.agyUsageByAccount);
   const commandCodeUsage = useStore((s) => s.commandCodeUsage);
   const codexUsage = useStore((s) => s.codexUsage);
   const lowThresholdPct = useStore((s) => s.usagePrefs.lowThresholdPct);
-
-  // The exact account-health collapse NewSessionDialog uses, so a card can never decide
-  // an agent is spent while its meter still reads green.
   const availability = useMemo(
     () =>
       availabilityFrom(detected, [
@@ -30,64 +26,88 @@ export function PendingDecisions() {
       ]),
     [detected, claudeUsage, agyMap, commandCodeUsage, codexUsage],
   );
-  const threshold = useMemo(
-    () => Math.max(0, Math.min(1, lowThresholdPct / 100)),
-    [lowThresholdPct],
+  const threshold = useMemo(() => Math.max(0, Math.min(1, lowThresholdPct / 100)), [lowThresholdPct]);
+  return { availability, threshold };
+}
+
+/** One proposal: what the room wants started, as which agent, and the two answers. The
+ *  floating stack and the Now page both draw this, so the routing rule and its wording
+ *  exist once. `flush` drops the card's own border and shadow for a caller that supplies
+ *  the frame. */
+export function DecisionCard({
+  decision: d,
+  availability,
+  threshold,
+  flush = false,
+}: {
+  decision: PendingDecision;
+  availability: AvailabilityMap;
+  threshold: number;
+  flush?: boolean;
+}) {
+  const approve = useStore((s) => s.approveDecision);
+  const deny = useStore((s) => s.denyDecision);
+  const decisionRoutes = useStore((s) => s.decisionRoutes);
+  // `decisionRoute` is the one place that decides whether "Start it" is enabled —
+  // a chat-named agent gets the same installed/quota test a routed one does, it
+  // just has no fallback behind it, so unusable there means disabled, not warned.
+  // It is handed the whole by-project map, not one table: picking the card's own
+  // project is part of the rule, and part of what the test pins.
+  const route = decisionRoute(d, decisionRoutes, availability, threshold);
+  return (
+    <div className={flush ? "decision-card decision-card-flush" : "decision-card"}>
+      <div className="decision-head">
+        Start work in <strong>{d.projectName}</strong>
+      </div>
+      <div className="decision-task">{summarize(d.task, 220)}</div>
+      <div className="decision-meta">
+        {route.agent ? (
+          <>
+            as <strong>{route.agent}</strong>
+            {route.source === "chat" ? " (chosen by the chat)" : " (by your routing)"}
+          </>
+        ) : route.unusableNamed ? (
+          <span className="decision-warn">
+            The chat asked for <strong>{route.unusableNamed.agent}</strong>, but{" "}
+            {route.unusableNamed.why}.
+          </span>
+        ) : route.routesPending ? (
+          // Not a verdict yet: this project's routing table is still in flight.
+          <span>Resolving your routing preferences…</span>
+        ) : (
+          <span className="decision-warn">
+            No agent available for this kind of work — install one or free up quota.
+          </span>
+        )}
+        {route.warning && <div className="decision-warn decision-route-note">{route.warning}</div>}
+      </div>
+      <div className="decision-actions">
+        <button onClick={() => void deny(d.id)}>Not now</button>
+        <button className="primary" disabled={!route.agent} onClick={() => void approve(d.id, route.agent!, route.model)}>
+          Start it
+        </button>
+      </div>
+    </div>
   );
+}
+
+/** Cards for work root chat wants to start. Rendered at the app root so an approval is
+ *  reachable from anywhere, not only from the chat that asked. On the Now page a proposal
+ *  for a project that page lists is drawn there, under "Needs you", and not here
+ *  (`heldOwner`). */
+export function PendingDecisions() {
+  const all = useStore((s) => s.pendingDecisions);
+  const onNow = useNowListed();
+  const decisions = useMemo(() => all.filter((d) => !onNow.project(d.projectId)), [all, onNow]);
+  const { availability, threshold } = useDecisionRouting();
 
   if (decisions.length === 0) return null;
 
   return (
     <div className="decision-stack">
-      {decisions.map((d) => {
-        // `decisionRoute` is the one place that decides whether "Start it" is enabled —
-        // a chat-named agent gets the same installed/quota test a routed one does, it
-        // just has no fallback behind it, so unusable there means disabled, not warned.
-        // It is handed the whole by-project map, not one table: picking the card's own
-        // project is part of the rule, and part of what the test pins.
-        const route = decisionRoute(d, decisionRoutes, availability, threshold);
-        return (
-          <div className="decision-card" key={d.id}>
-            <div className="decision-head">
-              Start work in <strong>{d.projectName}</strong>
-            </div>
-            <div className="decision-task">{summarize(d.task, 220)}</div>
-            <div className="decision-meta">
-              {route.agent ? (
-                <>
-                  as <strong>{route.agent}</strong>
-                  {route.source === "chat" ? " (chosen by the chat)" : " (by your routing)"}
-                </>
-              ) : route.unusableNamed ? (
-                <span className="decision-warn">
-                  The chat asked for <strong>{route.unusableNamed.agent}</strong>, but{" "}
-                  {route.unusableNamed.why}.
-                </span>
-              ) : route.routesPending ? (
-                // Not a verdict yet: this project's routing table is still in flight.
-                <span>Resolving your routing preferences…</span>
-              ) : (
-                <span className="decision-warn">
-                  No agent available for this kind of work — install one or free up quota.
-                </span>
-              )}
-              {route.warning && (
-                <div className="decision-warn decision-route-note">{route.warning}</div>
-              )}
-            </div>
-            <div className="decision-actions">
-              <button onClick={() => void deny(d.id)}>Not now</button>
-              <button
-                className="primary"
-                disabled={!route.agent}
-                onClick={() => void approve(d.id, route.agent!, route.model)}
-              >
-                Start it
-              </button>
-            </div>
-          </div>
-        );
-      })}
+      {decisions.map((d) => (
+        <DecisionCard key={d.id} decision={d} availability={availability} threshold={threshold} />
+      ))}
     </div>
   );
 }
