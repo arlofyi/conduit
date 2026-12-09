@@ -3,6 +3,9 @@ import {
   stoppedOwns,
   stoppedStatus,
   chipFor,
+  LSP_LANGUAGES,
+  serverNameFor,
+  startQuestion,
   completionInsert,
   completionKindName,
   completionList,
@@ -63,6 +66,28 @@ describe("when a server may start", () => {
     expect(chipFor("start", status("missing", "npm install -g x"))?.title).toContain("npm install -g x");
     expect(chipFor("start", status("failed", "boom"))?.title).toBe("boom");
     expect(chipFor("start", status("none"))).toBeNull();
+  });
+  it("names the server before one runs, per language", () => {
+    expect(chipFor("ask", null, "rust")?.label).toBe("Start rust-analyzer");
+    expect(chipFor("ask", null, "rust")?.title).toMatch(/^For this file: rust-analyzer\. /);
+    expect(chipFor("ask", null, "typescript")?.label).toBe("Start TypeScript server");
+    expect(chipFor("ask", null, "javascript")?.title).toContain("typescript-language-server");
+    // No language known: the old words, and no invented name.
+    expect(chipFor("ask", null)?.label).toBe("Start language server");
+    expect(chipFor("ask", null, "python")?.title).not.toContain("For this file");
+    expect(serverNameFor("python")).toBeNull();
+    for (const id of LSP_LANGUAGES) expect(serverNameFor(id), id).not.toBeNull();
+  });
+  it("asks about the server this file needs and says the yes covers the project", () => {
+    expect(startQuestion("rust")).toContain("This file needs rust-analyzer.");
+    expect(startQuestion("typescript")).toContain("covers TypeScript, JavaScript and Rust");
+    expect(startQuestion(null)).not.toContain("This file needs");
+  });
+  it("names a missing or failed server in the chip itself", () => {
+    expect(chipFor("start", status("missing", "x"))?.label).toBe("No tsc --lsp");
+    expect(chipFor("start", status("missing", "x"))?.title).toBe("Tsc --lsp is not installed. To install: x");
+    expect(chipFor("start", status("failed", "boom"))?.label).toBe("tsc --lsp failed");
+    expect(chipFor("start", { ...status("failed"), server: null })?.label).toBe("Language server failed");
   });
   it("gives a missing server's install line as text to copy, not only a tooltip", () => {
     const chip = chipFor("start", status("missing", "npm install -g x"));

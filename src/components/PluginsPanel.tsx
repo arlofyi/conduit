@@ -1,3 +1,4 @@
+import { reportError } from "../reportError";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -9,7 +10,7 @@ import { appPluginHost } from "../plugins/app/host";
 import { canApprove, rowState } from "../plugins/app/boot";
 import { runtimeOf } from "../plugins/types";
 import type { PluginDescriptor, PluginManifest, PluginPermission } from "../plugins/types";
-import { failureLine, removeQuestion } from "../plugins/panelWords";
+import { failureLine, removeQuestion, restartChoice, SAFE_MODE_NOTICE } from "../plugins/panelWords";
 import { confirmDialog } from "../confirmDialog";
 import { Badge, Button, ButtonRow, Notice, Switch } from "./ui";
 
@@ -55,10 +56,15 @@ export function PluginsPanel() {
 
   // Something the person asked for did not happen: said on the page, never only in the console.
   const [actionError, setActionError] = useState<string | null>(null);
+  /** The line for the page; the raw reason goes to the local log. */
+  const said = (what: string, e: unknown) => {
+    reportError("error", e, "plugins");
+    return failureLine(what, e);
+  };
   /** Runs one action; a refusal (from Rust, or a plugin that would not stop) is shown. */
   const run = (what: string, action: () => Promise<unknown>) => {
     setActionError(null);
-    void action().catch((e) => setActionError(failureLine(what, e)));
+    void action().catch((e) => setActionError(said(what, e)));
   };
 
   useEffect(() => { run("read the plugins folder", () => refreshAndSyncPlugins()); }, []);
@@ -100,7 +106,7 @@ export function PluginsPanel() {
     try {
       await removePlugin(d.id);
     } catch (e) {
-      setActionError(failureLine(`remove ${name}`, e));
+      setActionError(said(`remove ${name}`, e));
       // Part of the folder may be gone: show what is really there now.
       void refresh().catch(() => {});
     } finally {
@@ -114,14 +120,16 @@ export function PluginsPanel() {
     ? (plugins.find((p) => p.id === boot.crashed)?.manifest?.name ?? boot.crashed)
     : null;
 
-  const restartSafe = async () => {
+  const restart = restartChoice(safeMode);
+  const restartNow = async () => {
     setRestarting(true);
     setRestartError(null);
     try {
-      await invoke("plugin_safe_restart");
+      // Without the marker a restart is an ordinary start: plugins come back.
+      if (restart.safe) await invoke("plugin_safe_restart");
       await relaunch();
     } catch (e) {
-      setRestartError(e instanceof Error ? e.message : String(e));
+      setRestartError(said("restart Conduit", e));
       setRestarting(false);
     }
   };
@@ -158,9 +166,9 @@ export function PluginsPanel() {
         Plugins extend Conduit. A sandboxed plugin gets only the access you grant. A full-access plugin runs as part of Conduit.
       </p>
       {safeMode && (
-        <Notice tone="warn">Plugins are off for this launch.</Notice>
+        <Notice tone="warn">{SAFE_MODE_NOTICE}</Notice>
       )}
-      {restartError && <Notice tone="error">Could not restart: {restartError}</Notice>}
+      {restartError && <Notice tone="error">{restartError}</Notice>}
       {crashedName && (
         <Notice tone="warn">{crashedName} was turned off because Conduit closed while it was starting.</Notice>
       )}
@@ -170,7 +178,7 @@ export function PluginsPanel() {
         </Button>
         <Button variant="secondary" onClick={() => run("read the plugins folder", () => refreshAndSyncPlugins())}>Rescan</Button>
         <Button variant="danger" onClick={() => run("turn every plugin off", () => setAll(false))}>Disable all</Button>
-        <Button variant="secondary" disabled={restarting} onClick={() => void restartSafe()}>Restart without plugins</Button>
+        <Button variant="secondary" disabled={restarting} onClick={() => void restartNow()}>{restart.label}</Button>
       </ButtonRow>
       {actionError && <Notice tone="error">{actionError}</Notice>}
       <div className="tw:mt-2 tw:flex tw:items-center tw:gap-2 tw:text-note tw:text-mid">

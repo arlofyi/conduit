@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
@@ -120,7 +121,7 @@ export function OrchestrationPanel({ openRouting }: { openRouting: () => void })
     let active = true;
     void invoke<PolicyView>("orchestration_policy_view", { projectId: scopeId })
       .then((v) => { if (active) { setLoaded({ scopeId, view: v }); setError(""); } })
-      .catch((e) => { if (active) setError(String(e)); });
+      .catch((e) => { if (active) setError(explain("read the orchestration rules", e, "orchestration")); });
     return () => { active = false; };
   }, [scopeId]);
 
@@ -129,20 +130,22 @@ export function OrchestrationPanel({ openRouting }: { openRouting: () => void })
       const updated = await invoke<PolicyView>("set_orchestration_overlay", { projectId: scopeId, overlay });
       setLoaded({ scopeId, view: updated });
       setError("");
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(explain("save that rule", e, "orchestration")); }
   }
 
   async function exportJson() {
     try { setJson(await invoke<string>("export_orchestration_policy")); setPreview(null); setError(""); }
-    catch (e) { setError(String(e)); }
+    catch (e) { setError(explain("export the rules", e, "orchestration")); }
   }
 
   async function copyJson() {
     try {
-      await navigator.clipboard.writeText(json);
+      // Through Rust, as every other copy: WebKit refuses the web clipboard once the
+      // click's gesture is over.
+      await invoke("clipboard_write_text", { text: json });
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(explain("copy the rules", e, "copy")); }
   }
 
   async function inspectImport() {

@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { BoardSessionAccess } from "./BoardSessionAccess";
 import { useEffect, useState } from "react";
 import { desktopOs, shiftShortcut } from "../platform";
@@ -71,7 +72,7 @@ export function GeneralSettings() {
     try {
       setShim(await invoke<ShimStatus>(cmd));
     } catch (e) {
-      setShimError(String(e));
+      setShimError(explain("change the conduit command", e, "cli-shim"));
     }
   };
 
@@ -237,7 +238,7 @@ export function GeneralSettings() {
         title="Canvas"
         checked={canvasEnabled}
         onChange={setCanvasEnabled}
-        detail={`The global board you arrange sessions on by hand (${shiftShortcut(desktopOs(navigator.userAgent), "C")}). Off hides its button, shortcut and palette entry. Your board is kept and comes back when you turn this on.`}
+        detail={`One canvas across every project, where you arrange sessions by hand (${shiftShortcut(desktopOs(navigator.userAgent), "C")}). Off hides its button, shortcut and palette entry. Your canvas is kept and comes back when you turn this on.`}
       />
       <SettingRow
         id="board-enabled"

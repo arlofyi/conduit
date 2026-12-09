@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { explain, openExternal } from "../tell";
 import { listen } from "@tauri-apps/api/event";
 import { Button, Notice, SettingRow } from "./ui";
 import {
@@ -62,14 +63,14 @@ export function MobilePanel() {
     setError(null);
     invoke("mobile_set_enabled", { on })
       .then(refreshCfg)
-      .catch((e) => setError(String(e)));
+      .catch((e) => setError(explain(on ? "turn mobile access on" : "turn mobile access off", e, "mobile")));
   };
 
   const setMirroring = (on: boolean) => {
     setError(null);
     invoke("mobile_set_mirroring", { on })
       .then(refreshCfg)
-      .catch((e) => setError(String(e)));
+      .catch((e) => setError(explain("change that setting", e, "mobile")));
   };
 
   const revoke = (id: string) => {
@@ -77,7 +78,7 @@ export function MobilePanel() {
     setRevoking(null);
     invoke<boolean>("mobile_revoke_device", { id })
       .then(refreshCfg)
-      .catch((e) => setError(String(e)));
+      .catch((e) => setError(explain("remove that phone", e, "mobile")));
   };
 
   return (
@@ -90,7 +91,7 @@ export function MobilePanel() {
         control={
           row?.action ? (
             row.action === "install" ? (
-              <Button variant="secondary" onClick={() => void invoke("open_external", { url: "https://tailscale.com/download" })}>
+              <Button variant="secondary" onClick={() => openExternal("https://tailscale.com/download")}>
                 Install Tailscale
               </Button>
             ) : (
@@ -99,7 +100,7 @@ export function MobilePanel() {
                 onClick={() => {
                   setError(null);
                   // Linux has no Tailscale app; Rust answers with the command to run instead.
-                  invoke("tailscale_open_app").catch((e) => setError(String(e)));
+                  invoke("tailscale_open_app").catch((e) => setError(explain("open Tailscale", e, "mobile")));
                 }}
               >
                 Open Tailscale
@@ -180,7 +181,7 @@ function PairCard({ now, running, onPaired }: { now: number; running: boolean; o
         setStartedAt(nowSecs());
         setCard((c) => pairCardStep(c, { t: "start" }));
       })
-      .catch((e) => setErr(String(e)));
+      .catch((e) => setErr(explain("make a pairing code", e, "mobile")));
   };
 
   // A scan spends the code on this computer at once, so the picture must go: a second phone

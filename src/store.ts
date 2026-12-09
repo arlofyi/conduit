@@ -80,6 +80,8 @@ import {
 } from "./welcome/welcomeState";
 import * as registry from "./monaco/registry";
 import { atOrUnder, movedPath } from "./paths";
+import { couldNot, rawText, sayFailure } from "./plainError";
+import { reportError } from "./reportError";
 import { list as listExtensions, subscribe as subscribeExtensions } from "./extensions/registry";
 import {
   moveTab as reduceMoveTab,
@@ -2288,7 +2290,8 @@ interface AppState {
   /** Increment the counter for one directory so only that folder re-lists. */
   bumpDir: (dirPath: string) => void;
   /** Rename/move on disk; blocks a dirty open buffer; reconciles a clean open tab. */
-  renamePath: (projectId: string, from: string, to: string) => Promise<void>;
+  /** Resolves true when the rename or move happened; a refusal is said in a toast. */
+  renamePath: (projectId: string, from: string, to: string) => Promise<boolean>;
   /** Permanent delete on disk; blocks a dirty open buffer; closes a clean open tab. */
   deletePath: (projectId: string, path: string) => Promise<void>;
 
@@ -4285,7 +4288,8 @@ export const useStore = create<AppState>((set, get) => {
         if (before) {
           set((st) => ({ pendingDecisions: addDecision(st.pendingDecisions, before) }));
         }
-        get().pushToast(`Could not start that work: ${String(e)}`, "error");
+        reportError("error", e, "approve-proposal");
+        get().pushToast(sayFailure("start that work", e), "error");
       }
     },
 
@@ -4416,20 +4420,31 @@ export const useStore = create<AppState>((set, get) => {
       // saved or discarded first. Only the path itself used to be asked, so renaming a
       // folder went ahead and left its edited files' tabs pointing at paths that were gone.
       const unsaved = Object.keys(get().dirty).filter((p) => atOrUnder(from, p));
+      // A move (drag onto another folder) keeps the name; a rename keeps the folder.
+      const moving = parentDir(from) !== parentDir(to);
       if (unsaved.length) {
-        void invoke("notify_user", {
-          title: "Conduit",
-          body: unsaved.includes(from)
-            ? "Save or discard changes before renaming this file."
-            : `Save or discard changes to the ${unsaved.length === 1 ? "open file" : `${unsaved.length} open files`} in this folder before renaming it.`,
-        }).catch(() => {});
-        return;
+        // In the window, not a system notification: that is posted outside the app and is
+        // dropped unseen when notifications are off, so the click looked dead.
+        get().pushToast(
+          unsaved.includes(from)
+            ? `Save or discard your changes to ${baseName(from)} before ${moving ? "moving" : "renaming"} it.`
+            : `Save or discard changes to the ${unsaved.length === 1 ? "open file" : `${unsaved.length} open files`} in this folder before ${moving ? "moving" : "renaming"} it.`,
+          "error",
+        );
+        return false;
       }
       try {
         await invoke("rename_path", { from, to });
       } catch (e) {
-        void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
-        return;
+        reportError("error", e, "file-rename");
+        get().pushToast(
+          couldNot(
+            moving ? `move "${baseName(from)}" there` : `rename "${baseName(from)}" to "${baseName(to)}"`,
+            e,
+          ),
+          "error",
+        );
+        return false;
       }
       // Every (clean) open tab on `from`, or on a file under it: close the old one, release
       // its model, open it where it is now.
@@ -4442,24 +4457,28 @@ export const useStore = create<AppState>((set, get) => {
       get().bumpDir(parentDir(from));
       const toParent = parentDir(to);
       if (toParent !== parentDir(from)) get().bumpDir(toParent);
+      return true;
     },
 
     deletePath: async (projectId, path) => {
       // Block as in renamePath: deleting a folder used to take its unsaved files with it.
       const unsaved = Object.keys(get().dirty).filter((p) => atOrUnder(path, p));
       if (unsaved.length) {
-        void invoke("notify_user", {
-          title: "Conduit",
-          body: unsaved.includes(path)
-            ? "Save or discard changes before deleting this file."
+        get().pushToast(
+          unsaved.includes(path)
+            ? `Save or discard your changes to ${baseName(path)} before deleting it.`
             : `Save or discard changes to the ${unsaved.length === 1 ? "open file" : `${unsaved.length} open files`} in this folder before deleting it.`,
-        }).catch(() => {});
+          "error",
+        );
         return;
       }
       try {
         await invoke("delete_path", { path });
       } catch (e) {
-        void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
+        reportError("error", e, "file-delete");
+        get().pushToast(couldNot(`delete "${baseName(path)}"`, e), "error");
+        // What is on disk may be part of it (a folder delete that stopped halfway).
+        get().bumpDir(parentDir(path));
         return;
       }
       // Close every clean open tab for what was deleted + release its model.
@@ -4539,7 +4558,8 @@ export const useStore = create<AppState>((set, get) => {
               get().pushToast(`Format on save skipped: ${outcome.message}`, "error");
             }
           } catch (e) {
-            get().pushToast(`Format on save skipped: ${String(e)}`, "error");
+            reportError("error", e, "format-on-save");
+            get().pushToast(`Format on save skipped. ${sayFailure("run the formatter", e)}`, "error");
           }
         }
         // The tab may have been closed (model disposed → entries.delete) while the async
@@ -4582,12 +4602,9 @@ export const useStore = create<AppState>((set, get) => {
           }
           return;
         }
-        // In the window as well as a system notification: the notification is not shown
-        // when the app has no permission for them, and a save that failed must be seen.
-        get().pushToast(`Could not save ${baseName(path)}: ${String(e)}`, "error");
-        void invoke("notify_user", { title: "Conduit", body: `Save failed: ${String(e)}` }).catch(
-          () => {},
-        );
+        // In the window, in plain words; the raw reason goes to the local log.
+        reportError("error", e, "file-save");
+        get().pushToast(couldNot(`save ${baseName(path)}`, e), "error");
       } finally {
         registry.saving.delete(path);
         // Settle the store on BOTH outcomes: success leaves it clean unless a
@@ -4797,7 +4814,8 @@ export const useStore = create<AppState>((set, get) => {
       try {
         outcome = await formatBuffer(path, project.path, model, get().formatConfig);
       } catch (e) {
-        get().pushToast(`Format failed: ${String(e)}`, "error");
+        reportError("error", e, "format");
+        get().pushToast(sayFailure("format this file", e), "error");
         return;
       }
       switch (outcome.kind) {
@@ -6088,7 +6106,8 @@ export async function openInVscode(dir: string): Promise<void> {
   try {
     await invoke("open_in_vscode", { dir });
   } catch (e) {
-    void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
+    // Rust's refusal here is already a sentence for a person, with the fix for this system.
+    useStore.getState().pushToast(rawText(e) || "VS Code could not be opened.", "error");
   }
 }
 

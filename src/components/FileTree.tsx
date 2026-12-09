@@ -10,6 +10,7 @@ import { desktopOs, revealLabel } from "../platform";
 // Separator-aware, so a path made here string-compares equal to the ones the tree lists
 // (Windows lists backslashes; a "/"-joined twin keyed a second tab for the same file).
 import { atOrUnder, canMoveInto, isUnder, joinPath } from "../paths";
+import { revealPath, tellCouldNot } from "../tell";
 
 export interface DirEntry {
   name: string;
@@ -32,9 +33,9 @@ interface TreeCtx {
   onContext: (e: MouseEvent, entry: DirEntry | null) => void;
   pending: Pending;
   renaming: string | null;
-  commitCreate: (name: string) => void;
+  commitCreate: (name: string) => Promise<boolean>;
   cancelCreate: () => void;
-  commitRename: (from: string, name: string) => void;
+  commitRename: (from: string, name: string) => Promise<boolean>;
   cancelRename: () => void;
   dropTarget: string | null;
   onRowDragStart: (e: DragEvent, path: string) => void;
@@ -158,28 +159,40 @@ export function FileTree({
     setPending({ parentDir: parent, kind });
   };
 
-  const commitCreate = async (raw: string) => {
+  // Both commits answer whether the inline row is finished. A refusal (the name is taken,
+  // the folder cannot be written) answers false and leaves the row open with the typed
+  // name in it, so the person changes it instead of starting again. The row used to be
+  // closed BEFORE the call, and the reason went to a system notification.
+  const commitCreate = async (raw: string): Promise<boolean> => {
     const p = pending;
-    setPending(null);
-    if (!p) return;
+    if (!p) return true;
     const name = raw.trim();
-    if (!name) return;
+    if (!name) {
+      setPending(null);
+      return true;
+    }
     const path = joinPath(p.parentDir, name);
     try {
       await invoke(p.kind === "file" ? "create_file" : "create_dir", { path });
     } catch (e) {
-      void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
-      return;
+      tellCouldNot(`create ${p.kind === "file" ? "the file" : "the folder"} "${name}"`, e, "file-create");
+      return false;
     }
+    setPending(null);
     bumpDir(p.parentDir);
     if (p.kind === "file") openFile(projectId, path);
+    return true;
   };
 
-  const commitRename = async (from: string, raw: string) => {
-    setRenaming(null);
+  const commitRename = async (from: string, raw: string): Promise<boolean> => {
     const name = raw.trim();
-    if (!name || name === baseName(from)) return;
-    await renamePath(projectId, from, joinPath(parentDir(from), name));
+    if (!name || name === baseName(from)) {
+      setRenaming(null);
+      return true;
+    }
+    const ok = await renamePath(projectId, from, joinPath(parentDir(from), name));
+    if (ok) setRenaming(null);
+    return ok;
   };
 
   const onDelete = async (entry: DirEntry) => {
@@ -305,9 +318,7 @@ export function FileTree({
           onDelete={onDelete}
           onRevealFinder={(path) => {
             setMenu(null);
-            void invoke("reveal_path", { path }).catch((e) => {
-              void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
-            });
+            revealPath(path);
           }}
         />
       )}
@@ -421,11 +432,25 @@ function InlineRow({
   depth: number;
   kind: "file" | "dir";
   initial?: string;
-  onCommit: (value: string) => void;
+  /** Resolves false when the name was refused: the row then stays open for another try. */
+  onCommit: (value: string) => Promise<boolean>;
   onCancel: () => void;
 }) {
   // Guards against Enter's commit being followed by blur's cancel.
   const done = useRef(false);
+  const commit = (input: HTMLInputElement) => {
+    if (done.current) return;
+    done.current = true;
+    void onCommit(input.value).then((finished) => {
+      if (finished) return;
+      // Refused: the reason is in a toast. Take the keyboard back, with the name selected.
+      done.current = false;
+      if (input.isConnected) {
+        input.focus();
+        input.select();
+      }
+    });
+  };
   return (
     <div
       className="tree-row"
@@ -449,9 +474,7 @@ function InlineRow({
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === "Enter") {
-            if (done.current) return;
-            done.current = true;
-            onCommit(e.currentTarget.value);
+            commit(e.currentTarget);
           } else if (e.key === "Escape") {
             e.preventDefault();
             done.current = true;

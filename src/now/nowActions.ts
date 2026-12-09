@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { findSession, useStore } from "../store";
 import { replyRefusal } from "../nowList";
 import { sendToSession as sendShared } from "../sessionSend";
@@ -37,7 +38,7 @@ export async function startSession(sessionId: string): Promise<void> {
   try {
     await st.requestSessionStart(found.project.id, sessionId);
   } catch (e) {
-    st.pushToast(`Could not start ${found.session.name}: ${String(e)}`, "error");
+    st.pushToast(explain(`start ${found.session.name}`, e, "now-start"), "error");
   }
 }
 
@@ -48,7 +49,7 @@ export async function stopSessionAsked(projectId: string, sessionId: string, nam
   try {
     await useStore.getState().stopSession(projectId, sessionId);
   } catch (e) {
-    useStore.getState().pushToast(`Could not stop ${name}: ${String(e)}`, "error");
+    useStore.getState().pushToast(explain(`stop ${name}`, e, "now-stop"), "error");
   }
 }
 

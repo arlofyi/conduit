@@ -7617,6 +7617,14 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
   color: var(--accent);
   background: var(--hover);
 }
+/* Off with a reason in its tooltip (no agents engine): still hoverable, so it is read. */
+.section-add[aria-disabled="true"],
+.section-add[aria-disabled="true"]:hover {
+  color: var(--text-dim);
+  background: none;
+  opacity: 0.4;
+  cursor: default;
+}
 
 /* The project's rolled-up status, at the right of its name. It never squeezes the name
    out: the name keeps flex: 1 and ellipsizes, this keeps its own width. */

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { useStore } from "../store";
+import { openExternal } from "../tell";
 import { Button, ButtonRow, SettingsSection } from "./ui";
 import { COUNTER_LABELS, displayPath, formatUptime } from "../diagnostics";
 import { REPO_SLUG, REPO_URL } from "../links";
@@ -22,10 +23,6 @@ interface DiagnosticsView {
 }
 
 const SITE_URL = "https://arlo.fyi";
-
-function openExternal(url: string) {
-  void invoke("open_external", { url }).catch(() => {});
-}
 
 export function AboutPanel() {
   const [version, setVersion] = useState("");
@@ -127,7 +124,9 @@ function DiagnosticsSection() {
     void invoke<DiagnosticsView>("diagnostics")
       .then((v) => {
         setView(v);
-        return navigator.clipboard.writeText(v.report);
+        // Through Rust: this runs after an await, so the click's gesture is over and
+        // WebKit refuses the web clipboard there.
+        return invoke("clipboard_write_text", { text: v.report });
       })
       .then(() => setNote("Copied. Paths under your home folder and anything that looks like a secret are redacted."))
       .catch(() => setNote("Could not copy."));

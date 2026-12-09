@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
@@ -253,7 +254,7 @@ function MachineEditor({
     try {
       onDone(await work());
     } catch (e) {
-      setError(String(e));
+      setError(explain("do that", e, "machines"));
     } finally {
       setBusy(false);
     }
@@ -298,7 +299,7 @@ function MachineEditor({
     try {
       setChecked(await invoke<MachineRun>("machine_check", { id: machine.id }));
     } catch (e) {
-      setError(String(e));
+      setError(explain("do that", e, "machines"));
     } finally {
       setChecking(false);
     }

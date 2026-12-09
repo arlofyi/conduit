@@ -6,6 +6,7 @@
  *   AgentsSection    the rows, for the sidebar
  *   AgentView        one agent's chat
  *   useHireAgent     opens the Hire dialog, for the host's own "+"
+ *   useAgentsProblem why nothing can be hired or connected right now, or null
  *   useLeadsAvailable  the engine answered, so a project's Lead can be opened
  *   useHiredAgents   how many are hired and how to hire one, or null with no engine
  *   LeadView         one project's Lead: its chat
@@ -18,7 +19,13 @@
  * The CSS these need is pulled in by src/tailwind.css (./tokens.css), not from here, so
  * its place in the cascade does not depend on which module is evaluated first.
  */
-export { AgentsProvider, useHireAgent, useHiredAgents, useLeadsAvailable } from "./features/workspace/AgentsProvider";
+export {
+  AgentsProvider,
+  useAgentsProblem,
+  useHireAgent,
+  useHiredAgents,
+  useLeadsAvailable,
+} from "./features/workspace/AgentsProvider";
 export { AgentsSection } from "./features/shell/AgentsSection";
 export { ServicesSection } from "./features/shell/ServicesSection";
 export { AgentView } from "./features/conversation/AgentView";

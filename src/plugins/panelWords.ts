@@ -1,3 +1,5 @@
+import { couldNot, looksTechnical, plainReason } from "../plainError";
+
 /**
  * Words for Settings, Plugins. Pure, so what the person is told before a plugin's files
  * are deleted is tested.
@@ -18,8 +20,25 @@ export function removeQuestion(plugin: { id: string; name?: string | null; dev?:
 /** What went wrong, for the notice on the page. `what` reads after "Could not". */
 export function failureLine(what: string, error: unknown): string {
   const reason = oneLine(error instanceof Error ? error.message : String(error ?? ""));
-  return reason ? `Could not ${what}: ${reason}` : `Could not ${what}.`;
+  if (!reason) return `Could not ${what}.`;
+  // The system's own text (an error number, a path) is said in words or not at all.
+  if (plainReason(reason) || looksTechnical(reason)) return couldNot(what, reason);
+  return `Could not ${what}: ${reason}`;
 }
+
+/**
+ * The page's one restart button. In a launch without plugins it must not offer "Restart
+ * without plugins" again: that was the only restart on the page, so the page had no way
+ * back. `safe` says whether the restart writes the marker that turns plugins off.
+ */
+export function restartChoice(safeMode: boolean): { label: string; safe: boolean } {
+  return safeMode ? { label: "Restart with plugins", safe: false } : { label: "Restart without plugins", safe: true };
+}
+
+/** Said while plugins are off for this launch. The marker lasts one launch; the
+ *  environment switch lasts until whoever set it takes it away, and the app cannot. */
+export const SAFE_MODE_NOTICE =
+  "Plugins are off for this launch. Restart Conduit to turn them back on. If Conduit was started with CONDUIT_SAFE_MODE set, they stay off until it is started without it.";
 
 function sep(dir: string): string {
   return dir.includes("\\") && !dir.includes("/") ? "\\" : "/";

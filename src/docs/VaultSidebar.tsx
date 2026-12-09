@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useDocsStore, type LeftTab } from "./docsStore";
@@ -97,7 +98,7 @@ function SearchTab() {
             setError(null);
           }
         })
-        .catch((e) => !stale && setError(String(e)));
+        .catch((e) => !stale && setError(explain("search your vault", e, "docs-search")));
     }, SEARCH_DEBOUNCE_MS);
     return () => {
       stale = true;

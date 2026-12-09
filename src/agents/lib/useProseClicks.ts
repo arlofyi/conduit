@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { COPY_CODE } from "./codeCopy";
 import { copyText } from "./copyText";
 import { linkAction } from "./proseLink";
@@ -21,7 +21,10 @@ const COPIED_MS = 1_400;
  *
  * A code block's "Copy" button copies the block.
  */
-export function useProseClicks(): void {
+export function useProseClicks(onLinkFailed?: (url: string) => void): void {
+  // Read through a ref so a new function from the host does not re-bind the listeners.
+  const failed = useRef(onLinkFailed);
+  failed.current = onLinkFailed;
   useEffect(() => {
     function onClick(event: MouseEvent) {
       const target = event.target as HTMLElement | null;
@@ -39,7 +42,7 @@ export function useProseClicks(): void {
 
       event.preventDefault();
       const action = linkAction(link.getAttribute("href"));
-      if (action.kind === "open") openOutside(action.url);
+      if (action.kind === "open") openOutside(action.url, (url) => failed.current?.(url));
     }
 
     document.addEventListener("click", onClick);
@@ -52,9 +55,13 @@ export function useProseClicks(): void {
   }, []);
 }
 
-function openOutside(url: string): void {
+/** A browser that could not be opened is the host's to say (`onFailed`): these screens
+ *  have no toast of their own, and a link that does nothing looks broken. */
+function openOutside(url: string, onFailed: (url: string) => void): void {
   if (inTauri()) {
-    void import("@tauri-apps/api/core").then(({ invoke }) => invoke("open_external", { url })).catch(() => undefined);
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke("open_external", { url }))
+      .catch(() => onFailed(url));
   } else window.open(url, "_blank", "noopener,noreferrer");
 }
 

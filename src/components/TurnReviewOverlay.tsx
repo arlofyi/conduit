@@ -8,6 +8,7 @@
 // `.term-host` that covers the terminal and never unmounts it. Read-only on purpose:
 // it never writes a file. "Open in editor" hands the file to the normal editor, where
 // any change is the user's own, explicit save.
+import { explain } from "../tell";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type * as Monaco from "monaco-editor";
@@ -47,7 +48,7 @@ export function TurnReviewOverlay({ sessionId }: { sessionId: string }) {
         setReview(r);
         setSelected((i) => Math.min(i, Math.max(0, r.files.length - 1)));
       })
-      .catch((e) => alive && setError(String(e)));
+      .catch((e) => alive && setError(explain("read the last turn", e, "turn-review")));
     return () => {
       alive = false;
     };

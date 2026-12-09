@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "react";
+import { browserFailure } from "./plainError";
+import { tellError } from "./tell";
 import type { SessionMoved } from "./appControl";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -143,6 +145,12 @@ function admitAsk(a: PendingAsk) {
     return;
   }
   s.addAsk(a);
+}
+
+/** A link in an agent's text could not be opened: the agents screens have no toast of
+ *  their own, so they hand the address here. Module-level, so its identity is stable. */
+function linkFailed(url: string): void {
+  tellError(browserFailure(url));
 }
 
 export default function App() {
@@ -1455,7 +1463,12 @@ export default function App() {
           Mounted ALWAYS and unconditionally. It sits above the page, so mounting or
           unmounting it on a condition would remount the page under it: every visible
           terminal would detach and re-attach, and the agents' own caches would reset. */}
-      <AgentsProvider selectedAgentId={openAgentId} onOpenAgent={openAgent} enabled={agentsEnabled}>
+      <AgentsProvider
+        selectedAgentId={openAgentId}
+        onOpenAgent={openAgent}
+        enabled={agentsEnabled}
+        onLinkFailed={linkFailed}
+      >
       {/* Draws nothing. Reports a finished session to the task it works on. */}
       <WorkSessionBridge />
       {/* Connected services <-> the MCP list. Always mounted, draws nothing. */}

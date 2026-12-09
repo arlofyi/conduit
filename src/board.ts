@@ -3,6 +3,7 @@
  *  decide. Rust (`src-tauri/src/tasks/mod.rs`) owns the files; nothing here is optimistic:
  *  the board shows the snapshot Rust returned and never a change that has not been saved. */
 
+import { looksTechnical, plainReason } from "./plainError";
 import type { BoardCard, BoardClaim, BoardColumn, BoardSnapshot, Presence, Stage } from "./store";
 
 // ---- Errors ---------------------------------------------------------------------------
@@ -18,7 +19,13 @@ export function boardErrorText(e: unknown, nameOf: (sessionId: string) => string
   if (raw === "card already has a workflow") return "This card already has a staged workflow.";
   if (raw === "card is not at a human gate" || raw === "no workflow")
     return "This card is no longer waiting on you. It moved on elsewhere.";
-  return raw || "The board did not answer.";
+  // Reachable from the gate buttons only when the card left its gate between two polls.
+  if (raw.startsWith("illegal outcome")) return "This card is no longer waiting on you. It moved on elsewhere.";
+  // A write that failed arrives as the system's own text (an error number, a path).
+  const reason = plainReason(raw);
+  if (reason) return `${reason[0].toUpperCase()}${reason.slice(1)}.`;
+  if (!raw || looksTechnical(raw)) return "The board did not answer.";
+  return raw;
 }
 
 // ---- Cards in columns -----------------------------------------------------------------

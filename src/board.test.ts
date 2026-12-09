@@ -215,7 +215,12 @@ describe("errors", () => {
   it("puts Rust's codes in words", () => {
     expect(boardErrorText("claimed-by:s-1", () => "Parser fix")).toBe("Parser fix holds this card.");
     expect(boardErrorText("card not found: abc")).toMatch(/no longer exists/);
-    expect(boardErrorText(new Error("disk full"))).toBe("disk full");
+    expect(boardErrorText(new Error("a column needs a name"))).toBe("a column needs a name");
+    expect(boardErrorText(new Error("disk full"))).toBe("The disk is full.");
     expect(boardErrorText("")).toBe("The board did not answer.");
+    // The system's own text is never shown: a known cause in words, the rest not at all.
+    expect(boardErrorText("Permission denied (os error 13)")).toMatch(/^Conduit is not allowed/);
+    expect(boardErrorText("expected value at line 1 column 1")).toBe("The board did not answer.");
+    expect(boardErrorText("illegal outcome Approved for stage Implementation")).toMatch(/no longer waiting on you/);
   });
 });

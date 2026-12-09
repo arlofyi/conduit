@@ -1,3 +1,4 @@
+import { explain, tellError } from "../tell";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { autocompletion, completionKeymap, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
@@ -26,7 +27,7 @@ import type { NoteRead, VaultIndex } from "./types";
 type WriteOutcome = { kind: "saved"; mtimeMs: number; size: number } | { kind: "conflict"; mtimeMs: number; size: number } | { kind: "missing" };
 
 function fail(e: unknown): void {
-  useStore.getState().pushToast(String(e), "error");
+  tellError(explain("finish that in your vault", e, "docs"));
 }
 
 // Colours for code inside fenced blocks, from Conduit's tokens.

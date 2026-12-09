@@ -77,6 +77,16 @@ export function useHiredAgents(): { count: number; hire: () => void } | null {
   }, [status, workspace, hire, count]);
 }
 
+/**
+ * Why nothing can be hired or connected right now, in the engine's own words ("This build
+ * of Conduit does not include the agents engine."), or null when the engine answered or
+ * has not been asked yet. For the host's "+" buttons: a dialog opened without an engine
+ * takes a name and a brief and only then says it cannot work. Never throws.
+ */
+export function useAgentsProblem(): string | null {
+  return use(StatusContext)?.error ?? null;
+}
+
 /** A function that opens the Hire dialog, for a "+" drawn by the host. */
 export function useHireAgent(): () => void {
   return useAgentsStatus().hire;
@@ -93,6 +103,8 @@ interface AgentsProviderProps {
    * terminal workspace, and taking it out would remount every terminal under it.
    */
   enabled: boolean;
+  /** A link in an agent's text could not be opened in the browser. The host says so. */
+  onLinkFailed?: (url: string) => void;
   children: ReactNode;
 }
 
@@ -108,12 +120,12 @@ export function AgentsProvider(props: AgentsProviderProps) {
   );
 }
 
-function Loaded({ selectedAgentId, onOpenAgent, enabled, children }: AgentsProviderProps) {
+function Loaded({ selectedAgentId, onOpenAgent, enabled, onLinkFailed, children }: AgentsProviderProps) {
   const projects = useProjects();
   const directChats = useDirectChats();
   const connection = useWorkspaceEvents(enabled);
   // Links and "Copy" buttons inside text an agent wrote. Once, for the whole window.
-  useProseClicks();
+  useProseClicks(onLinkFailed);
 
   // Switched on (or off) while running: everything read so far is for the other state.
   const { mutate: refetch } = useSWRConfig();

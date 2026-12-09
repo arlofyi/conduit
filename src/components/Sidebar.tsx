@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "../confirmDialog";
+import { openProfileWindow, tellError } from "../tell";
+import { worktreeLeft } from "../plainError";
 import { moveRefusal, moveTargets } from "../sessionMove";
 import { menuItemsFor } from "../extensions/select";
 import { PluginMenuItems } from "../plugins/app/menuItems";
@@ -36,7 +38,15 @@ import {
   type ProductEntry,
 } from "../sidebarArrange";
 import { ProductDialog } from "./ProductDialog";
-import { AgentsSection, ConnectDialog, ServicesSection, useHireAgent, useLeadsAvailable, useMyOpenTasks } from "../agents/index";
+import {
+  AgentsSection,
+  ConnectDialog,
+  ServicesSection,
+  useAgentsProblem,
+  useHireAgent,
+  useLeadsAvailable,
+  useMyOpenTasks,
+} from "../agents/index";
 import { leadIsOpen, offersConductor, projectNameClick } from "../leadClick";
 import { heldSessions, needsYouCount } from "../nowList";
 import { hiddenIds, workCountTitle } from "../workSessions";
@@ -194,10 +204,9 @@ export async function deleteSession(
         await worktreeRemove(found.project.path, session.worktreePath, dirty);
       } catch (e) {
         console.error("Worktree removal failed:", e);
-        void invoke("notify_user", {
-          title: "Conduit",
-          body: `Worktree not removed: ${e}`,
-        }).catch((err) => console.error("notify_user failed:", err));
+        // The session is removed below either way, so say where its folder still is: it is
+        // the person's own path, and the only way they will find what was left behind.
+        tellError(worktreeLeft(session.worktreePath, e), e, "worktree-remove");
       }
     }
   }
@@ -238,6 +247,9 @@ export function Sidebar() {
   );
   const openStart = useMemo(() => openReposStart(entries), [entries]);
   const hireAgent = useHireAgent();
+  // No engine (not in this build, or it did not start): both "+" are off and say why.
+  // Their dialogs would otherwise take a name and a brief before saying it cannot work.
+  const agentsProblem = useAgentsProblem();
   const agentsEnabled = useStore((s) => s.agentsEnabled);
   const [connecting, setConnecting] = useState(false);
   const openProductDialog = useStore((s) => s.openProductDialog);
@@ -393,14 +405,14 @@ export function Sidebar() {
             General): nothing here then asks for the engine, so nothing starts it. */}
         {agentsEnabled && (
           <>
-        <SectionLabel addTitle="Hire an agent" onAdd={hireAgent}>
+        <SectionLabel addTitle="Hire an agent" onAdd={hireAgent} offBecause={agentsProblem}>
           Agents
         </SectionLabel>
         <AgentsSection />
         {/* Services you connected (Sentry, Linear, ...): each is a chat, as an agent is.
             The same services are switched on for coding agents under Settings, MCP
             servers; servers you add by hand live only there. */}
-        <SectionLabel addTitle="Connect a service" onAdd={() => setConnecting(true)}>
+        <SectionLabel addTitle="Connect a service" onAdd={() => setConnecting(true)} offBecause={agentsProblem}>
           Services
         </SectionLabel>
         <ServicesSection />
@@ -560,15 +572,29 @@ function SectionLabel({
   children,
   addTitle,
   onAdd,
+  offBecause,
 }: {
   children: React.ReactNode;
   addTitle: string;
   onAdd: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  /** Set when the "+" cannot work right now: it is drawn off and its tooltip is this. */
+  offBecause?: string | null;
 }) {
+  const off = !!offBecause;
   return (
     <div className="section-label">
       <span>{children}</span>
-      <button className="section-add" title={addTitle} aria-label={addTitle} onClick={onAdd}>
+      {/* aria-disabled, not disabled: WebKit shows no tooltip on a disabled button, and
+          the tooltip is where the reason is. */}
+      <button
+        className="section-add"
+        title={off ? `${addTitle}: not available. ${offBecause}` : addTitle}
+        aria-label={addTitle}
+        aria-disabled={off || undefined}
+        onClick={(e) => {
+          if (!off) onAdd(e);
+        }}
+      >
         <PlusIcon size={12} />
       </button>
     </div>
@@ -689,7 +715,7 @@ function ProfileBar() {
               return;
             }
             if (target === windowProfile.profileId) return; // already this window
-            void invoke("open_profile_window", { profileId: target });
+            openProfileWindow(target);
           }}
         />
       )}
@@ -1869,10 +1895,7 @@ function SessionContextMenu() {
             },
       );
       if (!privateMode && !siloed) {
-        void invoke("notify_user", {
-          title: "Conduit",
-          body: "Marked sensitive. Enable Private mode (Settings → Security) for the silo to take effect.",
-        }).catch(() => {});
+        pushToast("Marked sensitive. Turn on Private mode (Settings, Security) for the silo to take effect.");
       }
     }
     closeMenu();
