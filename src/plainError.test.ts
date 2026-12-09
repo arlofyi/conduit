@@ -9,6 +9,7 @@ import {
   rawText,
   sayFailure,
   startGaveUp,
+  worktreeLeft,
 } from "./plainError";
 
 describe("plainReason", () => {
@@ -145,5 +146,16 @@ describe("sayFailure", () => {
       const said = sayFailure("do that", raw);
       expect(said).toMatch(/^Could not do that\. Try again/);
     }
+  });
+});
+
+describe("worktreeLeft", () => {
+  it("says the session went, the folder stayed, and where it is", () => {
+    expect(worktreeLeft("/p/.claude/worktrees/x", "fatal: '/p/x' contains modified or untracked files, use --force")).toBe(
+      "The session was removed, but its worktree was not: it has changes that are not committed. It is still at /p/.claude/worktrees/x.",
+    );
+    expect(worktreeLeft("/p/wt", "boom (os error 9999)")).toBe(
+      "The session was removed, but its worktree was not. It is still at /p/wt.",
+    );
   });
 });

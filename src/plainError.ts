@@ -117,3 +117,10 @@ export function mailAddress(href: string): string {
     return "";
   }
 }
+
+/** Said when a session was removed but its git worktree could not be. The path is the
+ *  person's own folder, and the only way they will find what was left behind. */
+export function worktreeLeft(path: string, e: unknown): string {
+  const reason = plainReason(e);
+  return `The session was removed, but its worktree was not${reason ? `: ${reason}` : ""}. It is still at ${path}.`;
+}

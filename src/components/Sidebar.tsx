@@ -3,7 +3,7 @@ import { NewSessionDialog } from "./NewSessionDialog";
 import { open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "../confirmDialog";
 import { openProfileWindow, tellError } from "../tell";
-import { couldNot } from "../plainError";
+import { worktreeLeft } from "../plainError";
 import { moveRefusal, moveTargets } from "../sessionMove";
 import { menuItemsFor } from "../extensions/select";
 import { PluginMenuItems } from "../plugins/app/menuItems";
@@ -206,11 +206,7 @@ export async function deleteSession(
         console.error("Worktree removal failed:", e);
         // The session is removed below either way, so say where its folder still is: it is
         // the person's own path, and the only way they will find what was left behind.
-        tellError(
-          `${couldNot("remove the session's worktree", e).replace(/\.$/, "")}. It is still at ${session.worktreePath}.`,
-          e,
-          "worktree-remove",
-        );
+        tellError(worktreeLeft(session.worktreePath, e), e, "worktree-remove");
       }
     }
   }
