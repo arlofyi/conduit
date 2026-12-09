@@ -6,6 +6,7 @@ import { useStore } from "../store";
 import { desktopOs } from "../platform";
 import { useMachines } from "../hooks/useMachines";
 import {
+  accessIsEmpty,
   accessLabel,
   draftFromNode,
   draftOf,
@@ -103,7 +104,7 @@ export function MachinesPanel() {
                 <span className="mach-row-tags">
                   {m.askFirst && <Badge tone="accent">Asks first</Badge>}
                   <Badge tone={m.signIn === "password" && !m.hasPassword ? "warn" : "neutral"}>{signInLabel(m)}</Badge>
-                  <Badge tone={m.projectIds.some((id) => projectNames[id]) ? "neutral" : "muted"}>{accessLabel(m, projectNames)}</Badge>
+                  <Badge tone={accessIsEmpty(m, projectNames) ? "muted" : "neutral"}>{accessLabel(m, projectNames)}</Badge>
                 </span>
               </button>
             ))}

@@ -370,6 +370,9 @@ All notable changes to Conduit are documented here. This project uses
   an agent, a service or a Lead was replying, the reply just stopped. The chat now says it
   lost touch and is reconnecting. A reply that finished while the connection was down is
   marked unread in the sidebar when it comes back.
+- **Fixed — a machine open to all projects is not shown as unused.** In Settings → Machines,
+  the access badge of a machine open to every project was dimmed like one no project can
+  use.
 
 ## 0.60.1 — 2026-12-08
 
