@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { desktopOs, shiftShortcut } from "../platform";
 import { invoke } from "@tauri-apps/api/core";
 import { tellCouldNot } from "../tell";
+import { choosePreview, mdPreviewChoices, previewShown } from "../mdPreview";
 import type * as Monaco from "monaco-editor";
 import { monaco, languageFor, setLastFocusedEditor } from "../monaco/setup";
 import { LARGE_FILE_LINES, isLargeFile } from "../autoSave";
@@ -163,23 +164,30 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
 
   const [load, setLoad] = useState<LoadState>({ kind: "none" });
   // Markdown preview, per file: each markdown tab opens in Preview or Source by the user's
-  // default (Settings -> General) and remembers its own toggle while the pane lives. Only
-  // takes effect while the active model's language is markdown. The ref mirror lets the
-  // create-once editor command and the focus guards read it.
+  // default (Settings -> General) and remembers its own toggle for the run. The choice is
+  // kept by file path OUTSIDE this component (`mdPreview.ts`): there is one pane component
+  // per group and one page mounted, so as pane state it was lost on a split, a drag to
+  // another pane, and every visit to another page. Only takes effect while the active
+  // model's language is markdown. The ref mirror lets the create-once editor command and
+  // the focus guards read it.
   const mdPreviewDefault = useStore((s) => s.mdPreviewDefault);
-  const [previewByPath, setPreviewByPath] = useState<Record<string, boolean>>({});
-  const previewOn = activePath ? (previewByPath[activePath] ?? mdPreviewDefault) : false;
+  const paneId = projectId + "::" + groupId;
+  const previewOn = useSyncExternalStore(mdPreviewChoices.subscribe, () =>
+    previewShown(mdPreviewChoices, paneId, activePath, mdPreviewDefault),
+  );
   const previewOnRef = useRef(false);
   previewOnRef.current = previewOn;
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
+  const paneIdRef = useRef(paneId);
+  paneIdRef.current = paneId;
   const setPreviewOn = useCallback(
     (v: boolean | ((prev: boolean) => boolean)) => {
       const path = activePathRef.current;
       if (!path) return;
       const next = typeof v === "function" ? v(previewOnRef.current) : v;
       previewOnRef.current = next;
-      setPreviewByPath((m) => ({ ...m, [path]: next }));
+      choosePreview(mdPreviewChoices, paneIdRef.current, path, next);
     },
     [],
   );
