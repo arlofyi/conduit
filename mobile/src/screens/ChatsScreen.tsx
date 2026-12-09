@@ -11,18 +11,10 @@ import { GlassCircle, Icon } from "../components/Glass";
 import { confirmText, prune, resultText, toggle, type SessionAction } from "../logic/selection";
 import { useListSelection } from "../data/ListSelection";
 import { mix, readableInk } from "../logic/color";
-import {
-  buildRows,
-  chipsFor,
-  resolveFilter,
-  resolveProfile,
-  sameRow,
-  type Chip,
-  type Row,
-} from "../logic/chatList";
+import { buildRows, chipsFor, resolveFilter, sameRow, type Chip, type Row, selectedProfile } from "../logic/chatList";
 import { connStatus } from "../logic/connCopy";
 import { CatchUpLine, OfflineStrip, useOfflineLine } from "../components/OfflineStrip";
-import { awayText } from "../logic/catchUp";
+import { awayTapProfile, awayText } from "../logic/catchUp";
 import { openBySession } from "../logic/pending";
 import type { ChatsProps } from "../navigation";
 import { useTheme } from "../theme/ThemeContext";
@@ -57,7 +49,7 @@ export function ChatsScreen({ navigation }: ChatsProps) {
   }, [view, usage]);
   // Pushed questions/permissions lead their rows at once, ahead of the 10 s poll.
   const openPending = useMemo(() => openBySession(pending), [pending]);
-  const { profileSel, filter, setFilter } = useListSelection();
+  const { profileSel, setProfileSel, filter, setFilter } = useListSelection();
   const macName = currentMac?.macName ?? "your computer";
 
   const [now, setNow] = useState(() => Date.now());
@@ -68,7 +60,7 @@ export function ChatsScreen({ navigation }: ChatsProps) {
   // A fresh view re-reads the clock too, so a row that just changed shows the right time.
   useEffect(() => setNow(Date.now()), [viewAt]);
 
-  const profileId = view ? resolveProfile(view, profileSel === undefined ? view.activeProfileId : profileSel) : null;
+  const profileId = view ? selectedProfile(view, profileSel) : null;
   const chips = useMemo(() => (view ? chipsFor(view, profileId, openPending) : []), [view, profileId, openPending]);
   // A filter whose chip is gone (nothing left to count, project removed) shows All.
   const activeFilter = view ? resolveFilter(chips, filter) : filter;
@@ -232,6 +224,10 @@ export function ChatsScreen({ navigation }: ChatsProps) {
           onPress={
             catchUp.needs > 0
               ? () => {
+                  // The line counts every profile; the list shows one. Widen it when the
+                  // session that needs you is in another, or the tap would show nothing.
+                  const target = awayTapProfile(view, profileId);
+                  if (target !== profileId) setProfileSel(target);
                   setFilter("needs");
                   dismissCatchUp();
                 }

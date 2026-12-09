@@ -424,7 +424,8 @@ mod tests {
 
     #[test]
     fn the_pinned_checksum_is_npms_own_for_that_version() {
-        let lock = include_str!("../../sidecars/agents/pnpm-lock.yaml");
+        // A Windows checkout may turn the file's line endings into CRLF.
+        let lock = include_str!("../../sidecars/agents/pnpm-lock.yaml").replace("\r\n", "\n");
         let at = lock
             .find(&format!(
                 "  playwright-core@{VERSION}:\n    resolution: {{integrity: sha512-"

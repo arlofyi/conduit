@@ -551,6 +551,24 @@ impl PtyManager {
         self.sessions.contains_key(session_id)
     }
 
+    /// Whether tmux still holds this session's agent from an earlier attach, so the next
+    /// spawn would ATTACH to a program that is already running instead of starting it.
+    /// The frontend asks before it sends a message to a session with no PTY: an attach
+    /// ignores the spawn's first prompt, so the message has to be typed instead. Always
+    /// false without tmux (Windows, tmux missing, persistence off).
+    pub fn kept_alive(&self, session_id: &str) -> bool {
+        #[cfg(not(windows))]
+        {
+            self.persistence_active()
+                .is_some_and(|tmux| crate::tmux::has_session(tmux, session_id))
+        }
+        #[cfg(windows)]
+        {
+            let _ = session_id;
+            false
+        }
+    }
+
     /// Attach a terminal to a session that is already running: send it the first frame,
     /// make it the session's sink, and nudge the size so a full-screen program repaints.
     /// True when the session was live and is now attached; false (nothing changed) when it
@@ -3064,6 +3082,7 @@ mod tests {
         assert!(!script.contains("--disallowedTools"), "{script}");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn build_script_appends_strict_mcp_config_when_set() {
         let script = build_script(
@@ -3188,6 +3207,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(
             inner.contains('"'),
@@ -3649,6 +3669,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert_eq!(script, format!("claude --session-id {ID} || claude"));
         assert!(!script.contains("cd "));
@@ -3674,6 +3695,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(
             script.contains("--settings \"C:\\cfg dir\\hooks.json\""),
@@ -3738,6 +3760,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(script.len() < 8000, "len={}: {script}", script.len());
         // Sanity: inlining the real persona twice (the OLD behavior) WOULD have overflowed
@@ -3831,6 +3854,7 @@ mod tests {
             Some("high"),
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(script.contains("--model claude-opus-4-8"), "{script}");
         assert!(script.contains("--effort high"), "{script}");
@@ -3855,6 +3879,7 @@ mod tests {
             Some("high"),
             None,
             false,
+            &[], // denied_mcp
         );
         // The per-launch hook overrides lead; the pin follows them. The retry after `||`
         // keeps the hooks (structural) and drops only the model pin.
@@ -3945,6 +3970,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(
             with_plugin.contains("--plugin-dir C:\\continuity-plugin"),
@@ -3968,6 +3994,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(!without_plugin.contains("--plugin-dir"), "{without_plugin}");
     }

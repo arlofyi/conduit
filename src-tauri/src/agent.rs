@@ -2120,11 +2120,6 @@ pub fn fallback_bin_dirs(
     dirs.into_iter().filter(|d| exists(d)).collect()
 }
 
-/// `export PATH="$PATH":'<dir>':...; ` for the fallback folders that exist on this machine,
-/// or "" when there are none. Prefixed to every POSIX shell command that has to find an
-/// agent -- detection, install, MCP and the session spawn itself -- so a binary detection
-/// finds is also one a session can start.
-#[cfg(not(windows))]
 /// The same folders as a list: where a program installed for the user usually is. Used to
 /// find a language server and to give it a PATH that has `node` on it.
 pub fn fallback_dirs() -> Vec<PathBuf> {
@@ -2138,6 +2133,11 @@ pub fn fallback_dirs() -> Vec<PathBuf> {
     fallback_bin_dirs(&home, &nvm, |p| p.is_dir())
 }
 
+#[cfg(not(windows))]
+/// `export PATH="$PATH":'<dir>':...; ` for the fallback folders that exist on this machine,
+/// or "" when there are none. Prefixed to every POSIX shell command that has to find an
+/// agent -- detection, install, MCP and the session spawn itself -- so a binary detection
+/// finds is also one a session can start.
 pub fn posix_path_fallback() -> String {
     let Some(home) = dirs::home_dir() else {
         return String::new();

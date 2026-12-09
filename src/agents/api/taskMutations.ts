@@ -2,7 +2,9 @@ import {
   isClosed,
   workRoutes,
   type CommentOnTaskRequest,
+  type AttachSessionRequest,
   type CreateTaskRequest,
+  type TaskBriefResponse,
   type TaskRef,
   type TaskDetailResponse,
   type TaskEventResponse,
@@ -12,7 +14,7 @@ import {
 } from "@rooms/shared";
 import { useMemo } from "react";
 import { useSWRConfig, type ScopedMutator } from "swr";
-import { sendJson } from "./client";
+import { getJson, sendJson } from "./client";
 
 /**
  * Everything the app asks the sidecar to change about tasks.
@@ -30,8 +32,13 @@ export interface TaskActions {
   comment: (taskId: string, body: string) => Promise<void>;
   /** Tells the agent the task is with to pick it up. It answers in its own room. */
   handOff: (taskId: string) => Promise<void>;
-  /** Starts a session on the task's project, with the task as its brief. */
-  startSession: (taskId: string) => Promise<void>;
+  // Not Rooms' startSession (POST /tasks/:id/session): that asks Conduit through its CLI and
+  // learns no session id. Here the window starts the session itself, so it asks for the
+  // brief, and afterwards says which session it started (features/work/WorkProvider.tsx).
+  /** What a session started on the task is called and told, and the project it runs in. */
+  sessionBrief: (taskId: string) => Promise<TaskBriefResponse>;
+  /** Ties the task to the session Conduit started for it. */
+  attachSession: (taskId: string, sessionId: string) => Promise<void>;
 }
 
 export function useTaskActions(): TaskActions {
@@ -106,8 +113,11 @@ export function useTaskActions(): TaskActions {
         void mutate(workRoutes.task(taskId));
       },
 
-      async startSession(taskId) {
-        await sendJson<unknown>("POST", workRoutes.taskSession(taskId));
+      sessionBrief: (taskId) => getJson<TaskBriefResponse>(workRoutes.taskBrief(taskId)),
+
+      async attachSession(taskId, sessionId) {
+        const request: AttachSessionRequest = { sessionId };
+        await sendJson<unknown>("POST", workRoutes.taskAttachSession(taskId), request);
         void mutate(workRoutes.tasks());
         void mutate(workRoutes.task(taskId));
       },

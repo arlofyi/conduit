@@ -3,7 +3,10 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useStore, type Account } from "../store";
 import { agentMeta, type AgentId } from "../agents";
 import { Dropdown } from "./Dropdown";
-import { Button, ButtonRow, Notice, SettingRow, SettingsSection } from "./ui";
+import { confirmDialog } from "../confirmDialog";
+import { accountRemovalPrompt, accountUse } from "../accountRemoval";
+import { accountOptionLabel } from "../accountHealth";
+import { Badge, Button, ButtonRow, Notice, SettingRow, SettingsSection } from "./ui";
 
 /** Agents that support multi-account today. The rest is deferred, so they are
  *  intentionally not offered here — see the multi-account design doc.
@@ -37,6 +40,7 @@ function labelFromPath(picked: string): string {
 export function AccountList() {
   const accounts = useStore((s) => s.accounts);
   const defaultAccounts = useStore((s) => s.defaultAccounts);
+  const missingAccounts = useStore((s) => s.missingAccounts);
   const projects = useStore((s) => s.projects);
   const loadAccounts = useStore((s) => s.loadAccounts);
   const discoverAccounts = useStore((s) => s.discoverAccounts);
@@ -47,6 +51,8 @@ export function AccountList() {
   const setAccountAgents = useStore((s) => s.setAccountAgents);
 
   const [candidates, setCandidates] = useState<Account[]>([]);
+  // True once "Detect accounts" has answered, so finding nothing new can be said.
+  const [detected, setDetected] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -56,6 +62,15 @@ export function AccountList() {
   const registeredDirs = new Set(accounts.map((a) => a.configDir));
   const freshCandidates = candidates.filter((c) => !registeredDirs.has(c.configDir));
   const eligible = (agent: AgentId) => accounts.filter((a) => a.agents.includes(agent));
+  const isMissing = (id: string) => missingAccounts.includes(id);
+  /** A picker row: a missing account is named as such and cannot be newly chosen. One
+   *  that is ALREADY the value stays listed, so the control shows what is stored. */
+  const option = (a: Account) => ({
+    value: a.id,
+    label: accountOptionLabel(a.label, isMissing(a.id)),
+    disabled: isMissing(a.id),
+    hint: isMissing(a.id) ? `${a.configDir} was not found` : undefined,
+  });
 
   const add = async (label: string, configDir: string) => {
     setError(await addAccount(label, configDir));
@@ -63,6 +78,15 @@ export function AccountList() {
   const detect = async () => {
     setError(null);
     setCandidates(await discoverAccounts());
+    setDetected(true);
+  };
+  // One click used to unpin every session from the account with no word about it. Those
+  // sessions then start fresh: their conversations stay in the removed account's folder.
+  const remove = async (a: Account) => {
+    const st = useStore.getState();
+    const use = accountUse(a.id, st.projects, st.defaultAccounts, st.rootChats);
+    if (!(await confirmDialog(accountRemovalPrompt(a.label, use)))) return;
+    await removeAccount(a.id);
   };
   const pickAndAdd = async () => {
     setError(null);
@@ -98,8 +122,21 @@ export function AccountList() {
         {accounts.map((a) => (
           <div key={a.id} className="agent-list-row">
             <div className="agent-list-main">
-              <div className="agent-list-name">{a.label}</div>
+              <div className="agent-list-name">
+                {a.label}{" "}
+                {isMissing(a.id) && (
+                  <Badge tone="bad" title="This folder is not on disk right now">
+                    folder not found
+                  </Badge>
+                )}
+              </div>
               <div className="agent-list-meta">{a.configDir}</div>
+              {isMissing(a.id) && (
+                <div className="agent-list-meta account-missing-note">
+                  Sessions set to this account run on your normal login until the folder is
+                  back. If it moved, remove this account and add it again from its new place.
+                </div>
+              )}
               <div className="account-tags">
                 {MANAGED_AGENTS.map((agent) => (
                   <label key={agent} className="account-tag-check">
@@ -116,7 +153,7 @@ export function AccountList() {
             <Button
               variant="danger"
               aria-label={`Remove ${a.label}`}
-              onClick={() => void removeAccount(a.id)}
+              onClick={() => void remove(a)}
             >
               Remove
             </Button>
@@ -132,6 +169,10 @@ export function AccountList() {
           Add by path…
         </Button>
       </ButtonRow>
+
+      {detected && freshCandidates.length === 0 && (
+        <Notice>No other account folders were found. Use "Add by path" for one kept elsewhere.</Notice>
+      )}
 
       {freshCandidates.length > 0 && (
         <div className="account-candidates">
@@ -166,7 +207,7 @@ export function AccountList() {
                     value={defaultAccounts[agent] ?? ""}
                     options={[
                       { value: "", label: "Default (your normal config)" },
-                      ...opts.map((a) => ({ value: a.id, label: a.label })),
+                      ...opts.map(option),
                     ]}
                     onChange={(v) => void setDefaultAccount(agent, v || null)}
                   />
@@ -198,7 +239,7 @@ export function AccountList() {
                       value={p.defaultAccounts?.[agent] ?? ""}
                       options={[
                         { value: "", label: "Use global default" },
-                        ...opts.map((a) => ({ value: a.id, label: a.label })),
+                        ...opts.map(option),
                       ]}
                       onChange={(v) => void setProjectDefaultAccount(p.id, agent, v || null)}
                     />

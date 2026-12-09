@@ -14,7 +14,8 @@
 use std::sync::Arc;
 
 use tauri::menu::{
-    CheckMenuItem, CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder,
+    CheckMenuItem, CheckMenuItemBuilder, Menu, MenuBuilder, MenuItem, MenuItemBuilder,
+    SubmenuBuilder,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
@@ -22,6 +23,16 @@ use crate::pty::PtyManager;
 
 /// File → Auto Save, kept so the window can set its tick.
 pub struct AutoSaveItem<R: Runtime>(pub CheckMenuItem<R>);
+
+/// View → Canvas, Task Board and Continuity View, kept so the window can grey out the ones
+/// whose view is switched off in Settings (`set_view_menu`). The switches live in the
+/// window (per machine), so the three start greyed and the window enables them once it
+/// has read them, and again on every change.
+pub struct ViewPageItems<R: Runtime> {
+    pub canvas: MenuItem<R>,
+    pub board: MenuItem<R>,
+    pub continuity: MenuItem<R>,
+}
 use crate::DirtyGuard;
 
 /// Build the full application menu tree (Conduit · File · Edit · View · Window · Help).
@@ -161,6 +172,27 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     // App.tsx's focus-aware handler.
     let nav_back = MenuItemBuilder::with_id("nav-back", "Back").build(app)?;
     let nav_forward = MenuItemBuilder::with_id("nav-forward", "Forward").build(app)?;
+    // The pages. No accelerators: the canvas, board and Continuity keys (Shift+Cmd+C/B/K)
+    // live in App.tsx's focus-aware handler, because Ctrl+Shift+C is a terminal's copy on
+    // Windows and Linux and a native accelerator would take it. Each id has a case in the
+    // window's menu listener (`view-*` in App.tsx; the list is `VIEW_PAGE_MENU_IDS`).
+    let view_now = MenuItemBuilder::with_id("view-now", "Now").build(app)?;
+    let view_work = MenuItemBuilder::with_id("view-work", "Work").build(app)?;
+    let view_docs = MenuItemBuilder::with_id("view-docs", "Docs").build(app)?;
+    let view_canvas = MenuItemBuilder::with_id("view-canvas", "Canvas")
+        .enabled(false)
+        .build(app)?;
+    let view_board = MenuItemBuilder::with_id("view-board", "Task Board")
+        .enabled(false)
+        .build(app)?;
+    let view_continuity = MenuItemBuilder::with_id("view-continuity", "Continuity View")
+        .enabled(false)
+        .build(app)?;
+    app.manage(ViewPageItems {
+        canvas: view_canvas.clone(),
+        board: view_board.clone(),
+        continuity: view_continuity.clone(),
+    });
     let toggle_sidebar = MenuItemBuilder::with_id("toggle-sidebar", "Toggle Sidebar")
         .accelerator("CmdOrCtrl+B")
         .build(app)?;
@@ -205,6 +237,13 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let view_menu = SubmenuBuilder::new(app, "View")
         .item(&nav_back)
         .item(&nav_forward)
+        .separator()
+        .item(&view_now)
+        .item(&view_work)
+        .item(&view_docs)
+        .item(&view_canvas)
+        .item(&view_board)
+        .item(&view_continuity)
         .separator()
         .item(&toggle_sidebar)
         .item(&toggle_right)
@@ -262,7 +301,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
 /// Handle a menu selection by its item id.
 ///
-/// `github` opens the homepage natively (through `open_external`'s per-platform opener,
+/// `github` ("Conduit on GitHub") opens the repository natively (through `open_external`'s per-platform opener,
 /// matching the app's existing no-HTTP-client ethos). `quit` kills all PTYs then exits. Every other
 /// custom id is forwarded to the frontend as the `"menu"` event payload. Predefined
 /// items (clipboard, hide, window ops) never reach here — the OS handles them.
@@ -273,7 +312,7 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
             // this used to call macOS `open` everywhere and did nothing on Windows or Linux.
             // Off the menu thread, since the opener is waited on.
             std::thread::spawn(|| {
-                let _ = crate::open_external("https://ooozzy.com".to_string());
+                let _ = crate::open_external("https://github.com/arlofyi/conduit".to_string());
             });
         }
         "quit" => {

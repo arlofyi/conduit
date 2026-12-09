@@ -134,6 +134,7 @@ mod text_search;
 mod tmux;
 mod transcript;
 mod transcript_index;
+mod transcript_tail;
 mod transcript_user;
 mod turn_review;
 mod updates;
@@ -1163,6 +1164,12 @@ fn pty_is_running(session_id: String, pty: State<Arc<PtyManager>>) -> bool {
     pty.has(&session_id)
 }
 
+/// See `PtyManager::kept_alive`. Runs tmux, so it is off the UI thread.
+#[tauri::command(async)]
+fn pty_kept_alive(session_id: String, pty: State<Arc<PtyManager>>) -> bool {
+    pty.kept_alive(&session_id)
+}
+
 /// What the Settings toggle needs to know: can this machine persist sessions at all, and
 /// which tmux would it use. `available: false` is what makes the toggle render disabled
 /// with an install hint instead of silently doing nothing when switched on.
@@ -1502,7 +1509,12 @@ pub(crate) fn live_running_agent<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -
     let fleet = app.state::<Arc<crate::fleet::FleetState>>();
     let pty = app.state::<Arc<PtyManager>>();
     let root = app.state::<Arc<crate::root_chat::RootChatState>>();
-    fleet.running_sessions().iter().any(|sid| pty.has(sid)) || root.any_running()
+    // A job (`conduit run`) is a child of Conduit and is killed on quit, unlike a session
+    // kept alive under tmux. It used to end with no question asked.
+    let jobs = app.state::<Arc<crate::jobs::Jobs>>();
+    fleet.running_sessions().iter().any(|sid| pty.has(sid))
+        || root.any_running()
+        || jobs.running_count() > 0
 }
 
 /// Whether any agent is actively working (live-PTY-checked). The frontend `live` map can lag
@@ -1572,9 +1584,81 @@ fn list_root_chats(store: State<Arc<Store>>) -> Vec<store::RootChat> {
     store.list_root_chats()
 }
 
+/// `agent` is fixed for the life of the chat (the two agents keep their history in
+/// different stores), so the desktop chooses it here. Absent or unknown = Claude, read
+/// strictly through `chat_agent_from_wire` so an invented id never names a chat's agent.
 #[tauri::command]
-fn add_root_chat(profile_id: Option<String>, store: State<Arc<Store>>) -> store::RootChat {
-    store.add_root_chat(profile_id)
+fn add_root_chat(
+    profile_id: Option<String>,
+    agent: Option<String>,
+    store: State<Arc<Store>>,
+) -> store::RootChat {
+    let agent = agent
+        .as_deref()
+        .and_then(root_chat_options::chat_agent_from_wire)
+        .unwrap_or(agent::AgentId::Claude);
+    store.add_root_chat_opts(
+        profile_id,
+        None,
+        false,
+        crate::store::RootChatOptions {
+            agent,
+            ..Default::default()
+        },
+    )
+}
+
+/// The desktop's twin of the phone's `rootchatsettings` frame: the same validation and the
+/// same store write (`root_chat_options::apply_settings`). Each absent field is unchanged;
+/// an empty model or effort clears it. Async: checking MCP names reads `.claude.json`.
+#[tauri::command(async)]
+fn set_root_chat_settings(
+    chat_id: String,
+    model: Option<String>,
+    effort: Option<String>,
+    research: Option<bool>,
+    mcps: Option<Vec<String>>,
+    store: State<Arc<Store>>,
+) -> Result<store::RootChat, String> {
+    root_chat_options::apply_settings(&store, &chat_id, &model, &effort, research, &mcps)
+}
+
+/// Which projects a chat is about (`None` = every project). The phone's `rootchatscope`.
+#[tauri::command]
+fn set_root_chat_scope(
+    chat_id: String,
+    scope: Option<store::ChatScope>,
+    store: State<Arc<Store>>,
+) -> bool {
+    store.set_root_chat_scope(&chat_id, scope)
+}
+
+/// What a chat can be set to, for the desktop's options control: each agent's models and
+/// effort levels, and the NAMES of the user's MCP servers (never their definitions, which
+/// carry env and headers). With a chat id the MCP names and agy models are read from THAT
+/// chat's own profile, which is where its turns load them from. Async: listing
+/// Antigravity's models can wait up to `AGY_MODELS_WAIT`.
+#[tauri::command(async)]
+fn root_chat_options_list(chat_id: Option<String>, store: State<Arc<Store>>) -> serde_json::Value {
+    let chat = chat_id.as_deref().and_then(|id| store.root_chat(id));
+    let own = chat
+        .as_ref()
+        .and_then(|c| store.root_chat_config_dir(&c.id));
+    let (claude_cfg, agy_cfg) = match chat.as_ref().map(|c| c.agent) {
+        Some(agent::AgentId::Antigravity) => (
+            store.default_account_config_dir_for(agent::AgentId::Claude),
+            own,
+        ),
+        Some(_) => (
+            own,
+            store.default_account_config_dir_for(agent::AgentId::Antigravity),
+        ),
+        None => (
+            store.default_account_config_dir_for(agent::AgentId::Claude),
+            store.default_account_config_dir_for(agent::AgentId::Antigravity),
+        ),
+    };
+    root_chat_options::options_frame("", claude_cfg.as_deref(), agy_cfg.as_deref())
 }
 
 #[tauri::command]
@@ -1582,9 +1666,17 @@ fn rename_root_chat(id: String, name: String, store: State<Arc<Store>>) {
     store.rename_root_chat(&id, &name);
 }
 
-#[tauri::command]
-fn remove_root_chat(id: String, store: State<Arc<Store>>) {
+#[tauri::command(async)]
+fn remove_root_chat(
+    id: String,
+    store: State<Arc<Store>>,
+    chats: State<Arc<root_chat::RootChatState>>,
+) {
     if store.remove_root_chat(&id) {
+        // A turn still running would go on spending the person's plan for a room that is
+        // gone. Stopped AFTER the room left the store: the turn's reader thread checks the
+        // store before it copies the transcript, so it cannot write the copy back.
+        chats.stop(&id);
         // The scratchpad is Conduit-owned working space; it dies with the chat. The
         // Claude transcript deliberately stays (palette search still finds it), and
         // the shared memory belongs to every chat, so neither is touched.
@@ -1671,7 +1763,10 @@ fn approve_root_proposal_inner(
     let mut session = store
         .add_session(
             &project.id,
-            "Dispatched".to_string(),
+            // Named from the brief's first line, as a phone-started session is: three
+            // approvals used to give three rows called "Dispatched", and the auto-namer
+            // only renames "Session N".
+            root_chat::title_from(&p.task).unwrap_or_else(|| "Dispatched".to_string()),
             true,
             agent_id,
             DISPATCH_ROLE,
@@ -1720,7 +1815,14 @@ fn approve_root_proposal(
     // path bridge.rs's `spawn_reply` uses.
     let _ = app.emit(
         "fleet-spawn",
-        serde_json::json!({ "projectId": out.project_id, "session": out.session, "task": out.task }),
+        // `focus`: the person just clicked "Start it", so this tab comes to the front. A
+        // session an orchestrator or a phone starts sends no `focus` and opens quietly.
+        serde_json::json!({
+            "projectId": out.project_id,
+            "session": out.session,
+            "task": out.task,
+            "focus": true,
+        }),
     );
     Ok(out.session.id)
 }
@@ -1904,6 +2006,28 @@ fn remove_profile(
     // Only now the store mutation: profile removed, its projects/chats fall back to
     // Default.
     store.remove_profile(&id)
+}
+
+/// Rename a profile. A secondary window showing it takes the new name in its title.
+#[tauri::command]
+fn rename_profile(
+    id: String,
+    name: String,
+    app: tauri::AppHandle,
+    store: State<Arc<Store>>,
+    reg: State<Arc<window_registry::WindowRegistry>>,
+) -> bool {
+    if !store.rename_profile(&id, &name) {
+        return false;
+    }
+    if let Some(label) = reg.label_for(&Some(id)) {
+        if label != "main" {
+            if let Some(w) = app.get_webview_window(&label) {
+                let _ = w.set_title(&profile_window_title(Some(name.trim())));
+            }
+        }
+    }
+    true
 }
 
 #[tauri::command]
@@ -2627,20 +2751,48 @@ fn reorder_session(
     store.reorder_session(&project_id, &session_id, to_index);
 }
 
+/// How many fleet records the Activity tab is handed for one project.
+const FLEET_BOARD_SHOWN: usize = 200;
+
+/// What a project's sessions reported to each other this run: the brief each started
+/// session was given, each result handed back (`fleet_result`) and the notes between
+/// sharing sessions (`fleet_note`). Agents could read these; no screen could.
+#[tauri::command]
+fn fleet_board(
+    project_id: String,
+    board: State<Arc<crate::board::BoardState>>,
+) -> Vec<crate::board::BoardRecord> {
+    board.recent(&project_id, FLEET_BOARD_SHOWN)
+}
+
+/// The limits the fleet server enforces, for Settings → Orchestration. The numbers are
+/// the constants themselves, so the page cannot show a limit other than the one in force.
+#[tauri::command]
+fn fleet_limits() -> serde_json::Value {
+    serde_json::json!({
+        "maxWorkers": crate::fleet::MAX_WORKERS,
+        "spawnsPerMinute": crate::fleet::MAX_SPAWNS_PER_MINUTE_PER_CONDUCTOR,
+        "stopConfirmSecs": crate::fleet::STOP_CONFIRM_SECS,
+    })
+}
+
 /// The frontend's reply to a Conductor `fleet_stop` confirmation prompt.
 #[tauri::command]
 fn conductor_confirm_response(
     request_id: String,
     approved: bool,
     fleet: State<Arc<crate::fleet::FleetState>>,
-) {
-    if let Some(tx) = fleet
+) -> bool {
+    // False when the request is no longer waiting (it timed out, or another window
+    // answered first): the window then says that its answer changed nothing.
+    match fleet
         .pending_confirms
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&request_id)
     {
-        let _ = tx.send(approved);
+        Some(tx) => tx.send(approved).is_ok(),
+        None => false,
     }
 }
 
@@ -2679,36 +2831,53 @@ fn add_account(
     store.add_account(label, config_dir)
 }
 
-#[tauri::command]
+/// Ids of registered accounts whose folder is not on disk right now. Its own command, not
+/// a field on `Account`: that struct is what `state.json` stores.
+#[tauri::command(async)]
+fn accounts_missing(store: State<Arc<Store>>) -> Vec<String> {
+    crate::phone_accounts::missing_accounts(&store.list_accounts())
+}
+
+/// The three commands below can move sessions to another account without naming them.
+/// Each is async and goes through `carrying_conversations`, which copies the Claude
+/// conversation of every session that moved (transcripts can be tens of MB: never on the
+/// UI thread). Each answers how many conversations were copied.
+#[tauri::command(async)]
 fn remove_account(
     account_id: String,
     store: State<Arc<Store>>,
     agy_usage: State<Arc<crate::agy_usage::AgyUsageState>>,
     auth: State<Arc<crate::claude_usage::ClaudeAuth>>,
-) {
-    store.remove_account(&account_id);
+) -> usize {
+    let carried =
+        crate::phone_accounts::carrying_conversations(&store, || store.remove_account(&account_id));
     // Evict the removed account's cached usage/token so its row/limits don't linger.
     agy_usage.evict(&account_id);
     auth.evict(&account_id);
+    carried
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_default_account(
     agent: crate::agent::AgentId,
     account_id: Option<String>,
     store: State<Arc<Store>>,
-) {
-    store.set_default_account(agent, account_id);
+) -> usize {
+    crate::phone_accounts::carrying_conversations(&store, || {
+        store.set_default_account(agent, account_id)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_project_default_account(
     project_id: String,
     agent: crate::agent::AgentId,
     account_id: Option<String>,
     store: State<Arc<Store>>,
-) {
-    store.set_project_default_account(&project_id, agent, account_id);
+) -> usize {
+    crate::phone_accounts::carrying_conversations(&store, || {
+        store.set_project_default_account(&project_id, agent, account_id)
+    })
 }
 
 #[tauri::command]
@@ -2881,6 +3050,50 @@ fn set_session_trust(
     let siloed = trust.silo;
     store.set_session_trust(&session_id, trust);
     pty.set_remote_suppressed(&session_id, store.is_private_mode() && siloed);
+}
+
+/// Move a stopped session to another project: the person's own "Move to project", under
+/// the rules the `session_move` tool enforces (`app_control::move_refusal`) and through the
+/// same body (`app_mcp::move_with_conversation`). The windows follow off `session-moved`,
+/// exactly as for an agent's move. Async: carrying a transcript copies a file.
+#[tauri::command(async)]
+fn move_session_to_project(
+    session_id: String,
+    project_id: String,
+    app: tauri::AppHandle,
+    store: State<Arc<Store>>,
+) -> Result<(), String> {
+    let projects = store.list();
+    let (from, s) = projects
+        .iter()
+        .find_map(|p| {
+            p.sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| (p, s))
+        })
+        .ok_or_else(|| "That session is no longer here.".to_string())?;
+    let to = projects
+        .iter()
+        .find(|p| p.id == project_id)
+        .ok_or_else(|| "That project is no longer here.".to_string())?;
+    // No session is asking: the empty id matches none, so the "your own session" rule
+    // never applies to the person.
+    let nobody = app_control::Caller {
+        session_id: String::new(),
+        project_id: String::new(),
+    };
+    if let Some(why) = app_control::move_refusal(&nobody, from, s, to) {
+        return Err(why);
+    }
+    app_mcp::move_with_conversation(&store, from, s, to)?;
+    let _ = app.emit(
+        "session-moved",
+        serde_json::json!({
+            "sessionId": s.id, "fromProjectId": from.id, "toProjectId": to.id,
+        }),
+    );
+    Ok(())
 }
 
 /// Scan text for secret / credential markers, entirely in-process (never sent to any cloud
@@ -3666,6 +3879,18 @@ fn write_file(
 fn set_auto_save_menu(app: tauri::AppHandle, checked: bool) {
     if let Some(item) = app.try_state::<menu::AutoSaveItem<tauri::Wry>>() {
         let _ = item.0.set_checked(checked);
+    }
+}
+
+/// Grey out View → Canvas, Task Board and Continuity View while their view is switched
+/// off in Settings. The window calls this once it has read the three switches and on
+/// every change; the menu is one per app, and the switches are per machine.
+#[tauri::command]
+fn set_view_menu(app: tauri::AppHandle, canvas: bool, board: bool, continuity: bool) {
+    if let Some(items) = app.try_state::<menu::ViewPageItems<tauri::Wry>>() {
+        let _ = items.canvas.set_enabled(canvas);
+        let _ = items.board.set_enabled(board);
+        let _ = items.continuity.set_enabled(continuity);
     }
 }
 
@@ -4660,6 +4885,7 @@ pub fn run() {
             ide_at_mention,
             turn_review::turn_changes,
             pty_is_running,
+            pty_kept_alive,
             tmux_available,
             setup_facts,
             browser_fact,
@@ -4685,6 +4911,9 @@ pub fn run() {
             list_root_chats,
             add_root_chat,
             rename_root_chat,
+            set_root_chat_settings,
+            set_root_chat_scope,
+            root_chat_options_list,
             remove_root_chat,
             list_pending_decisions,
             approve_root_proposal,
@@ -4692,6 +4921,7 @@ pub fn run() {
             list_profiles,
             add_profile,
             remove_profile,
+            rename_profile,
             get_active_profile,
             set_active_profile,
             window_profile,
@@ -4713,6 +4943,7 @@ pub fn run() {
             root_chat::root_chat_send,
             root_chat::root_chat_stop,
             root_chat::root_chat_history,
+            root_chat::root_chat_running,
             list_board,
             set_board_enabled,
             board_add_card,
@@ -4740,8 +4971,11 @@ pub fn run() {
             reorder_project,
             reorder_session,
             conductor_confirm_response,
+            fleet_limits,
+            fleet_board,
             set_project_layout,
             list_accounts,
+            accounts_missing,
             get_default_accounts,
             discover_accounts,
             add_account,
@@ -4756,6 +4990,7 @@ pub fn run() {
             get_trust_settings,
             set_trust_settings,
             set_session_trust,
+            move_session_to_project,
             scan_sensitivity,
             get_opencode_settings,
             set_opencode_settings,
@@ -4811,6 +5046,7 @@ pub fn run() {
             read_file,
             write_file,
             set_auto_save_menu,
+            set_view_menu,
             stat_file,
             create_file,
             create_dir,
@@ -4880,6 +5116,7 @@ pub fn run() {
             tailscale::tailscale_open_app,
             claude_usage::fetch_claude_usage,
             transcript::session_transcript,
+            transcript_tail::session_tail,
             routing::agent_routes,
             routing::set_agent_route,
             routing::task_kinds,
@@ -5285,6 +5522,8 @@ mod tests {
         assert_eq!(out.session.role, SessionRole::Worker);
         assert_eq!(out.session.model.as_deref(), Some("opus"));
         assert_eq!(out.task, "ship the thing");
+        // Named from the brief, not a fixed word: three approvals are three names.
+        assert_eq!(out.session.name, "ship the thing");
 
         match proposals.get(&p.id).unwrap().outcome {
             proposals::Outcome::Approved { session_id } => {

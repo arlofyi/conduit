@@ -1,4 +1,5 @@
 import type { Message, ParticipantKind, Project } from "@rooms/shared";
+import { conduitWords } from "@agents/lib/conduitWords";
 import { memo } from "react";
 import { useLiveText } from '@agents/api/liveText';
 import { RefreshIcon } from '@agents/components/Icons';
@@ -140,7 +141,7 @@ function MessageEntry({ message, name, unaidedLabel, canRerun, onStop, onRerun }
           }
         >
           <strong className="tw:font-medium">{name} could not reply.</strong>
-          {message.failure && <span className="tw:text-mid"> {message.failure.message}</span>}
+          {message.failure && <span className="tw:text-mid"> {conduitWords(message.failure.message)}</span>}
         </Notice>
       )}
     </div>

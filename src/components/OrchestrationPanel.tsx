@@ -1,9 +1,13 @@
+import { explain } from "../tell";
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import { AGENTS } from "../agents";
 import { ChevronRightIcon } from "./Icons";
-import { Badge, Button, ButtonRow, Notice, Segmented, SettingRow, SettingsSection } from "./ui";
+import { Dropdown } from "./Dropdown";
+import { Badge, Button, ButtonRow, Notice, SettingRow, SettingsSection } from "./ui";
+import { useVisibleProjects } from "../hooks/useVisibleProjects";
+import { capReading, readFleetLimits, workerCount, type FleetLimits } from "../fleetLimits";
 
 type Field =
   | "contextDisplay" | "contextWarningTarget" | "contextHardCap" | "checkpointIntervalMinutes"
@@ -103,11 +107,28 @@ function valueLabel(value: Overlay[Field]): string {
 }
 
 export function OrchestrationPanel({ openRouting }: { openRouting: () => void }) {
-  const projects = useStore((s) => s.projects);
-  const selectedProjectId = useStore((s) => s.selectedProjectId);
-  const project = useMemo(() => projects.find((p) => p.id === selectedProjectId) ?? projects[0], [projects, selectedProjectId]);
-  const [scope, setScope] = useState<"global" | "project">("global");
-  const scopeId = scope === "project" ? project?.id ?? null : null;
+  // The projects this window lists (the sidebar's filter). Any of them can be the scope:
+  // it used to be only the project open behind Settings, or the first project of any
+  // profile when none was open.
+  const projects = useVisibleProjects();
+  // Every project, for naming the scopes of an imported policy file (it may name any).
+  const allProjects = useStore((s) => s.projects);
+  /** null = Global. */
+  const [scopeId, setScopeId] = useState<string | null>(null);
+  const project = useMemo(() => projects.find((p) => p.id === scopeId), [projects, scopeId]);
+  useEffect(() => {
+    if (scopeId && !projects.some((p) => p.id === scopeId)) setScopeId(null);
+  }, [scopeId, projects]);
+  // The limits enforced today, read from Rust. `undefined` = not answered yet, `null` =
+  // could not be read.
+  const [limits, setLimits] = useState<FleetLimits | null | undefined>(undefined);
+  useEffect(() => {
+    let active = true;
+    void invoke<unknown>("fleet_limits")
+      .then((raw) => { if (active) setLimits(readFleetLimits(raw)); })
+      .catch(() => { if (active) setLimits(null); });
+    return () => { active = false; };
+  }, []);
   const [loaded, setLoaded] = useState<{ scopeId: string | null; view: PolicyView } | null>(null);
   const view = loaded?.scopeId === scopeId ? loaded.view : null;
   const [error, setError] = useState("");
@@ -120,7 +141,7 @@ export function OrchestrationPanel({ openRouting }: { openRouting: () => void })
     let active = true;
     void invoke<PolicyView>("orchestration_policy_view", { projectId: scopeId })
       .then((v) => { if (active) { setLoaded({ scopeId, view: v }); setError(""); } })
-      .catch((e) => { if (active) setError(String(e)); });
+      .catch((e) => { if (active) setError(explain("read the orchestration rules", e, "orchestration")); });
     return () => { active = false; };
   }, [scopeId]);
 
@@ -129,20 +150,22 @@ export function OrchestrationPanel({ openRouting }: { openRouting: () => void })
       const updated = await invoke<PolicyView>("set_orchestration_overlay", { projectId: scopeId, overlay });
       setLoaded({ scopeId, view: updated });
       setError("");
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(explain("save that rule", e, "orchestration")); }
   }
 
   async function exportJson() {
     try { setJson(await invoke<string>("export_orchestration_policy")); setPreview(null); setError(""); }
-    catch (e) { setError(String(e)); }
+    catch (e) { setError(explain("export the rules", e, "orchestration")); }
   }
 
   async function copyJson() {
     try {
-      await navigator.clipboard.writeText(json);
+      // Through Rust, as every other copy: WebKit refuses the web clipboard once the
+      // click's gesture is over.
+      await invoke("clipboard_write_text", { text: json });
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(explain("copy the rules", e, "copy")); }
   }
 
   async function inspectImport() {
@@ -188,22 +211,18 @@ export function OrchestrationPanel({ openRouting }: { openRouting: () => void })
       </p>
 
       <div className="orch-scope">
-        <Segmented
-          label="Policy scope"
-          value={scope}
-          onChange={setScope}
+        <Dropdown
+          className="dd-route"
+          title="Policy scope"
+          value={scopeId ?? ""}
           options={[
-            { value: "global", label: "Global" },
-            {
-              value: "project",
-              label: project?.name ?? "This project",
-              disabled: !project,
-              title: project ? `Overrides for ${project.name} only` : "Open a project to set overrides",
-            },
+            { value: "", label: "Global (every project)" },
+            ...projects.map((p) => ({ value: p.id, label: p.name, group: "Only in one project" })),
           ]}
+          onChange={(v) => setScopeId(v || null)}
         />
         <span className="orch-scope-hint">
-          {scope === "global"
+          {scopeId === null
             ? "Applies to every project unless it overrides a value."
             : `Overrides Global for ${project?.name ?? "this project"} only.`}
         </span>
@@ -228,6 +247,53 @@ export function OrchestrationPanel({ openRouting }: { openRouting: () => void })
                 trailing={resetButton(key)}
               />
             ))}
+          </SettingsSection>
+
+          <SettingsSection
+            title="Limits in force"
+            description="What Conduit enforces today when a Conductor or a Lead starts and stops sessions. These are fixed in this version; the Planned settings below do not change them."
+          >
+            {limits === undefined ? (
+              <SettingRow title="Reading the limits…" disabled />
+            ) : limits === null ? (
+              <Notice tone="error">The limits could not be read from Conduit.</Notice>
+            ) : (
+              <>
+                <SettingRow
+                  title="Sessions per project"
+                  detail="An orchestrator cannot start another session once a project holds this many besides its Conductor. Sessions you started yourself count."
+                  trailing={<span className="orch-value">{limits.maxWorkers}</span>}
+                />
+                <SettingRow
+                  title="New sessions per minute"
+                  detail="How many sessions one orchestrator may start in a minute."
+                  trailing={<span className="orch-value">{limits.spawnsPerMinute}</span>}
+                />
+                <SettingRow
+                  title="Time to answer a stop request"
+                  detail="An orchestrator's request to stop a session is answered no after this long."
+                  trailing={<span className="orch-value">{limits.stopConfirmSecs} seconds</span>}
+                />
+                {(scopeId ? projects.filter((p) => p.id === scopeId) : projects).map((p) => {
+                  const r = capReading(workerCount(p.sessions), limits.maxWorkers);
+                  return (
+                    <SettingRow
+                      key={p.id}
+                      title={p.name}
+                      detail={
+                        r.full
+                          ? "An orchestrator here cannot start another session until one is removed."
+                          : undefined
+                      }
+                      trailing={
+                        <Badge tone={r.full ? "warn" : "muted"}>{r.text} sessions</Badge>
+                      }
+                    />
+                  );
+                })}
+                {projects.length === 0 && <SettingRow title="No projects yet" disabled />}
+              </>
+            )}
           </SettingsSection>
 
           <section className="ui-section">
@@ -311,7 +377,7 @@ export function OrchestrationPanel({ openRouting }: { openRouting: () => void })
                   {changes.map((c) => (
                     <li key={`${c.scope}:${c.label}`} className="orch-diff-row">
                       <span className="orch-diff-scope">
-                        {c.scope === "global" ? "Global" : projects.find((p) => p.id === c.scope)?.name ?? c.scope}
+                        {c.scope === "global" ? "Global" : allProjects.find((p) => p.id === c.scope)?.name ?? c.scope}
                       </span>
                       <span className="orch-diff-label">{c.label}</span>
                       <span className="orch-diff-values">

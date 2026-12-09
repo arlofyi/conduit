@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { jobDuration, jobStatus, jobsForProject, jobsTabLabel, runningJobCount, sortJobs } from "./jobs";
+import {
+  quitJobsLine, jobDuration, jobStatus, jobsForProject, jobsTabLabel, runningJobCount, sortJobs } from "./jobs";
 
 describe("job status", () => {
   it("names each end state, and a stopped job is not a failed one", () => {
@@ -89,5 +90,13 @@ describe("running job count", () => {
   it("counts only running jobs", () => {
     expect(runningJobCount([])).toBe(0);
     expect(runningJobCount([{ running: true }, { running: false }, { running: true }])).toBe(2);
+  });
+});
+
+describe("quitJobsLine", () => {
+  it("says nothing when no job runs, and counts the ones that do", () => {
+    expect(quitJobsLine(0)).toBeNull();
+    expect(quitJobsLine(1)).toBe("1 job started with conduit run is still running and will be stopped.");
+    expect(quitJobsLine(3)).toContain("3 jobs started with conduit run are still running");
   });
 });

@@ -499,6 +499,14 @@ pub struct Status {
     pub signature_triggers: Vec<String>,
     /// The server answers `textDocument/diagnostic`: the editor asks after each change.
     pub pull_diagnostics: bool,
+    /// Which server holds the file, for a running one: its kind (the `server` of
+    /// `lsp-stopped`), the folder it is rooted at (the same string `lsp-stopped` carries)
+    /// and its process id. The editor matches a stop against these, never against paths:
+    /// roots nest, and a server that stopped can be replaced at the same root before its
+    /// `lsp-stopped` is delivered.
+    pub kind: Option<String>,
+    pub root: Option<String>,
+    pub pid: Option<u32>,
 }
 
 impl Status {
@@ -510,6 +518,9 @@ impl Status {
             triggers: Vec::new(),
             signature_triggers: Vec::new(),
             pull_diagnostics: false,
+            kind: kind.map(|k| k.name().to_string()),
+            root: None,
+            pid: None,
         }
     }
 }
@@ -737,7 +748,11 @@ impl LspHost {
             }
             sink(
                 "lsp-stopped",
-                json!({ "server": reader.kind.name(), "root": reader.root.to_string_lossy() }),
+                json!({
+                    "server": reader.kind.name(),
+                    "root": reader.root.to_string_lossy(),
+                    "pid": reader.pid,
+                }),
             );
         });
 
@@ -760,7 +775,9 @@ impl LspHost {
             Err(e) => {
                 crate::jobs::kill_tree(server.pid);
                 // A rustup stand-in for a component that is not installed exits at once.
-                return Err(if kind == Kind::Rust && e.contains("stopped") {
+                // Whether the first write lands before or after it is gone decides which
+                // error arrives ("stopped" or "not reading", a broken pipe); both mean it.
+                return Err(if kind == Kind::Rust && server_is_gone(&e) {
                     Box::new(Status::plain(
                         "missing",
                         Some(kind),
@@ -786,6 +803,9 @@ impl LspHost {
             pull_diagnostics: caps
                 .and_then(|c| c.get("diagnosticProvider"))
                 .is_some_and(|d| !d.is_null()),
+            kind: Some(kind.name().to_string()),
+            root: Some(root.to_string_lossy().into_owned()),
+            pid: Some(server.pid),
         };
         if let Ok(mut servers) = self.servers.lock() {
             servers.insert(
@@ -913,6 +933,12 @@ fn stop(server: &Arc<Server>) {
     });
 }
 
+/// The server's process ended: what `request` says when it stopped before answering, or
+/// when the write to it found the pipe closed.
+fn server_is_gone(error: &str) -> bool {
+    error.contains("stopped") || error.contains("not reading")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -988,43 +1014,51 @@ mod tests {
 
     #[test]
     fn the_root_is_the_nearest_marked_folder_inside_the_project() {
-        let has =
-            |hits: &'static [&'static str]| move |p: &Path| hits.contains(&p.to_str().unwrap());
-        let file = Path::new("/p/app/src/a.ts");
-        let project = Path::new("/p");
+        // An absolute path needs a drive on Windows; the markers below are written as on
+        // POSIX and compared with either separator and no drive.
+        let at = |s: &str| {
+            if cfg!(windows) && s.starts_with('/') {
+                PathBuf::from(format!("C:{s}"))
+            } else {
+                PathBuf::from(s)
+            }
+        };
+        let has = |hits: &'static [&'static str]| {
+            move |p: &Path| {
+                let p = p.to_str().unwrap().replace('\\', "/");
+                hits.contains(&p.strip_prefix("C:").unwrap_or(&p))
+            }
+        };
+        let file = at("/p/app/src/a.ts");
+        let project = at("/p");
         assert_eq!(
             root_for(
                 Kind::TypeScript,
-                file,
-                project,
+                &file,
+                &project,
                 has(&["/p/app/tsconfig.json", "/p/package.json"])
             ),
-            Some(PathBuf::from("/p/app"))
+            Some(at("/p/app"))
         );
         assert_eq!(
-            root_for(Kind::TypeScript, file, project, has(&[])),
-            Some(PathBuf::from("/p"))
+            root_for(Kind::TypeScript, &file, &project, has(&[])),
+            Some(at("/p"))
         );
         // A marker ABOVE the project is not looked at.
         assert_eq!(
-            root_for(
-                Kind::Rust,
-                Path::new("/p/x.rs"),
-                project,
-                has(&["/Cargo.toml"])
-            ),
-            Some(PathBuf::from("/p"))
+            root_for(Kind::Rust, &at("/p/x.rs"), &project, has(&["/Cargo.toml"])),
+            Some(at("/p"))
         );
         assert_eq!(
-            root_for(Kind::Rust, Path::new("/elsewhere/x.rs"), project, has(&[])),
+            root_for(Kind::Rust, &at("/elsewhere/x.rs"), &project, has(&[])),
             None
         );
         assert_eq!(
-            root_for(Kind::Rust, Path::new("/p/../etc/x.rs"), project, has(&[])),
+            root_for(Kind::Rust, &at("/p/../etc/x.rs"), &project, has(&[])),
             None
         );
         assert_eq!(
-            root_for(Kind::Rust, Path::new("x.rs"), project, has(&[])),
+            root_for(Kind::Rust, Path::new("x.rs"), &project, has(&[])),
             None
         );
     }
@@ -1303,6 +1337,15 @@ done
         host.close(&path);
         std::thread::sleep(Duration::from_secs(1));
         assert_eq!(host.running(), 0);
+    }
+
+    #[test]
+    fn a_server_that_exited_reads_as_gone_whichever_error_came_first() {
+        assert!(server_is_gone("language server stopped"));
+        assert!(server_is_gone(
+            "language server is not reading: Broken pipe (os error 32)"
+        ));
+        assert!(!server_is_gone("timed out waiting for initialize"));
     }
 
     #[cfg(unix)]

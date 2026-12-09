@@ -4,7 +4,7 @@
  * had, and the difference is said once: "Since 2:05 PM: 2 finished, 1 needs you".
  */
 import type { WireProjectsView, WireViewSession } from "../bridge/protocol";
-import { isNeeds } from "./chatList";
+import { ALL_PROFILES, isNeeds, projectsInProfile, type ProfileSel } from "./chatList";
 import { savedAtText } from "./offlineCache";
 
 /** A gap shorter than this is a blip, not an absence: nothing is summarized. */
@@ -78,4 +78,15 @@ export function awayText(s: AwaySummary, now: number): string {
   if (s.started > 0) parts.push(plural(s.started, "new session", "new sessions"));
   const tail = s.working > 0 ? ` · ${s.working} still working` : "";
   return `Since ${savedAtText(s.since, now)}: ${parts.join(", ")}${tail}`;
+}
+
+/**
+ * The profile to show when the line's "needs you" is tapped. The summary counts every profile
+ * (it is about the computer), the list shows one: when nothing in that one needs you, the
+ * session the line is about is in another, so the tap widens the list to all of them.
+ */
+export function awayTapProfile(view: WireProjectsView | null, profileId: ProfileSel): ProfileSel {
+  if (!view) return profileId;
+  const here = projectsInProfile(view, profileId).some((p) => p.sessions.some((s) => !s.silo && isNeeds(s)));
+  return here ? profileId : ALL_PROFILES;
 }

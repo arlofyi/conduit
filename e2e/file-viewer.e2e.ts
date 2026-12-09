@@ -1,3 +1,4 @@
+import { showSessionRow } from "./sidebar";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,14 +43,16 @@ const activeTabText = (): Promise<string> =>
   ) as Promise<string>;
 
 /** Open this spec's own session (other specs' sessions share the sidebar). */
-const openSession = (sessionName: string): Promise<void> =>
-  browser.execute((n: string) => {
+const openSession = async (sessionName: string): Promise<void> => {
+  await showSessionRow(sessionName);
+  await browser.execute((n: string) => {
     const row = Array.from(document.querySelectorAll(".session-row")).find((r) =>
       (r.textContent ?? "").includes(n),
     ) as HTMLElement | undefined;
     if (!row) throw new Error(`no session row named ${n}`);
     row.click();
-  }, sessionName) as Promise<void>;
+  }, sessionName);
+};
 
 const clickFirst = (selector: string): Promise<void> =>
   browser.execute((sel: string) => {

@@ -1,6 +1,6 @@
 import { YOU, type Project, type StreamEvent, type Task } from "@rooms/shared";
 import { Hono } from "hono";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createConversationBus } from "../chat/conversationBus";
 import type { Turn } from "../chat/leadTurns";
 import { SessionNotStartedError } from "../conduit/startSession";
@@ -13,7 +13,7 @@ import { hireAgent } from "../store/hiredAgents";
 import { listRecentMessages } from "../store/messages";
 import { createProduct } from "../store/products";
 import { getProject, syncProjects } from "../store/projects";
-import { createWork, WorkRefused, type Work } from "./work";
+import { createWork, sessionNameOf, WorkRefused, type Work } from "./work";
 
 let db: Db;
 let work: Work;
@@ -222,9 +222,12 @@ describe("starting a session on a task", () => {
 });
 
 describe("the routes", () => {
+  let embedded = false;
+  beforeEach(() => void (embedded = false));
+
   const api = () => {
     const app = new Hono();
-    app.route("/", taskRoutes({ work } as AppContext));
+    app.route("/", taskRoutes({ work, config: { embedded } } as AppContext));
     // The app's own handler, as in http/server.ts: what the task routes do not answer themselves lands here.
     app.onError((error, c) => (error instanceof HttpError ? c.json(error.toBody(), error.status) : c.json({}, 500)));
     return app;
@@ -260,5 +263,124 @@ describe("the routes", () => {
     const { task } = (await (await send("POST", "/tasks", { title: "Theirs", assignee: cto.id })).json()) as { task: Task };
     busy = true;
     expect((await send("POST", `/tasks/${task.id}/hand-off`)).status).toBe(409);
+  });
+
+  it("inside Conduit: give the brief, tie the task to the session Conduit started, and hear that it finished", async () => {
+    embedded = true;
+    const task = work.create({ title: "Fix login", body: "Safari only.", projectId: "p1" }, YOU);
+
+    const brief = (await (await send("GET", `/tasks/${task.id}/brief`)).json()) as { name: string; brief: string; projectId: string };
+    expect(brief).toMatchObject({ name: "T-1 Fix login", projectId: "p1" });
+    expect(brief.brief).toContain("T-1: Fix login");
+    expect(brief.brief).toContain("Safari only.");
+    // Asking for the brief starts nothing and changes nothing.
+    expect(sessions).toEqual([]);
+    expect(work.get(task.id).task).toMatchObject({ status: "todo", sessionId: null });
+
+    const attached = await send("POST", `/tasks/${task.id}/attach-session`, { sessionId: "ses-9f" });
+    expect(attached.status).toBe(200);
+    expect(((await attached.json()) as { task: Task }).task).toMatchObject({ status: "doing", sessionId: "ses-9f" });
+
+    expect((await send("POST", "/tasks/session-finished", { sessionId: "ses-9f" })).status).toBe(204);
+    expect(work.get(task.id).task.status).toBe("review");
+    expect(work.get(task.id).events.at(-1)).toMatchObject({ kind: "comment", body: "The session working on this finished its turn." });
+
+    // Said twice, or about a session no task has, it changes nothing and is not an error.
+    expect((await send("POST", "/tasks/session-finished", { sessionId: "ses-9f" })).status).toBe(204);
+    expect((await send("POST", "/tasks/session-finished", { sessionId: "ses-unknown" })).status).toBe(204);
+    expect(work.get(task.id).events.filter((event) => event.kind === "comment")).toHaveLength(1);
+  });
+
+  it("inside Conduit: refuse a brief for a task on no project, and a session id that is not one", async () => {
+    embedded = true;
+    const loose = work.create({ title: "No project" }, YOU);
+
+    const refused = await send("GET", `/tasks/${loose.id}/brief`);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ error: { message: expect.stringContaining("Put the task on a project first") } });
+
+    expect((await send("GET", "/tasks/task_gone/brief")).status).toBe(404);
+    expect((await send("POST", `/tasks/${loose.id}/attach-session`, { sessionId: "" })).status).toBe(400);
+    expect((await send("POST", `/tasks/${loose.id}/attach-session`, { sessionId: "has a space" })).status).toBe(400);
+    expect((await send("POST", "/tasks/session-finished", {})).status).toBe(400);
+  });
+
+  it("outside Conduit: those three routes do not exist", async () => {
+    const task = work.create({ title: "Fix login", projectId: "p1" }, YOU);
+
+    // "brief" is no task, so the nearest route answers that there is no such task.
+    expect((await send("GET", `/tasks/${task.id}/brief`)).status).toBe(404);
+    expect((await send("POST", `/tasks/${task.id}/attach-session`, { sessionId: "ses-1" })).status).toBe(404);
+    expect((await send("POST", "/tasks/session-finished", { sessionId: "ses-1" })).status).toBe(404);
+    expect(work.get(task.id).task.sessionId).toBeNull();
+  });
+});
+
+describe("a session's name", () => {
+  it("is the task's key and title, cut to what Conduit takes for a name", () => {
+    expect(sessionNameOf({ number: 12, title: "Fix login" })).toBe("T-12 Fix login");
+    expect(sessionNameOf({ number: 12, title: "x".repeat(200) })).toHaveLength(80);
+  });
+});
+
+describe("handing a task to a project's Lead inside Conduit", () => {
+  let linked: Set<string>;
+  let conductor: boolean;
+
+  const embeddedWork = () =>
+    createWork({
+      db,
+      bus: createConversationBus(),
+      turns: { run: async (turn) => void turns.push(turn), isBusy: () => busy },
+      startTaskSession: async () => null,
+      conduitLead: {
+        linked: (projectId) => linked.has(projectId),
+        of: async (project) =>
+          linked.has(project.id) ? { fleetUrl: "http://127.0.0.1:8475/mcp?lead=p1&key=k", denied: ["/p1/.claude/worktrees/secret"], orchestrating: !conductor } : null,
+      },
+    });
+
+  beforeEach(() => {
+    linked = new Set();
+    conductor = false;
+  });
+
+  it("is refused, in words, until Conduit has opened that Lead", () => {
+    const inside = embeddedWork();
+    const task = inside.create({ title: "Fix login", assignee: "p1" }, YOU);
+
+    expect(refusal(() => inside.handOff(task.id))).toContain("has not been opened since Conduit started");
+    expect(turns).toEqual([]);
+  });
+
+  it("runs the Lead's own turn: Conduit's fleet server, the tracker's budget, and the folders it must stay out of", async () => {
+    linked.add("p1");
+    const inside = embeddedWork();
+    const task = inside.create({ title: "Fix login", body: "Safari only.", assignee: "p1" }, YOU);
+
+    inside.handOff(task.id);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+
+    expect(turns[0]).toMatchObject({
+      project: { id: "p1" },
+      reason: "task_assigned",
+      budget: { appToolCalls: 12 },
+      conduit: { outside: { name: "conduit-fleet", url: "http://127.0.0.1:8475/mcp?lead=p1&key=k" }, denied: ["/p1/.claude/worktrees/secret"] },
+    });
+
+    const { systemPrompt, prompt } = turns[0]!.prompts({ kind: "project", brief: null }, []);
+    expect(systemPrompt).toContain("You are the Lead for arlo");
+    expect(prompt).toContain("T-1: Fix login");
+    expect(prompt).toContain("move it to In progress with update_task");
+  });
+
+  it("hands a task to a hired agent as it always did", () => {
+    const inside = embeddedWork();
+    const task = inside.create({ title: "Pick a queue", assignee: cto.id }, YOU);
+
+    inside.handOff(task.id);
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0]!.conduit).toBeUndefined();
   });
 });

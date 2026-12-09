@@ -56,10 +56,11 @@ export function isConduitAddress(url: string): boolean {
  * What a Lead's reply may spend. It is not Rooms' quick reply: starting a session and
  * checking on three others is a dozen calls before a word is written.
  */
-export const LEAD_REPLY: { limits: WakeLimits; lookups: number; fleetCalls: number } = {
+export const LEAD_REPLY: { limits: WakeLimits; lookups: number; fleetCalls: number; trackerCalls: number } = {
   limits: { effort: "thorough", firstTextTimeoutMs: 180_000 },
   lookups: 40,
   fleetCalls: 30,
+  trackerCalls: 12,
 };
 
 /** What a turn of a project's Lead is given, as things stand when the turn starts. */

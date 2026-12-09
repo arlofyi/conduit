@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { AppState, Platform } from "react-native";
+import { Alert, AppState, Platform } from "react-native";
 import { usePrefs } from "../data/PrefsProvider";
 import { macStore } from "../data/secureBackend";
 import type { ChatItem, ProjectsView, SavedMac, SessionStatus, TodoProgress } from "../data/types";
@@ -46,7 +46,7 @@ import { awaySummary, type AwaySummary } from "../logic/catchUp";
 import { appendWire, mapHistory, mapProjectsView, sameView, statusPatch, type LivePatch } from "./live";
 import { probeLoopback as probeLoopbackWith, type LoopbackFound, type ProbeSocket } from "./probe";
 import { emptySudo, sudoReduce, type SudoEvent, type SudoState } from "../logic/sudo";
-import { answerMsg, approveMsg, sudoUnlockMsg, discoverMsg, pairMsg, portsMsg, sessionActionMsg, spawnMsg, uploadMsg, type ClientMsg, type WireMac } from "./protocol";
+import { answerMsg, approveMsg, attachMsg, sudoUnlockMsg, discoverMsg, pairMsg, portsMsg, sessionActionMsg, spawnMsg, uploadMsg, type ClientMsg, type WireMac } from "./protocol";
 import { parsePortsFrame, type WebPortsView } from "../logic/ports";
 import type { ActionResult, SessionAction } from "../logic/selection";
 import { chunkBase64, decodedBytes } from "../logic/attachments";
@@ -167,6 +167,12 @@ export type UploadOutcome = { ok: true; path: string } | { ok: false; error: str
 type UploadStep = { kind: "progress" } | { kind: "result"; outcome: UploadOutcome };
 /** A 10 MB file over a slow cellular link still finishes well inside this. */
 const NOT_CONNECTED = "Not connected to your computer.";
+/** The text of a message went out but its Enter could not (see `BridgeClient.prompt`). */
+const UNSUBMITTED = {
+  title: "Message not sent",
+  message:
+    "The connection dropped before your message was submitted. It is typed into the session on your computer but was not sent. Press Enter there, or clear it and send it again from here.",
+};
 /** The desktop's refusal for a chunk that does not continue a file it holds (uploads.rs). */
 const OUT_OF_ORDER = "The file arrived out of order. Try again.";
 /** How long an upload waits for the link to come back after a picker or camera returns. */
@@ -292,12 +298,14 @@ export interface LiveValue {
   /** stop streaming into the chat; with an id, only if that session is still the attached one
    * (a chat replaced by another must not detach its successor) */
   detach: (sessionId?: string) => void;
-  /** send a prompt to a session (text + Enter) */
-  prompt: (sessionId: string, text: string) => void;
-  /** Stop the session's current turn (Esc on your computer) and mark it in the open feed */
-  interrupt: (sessionId: string) => void;
-  /** send prepared frames (quick actions) */
-  sendFrames: (frames: ClientMsg[]) => void;
+  /** start a session that has no process and stream it to this phone: the computer opens it,
+   * as it does when its chat is opened here. false = it did not go out (not connected) */
+  wake: (sessionId: string) => boolean;
+  /** send a prompt to a session (text + Enter); false = it did not go out (not connected) */
+  prompt: (sessionId: string, text: string) => boolean;
+  /** Stop the session's current turn (Esc on your computer) and mark it in the open feed;
+   * false = it did not go out, and nothing is marked */
+  interrupt: (sessionId: string) => boolean;
   /** start a new session with its first message; the answer lands in `spawnState` */
   spawn: (projectId: string, text: string, agent: string, name?: string, account?: string) => void;
   spawnState: SpawnState;
@@ -312,6 +320,10 @@ export interface LiveValue {
   sudo: SudoState;
   /** answer one; `password` only for a request that asks for it */
   sudoAnswer: (id: string, allow: boolean, password?: string) => void;
+  /** "Not now": take a request off the screen without answering it */
+  sudoLater: (id: string) => void;
+  /** bring back the requests set aside */
+  sudoReview: () => void;
   /** send one file into a session's `.conduit-uploads/`; resolves with its path or why not */
   upload: (sessionId: string, name: string, data: string) => Promise<UploadOutcome>;
   /** stop or delete sessions on the computer (the Chats list's selection) */
@@ -982,6 +994,9 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
             lastFailed = null;
           }
           if (wasReady && !ready) {
+            // A sudo request cannot be answered without the link, and its modal covers the
+            // whole app: take them down. The next connection's `sudoPending` restores them.
+            dispatchSudo({ t: "offline" });
             const at = lastFrameAt.current ?? Date.now();
             setLastSeen(at);
             // Remember what the phone knew, for "While you were away" once the link is back.
@@ -1550,13 +1565,21 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     if (id && macId) void offlineStore.closeChat(macId, sessionKey(id));
   }, []);
 
-  const interrupt = useCallback((sessionId: string) => {
-    clientRef.current?.interrupt(sessionId);
+  const wake = useCallback((sessionId: string): boolean => {
+    const client = clientRef.current;
+    if (!client?.send(attachMsg(sessionId))) return false;
+    if (attachedRef.current === sessionId) streamingRef.current = sessionId;
+    return true;
+  }, []);
+
+  const interrupt = useCallback((sessionId: string): boolean => {
+    // Nothing is recorded for an Esc that never left the phone: the agent is still working.
+    if (!clientRef.current?.interrupt(sessionId)) return false;
     // Esc ends the turn without a Stop hook, so the phone records the idle state itself: the
     // header drops Stop, and a later poll does not read the end of this turn as "finished".
     const prev = signalsRef.current[sessionId];
     if (prev) signalsRef.current = { ...signalsRef.current, [sessionId]: { needs: null, status: "idle" } };
-    if (attachedRef.current !== sessionId) return;
+    if (attachedRef.current !== sessionId) return true;
     localSeq += 1;
     setSessionLive((s) => ({
       ...s,
@@ -1574,6 +1597,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         },
       ]),
     }));
+    return true;
   }, []);
 
   const dismissBanner = useCallback(() => setBanner(null), []);
@@ -1606,6 +1630,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     },
     [dispatchSudo],
   );
+  const sudoLater = useCallback((id: string) => dispatchSudo({ t: "later", id }), [dispatchSudo]);
+  const sudoReview = useCallback(() => dispatchSudo({ t: "review" }), [dispatchSudo]);
   const approve = useCallback(
     (id: string, allow: boolean) => sendFor(id, { kind: "approve", allow }, approveMsg(id, allow)),
     [sendFor],
@@ -1696,19 +1722,18 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     [],
   );
 
-  const prompt = useCallback((sessionId: string, text: string) => {
+  const prompt = useCallback((sessionId: string, text: string): boolean => {
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed) return false;
     // No optimistic echo: claude logs the injected prompt to its transcript, which
     // the bridge tails back as a `chat` frame — avoids a duplicate user bubble.
-    clientRef.current?.prompt(sessionId, trimmed);
-    // counted only when it could go out: a prompt typed while offline was never sent
-    if (clientRef.current && connRef.current.phase === "ready") diag.count("messagesSent");
-  }, []);
-
-  /** Raw frames for the quick-actions sheet (its table, logic/quickActions.ts, builds them). */
-  const sendFrames = useCallback((frames: ClientMsg[]) => {
-    for (const f of frames) clientRef.current?.send(f);
+    const sent = !!clientRef.current?.prompt(sessionId, trimmed, () => {
+      diag.warn("bridge", "prompt.unsubmitted");
+      Alert.alert(UNSUBMITTED.title, UNSUBMITTED.message);
+    });
+    // counted only when it went out: a prompt typed while offline was never sent
+    if (sent) diag.count("messagesSent");
+    return sent;
   }, []);
 
   const spawn = useCallback((projectId: string, text: string, agent: string, name = "", account = "") => {
@@ -1719,10 +1744,15 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       setSpawnState({ phase: "failed", message: "Not connected to your computer." });
       return;
     }
+    // A frame that never left the phone started nothing: say so now, not after the 12 s wait
+    // whose wording ("it may have started") is only true for a request that went out.
+    if (!client.send(spawnMsg(projectId, trimmed, agent, name, account))) {
+      setSpawnState({ phase: "failed", message: NOT_CONNECTED });
+      return;
+    }
     spawnPending.current = true;
     spawnLate.current = false;
     setSpawnState({ phase: "pending" });
-    client.send(spawnMsg(projectId, trimmed, agent, name, account));
   }, []);
 
   // A spawn the Mac never answers (link dropped mid-request) must not spin forever. It is NOT
@@ -1791,9 +1821,9 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       context,
       attach,
       detach,
+      wake,
       prompt,
       interrupt,
-      sendFrames,
       spawn,
       spawnState,
       resetSpawn,
@@ -1802,6 +1832,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       approve,
       sudo,
       sudoAnswer,
+      sudoLater,
+      sudoReview,
       upload,
       sessionAction,
       fsList,
@@ -1850,6 +1882,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       approve,
       sudo,
       sudoAnswer,
+      sudoLater,
+      sudoReview,
       upload,
       sessionAction,
       fsList,
@@ -1857,7 +1891,6 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       fsWrite,
       fsResolve,
       fsDownload,
-      sendFrames,
       spawn,
       spawnState,
       resetSpawn,
@@ -1898,6 +1931,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       context,
       attach,
       detach,
+      wake,
       prompt,
       interrupt,
       banner,

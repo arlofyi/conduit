@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { createChannelService } from "./chat/channelService";
 import { createVaultDocs } from "./conduit/vaultDocs";
+import { setPromptsHost } from "./leads/prompts";
 import { createConversationBus } from "./chat/conversationBus";
 import { createDirectChatService } from "./chat/directChatService";
 import { readConduitProjects } from "./conduit/readProjects";
@@ -9,12 +10,13 @@ import { createLeadNewsPoller, fetchNews } from "./leads/leadNews";
 import { listDirectChats } from "./store/directChats";
 import { getProject } from "./store/projects";
 import { createLeadTurns } from "./chat/leadTurns";
-import { conduitSessionStarter, SESSION_NAME_MAX_LENGTH } from "./conduit/startSession";
-import { routes, taskKey, YOU } from "@rooms/shared";
+import { conduitSessionStarter } from "./conduit/startSession";
+import { routes, YOU } from "@rooms/shared";
 import { loadConfig } from "./config";
 import { openInBrowser } from "./openInBrowser";
 import { availabilityHere, browserReady } from "./browser/availability";
 import { createInAppBrowser } from "./browser/browser";
+import { hostWords } from "./conduit/hostWords";
 import { createConnectors } from "./connectors/connectors";
 import { loadPassThroughSecret } from "./connectors/passThrough";
 import { loadPageSecret } from "./http/routes/artifactPages";
@@ -25,7 +27,7 @@ import { createDocs } from "./docs/docs";
 import { createApp, listen } from "./http/server";
 import { createTerminalStreams } from "./http/terminalStreams";
 import { createSqliteLedger } from "./ledger/sqliteLedger";
-import { createAccessOf } from "./leads/access";
+import { createAccessOf, type DeniedIn } from "./leads/access";
 import { createAgentSdkRuntime } from "./leads/agentSdkRuntime";
 import { createAppTools } from "./leads/appTools";
 import { createBriefs } from "./leads/briefs";
@@ -50,7 +52,7 @@ import { getConnector } from "./store/connectors";
 import { openDb } from "./store/db";
 import { getHiredAgent } from "./store/hiredAgents";
 import { closeInterruptedMessages } from "./store/messages";
-import { createWork } from "./work/work";
+import { createWork, sessionNameOf } from "./work/work";
 
 /**
  * The sidecar: the Node process behind the desktop app. It owns the database,
@@ -68,7 +70,17 @@ async function main(): Promise<void> {
   const runtime = createAgentSdkRuntime({ claudePath: config.claudePath });
   const bus = createConversationBus();
   const settings = createSettings({ db, bus });
-  const briefs = createBriefs({ db, ledger, runtime });
+  // Inside Conduit a private session's worktree is read by nobody here: not for a reply,
+  // an answer to another agent, a brief or a persona (leads/access.ts). Asked afresh
+  // each time, because a session can be made private between two messages.
+  const deniedIn: DeniedIn | undefined = config.embedded
+    ? async (repo) => {
+        const projects = await readConduitProjects(config.conduitDataDir).catch(() => null);
+        if (!projects) return null;
+        return projects.find((candidate) => candidate.id === repo.id)?.deniedPaths ?? [];
+      }
+    : undefined;
+  const briefs = createBriefs({ db, ledger, runtime, deniedIn });
 
   const secrets = createSecrets(config.dataDir);
   const signIns = createSignIns({
@@ -76,9 +88,12 @@ async function main(): Promise<void> {
     // A service sends your browser back here once you have signed in. It never leaves this Mac.
     redirectUrl: `http://127.0.0.1:${config.port}${routes.connectorSignedIn()}`,
     connectorOf: (connectorId) => getConnector(db, connectorId),
+    appName: hostWords(config.embedded).app,
   });
-  const connectors = createConnectors({ db, ledger, secrets, signIns, readTools, openInBrowser });
-  const accessOf = createAccessOf(db, connectors);
+  // What agents are told follows where they run (leads/prompts.ts).
+  setPromptsHost(config.embedded);
+  const connectors = createConnectors({ db, ledger, secrets, signIns, readTools, openInBrowser, words: hostWords(config.embedded) });
+  const accessOf = createAccessOf(db, connectors, deniedIn);
 
   // The watcher needs the turns, and the turns need the tools that arm the watcher. So the tools are
   // handed a way to reach it, and it is made once the turns exist.
@@ -108,6 +123,13 @@ async function main(): Promise<void> {
     settings: settings.read,
   });
 
+  // Inside Conduit a project's chat is its Lead's once Conduit has handed over that
+  // project's addresses (POST /leads/open). Outside it there are none, so this is never one.
+  const leadLinks = createLeadLinks();
+  const leadOf = config.embedded
+    ? createLeadOf({ links: leadLinks, conduitProjects: () => readConduitProjects(config.conduitDataDir).catch(() => []) })
+    : undefined;
+
   // The tracker hands tasks to agents through the turns, which are made further down.
   const work = createWork({
     db,
@@ -117,13 +139,15 @@ async function main(): Promise<void> {
     startTaskSession: async (task, project, brief) => {
       const started = await sessions.start({
         project,
-        name: `${taskKey(task)} ${task.title}`.slice(0, SESSION_NAME_MAX_LENGTH),
+        name: sessionNameOf(task),
         brief,
         ownBranch: true,
         startedBy: YOU,
       });
       return started.id;
     },
+    // Inside Conduit a task handed to a project goes to its Lead, through Conduit's fleet server.
+    conduitLead: leadOf ? { linked: (projectId) => leadLinks.get(projectId) !== null, of: leadOf } : undefined,
   });
 
   const docs = createDocs({ db, bus });
@@ -178,12 +202,6 @@ async function main(): Promise<void> {
   const scheduler = createScheduler({ db, bus, turns });
   const stopSchedules = scheduler.start();
 
-  // Inside Conduit a project's chat is its Lead's once Conduit has handed over that
-  // project's addresses (POST /leads/open). Outside it there are none, so this is never one.
-  const leadLinks = createLeadLinks();
-  const leadOf = config.embedded
-    ? createLeadOf({ links: leadLinks, conduitProjects: () => readConduitProjects(config.conduitDataDir).catch(() => []) })
-    : undefined;
   const directChats = createDirectChatService({ db, bus, turns, leadOf });
 
   // News of the sessions a Lead is driving, asked of Conduit (leads/leadNews.ts).
@@ -211,6 +229,7 @@ async function main(): Promise<void> {
     runtime,
     briefs,
     instructionsOf: (projectId) => getHiredAgent(db, projectId)?.instructions ?? null,
+    deniedIn,
   });
 
   // Jev when its key is set: built for classifying, and faster. Otherwise the local model.

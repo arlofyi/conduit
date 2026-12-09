@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
+import { copyText, explain, openExternal } from "../tell";
 import type { AgentId, AgentInfo } from "../agents";
 import { desktopOs } from "../platform";
 import { StateMark } from "./StateMark";
@@ -56,7 +57,7 @@ export function MachineStep({ onBack, onNext }: MachineStepProps) {
       setFacts(found);
       setError(null);
     } catch (e) {
-      if (alive.current) setError(String(e));
+      if (alive.current) setError(explain("check this computer", e, "setup-facts"));
     } finally {
       inFlight.current = false;
       if (alive.current) setChecking(false);
@@ -310,7 +311,7 @@ function Fix({ step, installing, onInstall }: { step: FixStep; installing: boole
       )}
 
       {link && (
-        <Btn small onClick={() => void invoke("open_external", { url: link.url }).catch(() => {})}>
+        <Btn small onClick={() => openExternal(link.url)}>
           {link.label}
           <External />
         </Btn>
@@ -336,9 +337,7 @@ function CopyLine({ text }: { text: string }) {
       aria-label={copied ? "Copied" : "Copy this line"}
       title={copied ? "Copied" : "Copy this line"}
       onClick={() =>
-        void invoke("clipboard_write_text", { text })
-          .then(() => setCopied(true))
-          .catch(() => {})
+        void copyText(text, "that line").then((ok) => ok && setCopied(true))
       }
     >
       {copied ? <Check size={12} /> : <Copy />}

@@ -5,13 +5,14 @@
  * read its header for why the WebView may never reach the network or navigate.
  */
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
-import { Directory, File, Paths } from "expo-file-system";
+import { File } from "expo-file-system";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Platform, useWindowDimensions, View } from "react-native";
 import { MarkdownIt } from "react-native-markdown-display";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useLive } from "../bridge/LiveProvider";
 import { loadMermaidLib } from "../data/mermaidLib";
+import { cachePicture } from "../data/pictureCache";
 import { diag } from "../data/diagnostics";
 import { buildDocHtml, hasMermaid, injectImage, injectScale, installDocRules, parseDocMessage, type DocTheme, type MdParser } from "../logic/docHtml";
 import { imageMime, joinDocPath } from "../logic/fileLinks";
@@ -30,20 +31,6 @@ const DOC_IMAGE_MAX = 8 * 1024 * 1024;
 // HTML is shown as text). react-native-markdown-display re-exports markdown-it.
 const PARSER = MarkdownIt({ html: false, typographer: true, linkify: false }) as unknown as MdParser;
 installDocRules(PARSER);
-
-let shot = 0;
-/** Write a page-posted picture (`data:image/...;base64,`) to the cache for the image viewer. */
-function cachePicture(dataUrl: string): { uri: string; mime: string } {
-  const m = /^data:(image\/[a-z.+-]+);base64,(.*)$/s.exec(dataUrl);
-  if (!m) throw new Error("not a picture");
-  const ext = m[1] === "image/jpeg" ? "jpg" : m[1].split("/")[1];
-  const dir = new Directory(Paths.cache, "conduit-view");
-  dir.create({ intermediates: true, idempotent: true });
-  const file = new File(dir, `picture-${Date.now()}-${++shot}.${ext}`);
-  file.create({ overwrite: true });
-  file.write(m[2], { encoding: "base64" });
-  return { uri: file.uri, mime: m[1] };
-}
 
 export function DocView({
   sessionId,

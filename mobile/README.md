@@ -38,7 +38,9 @@ The app is the phone half of Conduit's mobile bridge (`src-tauri/src/bridge.rs`)
 
 **The session sheet** (the header's tune button) holds every session action: interrupt,
 model and effort, rename, keep running, auto-approve (Antigravity), slash commands and
-skills, Compact/Clear, the session's files, and Stop session. **Files** browses the session's
+skills, Compact/Clear, the session's files, and Start, Restart, Stop and Delete session.
+Rows that send something to the computer are off, with the reason, while not connected.
+**Files** browses the session's
 folder: read (Markdown rendered), view images, edit and save text files (a file changed on
 the computer since you opened it is never overwritten), and save any file to the phone.
 

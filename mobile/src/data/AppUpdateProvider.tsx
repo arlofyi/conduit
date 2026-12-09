@@ -11,7 +11,7 @@ import { Directory, File, Paths } from "expo-file-system";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { AppUpdate } from "../../modules/app-update";
-import { AUTO_CHECK_EVERY_MS, RELEASES_URL, newerRelease, parseReleases, type MobileRelease } from "../logic/update";
+import { AUTO_CHECK_EVERY_MS, RELEASES_URL, newerRelease, parseReleases, phaseAfterCheck, type MobileRelease } from "../logic/update";
 import { usePrefs } from "./PrefsProvider";
 
 /** `handedOff`: the download finished and Android's installer was opened on it. */
@@ -56,6 +56,8 @@ export function AppUpdateProvider({ children }: { children: React.ReactNode }) {
   // The APK handed to the installer, so a dismissed installer can be reopened without a
   // second download (a 50 MB APK took over 4 minutes on a tablet's Wi-Fi).
   const downloaded = useRef<string | null>(null);
+  /** the build that APK is, so a later check does not discard it */
+  const downloadedBuild = useRef<number | null>(null);
   const busy = useRef(false);
   const lastAuto = useRef(0);
 
@@ -69,7 +71,7 @@ export function AppUpdateProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) throw new Error(res.status === 403 ? "GitHub is limiting requests; try again in a while." : `GitHub answered ${res.status}.`);
       const next = newerRelease(parseReleases(await res.json()), installed.build);
       setRelease(next);
-      setPhase(next ? "available" : "current");
+      setPhase(phaseAfterCheck(next, downloaded.current ? downloadedBuild.current : null));
       setCheckedAt(Date.now());
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't reach GitHub.");
@@ -108,6 +110,8 @@ export function AppUpdateProvider({ children }: { children: React.ReactNode }) {
     try {
       const dir = new Directory(Paths.cache, "updates");
       // Only ever the one APK being installed: an old download is just space.
+      downloaded.current = null;
+      downloadedBuild.current = null;
       if (dir.exists) dir.delete();
       dir.create({ intermediates: true });
       const file = await File.downloadFileAsync(release.apkUrl, new File(dir, release.apkName), {
@@ -118,6 +122,7 @@ export function AppUpdateProvider({ children }: { children: React.ReactNode }) {
       });
       if (release.apkSize !== null && file.size !== release.apkSize) throw new Error("The download was incomplete. Try again.");
       downloaded.current = file.contentUri;
+      downloadedBuild.current = release.build;
       native.install(file.contentUri);
       setPhase("handedOff");
     } catch (e) {

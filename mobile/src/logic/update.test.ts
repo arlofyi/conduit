@@ -1,4 +1,4 @@
-import { UPDATE_REPO, newerRelease, parseReleases, sizeLabel } from "./update";
+import { UPDATE_REPO, newerRelease, parseReleases, sizeLabel, phaseAfterCheck, type MobileRelease } from "./update";
 
 const asset = (tag: string, name = `conduit-mobile-${tag}.apk`) => ({
   name,
@@ -46,5 +46,20 @@ describe("phone app releases", () => {
   it("labels sizes", () => {
     expect(sizeLabel(52_428_800)).toBe("50.0 MB");
     expect(sizeLabel(null)).toBeNull();
+  });
+});
+
+describe("phaseAfterCheck", () => {
+  const rel = (build: number) => ({ build }) as MobileRelease;
+  it("is current with nothing newer, available with something newer", () => {
+    expect(phaseAfterCheck(null, null)).toBe("current");
+    expect(phaseAfterCheck(rel(510009), null)).toBe("available");
+  });
+  it("keeps the finished download of that same build", () => {
+    expect(phaseAfterCheck(rel(510009), 510009)).toBe("handedOff");
+  });
+  it("offers a newer build than the one downloaded", () => {
+    expect(phaseAfterCheck(rel(520009), 510009)).toBe("available");
+    expect(phaseAfterCheck(null, 510009)).toBe("current");
   });
 });

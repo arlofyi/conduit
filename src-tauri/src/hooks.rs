@@ -2139,10 +2139,15 @@ mod tests {
     }
 
     #[test]
-    fn every_posix_hook_command_sends_the_session_key() {
+    fn every_hook_command_sends_the_session_key() {
+        // POSIX: inline in the command. Windows: the command only calls the relay script,
+        // and the relay carries the key.
+        #[cfg(not(windows))]
         assert!(command("stop", 8423)
             .to_string()
             .contains("&key=${CONDUIT_HOOK_KEY:-}"));
+        #[cfg(windows)]
+        assert!(HOOK_RELAY_CMD.contains("&key=%CONDUIT_HOOK_KEY%"));
         assert!(opencode_plugin_js(8423).contains("\"&key=\" + KEY"));
     }
     use crate::agent::ProviderAdapter;
@@ -2314,6 +2319,7 @@ mod tests {
                 .args(["-NoProfile", "-Command", command])
                 .env("CONDUIT_CODEX_HOOK_RELAY", &relay)
                 .env("CONDUIT_SESSION_ID", "session-1")
+                .env("CONDUIT_HOOK_KEY", "k1")
                 .env("CONDUIT_HOOK_PORT", port.to_string())
                 // Match Codex's hook runner: the parent keeps stdin open until the
                 // child exits. A relay that reads @- cannot finish in this setup.
@@ -2337,7 +2343,7 @@ mod tests {
             assert_eq!(
                 receiver.join().unwrap(),
                 (
-                    "/hook?session=session-1&event=sessionstart".to_string(),
+                    "/hook?session=session-1&event=sessionstart&key=k1".to_string(),
                     "{}".to_string()
                 )
             );

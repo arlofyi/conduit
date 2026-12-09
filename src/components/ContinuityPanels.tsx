@@ -1,5 +1,6 @@
+import { useEffect } from "react";
 import { useStore } from "../store";
-import { timeAgo, truncateLine, type FeedDecision, type FeedMessage } from "../continuityFeed";
+import { timeAgo, truncateLine, whenLine, type FeedDecision, type FeedMessage } from "../continuityFeed";
 
 /**
  * The right column's read-only window onto continuity's running memory.
@@ -67,7 +68,7 @@ export function MessagesPanel({
             onClick={() => onOpen(m)}
             title={
               m.foreign
-                ? `Broadcast from ${m.fromLabel ?? "another project"} — sent to this project, not from it`
+                ? `Broadcast from ${m.fromLabel ?? "another project"}: sent to this project, not from it`
                 : `${m.fromLabel ?? "?"} → ${m.toLabel ?? "?"}`
             }
           >
@@ -102,6 +103,18 @@ export function ContinuityDetail({
   supersededBy: FeedDecision | undefined;
   onClose: () => void;
 }) {
+  // Esc closes it, as it does every other dialog here. Capture phase, so the key is this
+  // dialog's and does not also reach whatever is under it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal continuity-detail" onClick={(e) => e.stopPropagation()}>
@@ -110,7 +123,7 @@ export function ContinuityDetail({
             <h2>{row.value.decisionKey}</h2>
             <p className="settings-intro">
               {row.value.decisionType} · {row.value.status} ·{" "}
-              {row.value.authorLabel ?? "unknown author"} · {row.value.createdAt}
+              {row.value.authorLabel ?? "unknown author"} · {whenLine(row.value.createdAt)}
             </p>
             <pre className="continuity-prose">{row.value.content}</pre>
             {supersededBy && (
@@ -128,7 +141,7 @@ export function ContinuityDetail({
             <p className="settings-intro">
               {row.value.foreign ? "broadcast from another project · " : ""}
               {row.value.kind} · {row.value.status}
-              {row.value.requiresResponse ? " · response required" : ""} · {row.value.createdAt}
+              {row.value.requiresResponse ? " · response required" : ""} · {whenLine(row.value.createdAt)}
             </p>
             <pre className="continuity-prose">{row.value.body}</pre>
             {row.value.response && (

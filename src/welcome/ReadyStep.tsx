@@ -38,7 +38,9 @@ export function ReadyStep({ project, onBack, onFinish }: ReadyStepProps) {
         <Tip mark={<kbd className="welcome-kbd">{FIND_KEYS}</kbd>} title="Find anything">
           Jump to a project, a session, a Room or a command by typing part of its name.
         </Tip>
-        <Tip mark={<NowIcon size={14} />} title="Now is home">
+        {/* Not "home": a launch opens the project you were last in, not Now. Now is a
+            page in the sidebar, and that is what this says. */}
+        <Tip mark={<NowIcon size={14} />} title="Now, at the top of the sidebar">
           What is waiting on you, what is running, and a short list of first steps.
         </Tip>
         <Tip mark={<HashIcon size={14} />} title="Rooms">

@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { useState } from "react";
 import { Button } from "./ui";
 import { envPairs, serviceLine } from "../plugins/app/service";
@@ -24,7 +25,7 @@ export function AppPluginConsentDialog({
     try {
       await onApprove();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(explain("start that plugin", e, "plugin-approve"));
       setBusy(false);
     }
   };

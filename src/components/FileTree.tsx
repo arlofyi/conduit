@@ -7,6 +7,10 @@ import { usePoint } from "../extensions/usePoint";
 import { menuItemsFor } from "../extensions/select";
 import { PluginMenuItems } from "../plugins/app/menuItems";
 import { desktopOs, revealLabel } from "../platform";
+// Separator-aware, so a path made here string-compares equal to the ones the tree lists
+// (Windows lists backslashes; a "/"-joined twin keyed a second tab for the same file).
+import { atOrUnder, canMoveInto, isUnder, joinPath } from "../paths";
+import { revealPath, tellCouldNot } from "../tell";
 
 export interface DirEntry {
   name: string;
@@ -17,9 +21,6 @@ export interface DirEntry {
 type Pending = { parentDir: string; kind: "file" | "dir" } | null;
 type Menu = { x: number; y: number; entry: DirEntry | null } | null;
 
-function joinPath(dir: string, name: string): string {
-  return `${dir.replace(/\/+$/, "")}/${name}`;
-}
 
 // Shared context threaded down the recursive tree (avoids prop drilling churn).
 interface TreeCtx {
@@ -32,9 +33,9 @@ interface TreeCtx {
   onContext: (e: MouseEvent, entry: DirEntry | null) => void;
   pending: Pending;
   renaming: string | null;
-  commitCreate: (name: string) => void;
+  commitCreate: (name: string) => Promise<boolean>;
   cancelCreate: () => void;
-  commitRename: (from: string, name: string) => void;
+  commitRename: (from: string, name: string) => Promise<boolean>;
   cancelRename: () => void;
   dropTarget: string | null;
   onRowDragStart: (e: DragEvent, path: string) => void;
@@ -122,7 +123,7 @@ export function FileTree({
     // FileTree remount (Files/Changes toggle, Refresh, the 2.5s git poll), hijacking
     // the user's expansion state and scroll position forever.
     const done = () => useStore.getState().clearReveal();
-    if (!path.startsWith(rootDir + "/")) {
+    if (!isUnder(rootDir, path)) {
       done(); // outside this tree's root (worktree case) — nothing to reveal
       return;
     }
@@ -158,38 +159,49 @@ export function FileTree({
     setPending({ parentDir: parent, kind });
   };
 
-  const commitCreate = async (raw: string) => {
+  // Both commits answer whether the inline row is finished. A refusal (the name is taken,
+  // the folder cannot be written) answers false and leaves the row open with the typed
+  // name in it, so the person changes it instead of starting again. The row used to be
+  // closed BEFORE the call, and the reason went to a system notification.
+  const commitCreate = async (raw: string): Promise<boolean> => {
     const p = pending;
-    setPending(null);
-    if (!p) return;
+    if (!p) return true;
     const name = raw.trim();
-    if (!name) return;
+    if (!name) {
+      setPending(null);
+      return true;
+    }
     const path = joinPath(p.parentDir, name);
     try {
       await invoke(p.kind === "file" ? "create_file" : "create_dir", { path });
     } catch (e) {
-      void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
-      return;
+      tellCouldNot(`create ${p.kind === "file" ? "the file" : "the folder"} "${name}"`, e, "file-create");
+      return false;
     }
+    setPending(null);
     bumpDir(p.parentDir);
     if (p.kind === "file") openFile(projectId, path);
+    return true;
   };
 
-  const commitRename = async (from: string, raw: string) => {
-    setRenaming(null);
+  const commitRename = async (from: string, raw: string): Promise<boolean> => {
     const name = raw.trim();
-    if (!name || name === baseName(from)) return;
-    await renamePath(projectId, from, joinPath(parentDir(from), name));
+    if (!name || name === baseName(from)) {
+      setRenaming(null);
+      return true;
+    }
+    const ok = await renamePath(projectId, from, joinPath(parentDir(from), name));
+    if (ok) setRenaming(null);
+    return ok;
   };
 
   const onDelete = async (entry: DirEntry) => {
     setMenu(null);
-    // Pre-block a dirty open buffer (store.deletePath is the authoritative guard).
-    if (useStore.getState().dirty[entry.path]) {
-      void invoke("notify_user", {
-        title: "Conduit",
-        body: "Save or discard changes before deleting this file.",
-      }).catch(() => {});
+    // Unsaved text in this file, or in any open file under this folder: store.deletePath
+    // refuses and says why. Asked BEFORE the "permanently?" question, which would otherwise
+    // be answered for nothing.
+    if (Object.keys(useStore.getState().dirty).some((p) => atOrUnder(entry.path, p))) {
+      await deletePath(projectId, entry.path);
       return;
     }
     const kind = entry.isDir ? "folder" : "file";
@@ -209,12 +221,7 @@ export function FileTree({
 
   // A drop into `targetDir` is refused when it would be a no-op (already there),
   // drop a folder onto itself, or drop a folder into its own descendant.
-  const isValidDropTarget = (dragPath: string | null, targetDir: string): boolean => {
-    if (!dragPath) return false;
-    if (targetDir === parentDir(dragPath)) return false;
-    if (targetDir === dragPath || targetDir.startsWith(dragPath + "/")) return false;
-    return true;
-  };
+  const isValidDropTarget = canMoveInto;
 
   const onRowDragStart = (e: DragEvent, path: string) => {
     dragPathRef.current = path;
@@ -311,9 +318,7 @@ export function FileTree({
           onDelete={onDelete}
           onRevealFinder={(path) => {
             setMenu(null);
-            void invoke("reveal_path", { path }).catch((e) => {
-              void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
-            });
+            revealPath(path);
           }}
         />
       )}
@@ -427,11 +432,25 @@ function InlineRow({
   depth: number;
   kind: "file" | "dir";
   initial?: string;
-  onCommit: (value: string) => void;
+  /** Resolves false when the name was refused: the row then stays open for another try. */
+  onCommit: (value: string) => Promise<boolean>;
   onCancel: () => void;
 }) {
   // Guards against Enter's commit being followed by blur's cancel.
   const done = useRef(false);
+  const commit = (input: HTMLInputElement) => {
+    if (done.current) return;
+    done.current = true;
+    void onCommit(input.value).then((finished) => {
+      if (finished) return;
+      // Refused: the reason is in a toast. Take the keyboard back, with the name selected.
+      done.current = false;
+      if (input.isConnected) {
+        input.focus();
+        input.select();
+      }
+    });
+  };
   return (
     <div
       className="tree-row"
@@ -455,9 +474,7 @@ function InlineRow({
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === "Enter") {
-            if (done.current) return;
-            done.current = true;
-            onCommit(e.currentTarget.value);
+            commit(e.currentTarget);
           } else if (e.key === "Escape") {
             e.preventDefault();
             done.current = true;

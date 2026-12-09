@@ -1025,35 +1025,11 @@ fn root_chat_settings_reply(
         json!({ "type": "rootChatSettings", "requestId": request_id, "ok": false,
             "note": note, "chat": serde_json::Value::Null })
     };
-    let Some(chat) = store.root_chat(chat_id) else {
-        return refuse("unknown chat".into());
-    };
-    let known = match mcps {
-        Some(list) if !list.is_empty() => {
-            user_mcp_names_for(store.root_chat_config_dir(chat_id).as_deref())
-        }
-        _ => Vec::new(),
-    };
-    if let Err(e) = crate::root_chat_options::validate_settings(
-        chat.agent,
-        model.as_deref().map(str::trim),
-        effort.as_deref().map(str::trim),
-        mcps.as_deref(),
-        &known,
-    ) {
-        return refuse(e);
-    }
-    let updated = store.set_root_chat_settings(
-        chat_id,
-        model.as_ref().map(|_| non_empty(model)),
-        effort.as_ref().map(|_| non_empty(effort)),
-        research,
-        mcps.clone(),
-    );
-    match updated {
-        Some(c) => json!({ "type": "rootChatSettings", "requestId": request_id, "ok": true,
+    // One body with the desktop's `set_root_chat_settings` command.
+    match crate::root_chat_options::apply_settings(store, chat_id, model, effort, research, mcps) {
+        Ok(c) => json!({ "type": "rootChatSettings", "requestId": request_id, "ok": true,
             "chat": root_chat_view(&c, running) }),
-        None => refuse("unknown chat".into()),
+        Err(e) => refuse(e),
     }
 }
 

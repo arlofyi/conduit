@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  accessIsEmpty,
   accessLabel,
   askSecondsLeft,
   clock,
@@ -135,6 +136,15 @@ describe("labels", () => {
     expect(accessLabel(machine({ allProjects: true, projectIds: ["p1"] }), names)).toBe("All projects");
     expect(accessLabel(machine({ projectIds: ["p1", "gone"] }), names)).toBe("conduit");
     expect(accessLabel(machine({ projectIds: ["p1", "p2"] }), names)).toBe("2 projects");
+  });
+
+  it("dims the access badge only when no project can use the machine", () => {
+    const names = { p1: "conduit" };
+    expect(accessIsEmpty(machine(), names)).toBe(true);
+    expect(accessIsEmpty(machine({ projectIds: ["gone"] }), names)).toBe(true);
+    expect(accessIsEmpty(machine({ projectIds: ["p1"] }), names)).toBe(false);
+    // Open to every project: no ids are stored, and it is not unused.
+    expect(accessIsEmpty(machine({ allProjects: true, projectIds: [] }), names)).toBe(false);
   });
 
   it("says how a command ended", () => {

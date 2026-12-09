@@ -1,5 +1,5 @@
 import { initialConn, type ConnState } from "../bridge/connection";
-import { connErrorText, connStatus, pairFailText, qrErrorText } from "./connCopy";
+import { connErrorText, connStatus, pairFailText, qrErrorText, forgetConfirm } from "./connCopy";
 
 describe("qrErrorText", () => {
   it("every_reason_has_copy", () => {
@@ -47,5 +47,14 @@ describe("connStatus", () => {
       tone: "bad",
       text: "Couldn't reach Studio. Check that Tailscale is on.",
     });
+  });
+});
+
+describe("forgetConfirm", () => {
+  it("names the computer and says the computer keeps the phone listed", () => {
+    const c = forgetConfirm("Studio");
+    expect(c.title).toBe("Forget Studio?");
+    expect(c.body).toContain("pair again");
+    expect(c.body).toContain("Settings → Mobile");
   });
 });

@@ -5,6 +5,7 @@
   "windows": ["main", "profile-*"],
   "permissions": [
     "core:default",
+    "core:window:allow-start-dragging",
     "core:event:default",
     "dialog:default",
     "notification:default",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { supersededMap, timeAgo, truncateLine, type FeedDecision } from "./continuityFeed";
+import { supersededMap, timeAgo, truncateLine, whenLine, type FeedDecision } from "./continuityFeed";
 
 const decision = (over: Partial<FeedDecision>): FeedDecision => ({
   id: "d1",
@@ -76,5 +76,16 @@ describe("supersededMap", () => {
     const next = decision({ id: "d2", supersedes: "not-loaded" });
 
     expect(supersededMap([next])).toEqual({});
+  });
+});
+
+describe("whenLine", () => {
+  const format = (d: Date) => d.toISOString().slice(0, 16);
+  it("formats a timestamp that parses", () => {
+    expect(whenLine("2026-08-14T11:59:30.126Z", format)).toBe("2026-08-14T11:59");
+  });
+  it("shows one that does not parse as it is", () => {
+    expect(whenLine("not a time", format)).toBe("not a time");
+    expect(whenLine("", format)).toBe("");
   });
 });

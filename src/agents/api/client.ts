@@ -113,7 +113,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     const error = (body as ApiErrorBody | null)?.error;
     throw new ApiError(
       error?.code ?? "internal",
-      error?.message ?? "The sidecar returned an error it did not explain.",
+      error?.message ?? "The agents engine returned an error it did not explain.",
       response.status,
     );
   }

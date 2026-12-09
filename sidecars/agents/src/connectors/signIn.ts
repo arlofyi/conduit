@@ -47,6 +47,8 @@ interface Deps {
   redirectUrl: string;
   /** Finds a connector by id, so a finished sign-in can be matched to its service. */
   connectorOf: (connectorId: string) => Connector | null;
+  /** The name a service shows on its own "allow access" page. Rooms' unless given (conduit/hostWords.ts). */
+  appName?: string;
 }
 
 /** A sign-in the browser has been sent off for. */
@@ -63,13 +65,13 @@ const SIGN_IN_WINDOW_MS = 10 * 60_000;
 /** A token this close to running out is renewed first, so it cannot run out mid-reply. */
 const RENEW_BEFORE_MS = 60_000;
 
-export function createSignIns({ secrets, redirectUrl, connectorOf }: Deps): SignIns {
+export function createSignIns({ secrets, redirectUrl, connectorOf, appName = "Conduit Rooms" }: Deps): SignIns {
   const waiting = new Map<string, Waiting>();
   /** One renewal per connector at a time. Many services retire a renewal token the moment it is used. */
   const renewing = new Map<string, Promise<void>>();
 
   const clientMetadata: OAuthClientMetadata = {
-    client_name: "Conduit Rooms",
+    client_name: appName,
     redirect_uris: [redirectUrl],
     grant_types: ["authorization_code", "refresh_token"],
     response_types: ["code"],

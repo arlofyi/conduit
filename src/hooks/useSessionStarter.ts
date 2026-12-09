@@ -12,6 +12,7 @@ import {
 } from "../sessionStart";
 import { ensureSpawned } from "../sessionSpawn";
 import { reportError } from "../reportError";
+import { startGaveUp } from "../plainError";
 
 /**
  * Starts sessions that should run without waiting for a terminal to mount.
@@ -123,6 +124,13 @@ export function useSessionStarter(): void {
                 new Error(`starter stopped trying after ${MAX_START_ATTEMPTS} attempts: ${e}`),
                 `session-start:${id}`,
               );
+              // And the person is told, once: nothing tries again after this, and with no
+              // terminal mounted the only other sign was `[spawn error]` in a tab they
+              // had no reason to open. `attempts` stays at the limit, so this cannot repeat
+              // until a deliberate stop hands the session a fresh set of tries.
+              const now = useStore.getState();
+              const session = now.projects.flatMap((p) => p.sessions).find((x) => x.id === id);
+              if (session) now.pushToast(startGaveUp(session.name, MAX_START_ATTEMPTS), "error");
             }
             run(); // reschedules the retry timer; mayAttempt bounds it
           });

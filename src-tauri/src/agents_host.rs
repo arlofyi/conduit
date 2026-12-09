@@ -171,10 +171,17 @@ impl AgentsHost {
         let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(child) = slot.as_mut() {
             // Still ours and still up: answer from its runtime file.
-            if matches!(child.try_wait(), Ok(None)) {
+            let state = child.try_wait();
+            if matches!(state, Ok(None)) {
                 if let Some(found) = read_endpoint(data_dir, child.id()) {
                     return Ok(found);
                 }
+                crate::diag::warn(
+                    "agents",
+                    "engine is running but its runtime file is not readable",
+                );
+            } else {
+                crate::diag::warn("agents", format!("engine is no longer running: {state:?}"));
             }
             // Gone, or never came up: clear it away and start again.
             terminate(slot.take());
@@ -249,8 +256,19 @@ fn find_binary() -> Option<PathBuf> {
 fn spawn(data_dir: &Path, skip: &[u16]) -> Result<(Child, u16), String> {
     use std::process::{Command, Stdio};
 
-    let binary = find_binary()
-        .ok_or_else(|| "This build of Conduit does not include the agents engine.".to_string())?;
+    let binary = find_binary().ok_or_else(|| {
+        crate::diag::warn_once(
+            "agents-no-binary",
+            "agents",
+            format!(
+                "no engine binary beside the app ({:?}) or in the build's binaries folder",
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(Path::to_path_buf))
+            ),
+        );
+        "This build of Conduit does not include the agents engine.".to_string()
+    })?;
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("Could not make the agents folder: {}", e.kind()))?;
     let port = pick_port(|p| !skip.contains(&p) && port_is_free(p))

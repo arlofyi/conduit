@@ -295,6 +295,25 @@ button {
   flex-shrink: 0;
 }
 
+/* Shown in the sidebar's place while it is hidden (App.tsx): one click brings it back. */
+.sidebar-rail {
+  width: 14px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--border);
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.sidebar-rail:hover,
+.sidebar-rail:focus-visible {
+  background: var(--hover);
+  color: var(--text-bright);
+}
+
 /* ---- Sidebar (ports SidebarView) ---- */
 .sidebar-scroll {
   flex: 1;
@@ -930,6 +949,23 @@ button {
   max-width: 320px;
 }
 
+/* The buttons under an empty state (Home, a project with no session). */
+.empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+  max-width: 420px;
+}
+
+.empty-state-actions .ui-btn {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---- Task board (a workspace tab; fills the content area below the tab strip) ---- */
 /* The Board toggle is a `.header-btn` in the active strip, next to "Open in VS Code". */
 .board-tab.active {
@@ -1266,7 +1302,12 @@ button {
 }
 
 .canvas-empty {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  /* Two lines, one under the other. As a row they ran together ("...a section.Drag to
+     select") and the second ran under the attention rail; the right padding is the rail's
+     width so the text is centred in the part of the board that shows. */
+  position: absolute; inset: 0; display: flex; flex-direction: column; gap: 6px;
+  align-items: center; justify-content: center; text-align: center;
+  padding: 0 calc(var(--canvas-rail-w, 240px) + 24px) 0 24px;
   font-size: 12px; color: var(--text-dim); pointer-events: none;
 }
 
@@ -1544,6 +1585,77 @@ button {
 }
 .board-detail-comment b { color: var(--text-bright); font-weight: 600; margin-right: 5px; }
 
+/* ---- Task board: editing a card, the column editor, notices (rules in src/board.ts) ---- */
+.board-empty { align-items: center; justify-content: center; padding: 24px; font-size: 13px; color: var(--text-mid); }
+.board-toolbar-note { flex: 1; min-width: 0; font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-btn {
+  flex: none; font: inherit; font-size: 12px; color: var(--text-mid);
+  background: transparent; border: 1px solid var(--border); border-radius: 8px;
+  padding: 5px 11px; cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s;
+}
+.board-btn:hover:not(:disabled) {
+  color: var(--text-bright); background: var(--hover);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.board-btn:disabled { opacity: 0.5; cursor: default; }
+.board-btn.primary { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.board-btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--border)); }
+.board-btn.icon { padding: 5px 8px; line-height: 1; }
+.board-notice {
+  margin: 10px 0; padding: 9px 11px; border-radius: 9px;
+  font-size: 12px; line-height: 1.5; color: var(--text-mid);
+  background: var(--panel-bg); border: 1px solid var(--border);
+  -webkit-user-select: text; user-select: text;
+}
+.board-notice.warn { color: var(--text-bright); border-color: color-mix(in srgb, var(--amber) 55%, var(--border)); }
+.board-notice.error { color: var(--text-bright); border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
+.board-notice code { font: 11.5px var(--mono-font); }
+.board-strip { flex: none; display: flex; align-items: center; gap: 12px; margin: 10px 18px 0; }
+.board-strip > span { flex: 1; min-width: 0; }
+.board-nocolumns { align-self: flex-start; max-width: 340px; margin: 0; }
+.board-card.selected { border-color: var(--accent); }
+.board-card .board-notice { margin: 8px 0 0; cursor: default; }
+.board-column.loose { border-style: dashed; }
+.board-column-body > .board-notice { margin: 2px 0 0; }
+.board-detail-input {
+  flex: 1; min-width: 0; width: 100%; box-sizing: border-box;
+  font: inherit; font-size: 12.5px; color: var(--text-bright);
+  background: var(--panel-bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 7px 9px; outline: none;
+}
+.board-detail-input:focus { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.board-detail-input:disabled { opacity: 0.6; }
+.board-detail-title-input { font-size: 14px; font-weight: 650; }
+.board-detail-textarea { display: block; resize: vertical; min-height: 120px; font: 12px/1.55 var(--mono-font); }
+label.board-detail-section { display: block; }
+.board-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.board-detail-caption { font-size: 11.5px; line-height: 1.5; color: var(--text-dim); }
+.board-detail-claim { margin-bottom: 12px; }
+.board-detail-claim .board-detail-row { margin-bottom: 4px; }
+.board-detail-claim-who { flex: 1; min-width: 0; margin-left: 4px; color: var(--text-bright); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-detail-gate { margin-bottom: 12px; }
+.board-detail-md.md-preview-body {
+  max-width: none; margin: 0 0 14px; padding: 0; font-size: 12.5px; color: var(--text-mid);
+  overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; cursor: auto;
+}
+.board-detail-md.md-preview-body pre { overflow-x: auto; }
+.board-detail-empty { font-size: 12px; color: var(--text-dim); margin-bottom: 14px; }
+.board-detail-workflow .board-btn { margin-top: 8px; }
+.board-detail-when { display: block; font-size: 10.5px; color: var(--text-dim); }
+.board-detail-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border);
+}
+.board-colrows { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+.board-colrow { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.board-colrow-main { display: flex; align-items: center; gap: 6px; }
+.board-colrow-meta { display: flex; gap: 10px; margin-top: 4px; font-size: 11px; color: var(--text-dim); }
+.board-colrow-meta code { font: 11px var(--mono-font); color: var(--text-mid); }
+.board-colrow-gone { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-dim); text-decoration: line-through; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-colrow-move { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; font-size: 11.5px; color: var(--text-mid); }
+.board-coladd { margin-bottom: 4px; }
+
 /* ---- Right panel (ports RightPanelView) ---- */
 .tab-bar {
   display: flex;
@@ -1797,6 +1909,9 @@ button {
   gap: 7px;
   flex: 0 1 auto;
   min-width: 0;
+  /* Clipped, not spilled: squeezed by the view buttons, the agent pill used to draw over
+     the first of them. */
+  overflow: hidden;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -3054,6 +3169,19 @@ button {
   color: var(--text-bright);
   background: var(--hover);
 }
+/* Rename / delete for the profile shown: opens upward, like the dropdown beside it. */
+.profile-bar {
+  position: relative;
+}
+.profile-bar .profile-menu {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  right: 4px;
+}
+.profile-bar .profile-add-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 .profile-bar .profile-new-input {
   flex: 1;
   min-width: 0;
@@ -3249,6 +3377,18 @@ button {
   flex-shrink: 0;
 }
 
+/* A session joined to its project's mailbox ("Share in project"). */
+.share-chip {
+  font-size: 9px;
+  line-height: 1;
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: var(--text-mid);
+  background: color-mix(in srgb, var(--text-mid) 16%, transparent);
+}
+.account-missing-note { color: var(--amber); }
+.account-chip.missing { color: var(--amber); background: color-mix(in srgb, var(--amber) 16%, transparent); }
 /* Which account a session runs under (only shown when >1 account is configured). */
 .account-chip {
   font-size: 9px;
@@ -3943,6 +4083,10 @@ button {
   color: var(--text-mid);
   margin: 0;
 }
+.route-scope { display: flex; align-items: center; gap: 8px; margin: 8px 0 12px; flex-wrap: wrap; }
+.route-scope-label { font-size: 12px; color: var(--text-mid); }
+.route-now { font-size: 11.5px; color: var(--text-mid); margin: 2px 0 6px; }
+.route-now.warn { color: var(--amber); }
 .route-target {
   display: flex;
   align-items: center;
@@ -4534,6 +4678,21 @@ input[type="number"]:focus {
   color: var(--text-dim);
   justify-content: center;
 }
+/* An agent's column heading is its mark over its name: side by side they did not fit the
+   column, and each name ran under the next agent's mark. */
+.mcp-agent-cell.mcp-col-header {
+  flex-direction: column;
+  gap: 3px;
+  padding-left: 2px;
+  padding-right: 2px;
+}
+.mcp-agent-cell.mcp-col-header .mcp-col-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9px;
+}
 
 .mcp-name-cell.mcp-col-header {
   justify-content: flex-start;
@@ -4647,8 +4806,34 @@ input[type="number"]:focus {
   transition: opacity 0.1s, color 0.1s, background 0.1s;
 }
 
-.mcp-row:hover .mcp-remove-btn {
+.mcp-row:hover .mcp-remove-btn,
+.mcp-remove-btn:focus-visible,
+/* A service in trouble keeps its way out in sight. */
+.mcp-row-trouble .mcp-remove-btn {
   opacity: 1;
+}
+
+.mcp-remove-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* A connected service's state line and the one action beside it (serviceRows.ts). */
+.mcp-server-desc.mcp-service-warn {
+  color: var(--amber);
+}
+
+.mcp-server-desc.mcp-service-bad {
+  color: var(--red);
+}
+
+.mcp-service-action {
+  margin-top: 4px;
+}
+
+.mcp-toggle:disabled:not(.pending) {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .mcp-remove-btn:hover {
@@ -5032,12 +5217,16 @@ input[type="number"]:focus {
 .about-updates {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
 }
 
+/* The line can be a sentence now (a failed check says why), so it may take its own row. */
 .about-update-status {
   font-size: 12px;
   color: var(--text-mid);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* ---- Tier 3: palettes (Quick Open / Find in Files) ---- */
 
@@ -5402,6 +5591,20 @@ input[type="number"]:focus {
 .toast.error {
   border-color: var(--red);
 }
+/* The one thing a toast offers ("Open"). */
+.toast-action {
+  margin-left: 10px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.toast-action:hover {
+  border-color: var(--accent);
+}
 
 /* Continuity panels — one-line rows; the prose lives in the detail modal. */
 .continuity-list { display: flex; flex-direction: column; }
@@ -5433,6 +5636,33 @@ input[type="number"]:focus {
 .continuity-meta { flex: none; color: var(--text-dim); font-size: 11px; white-space: nowrap; }
 
 /* ---- Jobs (`conduit run`): a list over the selected job's output ---- */
+/* Activity > Fleet: what sessions reported to each other. */
+.fleet-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.fleet-list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
+.fleet-row { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.fleet-row-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.fleet-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); flex: none; }
+.fleet-who {
+  background: none; border: none; padding: 0; margin: 0; font: inherit; font-size: 12px;
+  color: var(--text-bright); cursor: pointer; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.fleet-who:hover { text-decoration: underline; }
+.fleet-who:focus-visible, .fleet-path:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.fleet-who.gone { color: var(--text-dim); cursor: default; text-decoration: none; }
+.fleet-age { margin-left: auto; font-size: 11px; color: var(--text-dim); flex: none; }
+.fleet-text { margin-top: 4px; font-size: 12px; line-height: 1.45; color: var(--text-mid); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.fleet-result .fleet-text { color: var(--text-bright); }
+.fleet-paths { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; align-items: center; }
+.fleet-paths .fleet-age { margin-left: 0; }
+.fleet-path {
+  background: color-mix(in srgb, var(--text-dim) 12%, transparent); border: none; border-radius: 4px;
+  padding: 1px 6px; font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px;
+  color: var(--text-mid); cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fleet-path:hover:not(:disabled) { color: var(--text-bright); }
+.fleet-path:disabled { cursor: default; opacity: 0.6; }
+.fleet-foot { flex: none; margin: 0; padding: 6px 12px; font-size: 11px; color: var(--text-dim); border-top: 1px solid var(--border); }
 .jobs-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .jobs-list { flex: none; max-height: 45%; overflow-y: auto; border-bottom: 1px solid var(--border); }
 .job-row {
@@ -5789,6 +6019,12 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
 .hq-list { margin-bottom: 6px; }
 .root-chat-row .name { flex: 1; }
 .root-chat-running { color: var(--accent); flex: none; }
+/* A reply that arrived while another page was in front. */
+.root-chat-row.unread .name { color: var(--text-bright); font-weight: 600; }
+.root-chat-unread {
+  flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent); margin-left: 6px;
+}
 
 /* "Choose…" was a bare text node — give it the same button affordance as Scan. */
 
@@ -5812,6 +6048,17 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
   font-size: 12.5px; line-height: 1.5; color: var(--text-mid);
   max-height: 8em; overflow-y: auto; margin-bottom: 8px;
 }
+.decision-task-open { white-space: pre-wrap; max-height: 40vh; overflow: auto; }
+.decision-from {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px;
+  font-size: 11.5px; color: var(--text-mid); margin-bottom: 6px;
+}
+.decision-link {
+  background: none; border: 0; padding: 0; font: inherit; cursor: pointer;
+  color: var(--accent); text-align: left;
+}
+.decision-link:hover { text-decoration: underline; }
+.decision-more { margin-left: auto; }
 .decision-meta { font-size: 11.5px; color: var(--text-mid); margin-bottom: 10px; }
 .decision-warn { color: var(--amber); }
 .decision-route-note { margin-top: 4px; }
@@ -6941,6 +7188,8 @@ button.hq-note:hover { color: var(--hq-ink-2); border-color: var(--hq-line-2); }
 .mobile-qr svg { width: 100%; height: 100%; display: block; }
 .mobile-qr-side { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; font-size: 12.5px; color: var(--text-bright); }
 .mobile-devices { margin-top: 8px; }
+/* The sidebar's label carries a 7px inset for its own rows; here it heads a flush list. */
+.mobile-devices > .section-label { padding-left: 0; padding-right: 0; }
 .mobile-device { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); }
 .mobile-device-name { font-size: 13px; color: var(--text-bright); }
 .mobile-device-meta, .mobile-empty, .mobile-port { font-size: 11.5px; color: var(--text-mid); }
@@ -7453,6 +7702,14 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
   color: var(--accent);
   background: var(--hover);
 }
+/* Off with a reason in its tooltip (no agents engine): still hoverable, so it is read. */
+.section-add[aria-disabled="true"],
+.section-add[aria-disabled="true"]:hover {
+  color: var(--text-dim);
+  background: none;
+  opacity: 0.4;
+  cursor: default;
+}
 
 /* The project's rolled-up status, at the right of its name. It never squeezes the name
    out: the name keeps flex: 1 and ellipsizes, this keeps its own width. */
@@ -7565,81 +7822,29 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
   font-weight: 600;
   color: var(--text-bright);
 }
-.stub-view {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
+
+/* ---- The Now page (src/now/). Nearly all of it is tw: utilities; these are the few
+   things utilities cannot say. ---- */
+/* The page is its own container, so the side column folds by the page's width, not the
+   window's: the sidebar and its width are not this page's to know. */
+.now-page { container-type: inline-size; }
+.now-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; }
+@container (min-width: 900px) {
+  .now-grid { grid-template-columns: minmax(0, 1fr) 280px; gap: 32px; }
 }
-.stub-view h2 {
-  margin-bottom: 6px;
+.now-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+/* A card is a keyboard stop: its focus ring must show on all three themes. */
+.now-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.now-reply { field-sizing: content; }
+/* A held question or permission drawn INSIDE a Now card: the ask card's content without
+   its own frame, width or entrance, so there is no card inside a card. */
+.ask-card.now-held {
+  width: auto; max-width: none; padding: 0; border: 0; border-radius: 0;
+  background: none; box-shadow: none; animation: none;
 }
-.stub-view p,
-.now-empty {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text-dim);
-}
-.now-view {
-  max-width: 760px;
-}
-.now-group {
-  margin-bottom: 22px;
-}
-.now-group h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 6px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-mid);
-}
-.now-count {
-  color: var(--text-dim);
-  font-variant-numeric: tabular-nums;
-}
-.now-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 7px 9px;
-  border-radius: 6px;
-  font-size: 12.5px;
-  color: var(--text-bright);
-  text-align: left;
-}
-.now-row:hover {
-  background: var(--hover);
-}
-.now-swatch {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  flex-shrink: 0;
-  background: var(--text-dim);
-}
-.now-project {
-  flex-shrink: 0;
-  font-weight: 600;
-}
-.now-session {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-mid);
-}
-.now-detail {
-  flex-shrink: 1;
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11.5px;
-  color: var(--text-dim);
+.decision-card.decision-card-flush { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+@media (prefers-reduced-motion: reduce) {
+  .now-peek-scrim { animation: none; }
 }
 
 /* ---- Products: a group of projects under one name ---- */
@@ -7689,6 +7894,12 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
 .product-dialog {
   width: 360px;
   max-width: calc(100vw - 48px);
+}
+/* Room options (RootChatOptions.tsx): the same dialog, but long enough to need to scroll
+   in a short window. */
+.room-options {
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
 }
 .product-dialog-list-label {
   margin-top: 14px;
@@ -8210,6 +8421,24 @@ span.srch-twist {
 .code-crumb-sep {
   margin-right: 8px;
   color: var(--text-dim);
+}
+/* The line that installs a missing language server: text that can be selected and copied. */
+.lsp-install-line {
+  flex: 0 1 auto;
+  min-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono-font);
+  font-size: 10.5px;
+  color: var(--text-mid);
+  background: var(--hover);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 .blame-chip {
   flex: 0 1 auto;

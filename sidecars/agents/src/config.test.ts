@@ -1,3 +1,4 @@
+import { nowRoutes, timelineRoutes } from "@rooms/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { EMBEDDED_BLOCKED_PATHS, isBlockedWhenEmbedded, loadConfig } from "./config";
 
@@ -48,5 +49,23 @@ describe("what is closed inside Conduit", () => {
       expect(isBlockedWhenEmbedded(path), path).toBe(false);
     }
     expect(EMBEDDED_BLOCKED_PATHS.length).toBeGreaterThan(0);
+  });
+
+  // Both read every session's transcript or history, private sessions included.
+  it("closes the two routes that read sessions for Rooms' Now page and timeline", () => {
+    for (const path of ["/api/now", "/api/timeline"]) {
+      expect(isBlockedWhenEmbedded(path), path).toBe(true);
+    }
+    // What Conduit's own Now page reads stays open, and a look-alike path is not caught.
+    for (const path of ["/api/schedules", "/api/nowhere", "/api/timelines", "/api/tasks"]) {
+      expect(isBlockedWhenEmbedded(path), path).toBe(false);
+    }
+  });
+
+  // The list is only as good as the routes it names: each must be a path the shared
+  // route builders really produce, or a rename would leave the route open again.
+  it("names the paths the route builders produce", () => {
+    expect(nowRoutes.now()).toBe("/api/now");
+    expect(timelineRoutes.timeline(24).split("?")[0]).toBe("/api/timeline");
   });
 });

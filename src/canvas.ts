@@ -103,6 +103,66 @@ export const LIVE_ZOOM_MIN = 0.55;
 
 export const emptyCanvas = (): CanvasState => ({ nodes: [], pan: { x: 0, y: 0 }, zoom: 1 });
 
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const plain = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const boxed = (v: Record<string, unknown>) => finite(v.x) && finite(v.y) && finite(v.w) && finite(v.h);
+
+/**
+ * The canvas from a value parsed out of storage, or null when the value is not a canvas at
+ * all (`null`, a number, an array), which the caller treats as unreadable and backs up.
+ *
+ * Valid JSON of the right outer shape can still carry a field of the wrong type, and each
+ * one used to surface as a throw on the canvas page, which has no error boundary (it holds
+ * terminals): `pan: null` at the first `canvas.pan.x`, `sections: {}` at the first `.map`.
+ * So every field is read by type. A bad pan or zoom falls back to the default; a node,
+ * note or section that is not whole is dropped, as a node from before the board went
+ * global (no `projectId`) already was. Keys this build does not know are kept, so a value
+ * written by a newer build survives a round trip.
+ */
+export function canvasFromStored(parsed: unknown): CanvasState | null {
+  if (!plain(parsed)) return null;
+  const base = emptyCanvas();
+  const out: CanvasState = { ...(parsed as object), ...base };
+  if (plain(parsed.pan) && finite(parsed.pan.x) && finite(parsed.pan.y)) {
+    out.pan = { x: parsed.pan.x, y: parsed.pan.y };
+  }
+  if (finite(parsed.zoom) && parsed.zoom > 0) out.zoom = parsed.zoom;
+  if (Array.isArray(parsed.nodes)) {
+    for (const n of parsed.nodes) {
+      if (!plain(n) || typeof n.ref !== "string" || typeof n.projectId !== "string") continue;
+      if (!finite(n.x) || !finite(n.y)) continue;
+      const node: CanvasNode = { ref: n.ref, projectId: n.projectId, x: n.x, y: n.y };
+      if (finite(n.w) && finite(n.h)) {
+        node.w = n.w;
+        node.h = n.h;
+      }
+      out.nodes.push(node);
+    }
+  }
+  delete out.notes;
+  if (Array.isArray(parsed.notes)) {
+    out.notes = [];
+    for (const n of parsed.notes) {
+      if (!plain(n) || typeof n.id !== "string" || typeof n.text !== "string" || !boxed(n)) continue;
+      const note: CanvasNote = { id: n.id, x: n.x as number, y: n.y as number, w: n.w as number, h: n.h as number, text: n.text };
+      if (typeof n.linkedRef === "string") note.linkedRef = n.linkedRef;
+      out.notes.push(note);
+    }
+  }
+  delete out.sections;
+  if (Array.isArray(parsed.sections)) {
+    out.sections = [];
+    for (const n of parsed.sections) {
+      if (!plain(n) || typeof n.id !== "string" || typeof n.title !== "string" || !boxed(n)) continue;
+      const sec: CanvasSection = { id: n.id, x: n.x as number, y: n.y as number, w: n.w as number, h: n.h as number, title: n.title };
+      if (finite(n.color)) sec.color = n.color;
+      out.sections.push(sec);
+    }
+  }
+  return out;
+}
+
 export const clampZoom = (z: number): number => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
 
 /**
@@ -133,6 +193,65 @@ export function pruneCanvas(state: CanvasState, liveSessionIds: Set<string>): Ca
     nodes: kept,
     ...(state.notes === undefined && !dangling ? {} : { notes: nextNotes }),
   };
+}
+
+/**
+ * The board to draw: the stored one, pruned against the sessions that exist.
+ *
+ * `loaded` is whether the project list has arrived from Rust. Before that the list is empty,
+ * which is "not known yet", never "every session was deleted": pruning against it dropped
+ * every card, and the caller then saved the empty board. A reload while the canvas showed
+ * (the crash screen's Reload button keeps the address) cost the whole arrangement.
+ */
+export function boardFor(
+  stored: CanvasState,
+  loaded: boolean,
+  liveSessionIds: Set<string>,
+): CanvasState {
+  return loaded ? pruneCanvas(stored, liveSessionIds) : stored;
+}
+
+/**
+ * Read a stored board. Throws on text that is not JSON; fills in whatever a parseable but
+ * wrongly shaped value lacks (`'{"nodes":[]}'`, `'[]'` and `'5'` all parse, and used to come
+ * back with no `pan`/`zoom`, which threw at the first `canvas.pan.x`).
+ *
+ * A node written before the board went global carries no project, and a session id alone
+ * does not locate one. Dropping it costs a placement on a per-machine file; keeping it
+ * would mean every consumer handling a node it cannot resolve.
+ */
+export function parseCanvas(raw: string): CanvasState {
+  const parsed = JSON.parse(raw) as Partial<CanvasState> | null;
+  // An object is read field by field by the one strict reader, so the board another window
+  // saved is held to the same shape as the board read at launch.
+  const strict = canvasFromStored(parsed);
+  if (strict) return { ...strict, zoom: clampZoom(strict.zoom) };
+  const nodes = parsed?.nodes;
+  const base = emptyCanvas();
+  const obj = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  const pan = obj.pan;
+  return {
+    ...base,
+    ...obj,
+    // A camera that is not numbers would put NaN into every transform on the page.
+    pan:
+      pan && Number.isFinite(pan.x) && Number.isFinite(pan.y) ? { x: pan.x, y: pan.y } : base.pan,
+    zoom: typeof obj.zoom === "number" && Number.isFinite(obj.zoom) ? clampZoom(obj.zoom) : base.zoom,
+    nodes: (Array.isArray(nodes) ? nodes : []).filter(
+      (n) => n && typeof n.projectId === "string",
+    ),
+  };
+}
+
+/**
+ * Another window saved the board: take what is ON it, keep this window's own camera.
+ *
+ * Each window holds the board in memory and saves the whole of it, so without this the
+ * window that saved last erased every card, note and section the other had added. Pan and
+ * zoom stay this window's: where one window is looking is not the other's business.
+ */
+export function adoptBoard(mine: CanvasState, theirs: CanvasState): CanvasState {
+  return { ...theirs, pan: mine.pan, zoom: mine.zoom };
 }
 
 /**

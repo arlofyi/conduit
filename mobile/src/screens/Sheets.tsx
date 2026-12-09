@@ -4,7 +4,7 @@
  */
 import { type AppSymbol } from "../components/androidSymbols";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLive, useUsagePolling } from "../bridge/LiveProvider";
 import { accountOptions, currentAccountRef } from "../logic/accounts";
@@ -15,8 +15,11 @@ import { useListSelection } from "../data/ListSelection";
 import { agentInfo } from "../logic/agents";
 import { accentFor } from "../logic/accent";
 import { activeModel, contextRing, effortText } from "../logic/sessionHeader";
-import { ALL_PROFILES, profileSheet, profileSummary, resolveProfile, isNeeds } from "../logic/chatList";
+import { ALL_PROFILES, profileSheet, profileSummary, selectedProfile } from "../logic/chatList";
 import { QUICK_ACTIONS, quickActionsFor, type QuickAction } from "../logic/quickActions";
+import { chatHeader, turnRunning } from "../logic/chatHeader";
+import { confirmText } from "../logic/selection";
+import { controlRow, IDLE, lifecycleStep, needsRestart, NOT_SENT, type Lifecycle } from "../logic/sessionSheet";
 import type { SessionSetPatch } from "../bridge/protocol";
 import {
   canRunNow,
@@ -176,7 +179,7 @@ export function ChatsMenuScreen({ navigation }: ChatsMenuProps) {
   const { view, currentMac } = useLive();
   const { profileSel, setProfileSel, setFilter } = useListSelection();
   const entries = view ? profileSheet(view) : [];
-  const selected = view ? resolveProfile(view, profileSel === undefined ? view.activeProfileId : profileSel) : null;
+  const selected = view ? selectedProfile(view, profileSel) : null;
   return (
     <SheetScaffold title={currentMac?.macName ?? "Sessions"} onClose={() => navigation.goBack()}>
       {entries.length > 0 && (
@@ -230,8 +233,9 @@ type Expanded = "model" | "effort" | "rename" | "account" | null;
  */
 export function QuickActionsScreen({ navigation, route }: QuickActionsProps) {
   const { palette: p } = useTheme();
-  const { interrupt, prompt, view, sessionOptions, sessionSet, sessionAction, context, sessionLive, usage } = useLive();
-  const { sessionId, running, agent, projectId, name, branch, focus } = route.params;
+  const { interrupt, prompt, wake, view, sessionOptions, sessionSet, sessionAction, context, sessionLive, usage, conn } = useLive();
+  const { sessionId, agent, projectId, name, branch, focus } = route.params;
+  const ready = conn.phase === "ready";
   useUsagePolling(true);
   const project = view?.projects.find((x) => x.sessions.some((s) => s.id === sessionId)) ?? view?.projects.find((x) => x.id === projectId) ?? null;
   const session = project?.sessions.find((s) => s.id === sessionId) ?? null;
@@ -271,6 +275,9 @@ export function QuickActionsScreen({ navigation, route }: QuickActionsProps) {
     const r = await sessionSet(sessionId, patch);
     setBusy(false);
     setNote({ text: r.note ?? (r.ok ? fallback : "Your computer didn't make that change."), ok: r.ok });
+    // The computer restarts an idle session by itself; one that is mid-turn or stopped keeps
+    // the change for its next start, and the Restart row then says so.
+    if (r.ok && (patch.model !== undefined || patch.effort !== undefined || patch.account !== undefined)) setRestartDue(needsRestart(r.note));
     if (r.ok) {
       setOpts((o) =>
         o
@@ -301,11 +308,23 @@ export function QuickActionsScreen({ navigation, route }: QuickActionsProps) {
   const active = activeModel({ pinned: opts?.model, live: context?.model ?? session?.model ?? null, models: opts?.models });
   const model = active.id;
   const effort = opts?.effort ?? session?.effort ?? null;
+  // The agent and whether a turn is running come from the live view and stream, not from the
+  // moment the sheet was opened: a turn that ends while it is up takes Interrupt away, and a
+  // list that arrives after it opened brings Compact / Clear for a Claude session.
   const agentId = session?.agent ?? agent;
+  const headerState = chatHeader({
+    view,
+    sessionId,
+    projectId: projectId ?? "",
+    fallbackName: name ?? "Session",
+    live: { status: sessionLive.status, at: sessionLive.statusAt },
+    context,
+  }).state;
+  const running = !session?.stopped && turnRunning(headerState, sessionLive.compacting);
   const color = project ? accentFor(project) : null;
   const ring = contextRing(context ? context.fraction : null);
-  const needs = session ? isNeeds(session) : false;
-  const working = !needs && (running || sessionLive.status === "running" || session?.status === "running");
+  const needs = headerState === "needs";
+  const working = !needs && running;
   const status = needs ? "Needs you" : working ? "Working" : session?.stopped ? "Stopped" : "Idle";
   const statusColor = needs ? p.amber : working ? p.green : p.textMid;
   const avatarState = needs ? "needsInput" : working ? "running" : session?.stopped ? undefined : "idle";
@@ -330,10 +349,12 @@ export function QuickActionsScreen({ navigation, route }: QuickActionsProps) {
           { merge: true },
         )
     : undefined;
+  /** A frame that did not leave the phone: the sheet stays, and says so. */
+  const notSent = () => setNote({ text: NOT_SENT, ok: false });
   const runNow = (cmd: string) => {
     const go = () => {
-      prompt(sessionId, `/${cmd}`);
-      navigation.goBack();
+      if (prompt(sessionId, `/${cmd}`)) navigation.goBack();
+      else notSent();
     };
     if (cmd !== "clear") return go();
     Alert.alert(CLEAR_CONFIRM.title, CLEAR_CONFIRM.message, [
@@ -342,30 +363,91 @@ export function QuickActionsScreen({ navigation, route }: QuickActionsProps) {
     ]);
   };
 
-  const actions = quickActionsFor(running, agent);
+  const actions = quickActionsFor(running, agentId);
   const runAction = (a: QuickAction) => {
     // Interrupt goes through the provider so the open feed marks the interruption.
     // Compact / Clear go through `prompt`, which holds a slash command's Enter until Claude
-    // Code's command menu has drawn (`submitDelayMs`).
-    if (a.id === "stop") interrupt(sessionId);
-    else prompt(sessionId, `/${a.id}`);
-    navigation.goBack();
+    // Code's command menu has drawn (`submitDelayMs`). Either way the sheet closes only when
+    // the frame went out.
+    const sent = a.id === "stop" ? interrupt(sessionId) : prompt(sessionId, `/${a.id}`);
+    if (sent) navigation.goBack();
+    else notSent();
+  };
+
+  // ---- Start / Restart / Delete (logic/sessionSheet.ts) ----
+  const [life, setLife] = useState<Lifecycle>(IDLE);
+  const [restartDue, setRestartDue] = useState(false);
+  const stopped = session ? session.stopped : null;
+  const lifeBusy = life.phase !== "idle";
+  // Each list from the computer, and a clock while something is pending, moves the sequence on.
+  useEffect(() => {
+    if (life.phase === "idle") return;
+    const tick = () => {
+      const r = lifecycleStep(life, { stopped, now: Date.now() });
+      if (r.wake && !wake(sessionId) && r.next.phase !== "idle") {
+        setLife(IDLE);
+        notSent();
+        return;
+      }
+      if (r.note) {
+        setNote(r.note);
+        if (r.note.ok) setRestartDue(false);
+      }
+      if (r.next !== life) setLife(r.next);
+    };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [life, stopped, sessionId, wake]);
+  const startSession = () => {
+    if (!wake(sessionId)) return notSent();
+    setNote(null);
+    setLife({ phase: "starting", at: Date.now() });
+  };
+  const stopThen = async (after: "close" | "start") => {
+    const r = await sessionAction("stop", [sessionId]);
+    if (!r.ok) return setNote({ text: r.error, ok: false });
+    const skipped = r.skipped.find((x) => x.id === sessionId);
+    if (skipped) return setNote({ text: skipped.reason, ok: false });
+    if (after === "close") return navigation.goBack();
+    setNote(null);
+    setLife({ phase: "stopping", at: Date.now() });
   };
   const stopSession = () =>
-    Alert.alert("Stop this session?", "The agent's process ends. The conversation stays on your computer, and opening the session again resumes it.", [
+    Alert.alert("Stop this session?", "The agent's process ends. The conversation stays on your computer, and Start session here (or opening it there) resumes it.", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Stop", style: "destructive", onPress: () => void stopThen("close") },
+    ]);
+  const restartSession = () =>
+    Alert.alert(
+      "Restart this session?",
+      running
+        ? "It is working right now: restarting ends the current turn. The conversation is kept and resumes."
+        : "The agent's process stops and starts again. The conversation is kept and resumes.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Restart", style: "destructive", onPress: () => void stopThen("start") },
+      ],
+    );
+  const deleteSession = () => {
+    const c = confirmText("delete", 1, running ? 1 : 0)!;
+    Alert.alert(c.title, c.body, [
       { text: "Cancel", style: "cancel" },
       {
-        text: "Stop",
+        text: "Delete",
         style: "destructive",
         onPress: async () => {
-          const r = await sessionAction("stop", [sessionId]);
+          const r = await sessionAction("delete", [sessionId]);
           if (!r.ok) return setNote({ text: r.error, ok: false });
           const skipped = r.skipped.find((x) => x.id === sessionId);
           if (skipped) return setNote({ text: skipped.reason, ok: false });
-          navigation.goBack();
+          // The chat under this sheet is the deleted session's: leave both.
+          navigation.popTo("Tabs");
         },
       },
     ]);
+  };
   const interruptAction = actions.find((a) => a.id === "stop");
   const steer = actions.filter((a) => a.id !== "stop");
 
@@ -442,10 +524,10 @@ export function QuickActionsScreen({ navigation, route }: QuickActionsProps) {
             first
             symbol="stop.circle"
             title="Interrupt"
-            // a private session refuses every control from the phone, silently -- say so instead
-            detail={silo ? PRIVATE_CONTROL : "Stop the current turn (Esc on your computer)"}
+            // a private session refuses every control from the phone, silently, and nothing
+            // can be sent while not connected -- say so instead
+            {...controlRow({ silo, ready, detail: "Stop the current turn (Esc on your computer)" })}
             tone="destructive"
-            disabled={silo}
             onPress={() => runAction(interruptAction)}
           />
         ) : null}
@@ -694,6 +776,7 @@ export function QuickActionsScreen({ navigation, route }: QuickActionsProps) {
                 c={c}
                 onInsert={insert ? () => insert(c.name) : undefined}
                 onRun={canRunNow(c) ? () => runNow(c.name) : undefined}
+                runDisabled={!ready}
               />
             ))}
             {commands.length === 0 ? <SheetRow title="Nothing matches" detail="Try another word." disabled /> : null}
@@ -723,9 +806,8 @@ export function QuickActionsScreen({ navigation, route }: QuickActionsProps) {
             first={i === 0}
             symbol={a.symbol}
             title={a.title}
-            detail={silo ? PRIVATE_CONTROL : a.detail}
+            {...controlRow({ silo, ready, detail: a.detail })}
             tone={a.destructive ? "destructive" : "plain"}
-            disabled={silo}
             onPress={() => {
               const c = a.confirm;
               if (!c) return runAction(a);
@@ -736,14 +818,65 @@ export function QuickActionsScreen({ navigation, route }: QuickActionsProps) {
             }}
           />
         ))}
+        {lifeBusy ? (
+          <View
+            accessibilityLiveRegion="polite"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+              minHeight: MIN_TOUCH + 6,
+              paddingHorizontal: 16,
+              paddingVertical: 10,
+              borderTopWidth: steer.length === 0 ? 0 : StyleSheet.hairlineWidth,
+              borderTopColor: p.border,
+            }}
+          >
+            <View style={{ width: 24, alignItems: "center" }}>
+              <ActivityIndicator color={p.textMid} />
+            </View>
+            <Text style={{ flex: 1, fontSize: TYPE.body, color: p.textMid }}>
+              {life.phase === "stopping" ? "Stopping on your computer…" : "Starting on your computer…"}
+            </Text>
+          </View>
+        ) : session?.stopped ? (
+          <SheetRow
+            first={steer.length === 0}
+            symbol="play.circle"
+            title="Start session"
+            {...controlRow({ silo, ready, detail: restartDue ? "Starts with the change you made" : "Start the agent again; the conversation resumes" })}
+            tone="accent"
+            onPress={startSession}
+          />
+        ) : (
+          <>
+            <SheetRow
+              first={steer.length === 0}
+              symbol="arrow.clockwise"
+              title="Restart session"
+              {...controlRow({
+                silo,
+                ready,
+                detail: restartDue ? "Restart now to apply the change you made" : "Stop the agent and start it again; the conversation resumes",
+              })}
+              tone={restartDue ? "accent" : "plain"}
+              onPress={restartSession}
+            />
+            <SheetRow
+              symbol="power"
+              title="Stop session"
+              {...controlRow({ silo, ready, detail: "End the agent's process; the conversation is kept" })}
+              tone="destructive"
+              onPress={stopSession}
+            />
+          </>
+        )}
         <SheetRow
-          first={steer.length === 0}
-          symbol="power"
-          title="Stop session"
-          detail={session?.stopped ? "Already stopped" : "End the agent's process; the conversation is kept"}
+          symbol="trash"
+          title="Delete session"
+          {...controlRow({ silo, ready: ready && !lifeBusy, detail: "Remove it from Conduit; the conversation and any worktree stay on your computer" })}
           tone="destructive"
-          disabled={!!session?.stopped}
-          onPress={stopSession}
+          onPress={deleteSession}
         />
       </Group>
     </SheetScaffold>
@@ -751,11 +884,10 @@ export function QuickActionsScreen({ navigation, route }: QuickActionsProps) {
 }
 
 const COMMANDS_SHOWN = 40;
-const PRIVATE_CONTROL = "Private: control it on your computer";
 const CLEAR_CONFIRM = QUICK_ACTIONS.find((a) => a.id === "clear")!.confirm!;
 
 /** One command or skill: tap puts `/name ` in the composer; a no-argument built-in can also run now. */
-function CommandRow({ c, onInsert, onRun }: { c: CommandOption; onInsert?: () => void; onRun?: () => void }) {
+function CommandRow({ c, onInsert, onRun, runDisabled = false }: { c: CommandOption; onInsert?: () => void; onRun?: () => void; runDisabled?: boolean }) {
   const { palette: p } = useTheme();
   return (
     <View style={{ flexDirection: "row", alignItems: "center", borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: p.border }}>
@@ -789,10 +921,13 @@ function CommandRow({ c, onInsert, onRun }: { c: CommandOption; onInsert?: () =>
       {onRun ? (
         <Pressable
           onPress={onRun}
+          disabled={runDisabled}
           accessibilityRole="button"
-          accessibilityLabel={`Run /${c.name} now`}
+          accessibilityLabel={runDisabled ? `Run /${c.name} now. Not connected to your computer` : `Run /${c.name} now`}
+          accessibilityState={{ disabled: runDisabled }}
           hitSlop={6}
           style={({ pressed }) => ({
+            opacity: runDisabled ? 0.4 : 1,
             marginRight: 12,
             paddingHorizontal: 12,
             minHeight: 32,

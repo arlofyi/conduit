@@ -12,6 +12,7 @@ import { appEvents, procRouter, serviceEvents } from "./app/api";
 import { appPluginHost, reportPluginError } from "./app/host";
 import { bootPlan, devWatchList, movedWhileRunning, reconcile, type BootState } from "./app/boot";
 import { parseHotkey, matchesHotkey } from "./app/hotkeys";
+import { commandFailedLine, runCommand } from "./app/runCommand";
 import type { AppEventName } from "./app/events";
 import type { ProcEvent } from "./app/native";
 import type { ServiceEvent } from "./app/service";
@@ -223,11 +224,10 @@ function onHotkey(e: KeyboardEvent): void {
     if (!h || !matchesHotkey(h, e, mac)) continue;
     e.preventDefault();
     e.stopPropagation();
-    try {
-      c.run();
-    } catch (err) {
+    runCommand(c.run, (err) => {
       reportError("error", err, `plugin-command:${c.id}`);
-    }
+      useStore.getState().pushToast(commandFailedLine(c.label, err), "error");
+    });
     return;
   }
 }

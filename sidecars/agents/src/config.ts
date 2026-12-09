@@ -45,8 +45,22 @@ export interface Config {
   claudePath: string | null;
 }
 
-/** Route prefixes that answer "not found" when embedded. Whole path segments only. */
-export const EMBEDDED_BLOCKED_PATHS = ["/api/sessions", "/api/session-tools"] as const;
+/**
+ * Route prefixes that answer "not found" when embedded. Whole path segments only.
+ *
+ * `/api/now` and `/api/timeline` are here because they READ sessions: Now reads each
+ * Claude session's transcript and, for one waiting on the person, its terminal screen;
+ * the timeline reads when each was working. Both walk every session in Conduit's
+ * state.json, private ones included, without passing Conduit's private-session rule. No
+ * Conduit screen calls either (its Now page is built from Conduit's own state, and reads
+ * upcoming runs from `/api/schedules`).
+ */
+export const EMBEDDED_BLOCKED_PATHS = [
+  "/api/sessions",
+  "/api/session-tools",
+  "/api/now",
+  "/api/timeline",
+] as const;
 
 export function isBlockedWhenEmbedded(path: string): boolean {
   return EMBEDDED_BLOCKED_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));

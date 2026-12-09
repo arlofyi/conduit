@@ -54,7 +54,8 @@ export function Composer({
   /** the session's name, for the accessibility label */
   name: string;
   /** the typed text; the screen adds the attachments' references */
-  onSend: (text: string) => void;
+  /** `false` = the message did not go out: the draft stays in the field */
+  onSend: (text: string) => boolean | void;
   attachments: readonly Attachment[];
   /** absent: no "+" (a chat that takes no files) */
   onAttach?: (source: AttachSource) => void;
@@ -98,7 +99,8 @@ export function Composer({
 
   const send = () => {
     if (!canSend) return;
-    onSend(draft);
+    // A message that could not be sent (the link dropped under a ready-looking screen) is kept.
+    if (onSend(draft) === false) return;
     setDraft("");
     // Forget the old reading too: the next keystroke must start from one line, not resurrect it.
     setContent(null);

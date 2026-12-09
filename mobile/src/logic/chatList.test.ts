@@ -16,6 +16,9 @@ import {
   resolveProfile,
   relativeTime,
   needsCount,
+  defaultProject,
+  projectsInProfile,
+  selectedProfile,
 } from "./chatList";
 import { listTime } from "./time";
 
@@ -422,5 +425,55 @@ describe("needs preview from pending", () => {
     const quiet: WireProjectsView = { ...VIEW, projects: [proj("p", null, [sess({ id: "run-new", status: "running" })])] };
     expect(resolveFilter(chipsFor(quiet, null, { "run-new": perm }), "needs")).toBe("needs");
     expect(resolveFilter(chipsFor(quiet, null), "needs")).toBe("all");
+  });
+});
+
+describe("the profile the lists show", () => {
+  it("is the reader's pick, else the one active on the computer", () => {
+    expect(selectedProfile(VIEW, undefined)).toBeNull();
+    expect(selectedProfile({ ...VIEW, activeProfileId: "work" }, undefined)).toBe("work");
+    expect(selectedProfile(VIEW, "work")).toBe("work");
+    expect(selectedProfile(VIEW, ALL_PROFILES)).toBe(ALL_PROFILES);
+  });
+  it("a profile the computer no longer has reads as Default", () => {
+    expect(selectedProfile(VIEW, "gone")).toBeNull();
+    expect(selectedProfile({ ...VIEW, activeProfileId: "gone" }, undefined)).toBeNull();
+  });
+});
+
+describe("projectsInProfile (the new-session sheet)", () => {
+  it("offers exactly the projects whose sessions the Sessions list shows, plus empty ones", () => {
+    for (const profileId of [null, "work", ALL_PROFILES] as const) {
+      const offered = projectsInProfile(VIEW, profileId).map((p) => p.id);
+      const listed = new Set(buildRows(VIEW, { profileId, filter: "all", unread: {}, now: NOW }).map((r) => r.projectId));
+      // every project with a row in the list is offered, and nothing from another profile is
+      for (const id of listed) expect(offered).toContain(id);
+      for (const id of offered) {
+        const p = VIEW.projects.find((x) => x.id === id)!;
+        expect(p.sessions.length === 0 || listed.has(id)).toBe(true);
+      }
+    }
+    expect(projectsInProfile(VIEW, null).map((p) => p.id)).toEqual(["conduit", "arlo", "empty"]);
+    expect(projectsInProfile(VIEW, "work").map((p) => p.id)).toEqual(["client"]);
+    expect(projectsInProfile(VIEW, ALL_PROFILES)).toHaveLength(4);
+  });
+});
+
+describe("defaultProject", () => {
+  const work = projectsInProfile(VIEW, "work");
+  const def = projectsInProfile(VIEW, null);
+  it("keeps the reader's pick while it is offered", () => {
+    expect(defaultProject(def, "arlo", "all")).toBe("arlo");
+  });
+  it("drops a pick from another profile", () => {
+    expect(defaultProject(work, "arlo", "all")).toBe("client");
+  });
+  it("follows the list's project filter, else the first project", () => {
+    expect(defaultProject(def, null, "arlo")).toBe("arlo");
+    expect(defaultProject(def, null, "needs")).toBe("conduit");
+    expect(defaultProject(work, null, "arlo")).toBe("client");
+  });
+  it("is null with nothing to offer", () => {
+    expect(defaultProject([], "arlo", "all")).toBeNull();
   });
 });

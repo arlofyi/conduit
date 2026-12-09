@@ -88,3 +88,16 @@ export function sizeLabel(bytes: number | null): string | null {
   if (bytes === null || bytes <= 0) return null;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+/**
+ * The phase after a check that found `next`. A check must not throw away a finished download:
+ * while Android's installer has the APK for that same build, the card keeps offering "Open the
+ * installer again" instead of a second 50 MB download.
+ */
+export function phaseAfterCheck(
+  next: MobileRelease | null,
+  handedOffBuild: number | null,
+): "available" | "current" | "handedOff" {
+  if (!next) return "current";
+  return handedOffBuild !== null && next.build === handedOffBuild ? "handedOff" : "available";
+}

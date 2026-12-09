@@ -27,7 +27,7 @@ export function ScheduleFields({ value, onChange, autoFocus = false }: ScheduleF
         value={value.prompt}
         rows={5}
         maxLength={SCHEDULE_PROMPT_MAX_LENGTH}
-        placeholder="Go through every project. Bring the board in line with what is really happening, and tell me what needs me today."
+        placeholder="Go through the open tasks in Work. Bring each one in line with what is really happening, and tell me what needs me today."
         onChange={(prompt) => onChange({ ...value, prompt })}
       />
 

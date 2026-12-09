@@ -90,7 +90,7 @@ import "monaco-editor/esm/vs/editor/contrib/gotoSymbol/browser/link/goToDefiniti
 // Go to Symbol in the file (⇧⌘O): the list comes from the provider registered below.
 import "monaco-editor/esm/vs/editor/standalone/browser/quickAccess/standaloneGotoSymbolQuickAccess.js";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker.js?worker";
-import { invoke } from "@tauri-apps/api/core";
+import { openExternal } from "../tell";
 import { THEMES, type ThemeId, registerMonacoThemeSetter, currentThemeId } from "../themes";
 import { setModelFactory, type RegistryModel } from "./registry";
 import { OUTLINE_LANGUAGES, symbolsOf, type SymKind } from "../symbols";
@@ -221,7 +221,7 @@ export function initMonaco(): void {
       // preserves the scheme's case. open_external re-validates on the Rust side.
       const scheme = resource.scheme.toLowerCase();
       if (scheme !== "http" && scheme !== "https") return false;
-      void invoke("open_external", { url: resource.toString() }).catch(() => {});
+      openExternal(resource.toString());
       return true;
     },
   });

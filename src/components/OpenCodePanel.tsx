@@ -6,6 +6,7 @@ import {
   type OpenCodeSettings,
 } from "../store";
 import { Dropdown } from "./Dropdown";
+import { isLocalPreset } from "../providers";
 import { Button, Switch } from "./ui";
 
 /**
@@ -461,13 +462,20 @@ export function OpenCodePanel() {
             )}
             <label className="ui-switch-label">
               <Switch checked={oc.pinLocal} onChange={(on) => save({ pinLocal: on })} />
-              <span>Local only — block every other provider</span>
+              {/* The same words as the endpoint editor. This switch means "only this
+                  endpoint"; it means "nothing leaves the machine" only for a local one. */}
+              <span>
+                Use only this endpoint
+                {isLocalPreset(oc.preset)
+                  ? " (blocks any cloud fallback)"
+                  : " (blocks other providers, but this one is still remote)"}
+              </span>
             </label>
             <p className="trust-note">
               Applied to new OpenCode sessions via an env-only config that outranks (but never
               edits) your <code>opencode.json</code>; the key lives in memory until Conduit
-              quits. “Local only” allowlists this endpoint so OpenCode can’t fall back to a
-              cloud provider{privateMode ? " (sensitive sessions are pinned automatically)" : ""}.
+              quits. “Use only this endpoint” allowlists it so OpenCode can’t fall back to
+              another provider{privateMode ? " (sensitive sessions are pinned automatically, and only to a local endpoint)" : ""}.
             </p>
             {insecureRemote && (
               <p className="trust-note trust-warn">

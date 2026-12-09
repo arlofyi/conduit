@@ -114,7 +114,7 @@ beforeEach(() => {
 
   const bus = createConversationBus();
   const briefs = createBriefs({ db, ledger, runtime: echoRuntime });
-  const turns = createLeadTurns({ db, ledger, runtime: echoRuntime, briefs, accessOf: accessWithoutConnectors(db), appTools: { for: () => [], artifactOnly: () => [] }, bus });
+  const turns = createLeadTurns({ db, ledger, runtime: echoRuntime, briefs, accessOf: accessWithoutConnectors(db), appTools: { for: () => [], artifactOnly: () => [], forConduitLead: () => [] }, bus });
   const personas = { ensure: async () => ledger.readPersona("x")!, prepare: () => undefined, isWriting: () => false };
   service = createChannelService({ db, ledger, bus, turns, gate: fakeGate, personas });
 });
