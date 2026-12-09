@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — the pairing QR stayed on screen after a phone had scanned it.** A code works
+  once, so a second phone scanning the same picture was refused. Settings → Mobile now
+  takes the code down the moment it is scanned, says which phone scanned it and what to do
+  next, and then how the pairing ended, with "Pair another phone" for a new code.
 - **Fixed — the phone's new-session sheet offered projects from other profiles.** The
   Sessions list shows one profile; its "+" sheet listed every profile's projects, so a
   session started in one of them did not appear in the list you went back to. The sheet now

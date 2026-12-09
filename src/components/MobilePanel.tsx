@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { Button, Notice, SettingRow } from "./ui";
 import {
   lastSeenLabel,
+  pairCardStep,
+  pairCardText,
   qrSvg,
   secondsLeft,
   tailscaleRow,
   type MobileSettings,
+  type PairCard as PairCardState,
+  type PairRequest,
   type QrPayload,
   type TailscaleState,
 } from "../mobilePairing";
@@ -115,7 +120,7 @@ export function MobilePanel() {
         />
       )}
       {error && <Notice tone="error">{error}</Notice>}
-      {cfg?.enabled && <PairCard now={now} running={running} />}
+      {cfg?.enabled && <PairCard now={now} running={running} onPaired={refreshCfg} />}
       <div className="mobile-devices">
         <div className="section-label">Paired phones</div>
         {cfg && cfg.devices.length === 0 && <div className="mobile-empty">No phones paired yet.</div>}
@@ -150,10 +155,12 @@ export function MobilePanel() {
   );
 }
 
-function PairCard({ now, running }: { now: number; running: boolean }) {
+function PairCard({ now, running, onPaired }: { now: number; running: boolean; onPaired: () => void }) {
   const [payload, setPayload] = useState<QrPayload | null>(null);
   const [startedAt, setStartedAt] = useState(0);
   const [err, setErr] = useState<string | null>(null);
+  // What became of the code once a phone scanned it (mobilePairing.ts `pairCardStep`).
+  const [card, setCard] = useState<PairCardState>({ phase: "idle" });
 
   const start = () => {
     setErr(null);
@@ -161,9 +168,41 @@ function PairCard({ now, running }: { now: number; running: boolean }) {
       .then((p) => {
         setPayload(p);
         setStartedAt(nowSecs());
+        setCard((c) => pairCardStep(c, { t: "start" }));
       })
       .catch((e) => setErr(String(e)));
   };
+
+  // A scan spends the code on this computer at once, so the picture must go: a second phone
+  // scanning it would be refused. The 4-digit prompt (PairPrompt) is the next step.
+  const onPairedRef = useRef(onPaired);
+  onPairedRef.current = onPaired;
+  useEffect(() => {
+    let disposed = false;
+    const uns: (() => void)[] = [];
+    void Promise.all([
+      listen<PairRequest>("pair-request", ({ payload: req }) => setCard((c) => pairCardStep(c, { t: "request", req }))),
+      listen<{ id: string; how: string }>("pair-resolved", ({ payload: r }) => {
+        setCard((c) => pairCardStep(c, { t: "resolved", id: r.id, how: r.how }));
+        // the new phone belongs in the list now, not at the next 5 s poll
+        if (r.how === "allowed") onPairedRef.current();
+      }),
+    ])
+      .then((ready) => {
+        if (disposed) ready.forEach((f) => f());
+        else uns.push(...ready);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      uns.forEach((f) => f());
+    };
+  }, []);
+  const spent = card.phase === "scanned" || card.phase === "done";
+  useEffect(() => {
+    if (spent) setPayload(null);
+  }, [spent]);
+  const cardText = pairCardText(card);
 
   // Kill the QR secret on your computer whenever the card stops showing it.
   const secretRef = useRef<string | null>(null);
@@ -173,6 +212,7 @@ function PairCard({ now, running }: { now: number; running: boolean }) {
   const cancel = () => {
     cancelOnMac();
     setPayload(null);
+    setCard((c) => pairCardStep(c, { t: "cancel" }));
   };
 
   const left = payload ? secondsLeft(startedAt + PAIR_TTL_SECS, now) : 0;
@@ -192,9 +232,14 @@ function PairCard({ now, running }: { now: number; running: boolean }) {
 
   return (
     <div className="mobile-pair">
-      {!live && (
+      {cardText && (
+        <div className="mobile-empty" role="status">
+          {cardText}
+        </div>
+      )}
+      {!live && card.phase !== "scanned" && (
         <Button variant="primary" disabled={!running} onClick={start}>
-          Pair a phone
+          {card.phase === "done" ? "Pair another phone" : "Pair a phone"}
         </Button>
       )}
       {err && <Notice tone="error">{err}</Notice>}
