@@ -13,7 +13,7 @@ import {
   needsYouCount,
   nowBoard,
   nowKeyAction,
-  replyPlan,
+  replyRefusal,
   shortenWords,
   shownJobs,
   spanWords,
@@ -302,34 +302,11 @@ describe("heldOwner", () => {
   });
 });
 
-describe("replyPlan", () => {
-  it("sends to a running session", () => {
-    expect(replyPlan({ running: true, spawning: false, agent: "codex" })).toEqual({ kind: "send" });
-    expect(replyPlan({ running: true, spawning: true, agent: "claude" })).toEqual({ kind: "send" });
-  });
-
-  it("starts a Claude session with the message rather than dropping it", () => {
-    expect(replyPlan({ running: false, spawning: false, agent: "claude" })).toEqual({ kind: "start-and-send" });
-  });
-
-  it("refuses, with the reason, where the message cannot ride the start", () => {
-    const plan = replyPlan({ running: false, spawning: false, agent: "codex", agentLabel: "Codex" });
-    expect(plan.kind).toBe("refuse");
-    if (plan.kind === "refuse") {
-      expect(plan.reason).toContain("Codex");
-      expect(plan.canStart).toBe(true);
-    }
-  });
-
-  it("never types into the shell an exited agent left behind", () => {
-    const plan = replyPlan({ running: true, spawning: false, agent: "claude", ended: true });
-    expect(plan.kind).toBe("refuse");
-    if (plan.kind === "refuse") expect(plan.canStart).toBe(false);
-  });
-
-  it("refuses while a start is still in flight, because the message would be lost", () => {
-    const plan = replyPlan({ running: false, spawning: true, agent: "claude" });
-    expect(plan).toEqual({ kind: "refuse", reason: "This session is still starting. Try again in a moment.", canStart: false });
+describe("replyRefusal", () => {
+  it("refuses a session whose agent exited to a shell prompt, and nothing else", () => {
+    expect(replyRefusal({ ended: true })).toMatch(/shell prompt/);
+    expect(replyRefusal({ ended: false })).toBeNull();
+    expect(replyRefusal({})).toBeNull();
   });
 });
 
