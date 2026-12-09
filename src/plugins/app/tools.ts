@@ -65,7 +65,8 @@ function messageOf(e: unknown): string {
   return typeof e === "string" ? e : String(e);
 }
 
-/** Runs a handler and turns (Rust truncates a result over 256 KiB; nothing is cut here) whatever happens into what Rust expects. Never throws. */
+/** Runs a handler and turns whatever happens (a value, a throw, a timeout) into what Rust
+ *  expects. Never throws. Nothing is cut here: Rust truncates a result over 256 KiB. */
 export async function answer(
   run: ToolDef["run"], args: unknown, ctx: { sessionId: string }, timeoutMs: number,
 ): Promise<{ ok: boolean; text: string }> {
@@ -94,13 +95,31 @@ export async function answer(
 
 const plural = (n: number, one: string, many: string): string => (n === 1 ? one : many);
 
-/** What the approval dialog and the Plugins row list as given to agents. */
+/** What a contributed MCP server runs, as the manifest writes it: a stdio server's command
+ *  and arguments joined by spaces, an http server's url. */
+function serverRuns(s: unknown): string {
+  const o = (typeof s === "object" && s !== null ? s : {}) as { command?: unknown; args?: unknown; url?: unknown };
+  if (typeof o.command === "string" && o.command !== "") {
+    const args = Array.isArray(o.args) ? o.args.filter((a): a is string => typeof a === "string") : [];
+    return [o.command, ...args].join(" ");
+  }
+  return typeof o.url === "string" ? o.url : "";
+}
+
+/** What the approval dialog and the Plugins row list as given to agents. Each server names
+ *  what it runs: `1 MCP server: api — node ${pluginDir}/server.js`. */
 export function agentGifts(manifest: { contributes?: { skills?: string[]; mcpServers?: Record<string, unknown> } }): string[] {
   const out: string[] = [];
   const skills = manifest.contributes?.skills ?? [];
   if (skills.length) out.push(`${skills.length} ${plural(skills.length, "skill", "skills")}: ${skills.join(", ")}`);
-  const servers = Object.keys(manifest.contributes?.mcpServers ?? {});
-  if (servers.length) out.push(`${servers.length} ${plural(servers.length, "MCP server", "MCP servers")}: ${servers.join(", ")}`);
+  const servers = Object.entries(manifest.contributes?.mcpServers ?? {});
+  if (servers.length) {
+    const each = servers.map(([name, s]) => {
+      const runs = serverRuns(s);
+      return runs ? `${name} — ${runs}` : name;
+    });
+    out.push(`${servers.length} ${plural(servers.length, "MCP server", "MCP servers")}: ${each.join("; ")}`);
+  }
   return out;
 }
 

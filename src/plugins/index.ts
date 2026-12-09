@@ -19,7 +19,7 @@ import { serveCall, type ToolCall } from "./app/tools";
 
 export { appEvents };
 
-/** Under Rust's 120 s wait for a tool's answer. */
+/** How long a tool's handler has; under Rust's 120 s wait for the answer (`CALL_SECS`). */
 export const TOOL_TIMEOUT_MS = 110_000;
 
 /** Answers an agent's call of a plugin's tool. Main window only. Never logs arguments or results. */
@@ -42,6 +42,9 @@ function emit(name: AppEventName, payload: unknown): void {
   appEvents.emit(name, payload, (e) => reportError("error", e, `plugin-event:${name}`));
 }
 
+/** Set once this page of the main window has cleared Rust's plugin tools. */
+let toolsReset = false;
+
 /** Discover + start plugins for this window. Worker plugins start only in the main
  *  window; app plugins in every window. Safe to call more than once. */
 export async function initPlugins(isMainWindow: boolean): Promise<BootState> {
@@ -49,6 +52,16 @@ export async function initPlugins(isMainWindow: boolean): Promise<BootState> {
   // Boot state first: computing it disables a plugin that crashed the last start, and the
   // list read after it must show that.
   const boot = await invoke<BootState>("plugin_boot_state");
+  // The main window serves plugin tools. Tools a previous page of it registered (a reload)
+  // are stale: clear them once, before this page starts any plugin.
+  if (isMainWindow && !toolsReset) {
+    toolsReset = true;
+    try {
+      await invoke("plugin_tools_reset");
+    } catch (e) {
+      reportError("error", e, "plugins:tools-reset");
+    }
+  }
   await appPluginHost.exclusive(async () => {
     const descs = await useStore.getState().refreshPlugins();
     const plan = bootPlan(descs, boot, isMainWindow);

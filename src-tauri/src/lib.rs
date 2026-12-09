@@ -613,26 +613,28 @@ fn pty_spawn(
         && gets_fleet_mcp
         && adapter.project_mcp_config_rel_path().is_some();
     let plugin_contributors = if !shell_only && (is_claude_session || command_code_gets_block) {
-        plugin_agent::contributors(&store)
+        plugin_agent::contributors_cached(&store)
     } else {
         Vec::new()
     };
-    let plugin_private =
-        store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id);
-    let plugin_block = plugin_agent::mcp_block(&plugin_contributors, plugin_private, strict_mcp);
-    // The plugin-tools server (`plugin_mcp`) rides the same block, under the same rules,
-    // and only when some plugin may run: with none, the spawn is exactly as before. Each
-    // call is checked again when it is made. Never added to `--allowedTools`.
-    let plugin_tools_block = (!plugin_contributors.is_empty()
-        && !plugin_private
-        && !strict_mcp
-        && app_control::caller_for(&store.list(), &session_id).is_some())
-    .then(|| plugin_mcp::mcp_config_json(&session_id))
-    .flatten();
-    let plugin_block = match (plugin_block, plugin_tools_block) {
-        (Some(servers), Some(tools)) => Some(crate::agent::add_mcp_block(Some(&servers), &tools)),
-        (servers, tools) => servers.or(tools),
-    };
+    // The decision itself is `plugin_agent::spawn_plugins` (pure, tested). The plugin-tools
+    // server (`plugin_mcp`) rides the same block, under the same rules, and only when some
+    // plugin may run: with none, the spawn is exactly as before. Each call is checked again
+    // when it is made. Never added to `--allowedTools`.
+    let plugin_agent::SpawnPlugins {
+        plugin_dirs: plugin_snapshot_dirs,
+        mcp_block: plugin_block,
+    } = plugin_agent::spawn_plugins(&plugin_agent::SpawnInput {
+        contributors: &plugin_contributors,
+        private: store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id),
+        strict: strict_mcp,
+        is_claude: is_claude_session,
+        command_code_gets_block,
+        is_caller: !plugin_contributors.is_empty()
+            && app_control::caller_for(&store.list(), &session_id).is_some(),
+        tools_port: plugin_mcp::port(),
+        session_id: &session_id,
+    });
     let mcp_config_path = match (&plugin_block, is_claude_session) {
         (Some(block), true) => {
             let existing = mcp_config_path
@@ -670,7 +672,7 @@ fn pty_spawn(
         if machines_block.is_some() {
             add("conduit-machines-plugin");
         }
-        extra_plugin_dirs.extend(plugin_agent::session_plugin_dirs(&plugin_contributors));
+        extra_plugin_dirs.extend(plugin_snapshot_dirs);
     }
 
     // Feature 4 silo: a siloed session (under private mode) must not stream its output to any
@@ -4135,6 +4137,11 @@ pub fn run() {
                     }
                     reg.remove(&label);
                     app.state::<DirtyGuard>().0.remove(&label);
+                    // The main window serves plugin tools: once it is gone, what it
+                    // registered is stale and every waiting call fails at once.
+                    if label == "main" {
+                        app.state::<Arc<plugin_mcp::Tools>>().clear_all();
+                    }
                     // The programs this window's plugins started die with it. Off this
                     // thread: on Windows a kill runs `taskkill` and waits for it.
                     let procs = app.state::<Arc<plugin_proc::PluginProcs>>().inner().clone();
@@ -4444,20 +4451,17 @@ pub fn run() {
             {
                 // Plugin tools: agents call tools approved plugins register, answered by
                 // the MAIN window. Which plugins may run reads their bundles from disk, so
-                // the answer is kept for two seconds.
+                // it comes from the memo `pty_spawn` shares (`contributors_cached`).
                 let app_for_tools = app.handle().clone();
                 let store_for_allowed = store.clone();
-                let memo = plugin_mcp::Memo::new(std::time::Duration::from_secs(2));
                 let store_for_callers = store.clone();
                 plugin_mcp::start(plugin_mcp::Ctx {
                     tools: app.state::<Arc<plugin_mcp::Tools>>().inner().clone(),
                     allowed: Arc::new(move || {
-                        memo.get(|| {
-                            plugin_agent::contributors(&store_for_allowed)
-                                .into_iter()
-                                .map(|c| c.id)
-                                .collect()
-                        })
+                        plugin_agent::contributors_cached(&store_for_allowed)
+                            .into_iter()
+                            .map(|c| c.id)
+                            .collect()
                     }),
                     is_caller: Arc::new(move |session| {
                         app_control::caller_for(&store_for_callers.list(), session).is_some()
@@ -4791,6 +4795,7 @@ pub fn run() {
             plugin_net::plugin_secret_delete,
             plugin_mcp::plugin_tools_set,
             plugin_mcp::plugin_tools_clear,
+            plugin_mcp::plugin_tools_reset,
             plugin_mcp::plugin_tool_result,
         ])
         .build(tauri::generate_context!())

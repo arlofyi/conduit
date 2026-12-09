@@ -5,8 +5,8 @@
 //! MAIN window as the `plugin-tool-call` event; the window runs the plugin's handler and
 //! answers through `plugin_tool_result`. Nothing here runs plugin code.
 //!
-//! A FIFTH-of-its-kind in-app server beside fleet, root chat, machines, app control and
-//! docs, sharing no `authorize()` with any of them. The address carries the session and a
+//! The SIXTH in-app MCP server, beside fleet, root chat, machines, app control and docs,
+//! sharing no `authorize()` with any of them. The address carries the session and a
 //! key derived from it (`url_key`, scope `plugins`). A request carrying `Origin` is refused
 //! FIRST, then the key, both before a byte of the body is read.
 //!
@@ -27,7 +27,7 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::fleet_mcp::{error_envelope, result_envelope};
@@ -49,6 +49,8 @@ pub const MAX_DESCRIPTION_BYTES: usize = 2 * 1024;
 pub const MAX_SCHEMA_BYTES: usize = 16 * 1024;
 pub const MAX_ARG_BYTES: usize = 256 * 1024;
 pub const MAX_RESULT_BYTES: usize = 256 * 1024;
+/// How long an agent's call waits for the window's answer. The window gives a handler
+/// 110 s (`TOOL_TIMEOUT_MS` in `src/plugins/index.ts`), so its own timeout answers first.
 pub const CALL_SECS: u64 = 120;
 /// The event the main window receives for each call.
 pub const EVENT: &str = "plugin-tool-call";
@@ -289,6 +291,14 @@ impl Tools {
         let mut inner = self.lock();
         inner.by_plugin.remove(plugin);
         fail_pending(&mut inner, |p| p.plugin == plugin);
+    }
+
+    /// Withdraws every plugin's tools and fails every waiting call at once with
+    /// `NO_SUCH_TOOL`: the main window that registered them reloaded or closed.
+    pub fn clear_all(&self) {
+        let mut inner = self.lock();
+        inner.by_plugin.clear();
+        fail_pending(&mut inner, |_| true);
     }
 
     /// MCP tool objects for the plugins in `allowed`, by wire name.
@@ -608,34 +618,6 @@ fn call(ctx: &Ctx, session: &str, wire: &str, args: Value) -> Result<String, Str
     }
 }
 
-/// A short-lived memo for `Ctx::allowed`: reading which plugins may run reads their
-/// bundles from disk, and every list and call asks.
-pub struct Memo<T: Clone> {
-    ttl: Duration,
-    slot: Mutex<Option<(Instant, T)>>,
-}
-
-impl<T: Clone> Memo<T> {
-    pub fn new(ttl: Duration) -> Self {
-        Memo {
-            ttl,
-            slot: Mutex::new(None),
-        }
-    }
-
-    pub fn get(&self, compute: impl FnOnce() -> T) -> T {
-        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, v)) = slot.as_ref() {
-            if at.elapsed() < self.ttl {
-                return v.clone();
-            }
-        }
-        let v = compute();
-        *slot = Some((Instant::now(), v.clone()));
-        v
-    }
-}
-
 // ---- Tauri commands (Task 4's frontend sends these) ----
 
 /// A running, approved plugin replaces its list of tools.
@@ -661,6 +643,13 @@ pub fn plugin_tools_clear(
     }
     registry.clear(&id);
     Ok(())
+}
+
+/// Not gated: the main window calls it once as its plugins boot, before any starts, so
+/// tools a previous page of that window registered (a reload) are not listed or called.
+#[tauri::command(async)]
+pub fn plugin_tools_reset(registry: tauri::State<'_, Arc<Tools>>) {
+    registry.clear_all();
 }
 
 /// The window's answer to one `plugin-tool-call`. False when the call is no longer waiting.
@@ -837,6 +826,31 @@ mod tests {
     }
 
     #[test]
+    fn clear_all_withdraws_every_tool_and_fails_every_waiting_call() {
+        let tools = Tools::new();
+        tools.set("p", vec![spec("x")]).unwrap();
+        tools.set("q", vec![spec("y")]).unwrap();
+        let allowed = ids(&["p", "q"]);
+        let p = tools.begin("p__x", &allowed, "s").unwrap();
+        let q = tools.begin("q__y", &allowed, "t").unwrap();
+        tools.clear_all();
+        assert_eq!(p.rx.try_recv().unwrap(), Err(NO_SUCH_TOOL.to_string()));
+        assert_eq!(q.rx.try_recv().unwrap(), Err(NO_SUCH_TOOL.to_string()));
+        assert!(!tools.finish(&p.id, Ok("late".into())));
+        assert!(!tools.finish(&q.id, Ok("late".into())));
+        assert!(tools.listed(&allowed).is_empty());
+        assert_eq!(tools.pending_count(), 0);
+        assert_eq!(
+            tools.begin("p__x", &allowed, "s").err(),
+            Some(Refused::NoSuchTool)
+        );
+        // The handlers' guards still release their places.
+        tools.end(&p.id);
+        tools.end(&q.id);
+        assert_eq!(tools.lock().waiting_total, 0);
+    }
+
+    #[test]
     fn a_new_list_fails_waiting_calls_to_the_tools_it_drops() {
         let tools = Tools::new();
         tools.set("p", vec![spec("x"), spec("y")]).unwrap();
@@ -1008,22 +1022,5 @@ mod tests {
         ] {
             assert!(PORTS.end() < other.start() || PORTS.start() > other.end());
         }
-    }
-
-    #[test]
-    fn a_memo_answers_from_memory_within_its_time() {
-        let memo = Memo::new(Duration::from_secs(60));
-        let mut n = 0;
-        assert_eq!(
-            memo.get(|| {
-                n += 1;
-                n
-            }),
-            1
-        );
-        assert_eq!(memo.get(|| 99), 1);
-        let fresh = Memo::new(Duration::ZERO);
-        assert_eq!(fresh.get(|| 1), 1);
-        assert_eq!(fresh.get(|| 2), 2);
     }
 }

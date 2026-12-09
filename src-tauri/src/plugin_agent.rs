@@ -1,6 +1,9 @@
 //! The approved skills of a full-access plugin, written as a generated Claude plugin
-//! under `<dataDir>/plugin-agent/<id>/`. Only the bytes that were hashed at approval
-//! are written, never a re-read of the plugin folder. Skill text is never logged.
+//! under `<dataDir>/plugin-agent/<id>/<bundle hash>/`. The folder is named for the hash of
+//! the bundle whose bytes it holds (content-addressed), and a folder that exists is never
+//! changed: a session is handed the folder for the hash `may_run` just accepted, so it can
+//! only read the skills that hash covers. Only bytes that were hashed are written, never a
+//! re-read of the plugin folder. Skill text is never logged.
 
 use crate::plugins::{
     is_app_runtime, is_valid_id, parse_manifest, read_bundle, validate_manifest,
@@ -9,20 +12,43 @@ use crate::plugins::{
 use crate::store::Store;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// The longest delivered server name (`server_key`) a manifest may produce. Claude joins
+/// it into `mcp__<server>__<tool>`, which must stay at most 64 characters.
+pub const MAX_SERVER_KEY_CHARS: usize = 40;
 
 fn base_dir() -> PathBuf {
     crate::store::data_dir().join("plugin-agent")
 }
 
-fn snapshot_dir_in(base: &Path, id: &str) -> PathBuf {
-    base.join(id)
+/// A bundle hash as a folder name: 1 to 128 lowercase hex digits, nothing else.
+fn is_hash(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 128
+        && h.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// `<base>/<id>/<hash>`, for a valid id and a hex hash only.
+fn snapshot_dir_in(base: &Path, id: &str, hash: &str) -> Result<PathBuf, String> {
+    if !is_valid_id(id) {
+        return Err("invalid plugin id".into());
+    }
+    if !is_hash(hash) {
+        return Err("invalid bundle hash".into());
+    }
+    Ok(base.join(id).join(hash))
 }
 
 /// One approved, enabled app plugin as a session sees it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Contributor {
     pub id: String,
-    pub has_skills: bool,
+    /// The snapshot of THIS bundle's skills (`<id>/<its hash>`), when it has skills and
+    /// the folder exists. Never the live plugin folder.
+    pub snapshot: Option<PathBuf>,
     pub servers: BTreeMap<String, McpServerContribution>,
     /// The plugin's live folder, for `${pluginDir}` in a stdio server. Never logged.
     pub dir: PathBuf,
@@ -36,16 +62,19 @@ pub fn contributors(store: &Store) -> Vec<Contributor> {
         return Vec::new();
     }
     contributors_in(
+        &base_dir(),
         &crate::plugins::plugins_dir(),
         &records,
         crate::plugin_app::safe_mode(),
     )
 }
 
-/// `contributors` over an explicit folder and records. Only enabled records are
-/// looked at; a folder whose manifest is not an app plugin is not read further.
-/// The servers come from the very manifest bytes whose hash `may_run` checks.
+/// `contributors` over an explicit snapshot base, folder and records. Only enabled
+/// records are looked at; a folder whose manifest is not an app plugin is not read
+/// further. The servers come from the very manifest bytes whose hash `may_run` checks,
+/// and the snapshot is the one for that hash, written from those bytes if it is missing.
 fn contributors_in(
+    base: &Path,
     plugins_dir: &Path,
     records: &[PluginRecord],
     safe_mode: bool,
@@ -68,9 +97,24 @@ fn contributors_in(
             let m = parse_manifest(std::str::from_utf8(&bundle.manifest_raw).ok()?).ok()?;
             let problems = validate_manifest(&m, &rec.id, version);
             crate::plugin_app::may_run(&m, &problems, Some(rec), &bundle.hash).ok()?;
+            let snapshot = if bundle.skills.is_empty() {
+                None
+            } else {
+                let _g = lock();
+                match ensure_snapshot_in(base, &rec.id, &bundle.hash, &m, &bundle.skills) {
+                    Ok(d) => Some(d),
+                    Err(e) => {
+                        crate::diag::warn(
+                            "plugins",
+                            format!("could not write the skills snapshot of {}: {e}", rec.id),
+                        );
+                        None
+                    }
+                }
+            };
             Some(Contributor {
                 id: rec.id.clone(),
-                has_skills: !m.contributes.skills.is_empty(),
+                snapshot,
                 servers: m.contributes.mcp_servers,
                 dir: std::path::absolute(&dir).unwrap_or(dir),
             })
@@ -78,30 +122,73 @@ fn contributors_in(
         .collect()
 }
 
-/// PURE. The snapshot directories to pass as extra `--plugin-dir`s: one per
-/// contributor with skills whose snapshot exists. Never the live plugin folder.
-pub fn plugin_dirs(
-    contributors: &[Contributor],
-    exists: impl Fn(&Path) -> bool,
-    base: &Path,
-) -> Vec<PathBuf> {
-    contributors
-        .iter()
-        .filter(|c| c.has_skills)
-        .map(|c| snapshot_dir_in(base, &c.id))
-        .filter(|d| exists(d))
-        .collect()
+/// A value kept for a short time, dropped at once by `invalidate`. A value computed
+/// while an invalidation happened is returned but not kept.
+struct Memo<T: Clone> {
+    slot: Mutex<MemoSlot<T>>,
 }
 
-/// `plugin_dirs` over the real snapshots (`<dataDir>/plugin-agent/<id>/`), as
-/// strings for `--plugin-dir`. A snapshot being swapped at this very moment
-/// (`write_snapshot_in` renames the old one aside first) can make one spawn miss
-/// that plugin's skills; the next spawn has them.
-pub fn session_plugin_dirs(contributors: &[Contributor]) -> Vec<String> {
-    plugin_dirs(contributors, Path::is_dir, &base_dir())
-        .into_iter()
-        .map(|d| d.to_string_lossy().into_owned())
-        .collect()
+struct MemoSlot<T> {
+    generation: u64,
+    value: Option<(Instant, T)>,
+}
+
+impl<T: Clone> Memo<T> {
+    const fn new() -> Self {
+        Memo {
+            slot: Mutex::new(MemoSlot {
+                generation: 0,
+                value: None,
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, MemoSlot<T>> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The kept value if it is younger than `ttl` at `now`, else `compute()` (run
+    /// without the lock held, so a slow read never delays an `invalidate`).
+    fn get_at(&self, now: Instant, ttl: Duration, compute: impl FnOnce() -> T) -> T {
+        let generation = {
+            let s = self.lock();
+            if let Some((at, v)) = &s.value {
+                if now.saturating_duration_since(*at) < ttl {
+                    return v.clone();
+                }
+            }
+            s.generation
+        };
+        let v = compute();
+        let mut s = self.lock();
+        if s.generation == generation {
+            s.value = Some((now, v.clone()));
+        }
+        v
+    }
+
+    fn invalidate(&self) {
+        let mut s = self.lock();
+        s.generation += 1;
+        s.value = None;
+    }
+}
+
+/// How long `contributors_cached` keeps an answer.
+const CONTRIBUTORS_TTL: Duration = Duration::from_secs(2);
+static CONTRIBUTORS: Memo<Vec<Contributor>> = Memo::new();
+
+/// `contributors`, kept for `CONTRIBUTORS_TTL`: the answer reads every enabled app
+/// plugin's bundle, and both a session's spawn and every plugin-tools request ask.
+/// Anything that changes which plugins may run calls `invalidate` first.
+pub fn contributors_cached(store: &Store) -> Vec<Contributor> {
+    CONTRIBUTORS.get_at(Instant::now(), CONTRIBUTORS_TTL, || contributors(store))
+}
+
+/// Drop the kept answer, so a plugin turned off, approved, removed or switched in or out
+/// of developer mode counts at once, not after `CONTRIBUTORS_TTL`.
+pub fn invalidate() {
+    CONTRIBUTORS.invalidate();
 }
 
 /// PURE. `plugin-<id with '.' as '_'>_<name>`. `_` is in neither the id grammar nor
@@ -125,6 +212,20 @@ pub fn mcp_block(contributors: &[Contributor], private: bool, strict: bool) -> O
     let mut servers = serde_json::Map::new();
     for c in contributors {
         for (name, s) in &c.servers {
+            let key = server_key(&c.id, name);
+            // An id with `..` (valid) would give `__`, which Claude reads as the
+            // separator in `mcp__<server>__<tool>`: such a plugin offers no servers.
+            if key.contains("__") {
+                crate::diag::warn_once(
+                    &format!("plugin-server-key:{key}"),
+                    "plugins",
+                    format!(
+                        "{}: MCP server {name} skipped, its name would contain \"__\"",
+                        c.id
+                    ),
+                );
+                continue;
+            }
             let v = if s.command.is_empty() {
                 serde_json::json!({ "type": "http", "url": s.url })
             } else {
@@ -142,12 +243,6 @@ pub fn mcp_block(contributors: &[Contributor], private: bool, strict: bool) -> O
                 }
                 serde_json::Value::Object(o)
             };
-            let key = server_key(&c.id, name);
-            // An id with `..` (valid) would give `__`, which Claude reads as the
-            // separator in `mcp__<server>__<tool>`: such a plugin offers no servers.
-            if key.contains("__") {
-                continue;
-            }
             let fresh = servers.insert(key, v).is_none();
             debug_assert!(fresh, "two plugin servers share a key");
         }
@@ -158,24 +253,99 @@ pub fn mcp_block(contributors: &[Contributor], private: bool, strict: bool) -> O
     Some(serde_json::json!({ "mcpServers": servers }).to_string())
 }
 
-/// Write the snapshot of `skills` into a fresh sibling directory, then swap it in.
-/// With no skills the snapshot directory is removed.
+/// What `pty_spawn` knows about a session when it decides what the app plugins give it.
+pub struct SpawnInput<'a> {
+    /// Empty unless the session is a real Claude session or a Command Code one whose
+    /// worktree `.mcp.json` is written (`pty_spawn` reads plugins only then).
+    pub contributors: &'a [Contributor],
+    /// `silo || local_only`.
+    pub private: bool,
+    /// The session has its own MCP server list.
+    pub strict: bool,
+    pub is_claude: bool,
+    pub command_code_gets_block: bool,
+    /// `app_control::caller_for` admits the session.
+    pub is_caller: bool,
+    /// `plugin_mcp::port()`: 0 while the tools server is not up.
+    pub tools_port: u16,
+    pub session_id: &'a str,
+}
+
+/// What a session gets from the app plugins.
+#[derive(Debug, Default, PartialEq)]
+pub struct SpawnPlugins {
+    /// Extra `--plugin-dir`s: the skill snapshots (Claude only).
+    pub plugin_dirs: Vec<String>,
+    /// The MCP block to merge: the plugins' servers and, when allowed, the tools server.
+    pub mcp_block: Option<String>,
+}
+
+/// PURE. The spawn's plugin decision. Claude gets skills, and servers plus the tools
+/// server unless private or strict; Command Code gets the servers and the tools server
+/// under the same rules, never skills. The tools server needs some plugin contributing,
+/// a session `app_control` admits, and a running server.
+pub fn spawn_plugins(i: &SpawnInput) -> SpawnPlugins {
+    if !(i.is_claude || i.command_code_gets_block) {
+        return SpawnPlugins::default();
+    }
+    let servers = mcp_block(i.contributors, i.private, i.strict);
+    let tools =
+        (!i.contributors.is_empty() && !i.private && !i.strict && i.is_caller && i.tools_port != 0)
+            .then(|| crate::plugin_mcp::config_json(i.tools_port, i.session_id));
+    let mcp_block = match (servers, tools) {
+        (Some(servers), Some(tools)) => Some(crate::agent::add_mcp_block(Some(&servers), &tools)),
+        (servers, tools) => servers.or(tools),
+    };
+    let plugin_dirs = if i.is_claude {
+        i.contributors
+            .iter()
+            .filter_map(|c| c.snapshot.as_ref())
+            .map(|d| d.to_string_lossy().into_owned())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    SpawnPlugins {
+        plugin_dirs,
+        mcp_block,
+    }
+}
+
 /// Every write or removal of a snapshot in this process goes through this lock.
-static SNAPSHOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn write_snapshot(
+/// Approval: the snapshot for the approved `hash`, then every other hash folder of this
+/// plugin removed (best effort: a folder a session holds open on Windows may stay). With
+/// no skills the plugin's whole snapshot folder goes.
+pub fn approve_snapshot(
     id: &str,
+    hash: &str,
     m: &PluginManifest,
     skills: &[(String, Vec<u8>)],
 ) -> Result<(), String> {
     let _g = lock();
-    write_snapshot_in(&base_dir(), id, m, skills)
+    approve_snapshot_in(&base_dir(), id, hash, m, skills)
 }
 
+/// Developer mode: the snapshot for the live `hash`, if missing. Nothing is removed.
+pub fn ensure_snapshot(
+    id: &str,
+    hash: &str,
+    m: &PluginManifest,
+    skills: &[(String, Vec<u8>)],
+) -> Result<(), String> {
+    if skills.is_empty() {
+        return Ok(());
+    }
+    let _g = lock();
+    ensure_snapshot_in(&base_dir(), id, hash, m, skills).map(|_| ())
+}
+
+/// Uninstall: the plugin's whole `<id>/` folder, every hash in it.
 pub fn remove_snapshot(id: &str) {
     let _g = lock();
     remove_snapshot_in(&base_dir(), id);
@@ -183,76 +353,106 @@ pub fn remove_snapshot(id: &str) {
 
 fn remove_snapshot_in(base: &Path, id: &str) {
     if is_valid_id(id) {
-        let _ = std::fs::remove_dir_all(snapshot_dir_in(base, id));
+        let _ = std::fs::remove_dir_all(base.join(id));
     }
 }
 
-/// Remove `.<id>.new-*` and `.<id>.old-*` siblings a crash left behind.
-fn sweep_leftovers(base: &Path, id: &str) {
-    let (new, old) = (format!(".{id}.new-"), format!(".{id}.old-"));
-    if let Ok(rd) = std::fs::read_dir(base) {
+fn approve_snapshot_in(
+    base: &Path,
+    id: &str,
+    hash: &str,
+    m: &PluginManifest,
+    skills: &[(String, Vec<u8>)],
+) -> Result<(), String> {
+    snapshot_dir_in(base, id, hash)?;
+    if skills.is_empty() {
+        remove_snapshot_in(base, id);
+        return Ok(());
+    }
+    ensure_snapshot_in(base, id, hash, m, skills)?;
+    remove_other_hashes(base, id, hash);
+    Ok(())
+}
+
+/// Every entry of `<base>/<id>/` but `<keep>`, removed; failures ignored.
+fn remove_other_hashes(base: &Path, id: &str, keep: &str) {
+    if let Ok(rd) = std::fs::read_dir(base.join(id)) {
         for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with(&new) || n.starts_with(&old) {
+            if e.file_name().to_string_lossy() != keep {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
     }
 }
 
-fn write_snapshot_in(
+/// Remove the `.new-*` staging folders a crash left in `parent`. Callers hold the lock,
+/// so no staging folder of this process is in use.
+fn sweep_staging(parent: &Path) {
+    if let Ok(rd) = std::fs::read_dir(parent) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(".new-") {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+}
+
+/// The snapshot folder for `hash`, written from `skills` if it does not exist. It is
+/// built in a uniquely named staging sibling and renamed into place only while the
+/// target does not exist; an existing target is never renamed over or modified (two
+/// writers of one hash write the same bytes, and the loser drops its staging folder).
+/// Callers hold the lock.
+fn ensure_snapshot_in(
     base: &Path,
     id: &str,
+    hash: &str,
     m: &PluginManifest,
     skills: &[(String, Vec<u8>)],
-) -> Result<(), String> {
-    if !is_valid_id(id) {
-        return Err("invalid plugin id".into());
+) -> Result<PathBuf, String> {
+    let target = snapshot_dir_in(base, id, hash)?;
+    if target.is_dir() {
+        return Ok(target);
     }
-    sweep_leftovers(base, id);
-    if skills.is_empty() {
-        remove_snapshot_in(base, id);
-        return Ok(());
-    }
-    std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
-    let target = snapshot_dir_in(base, id);
-    let fresh = base.join(format!(".{id}.new-{}", uuid::Uuid::new_v4()));
+    let parent = base.join(id);
+    std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
+    sweep_staging(&parent);
+    let staging = parent.join(format!(".new-{}", uuid::Uuid::new_v4()));
     let build = || -> Result<(), String> {
-        std::fs::create_dir_all(fresh.join(".claude-plugin")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(staging.join(".claude-plugin")).map_err(|e| e.to_string())?;
         let meta = serde_json::json!({
-            "name": format!("conduit-plugin-{id}"),
+            "name": format!("conduit-plugin-{}", id.replace('.', "-")),
             "version": m.version,
             "description": m.description,
         });
         std::fs::write(
-            fresh.join(".claude-plugin").join("plugin.json"),
+            staging.join(".claude-plugin").join("plugin.json"),
             serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         for (name, bytes) in skills {
-            let d = fresh.join("skills").join(name);
+            let d = staging.join("skills").join(name);
             std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
             std::fs::write(d.join("SKILL.md"), bytes).map_err(|e| e.to_string())?;
         }
         Ok(())
     };
     if let Err(e) = build() {
-        let _ = std::fs::remove_dir_all(&fresh);
+        let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
-    let aside = base.join(format!(".{id}.old-{}", uuid::Uuid::new_v4()));
-    let had_old = std::fs::rename(&target, &aside).is_ok();
-    if let Err(e) = std::fs::rename(&fresh, &target) {
-        if had_old {
-            let _ = std::fs::rename(&aside, &target);
+    if target.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Ok(target);
+    }
+    if let Err(e) = std::fs::rename(&staging, &target) {
+        let _ = std::fs::remove_dir_all(&staging);
+        // Another writer of the same hash got there first: its bytes are these bytes.
+        if target.is_dir() {
+            return Ok(target);
         }
-        let _ = std::fs::remove_dir_all(&fresh);
         return Err(e.to_string());
     }
-    if had_old {
-        let _ = std::fs::remove_dir_all(&aside);
-    }
-    Ok(())
+    Ok(target)
 }
 
 #[cfg(test)]
@@ -269,6 +469,9 @@ mod tests {
     fn base() -> PathBuf {
         std::env::temp_dir().join(format!("conduit-plugin-agent-{}", uuid::Uuid::new_v4()))
     }
+
+    const H1: &str = "aaaa1111";
+    const H2: &str = "bbbb2222";
 
     fn files(dir: &Path) -> Vec<String> {
         fn walk(d: &Path, root: &Path, out: &mut Vec<String>) {
@@ -292,6 +495,16 @@ mod tests {
         v
     }
 
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
     #[test]
     fn snapshot_holds_exactly_the_approved_skills() {
         let b = base();
@@ -299,8 +512,9 @@ mod tests {
             ("a".to_string(), b"AA".to_vec()),
             ("b".to_string(), b"BB".to_vec()),
         ];
-        write_snapshot_in(&b, "hello", &manifest(), &skills).unwrap();
-        let d = snapshot_dir_in(&b, "hello");
+        approve_snapshot_in(&b, "hello", H1, &manifest(), &skills).unwrap();
+        let d = snapshot_dir_in(&b, "hello", H1).unwrap();
+        assert_eq!(d, b.join("hello").join(H1));
         let meta: serde_json::Value =
             serde_json::from_slice(&std::fs::read(d.join(".claude-plugin/plugin.json")).unwrap())
                 .unwrap();
@@ -316,29 +530,87 @@ mod tests {
                 "skills/b/SKILL.md"
             ]
         );
-        // no leftover sibling staging directory
-        write_snapshot_in(&b, "hello", &manifest(), &skills).unwrap();
-        assert_eq!(std::fs::read_dir(&b).unwrap().count(), 1);
-        // leftovers of a crashed run are swept, other plugins' are not
-        std::fs::create_dir_all(b.join(".hello.old-x")).unwrap();
-        std::fs::create_dir_all(b.join(".hello.new-y")).unwrap();
-        std::fs::create_dir_all(b.join(".hellox.new-z")).unwrap();
-        write_snapshot_in(&b, "hello", &manifest(), &skills).unwrap();
-        assert!(!b.join(".hello.old-x").exists() && !b.join(".hello.new-y").exists());
-        assert!(b.join(".hellox.new-z").exists());
+        // no leftover staging directory
+        approve_snapshot_in(&b, "hello", H1, &manifest(), &skills).unwrap();
+        assert_eq!(names_in(&b.join("hello")), vec![H1]);
+        // staging leftovers of a crashed run are swept, other plugins' are not
+        std::fs::create_dir_all(b.join("hello").join(".new-x")).unwrap();
+        std::fs::create_dir_all(b.join("hellox").join(".new-z")).unwrap();
+        ensure_snapshot_in(&b, "hello", H2, &manifest(), &skills).unwrap();
+        assert!(!b.join("hello").join(".new-x").exists());
+        assert!(b.join("hellox").join(".new-z").exists());
         let _ = std::fs::remove_dir_all(&b);
     }
 
     #[test]
-    fn a_new_snapshot_replaces_the_old_one_whole() {
+    fn a_dotted_id_names_the_generated_plugin_with_dashes() {
+        let b = base();
+        let skills = vec![("a".to_string(), b"A".to_vec())];
+        approve_snapshot_in(&b, "com.acme.tools", H1, &manifest(), &skills).unwrap();
+        let d = snapshot_dir_in(&b, "com.acme.tools", H1).unwrap();
+        let meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(d.join(".claude-plugin/plugin.json")).unwrap())
+                .unwrap();
+        assert_eq!(meta["name"], "conduit-plugin-com-acme-tools");
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn an_existing_snapshot_is_never_modified() {
         let b = base();
         let a = ("a".to_string(), b"A".to_vec());
-        let bb = ("b".to_string(), b"B".to_vec());
-        write_snapshot_in(&b, "hello", &manifest(), &[a.clone(), bb]).unwrap();
-        write_snapshot_in(&b, "hello", &manifest(), &[a]).unwrap();
-        let d = snapshot_dir_in(&b, "hello");
-        assert!(d.join("skills/a").exists());
-        assert!(!d.join("skills/b").exists());
+        ensure_snapshot_in(&b, "hello", H1, &manifest(), &[a]).unwrap();
+        // Same hash, other bytes (cannot happen for a real hash): the folder stays as it was.
+        let other = ("a".to_string(), b"OTHER".to_vec());
+        let d = ensure_snapshot_in(&b, "hello", H1, &manifest(), &[other]).unwrap();
+        assert_eq!(std::fs::read(d.join("skills/a/SKILL.md")).unwrap(), b"A");
+        assert_eq!(names_in(&b.join("hello")), vec![H1]);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn a_non_hex_hash_is_refused() {
+        let b = base();
+        let s = vec![("a".to_string(), b"A".to_vec())];
+        for bad in [
+            "",
+            "../x",
+            "ABCDEF",
+            "abc/def",
+            "g00d",
+            "ab cd",
+            &"a".repeat(129),
+        ] {
+            assert!(snapshot_dir_in(&b, "hello", bad).is_err(), "{bad:?}");
+            assert!(ensure_snapshot_in(&b, "hello", bad, &manifest(), &s).is_err());
+            assert!(approve_snapshot_in(&b, "hello", bad, &manifest(), &s).is_err());
+        }
+        assert!(snapshot_dir_in(&b, "../x", H1).is_err());
+        assert!(!b.exists(), "nothing was written");
+    }
+
+    #[test]
+    fn approval_sweeps_the_plugins_other_hashes_and_leaves_other_plugins_alone() {
+        let b = base();
+        let s = vec![("a".to_string(), b"A".to_vec())];
+        ensure_snapshot_in(&b, "hello", H1, &manifest(), &s).unwrap();
+        ensure_snapshot_in(&b, "other", H1, &manifest(), &s).unwrap();
+        approve_snapshot_in(&b, "hello", H2, &manifest(), &s).unwrap();
+        assert_eq!(names_in(&b.join("hello")), vec![H2]);
+        assert_eq!(names_in(&b.join("other")), vec![H1]);
+        // Uninstall takes every hash.
+        remove_snapshot_in(&b, "hello");
+        assert!(!b.join("hello").exists());
+        assert!(b.join("other").join(H1).exists());
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn no_skills_removes_the_snapshot() {
+        let b = base();
+        approve_snapshot_in(&b, "hello", H1, &manifest(), &[("a".into(), b"A".to_vec())]).unwrap();
+        approve_snapshot_in(&b, "hello", H2, &manifest(), &[]).unwrap();
+        assert!(!b.join("hello").exists());
         let _ = std::fs::remove_dir_all(&b);
     }
 
@@ -368,7 +640,7 @@ mod tests {
     ) -> Contributor {
         Contributor {
             id: id.into(),
-            has_skills,
+            snapshot: has_skills.then(|| PathBuf::from(format!("/data/plugin-agent/{id}/{H1}"))),
             servers: servers
                 .iter()
                 .map(|(n, s)| (n.to_string(), s.clone()))
@@ -532,21 +804,147 @@ mod tests {
         assert!(mcp_block(&[], false, false).is_none());
     }
 
-    #[test]
-    fn only_contributors_with_a_snapshot_give_a_dir() {
-        let b = PathBuf::from("/data/plugin-agent");
-        let cs = vec![
-            contributor("one", true, &[]),
-            contributor("two", true, &[]),
-            contributor("three", false, &[("s", stdio("x", &[], &[]))]),
-        ];
-        let present = b.join("one");
-        let dirs = plugin_dirs(&cs, |p| p == present, &b);
-        assert_eq!(dirs, vec![b.join("one")]);
-        // A contributor without skills never gives a dir, even if a folder exists.
-        let dirs = plugin_dirs(&cs, |_| true, &b);
-        assert_eq!(dirs, vec![b.join("one"), b.join("two")]);
+    // ---- the spawn decision ----
+
+    fn input<'a>(cs: &'a [Contributor]) -> SpawnInput<'a> {
+        SpawnInput {
+            contributors: cs,
+            private: false,
+            strict: false,
+            is_claude: true,
+            command_code_gets_block: false,
+            is_caller: true,
+            tools_port: 8580,
+            session_id: "s1",
+        }
     }
+
+    fn server_names(block: &Option<String>) -> Vec<String> {
+        let Some(b) = block else { return Vec::new() };
+        let v: serde_json::Value = serde_json::from_str(b).unwrap();
+        v["mcpServers"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    fn both() -> Vec<Contributor> {
+        vec![contributor("acme", true, &[("api", stdio("x", &[], &[]))])]
+    }
+
+    #[test]
+    fn spawn_with_no_plugins_adds_nothing() {
+        assert_eq!(spawn_plugins(&input(&[])), SpawnPlugins::default());
+    }
+
+    #[test]
+    fn spawn_gives_a_claude_session_skills_servers_and_tools() {
+        let cs = both();
+        let got = spawn_plugins(&input(&cs));
+        assert_eq!(
+            got.plugin_dirs,
+            vec![format!("/data/plugin-agent/acme/{H1}")]
+        );
+        assert_eq!(
+            server_names(&got.mcp_block),
+            vec!["conduit-plugins", "plugin-acme_api"]
+        );
+    }
+
+    #[test]
+    fn spawn_private_or_strict_gets_skills_only() {
+        let cs = both();
+        for (private, strict) in [(true, false), (false, true), (true, true)] {
+            let got = spawn_plugins(&SpawnInput {
+                private,
+                strict,
+                ..input(&cs)
+            });
+            assert_eq!(got.plugin_dirs.len(), 1);
+            assert_eq!(got.mcp_block, None);
+        }
+    }
+
+    #[test]
+    fn spawn_without_a_tools_server_gives_servers_only() {
+        let cs = both();
+        let got = spawn_plugins(&SpawnInput {
+            tools_port: 0,
+            ..input(&cs)
+        });
+        assert_eq!(server_names(&got.mcp_block), vec!["plugin-acme_api"]);
+    }
+
+    #[test]
+    fn spawn_gives_command_code_servers_and_no_skills() {
+        let cs = both();
+        let got = spawn_plugins(&SpawnInput {
+            is_claude: false,
+            command_code_gets_block: true,
+            ..input(&cs)
+        });
+        assert!(got.plugin_dirs.is_empty());
+        assert_eq!(
+            server_names(&got.mcp_block),
+            vec!["conduit-plugins", "plugin-acme_api"]
+        );
+        // Neither Claude nor a Command Code session with a block: nothing.
+        let got = spawn_plugins(&SpawnInput {
+            is_claude: false,
+            ..input(&cs)
+        });
+        assert_eq!(got, SpawnPlugins::default());
+    }
+
+    #[test]
+    fn spawn_gives_a_non_caller_no_tools_server() {
+        let cs = both();
+        let got = spawn_plugins(&SpawnInput {
+            is_caller: false,
+            ..input(&cs)
+        });
+        assert_eq!(server_names(&got.mcp_block), vec!["plugin-acme_api"]);
+        // A contributor with only skills: no servers, and the tools server only for a caller.
+        let skills_only = vec![contributor("acme", true, &[])];
+        let got = spawn_plugins(&SpawnInput {
+            is_caller: false,
+            ..input(&skills_only)
+        });
+        assert_eq!(got.mcp_block, None);
+        let got = spawn_plugins(&input(&skills_only));
+        assert_eq!(server_names(&got.mcp_block), vec!["conduit-plugins"]);
+    }
+
+    // ---- the memo ----
+
+    #[test]
+    fn the_memo_keeps_an_answer_until_its_time_or_an_invalidate() {
+        let memo: Memo<u32> = Memo::new();
+        let ttl = Duration::from_secs(2);
+        let reads = std::cell::Cell::new(0u32);
+        let read = || {
+            reads.set(reads.get() + 1);
+            reads.get()
+        };
+        let t0 = Instant::now();
+        assert_eq!(memo.get_at(t0, ttl, read), 1);
+        assert_eq!(memo.get_at(t0 + Duration::from_secs(1), ttl, read), 1);
+        memo.invalidate();
+        assert_eq!(memo.get_at(t0 + Duration::from_secs(1), ttl, read), 2);
+        assert_eq!(memo.get_at(t0 + Duration::from_secs(4), ttl, read), 3);
+        // An invalidate during a read: that read's answer is not kept.
+        let v = memo.get_at(t0 + Duration::from_secs(9), ttl, || {
+            memo.invalidate();
+            read()
+        });
+        assert_eq!(v, 4);
+        assert_eq!(memo.get_at(t0 + Duration::from_secs(9), ttl, read), 5);
+        assert_eq!(reads.get(), 5);
+    }
+
+    // ---- contributors over real folders ----
 
     fn write_plugin(plugins: &Path, id: &str, runtime: &str, contributes: &str) {
         let dir = plugins.join(id);
@@ -578,6 +976,7 @@ mod tests {
     #[test]
     fn a_disabled_edited_or_worker_plugin_is_not_a_contributor() {
         let plugins = base();
+        let snaps = base();
         let srv = r#"{"mcpServers":{"api":{"command":"x"}}}"#;
         write_plugin(&plugins, "good", "app", srv);
         write_plugin(&plugins, "off", "app", srv);
@@ -597,23 +996,75 @@ mod tests {
         };
         let records = vec![good, off, edited, worker, unknown];
 
-        let got = contributors_in(&plugins, &records, false);
+        let got = contributors_in(&snaps, &plugins, &records, false);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].id, "good");
-        assert!(!got[0].has_skills);
+        assert_eq!(got[0].snapshot, None);
         assert_eq!(got[0].dir, plugins.join("good"));
         assert_eq!(got[0].servers.keys().collect::<Vec<_>>(), vec!["api"]);
+        assert!(!snaps.exists(), "no skills, no snapshot");
 
-        assert!(contributors_in(&plugins, &records, true).is_empty());
+        assert!(contributors_in(&snaps, &plugins, &records, true).is_empty());
         let _ = std::fs::remove_dir_all(&plugins);
     }
 
+    fn write_skill(plugins: &Path, id: &str, text: &str) {
+        let d = plugins.join(id).join("skills").join("hello");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("SKILL.md"), text).unwrap();
+    }
+
+    fn snapshot_skill(c: &Contributor) -> String {
+        std::fs::read_to_string(c.snapshot.as_ref().unwrap().join("skills/hello/SKILL.md")).unwrap()
+    }
+
     #[test]
-    fn no_skills_removes_the_snapshot() {
-        let b = base();
-        write_snapshot_in(&b, "hello", &manifest(), &[("a".into(), b"A".to_vec())]).unwrap();
-        write_snapshot_in(&b, "hello", &manifest(), &[]).unwrap();
-        assert!(!snapshot_dir_in(&b, "hello").exists());
-        let _ = std::fs::remove_dir_all(&b);
+    fn an_unapproved_skill_a_developer_mode_reload_wrote_never_reaches_a_session() {
+        let plugins = base();
+        let snaps = base();
+        write_plugin(&plugins, "acme", "app", r#"{"skills":["hello"]}"#);
+        write_skill(&plugins, "acme", "A");
+        // Approval with skill text A.
+        let a = read_bundle(&plugins.join("acme")).unwrap();
+        let m = parse_manifest(std::str::from_utf8(&a.manifest_raw).unwrap()).unwrap();
+        approve_snapshot_in(&snaps, "acme", &a.hash, &m, &a.skills).unwrap();
+        let mut rec = approved(&plugins, "acme");
+        // Developer mode on; an agent edits the skill to B; the reload writes B's snapshot.
+        rec.dev = true;
+        write_skill(&plugins, "acme", "B");
+        let dev = contributors_in(&snaps, &plugins, std::slice::from_ref(&rec), false);
+        assert_eq!(snapshot_skill(&dev[0]), "B");
+        let b = read_bundle(&plugins.join("acme")).unwrap();
+        ensure_snapshot_in(&snaps, "acme", &b.hash, &m, &b.skills).unwrap();
+        // The agent restores A, developer mode goes off: the approved hash matches again.
+        write_skill(&plugins, "acme", "A");
+        rec.dev = false;
+        let got = contributors_in(&snaps, &plugins, &[rec], false);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0].snapshot.as_deref(),
+            Some(snaps.join("acme").join(&a.hash).as_path())
+        );
+        assert_eq!(snapshot_skill(&got[0]), "A");
+        let _ = std::fs::remove_dir_all(&plugins);
+        let _ = std::fs::remove_dir_all(&snaps);
+    }
+
+    #[test]
+    fn a_missing_snapshot_is_written_again_from_the_bundle() {
+        let plugins = base();
+        let snaps = base();
+        write_plugin(&plugins, "acme", "app", r#"{"skills":["hello"]}"#);
+        write_skill(&plugins, "acme", "A");
+        let rec = approved(&plugins, "acme");
+        // Approved, but the data folder was cleaned: no snapshot at all.
+        assert!(!snaps.exists());
+        let got = contributors_in(&snaps, &plugins, std::slice::from_ref(&rec), false);
+        let dir = got[0].snapshot.clone().unwrap();
+        assert_eq!(dir, snaps.join("acme").join(&rec.consented_hash));
+        assert_eq!(snapshot_skill(&got[0]), "A");
+        assert!(dir.join(".claude-plugin/plugin.json").is_file());
+        let _ = std::fs::remove_dir_all(&plugins);
+        let _ = std::fs::remove_dir_all(&snaps);
     }
 }

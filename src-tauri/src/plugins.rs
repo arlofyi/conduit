@@ -280,6 +280,14 @@ fn validate_agent_contributions(m: &PluginManifest, problems: &mut Vec<String>) 
         if !is_mcp_server_name(name) {
             problems.push(format!("invalid MCP server name '{name}'"));
         }
+        let key = crate::plugin_agent::server_key(&m.id, name);
+        let max = crate::plugin_agent::MAX_SERVER_KEY_CHARS;
+        if key.len() > max {
+            problems.push(format!(
+                "MCP server '{name}' is delivered as '{key}', {} characters; the limit is {max}",
+                key.len()
+            ));
+        }
         let has_cmd = !srv.command.is_empty();
         let has_url = !srv.url.is_empty();
         if has_cmd == has_url {
@@ -433,7 +441,10 @@ pub fn read_bundle(dir: &Path) -> Result<Bundle, String> {
     } else {
         Vec::new()
     };
-    let hash = if skills.is_empty() {
+    // v2 once the manifest gives agents anything, so a plugin approved before it declared
+    // servers is asked again; a manifest with neither keeps v1 byte for byte.
+    let gives_agents = !m.contributes.skills.is_empty() || !m.contributes.mcp_servers.is_empty();
+    let hash = if !gives_agents {
         content_hash(&manifest_raw, source.as_bytes(), styles.as_bytes())
     } else {
         content_hash_v2(&manifest_raw, source.as_bytes(), styles.as_bytes(), &skills)
@@ -528,6 +539,7 @@ pub fn set_plugin_enabled(
         return Err("invalid plugin id".into());
     }
     store.update_plugin_record(&id, |r| r.enabled = enabled);
+    crate::plugin_agent::invalidate();
     Ok(())
 }
 
@@ -551,6 +563,7 @@ pub fn set_plugin_grants(
         r.granted_permissions = permissions;
         r.consented_version = consented_version;
     });
+    crate::plugin_agent::invalidate();
     Ok(())
 }
 
@@ -565,6 +578,7 @@ pub fn remove_plugin(id: String, store: State<'_, Arc<crate::store::Store>>) -> 
     }
     crate::plugin_agent::remove_snapshot(&id);
     store.remove_plugin_record(&id);
+    crate::plugin_agent::invalidate();
     Ok(())
 }
 
@@ -736,6 +750,58 @@ mod tests {
         assert_ne!(
             content_hash_v2(b"m", b"a", b"s", &[]),
             content_hash(b"m", b"a", b"s")
+        );
+    }
+
+    #[test]
+    fn declaring_servers_alone_moves_to_the_v2_hash() {
+        let dir =
+            std::env::temp_dir().join(format!("conduit-plugin-servers-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            r#"{"id":"hello","name":"H","version":"1.0.0","minAppVersion":"0.1.0","runtime":"app","apiVersion":1,"contributes":{"mcpServers":{"api":{"command":"x"}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("main.js"), "module.exports = {}").unwrap();
+        let b = read_bundle(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let b = b.unwrap();
+        assert!(b.skills.is_empty());
+        assert_eq!(
+            b.hash,
+            content_hash_v2(&b.manifest_raw, b.source.as_bytes(), b"", &[])
+        );
+        assert_ne!(
+            b.hash,
+            content_hash(&b.manifest_raw, b.source.as_bytes(), b"")
+        );
+    }
+
+    #[test]
+    fn a_delivered_server_name_is_at_most_forty_characters() {
+        assert_eq!(crate::plugin_agent::MAX_SERVER_KEY_CHARS, 40);
+        // "plugin-" + "hello" + "_" + name: a 27-character name gives 40.
+        let fits = "a".repeat(27);
+        let over = "a".repeat(28);
+        assert_eq!(crate::plugin_agent::server_key("hello", &fits).len(), 40);
+        let ok = manifest_json(
+            "app",
+            &format!(r#"{{"mcpServers":{{"{fits}":{{"command":"x"}}}}}}"#),
+        );
+        assert!(problems_of(&ok).is_empty(), "{:?}", problems_of(&ok));
+        let bad = manifest_json(
+            "app",
+            &format!(r#"{{"mcpServers":{{"{over}":{{"command":"x"}}}}}}"#),
+        );
+        let p = problems_of(&bad);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].contains(&format!("plugin-hello_{over}"))
+                && p[0].contains("41")
+                && p[0].contains("40"),
+            "{}",
+            p[0]
         );
     }
 

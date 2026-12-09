@@ -2339,11 +2339,11 @@ interface AppState {
   setContinuityFeed: (projectId: string, feed: ContinuityFeed) => void;
 }
 
-/** Stop a plugin through the host its runtime names. An id with no descriptor is stopped
- *  in both: each host treats an id it is not running as a no-op. */
 /** Newest `list_plugins` read wins; every refresh resolves with it once it has landed. */
 const refreshLatest = latestWins<PluginDescriptor[]>();
 
+/** Stop a plugin through the host its runtime names. An id with no descriptor is stopped
+ *  in both: each host treats an id it is not running as a no-op. */
 async function stopPluginById(plugins: PluginDescriptor[], id: string): Promise<void> {
   const desc = plugins.find((p) => p.id === id);
   if (!desc || runtimeOf(desc) === "worker") pluginHost.stop(id);

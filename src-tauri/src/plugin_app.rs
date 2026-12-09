@@ -125,7 +125,7 @@ pub fn approve_app_plugin(
             "this plugin's files changed while you were reviewing it; review it again".into(),
         );
     }
-    crate::plugin_agent::write_snapshot(&id, &m, &bundle.skills)
+    crate::plugin_agent::approve_snapshot(&id, &bundle.hash, &m, &bundle.skills)
         .map_err(|e| format!("could not save the plugin's skills for agents: {e}"))?;
     let hash = bundle.hash;
     store.update_plugin_record(&id, |r| {
@@ -133,6 +133,7 @@ pub fn approve_app_plugin(
         r.consented_version = m.version.clone();
         r.enabled = true;
     });
+    crate::plugin_agent::invalidate();
     Ok(())
 }
 
@@ -151,8 +152,10 @@ pub fn read_app_plugin(
     let record = record_of(&store, &id);
     may_run(&m, &problems, record.as_ref(), &bundle.hash).map_err(|r| r.message().to_string())?;
     if record.as_ref().is_some_and(|r| r.dev) {
-        // Developer mode runs unpinned files, so the snapshot follows them.
-        if let Err(e) = crate::plugin_agent::write_snapshot(&id, &m, &bundle.skills) {
+        // Developer mode runs unpinned files, so sessions get the snapshot of the live
+        // hash (`<id>/<live hash>`); the approved hash's snapshot is left as it is.
+        if let Err(e) = crate::plugin_agent::ensure_snapshot(&id, &bundle.hash, &m, &bundle.skills)
+        {
             crate::diag::warn(
                 "plugins",
                 format!("could not refresh the skills snapshot of {id}: {e}"),
@@ -174,6 +177,7 @@ pub fn set_plugin_dev(
 ) -> Result<(), String> {
     checked_dir(&id)?;
     store.update_plugin_record(&id, |r| r.dev = dev);
+    crate::plugin_agent::invalidate();
     Ok(())
 }
 
@@ -287,6 +291,8 @@ pub fn plugin_boot_state(store: State<'_, Arc<crate::store::Store>>) -> BootStat
             store.update_plugin_record(id, |r| r.enabled = false);
             crate::diag::warn("plugins", format!("{id} did not finish loading; disabled"));
         }
+        // What may run can have changed: a plugin disabled, safe mode decided.
+        crate::plugin_agent::invalidate();
         state
     })
     .clone()
@@ -340,7 +346,10 @@ pub fn clear_loading_marker() {
 /// Ask for the next start to skip app plugins.
 #[tauri::command(async)]
 pub fn plugin_safe_restart() -> Result<(), String> {
-    std::fs::write(plugins_dir().join(".safe-once"), b"").map_err(|e| e.to_string())
+    std::fs::write(plugins_dir().join(".safe-once"), b"").map_err(|e| e.to_string())?;
+    // Before the window has asked for its boot state, `safe_mode` reads this file.
+    crate::plugin_agent::invalidate();
+    Ok(())
 }
 
 #[cfg(test)]

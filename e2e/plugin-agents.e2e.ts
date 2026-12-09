@@ -1,4 +1,4 @@
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { e2eDataDir } from "../wdio.conf";
@@ -6,8 +6,8 @@ import { e2eDataDir } from "../wdio.conf";
 /**
  * A plugin that equips agents, end to end: `examples/plugins/hello-agents` approved through
  * the dialog (which names its skill), the approved skills copied into
- * `<data dir>/plugin-agent/hello-agents/`, an edit of the live skill that stops the plugin
- * and leaves the copy alone, and the plugin turned off. No agent runs here; the tool round
+ * `<data dir>/plugin-agent/hello-agents/<approved hash>/`, an edit of the live skill that
+ * stops the plugin and leaves the approved copy alone, and the plugin turned off. No agent runs here; the tool round
  * trip is covered by `src-tauri/tests/plugin_tools.rs`.
  *
  * Specs share one app instance and one data directory, so nothing here assumes a clean
@@ -66,9 +66,17 @@ const row = async (): Promise<string | undefined> =>
   (await text(".plugin-row")).find((t) => t.startsWith(NAME));
 
 const pluginDir = () => join(e2eDataDir(), "plugins", PLUGIN);
-const snapshotDir = () => join(e2eDataDir(), "plugin-agent", PLUGIN);
+/** Every snapshot of the plugin: one folder per bundle hash, named by it. */
+const snapshotsDir = () => join(e2eDataDir(), "plugin-agent", PLUGIN);
+const hashDirs = (): string[] =>
+  existsSync(snapshotsDir()) ? readdirSync(snapshotsDir()).filter((n) => /^[0-9a-f]+$/.test(n)) : [];
+/** The one snapshot there is (the approved one); undefined until there is exactly one. */
+const snapshotDir = (): string | undefined => {
+  const dirs = hashDirs();
+  return dirs.length === 1 ? join(snapshotsDir(), dirs[0]) : undefined;
+};
 const liveSkill = () => join(pluginDir(), "skills", "hello", "SKILL.md");
-const snapshotSkill = () => join(snapshotDir(), "skills", "hello", "SKILL.md");
+const skillIn = (dir: string) => join(dir, "skills", "hello", "SKILL.md");
 
 async function openPluginsPage(): Promise<void> {
   expect(await click(".settings-btn")).toBe(true);
@@ -99,10 +107,12 @@ async function closeSettings(): Promise<void> {
 
 describe("a plugin that equips agents", function () {
   let original = "";
+  /** The approved snapshot folder, `plugin-agent/hello-agents/<hash>`. */
+  let approvedDir = "";
 
   before(() => {
     // A copy from an earlier run would make the snapshot check pass without the plugin.
-    rmSync(snapshotDir(), { recursive: true, force: true });
+    rmSync(snapshotsDir(), { recursive: true, force: true });
     rmSync(pluginDir(), { recursive: true, force: true });
     mkdirSync(join(e2eDataDir(), "plugins"), { recursive: true });
     cpSync(resolve(`examples/plugins/${PLUGIN}`), pluginDir(), { recursive: true });
@@ -146,9 +156,14 @@ describe("a plugin that equips agents", function () {
     // the palette proves the plugin's onload ran past addTool (not that agents can call it).
     await closeSettings();
     await waitFor(async () => (await paletteLabels(NAME)).includes("Hello agents: tool ready"), "the tool-ready command is not in the palette");
-    await waitFor(async () => existsSync(snapshotSkill()), "the skill snapshot was never written", 15_000);
-    expect(readFileSync(snapshotSkill(), "utf8")).toBe(original);
-    const manifest = JSON.parse(readFileSync(join(snapshotDir(), ".claude-plugin", "plugin.json"), "utf8"));
+    await waitFor(
+      async () => { const d = snapshotDir(); return d !== undefined && existsSync(skillIn(d)); },
+      "the skill snapshot was never written",
+      15_000,
+    );
+    approvedDir = snapshotDir()!;
+    expect(readFileSync(skillIn(approvedDir), "utf8")).toBe(original);
+    const manifest = JSON.parse(readFileSync(join(approvedDir, ".claude-plugin", "plugin.json"), "utf8"));
     expect(manifest.name).toBe("conduit-plugin-hello-agents");
   });
 
@@ -156,7 +171,8 @@ describe("a plugin that equips agents", function () {
     appendFileSync(liveSkill(), "\nAlso wave.\n");
     await openPluginsPage();
     await waitFor(async () => ((await row()) ?? "").includes(CHANGED), "the changed-files notice never showed");
-    expect(readFileSync(snapshotSkill(), "utf8")).toBe(original);
+    // The plugin is unapproved now; the approved folder still holds the ORIGINAL text.
+    expect(readFileSync(skillIn(approvedDir), "utf8")).toBe(original);
     await closeSettings();
   });
 

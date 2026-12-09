@@ -63,7 +63,19 @@ describe("agentGifts", () => {
     expect(agentGifts({ contributes: { skills: ["notes", "review"], mcpServers: { api: {} } } }))
       .toEqual(["2 skills: notes, review", "1 MCP server: api"]);
     expect(agentGifts({ contributes: { skills: ["notes"] } })).toEqual(["1 skill: notes"]);
-    expect(agentGifts({ contributes: { mcpServers: { a: {}, b: {} } } })).toEqual(["2 MCP servers: a, b"]);
+    expect(agentGifts({ contributes: { mcpServers: { a: {}, b: {} } } })).toEqual(["2 MCP servers: a; b"]);
+  });
+
+  it("names what each server runs, as the manifest writes it", () => {
+    expect(agentGifts({ contributes: { mcpServers: { api: { command: "node", args: ["${pluginDir}/server.js"] } } } }))
+      .toEqual(["1 MCP server: api — node ${pluginDir}/server.js"]);
+    expect(agentGifts({ contributes: { mcpServers: {
+      api: { command: "bin", args: [], env: { TOKEN: "t" } },
+      docs: { url: "https://example.com/mcp" },
+    } } })).toEqual(["2 MCP servers: api — bin; docs — https://example.com/mcp"]);
+    // Odd values never throw and never print as code.
+    expect(agentGifts({ contributes: { mcpServers: { x: null, y: { command: 3 }, z: { command: "c", args: "nope" } } } }))
+      .toEqual(["3 MCP servers: x; y; z — c"]);
     expect(agentGifts({})).toEqual([]);
     expect(agentGifts({ contributes: { skills: [], mcpServers: {} } })).toEqual([]);
   });
