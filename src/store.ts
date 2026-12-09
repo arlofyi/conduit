@@ -21,9 +21,11 @@ import {
 } from "./themes";
 import type { TerminalRenderer } from "./terminalRenderer";
 import { initialRoute, lastRouteWrite, savedRoutePath, type OpenBehavior } from "./startup";
+import { projectOfSavedPath } from "./homeOffer";
 import { router } from "./router/history";
 import { sessionInFront } from "./inFront";
 import {
+  parseRoute,
   resolveRoute,
   sameRoute,
   type Exists,
@@ -1904,6 +1906,9 @@ interface AppState {
   stateLoaded: boolean;
   /** A request for a dialog another component owns (the sidebar's add-project picker, a
    *  project's New Session dialog). Runtime only: the owner consumes it and clears it. */
+  /** The project most recently on screen in this run, seeded at launch from the launch
+   *  memory. Not a selection: Home reads it to offer the way back (`homeOffer.ts`). */
+  lastProjectId: string | null;
   pendingCommand: AppCommand | null;
   sendCommand: (command: AppCommand) => void;
   clearCommand: () => void;
@@ -2664,6 +2669,7 @@ export const useStore = create<AppState>((set, get) => {
     welcomedAt: _initWelcome.welcomedAt,
     firstStepsHidden: _initWelcome.firstStepsHidden,
     stateLoaded: false,
+    lastProjectId: null,
     pendingCommand: null,
     sendCommand: (command) => set({ pendingCommand: command }),
     clearCommand: () => set({ pendingCommand: null }),
@@ -2817,6 +2823,14 @@ export const useStore = create<AppState>((set, get) => {
         // left off".
         let launch: Route;
         if (wp.isMain) {
+          // Read before the launch route is applied: landing on home forgets the memory,
+          // and Home is exactly where "open the project you were in" is offered.
+          set({
+            lastProjectId: projectOfSavedPath(
+              savedRoutePath(readLastRoute(), readLastProject()),
+              parseRoute,
+            ),
+          });
           launch = initialRoute(
             savedRoutePath(readLastRoute(), readLastProject()),
             get().openBehavior,
@@ -3364,11 +3378,13 @@ export const useStore = create<AppState>((set, get) => {
       const at = new Date().toISOString();
       try {
         localStorage.setItem(WELCOMED_KEY, at);
-        localStorage.removeItem(FIRST_STEPS_HIDDEN_KEY);
       } catch {
         /* still left for this run */
       }
-      set({ welcomedAt: at, firstStepsHidden: false });
+      // The first-steps choice is left alone. It used to be cleared here, so "Show it
+      // again" brought the list back for someone who had put it away. On a first run the
+      // flag is already unset, so there was never anything for the clear to do but that.
+      set({ welcomedAt: at });
     },
     showWelcomeAgain: () => {
       try {
@@ -5704,6 +5720,10 @@ function applyRoute(reapply = false): void {
 
 router.subscribe(() => {
   applyRoute();
+  // The project last on screen, for Home's "Open <project>" (not a mirror field).
+  const shown = router.current();
+  if (shown.name === "project" && useStore.getState().lastProjectId !== shown.projectId)
+    useStore.setState({ lastProjectId: shown.projectId });
   // Remember where we are for the next launch. Main window only: a secondary window
   // restores from its own pinned profile and never reads this memory, and letting it
   // write would clobber main's memory with whatever the secondary happened to show.

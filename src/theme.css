@@ -930,6 +930,23 @@ button {
   max-width: 320px;
 }
 
+/* The buttons under an empty state (Home, a project with no session). */
+.empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+  max-width: 420px;
+}
+
+.empty-state-actions .ui-btn {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---- Task board (a workspace tab; fills the content area below the tab strip) ---- */
 /* The Board toggle is a `.header-btn` in the active strip, next to "Open in VS Code". */
 .board-tab.active {

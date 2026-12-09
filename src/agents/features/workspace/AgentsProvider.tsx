@@ -55,6 +55,27 @@ export function useLeadsAvailable(): boolean {
   return status !== null && !status.loading && status.error === null;
 }
 
+/**
+ * The hired agents as the host's first-steps list needs them: how many there are and the
+ * function that opens the Hire dialog. Null while there is no engine to ask (not built in,
+ * not this system, switched off, the first read still out, or failed), so the host can
+ * leave the step out instead of offering a button that cannot work. Never throws: it may
+ * be called where no provider is mounted.
+ */
+export function useHiredAgents(): { count: number; hire: () => void } | null {
+  const status = use(StatusContext);
+  const workspace = use(WorkspaceContext);
+  const count = useMemo(
+    () => workspace?.contacts.filter((contact) => contact.project.kind === "hired").length ?? 0,
+    [workspace],
+  );
+  const hire = status?.hire;
+  return useMemo(() => {
+    if (!status || !workspace || !hire || status.loading || status.error !== null) return null;
+    return { count, hire };
+  }, [status, workspace, hire, count]);
+}
+
 /** A function that opens the Hire dialog, for a "+" drawn by the host. */
 export function useHireAgent(): () => void {
   return useAgentsStatus().hire;

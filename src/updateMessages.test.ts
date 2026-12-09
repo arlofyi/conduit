@@ -38,7 +38,8 @@ describe("updateErrorText", () => {
   });
 
   it("passes any other Linux error through", () => {
-    expect(updateErrorText("network unreachable", LINUX)).toBe("network unreachable");
+    // Not a network error: those are worded (see below). Anything unrecognised is kept.
+    expect(updateErrorText("signature did not verify", LINUX)).toBe("signature did not verify");
   });
 });
 

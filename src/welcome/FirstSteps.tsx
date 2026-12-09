@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useStore } from "../store";
 import { useVisibleProjects } from "../hooks/useVisibleProjects";
+import { useHiredAgents, useLeadsAvailable } from "../agents/index";
 import { projectToOpen } from "./welcomeRules";
 import { StateMark } from "./StateMark";
 import { Btn, Close } from "./StepParts";
@@ -27,7 +28,14 @@ export function FirstSteps() {
   const projects = useVisibleProjects();
   const rooms = useStore((s) => s.rootChats.length);
   const setHidden = useStore((s) => s.setFirstStepsHidden);
-  const act = useStepActions(projects.map((p) => p.id));
+  // Null with no engine to hire on (not built in, switched off, not answering): the step
+  // is then left out, never drawn with a button that cannot work.
+  const hired = useHiredAgents();
+  // Where a project's Lead can be opened, the New Session dialog does not offer a
+  // Conductor (`offersConductor`), so the list does not send anyone there for one.
+  const leadsAvailable = useLeadsAvailable();
+  const act = useStepActions(projects.map((p) => p.id), hired?.hire ?? null);
+  const agents = hired ? hired.count : null;
 
   const progress = useMemo<StartProgress>(() => {
     const sessions = projects.flatMap((p) => p.sessions);
@@ -36,11 +44,10 @@ export function FirstSteps() {
       sessions: sessions.length,
       rooms,
       conductors: sessions.filter((s) => s.role === "conductor").length,
-      // Hired agents are not in this build. When they are, their count goes here and the
-      // fifth step appears.
-      agents: null,
+      agents,
+      conductorNotOffered: leadsAvailable,
     };
-  }, [projects, rooms]);
+  }, [projects, rooms, agents, leadsAvailable]);
 
   if (hidden || !loaded) return null;
 
@@ -129,7 +136,10 @@ function StepRow({ step, next, onAct }: StepRowProps) {
 }
 
 /** What each step's button does. Dialogs belong to the sidebar, which is asked for them by name. */
-function useStepActions(visibleIds: string[]): (id: FirstStepId) => void {
+function useStepActions(
+  visibleIds: string[],
+  hire: (() => void) | null,
+): (id: FirstStepId) => void {
   const sendCommand = useStore((s) => s.sendCommand);
   const addRootChat = useStore((s) => s.addRootChat);
   const selectProject = useStore((s) => s.selectProject);
@@ -137,7 +147,7 @@ function useStepActions(visibleIds: string[]): (id: FirstStepId) => void {
   return (id) => {
     const state = useStore.getState();
     // The sidebar owns both dialogs, so it has to be there to open them.
-    if (state.sidebarCollapsed && id !== "room") state.toggleSidebar();
+    if (state.sidebarCollapsed && id !== "room" && id !== "agent") state.toggleSidebar();
     // The project you are in, else the first this window shows: its row is one the
     // sidebar can draw, which is what opens the dialog.
     const projectId = projectToOpen(null, state.selectedProjectId, visibleIds);
@@ -164,8 +174,9 @@ function useStepActions(visibleIds: string[]): (id: FirstStepId) => void {
       case "room":
         return void addRootChat();
       case "agent":
-        // Wired by the hired-agents work; the step is not listed until then.
-        return;
+        // The Hire dialog is the agents provider's own. The step is listed only while
+        // there is an engine, which is exactly when `hire` is a function.
+        return hire?.();
     }
   };
 }

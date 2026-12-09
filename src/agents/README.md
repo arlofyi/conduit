@@ -10,7 +10,8 @@ is a readable diff. The engine they talk to is `sidecars/agents` (started by
 `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
 
 Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`,
-`useHireAgent`, and for a project's Lead `LeadView` and `useLeadsAvailable`.
+`useHireAgent`, `useHiredAgents` (the count and the Hire function for the first-steps list on
+Now; null with no engine), and for a project's Lead `LeadView` and `useLeadsAvailable`.
 
 ## What differs from Rooms
 

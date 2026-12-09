@@ -1,3 +1,4 @@
+// @ts-expect-error node builtins are deliberately untyped here (see store.seam.test.ts)
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Route } from "./router/routes";
