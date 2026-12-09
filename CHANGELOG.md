@@ -354,6 +354,8 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — A canvas card from another profile shows its summary.** In a profile window, a card whose session belongs to another profile had an empty body; it now shows status and activity like a zoomed-out card.
 - **Fixed — Saving agent memory or a skill no longer overwrites what the agent just wrote.** The file is read again before a save; if it changed since you opened it, you are told and can still save yours. A stray click outside the editor, or a text selection dragged past its edge, no longer closes it and discards unsaved text, and switching session closes it rather than saving into the other session.
 - **Fixed — The Agent profile never shows a connected service's address.** That address carries the service's key; the row now reads "connected service".
+- **Fixed — Changing model, reasoning or account no longer starts a stopped session or moves you off its tab.** A stopped or not-yet-started session keeps the change for its next start. Applying to a running one restarts it with its tab still in front.
+- **Fixed — The Subagents list keeps updating for background subagents.** It stopped reading once the main turn ended, so work that carried on in the background looked frozen.
 
 ## 0.60.1 — 2026-12-08
 

@@ -2047,6 +2047,9 @@ interface AppState {
   stopSession: (projectId: string, sessionId: string) => Promise<void>;
   /** Clear the stopped flag; TerminalView respawns and the agent resumes from there. */
   startSession: (projectId: string, sessionId: string) => Promise<void>;
+  /** Stop then start, with the session's tab left in front. For applying a change the agent
+   *  only reads at start (model, reasoning, account, conversation). */
+  restartSession: (projectId: string, sessionId: string) => Promise<void>;
   /** Stop every idle session in a project; resolves with how many were stopped. */
   stopIdleSessions: (projectId: string) => Promise<number>;
   /** An agent asked for this session to start (`session_start`, app_mcp.rs). Starts it
@@ -2520,6 +2523,25 @@ export const useStore = create<AppState>((set, get) => {
         return d;
       });
     }
+  };
+  /** Stop a session's processes and mark it stopped, leaving every pane's focus where it
+   *  is. `stopSession` adds the refocus; `restartSession` must not. */
+  const stopInPlace = async (projectId: string, sessionId: string) => {
+    await invoke("stop_session", { sessionId }).catch(() => {});
+    feedSession("session.stop", { id: sessionId });
+    set((s) => ({
+      projects: s.projects.map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              sessions: p.sessions.map((x) => (x.id === sessionId ? { ...x, stopped: true } : x)),
+            }
+          : p,
+      ),
+      // A stopped session has no agent, so no hook will ever clear a stale "running" —
+      // the sidebar would keep showing a working spinner for a process that's gone.
+      live: { ...s.live, [sessionId]: { ...EMPTY_LIVE } },
+    }));
   };
   /** Open (or re-activate, in the first group holding it) a session's tab in `projectId`'s
    *  layout and clear its "needs you". Shared by `selectSession`, which adds start and
@@ -3723,22 +3745,16 @@ export const useStore = create<AppState>((set, get) => {
     // reload would leave the terminal running against a killed PTY in between.
 
     stopSession: async (projectId, sessionId) => {
-      await invoke("stop_session", { sessionId }).catch(() => {});
-      feedSession("session.stop", { id: sessionId });
-      set((s) => ({
-        projects: s.projects.map((p) =>
-          p.id === projectId
-            ? {
-                ...p,
-                sessions: p.sessions.map((x) => (x.id === sessionId ? { ...x, stopped: true } : x)),
-              }
-            : p,
-        ),
-        // A stopped session has no agent, so no hook will ever clear a stale "running" —
-        // the sidebar would keep showing a working spinner for a process that's gone.
-        live: { ...s.live, [sessionId]: { ...EMPTY_LIVE } },
-      }));
+      await stopInPlace(projectId, sessionId);
       refocusAwayFromStopped();
+    },
+
+    restartSession: async (projectId, sessionId) => {
+      // Stop WITHOUT the refocus: this session is about to run again, and moving the pane
+      // to the next tab first left the person looking at another session after changing
+      // this one's model or reasoning. The active tab is always drawn, stopped or not.
+      await stopInPlace(projectId, sessionId);
+      await get().startSession(projectId, sessionId);
     },
 
     startSession: async (projectId, sessionId) => {

@@ -11,6 +11,7 @@ import { agentMeta, type AgentId } from "../agents";
 import { AgentGlyph } from "./AgentGlyph";
 import { Dropdown } from "./Dropdown";
 import { presetMeta } from "./EndpointEditor";
+import { NEXT_START_NOTE, applyPlan } from "../modelApply";
 
 /**
  * The Model tab — what THIS session is running on, and the few things that change per
@@ -46,8 +47,8 @@ export function ModelPanel({ sessionId }: { sessionId: string | null }) {
   const setSessionAccount = useStore((s) => s.setSessionAccount);
   const setSettingsTab = useStore((s) => s.setSettingsTab);
   const setShowSettings = useStore((s) => s.setShowSettings);
-  const stopSession = useStore((s) => s.stopSession);
-  const startSession = useStore((s) => s.startSession);
+  const restartSession = useStore((s) => s.restartSession);
+  const parked = useStore((s) => (sessionId ? !!s.parkedSessions[sessionId] : false));
   const live = useStore((s) => s.live);
 
   const found = useMemo(() => {
@@ -83,11 +84,20 @@ export function ModelPanel({ sessionId }: { sessionId: string | null }) {
   const status = liveState(live, sessionId ?? "").status;
   const busyAgent = status === "running" || status === "needsInput";
   const restartRef = useRef<() => Promise<void>>(async () => {});
+  const plan = applyPlan({ stopped: !!session?.stopped, parked, busyAgent });
   useEffect(() => {
-    if (!needsRestart || busyAgent || busy) return;
+    if (!needsRestart || busy) return;
+    if (plan === "next-start") {
+      // Nothing is running to restart (see applyPlan). Drop the request too: left set, it
+      // would restart the session the moment the person started it.
+      setNeedsRestart(false);
+      setDone(NEXT_START_NOTE);
+      return;
+    }
+    if (plan === "wait") return;
     const t = setTimeout(() => void restartRef.current(), 400);
     return () => clearTimeout(t);
-  }, [needsRestart, busyAgent, busy]);
+  }, [needsRestart, plan, busy]);
 
   if (!sessionId || !session) {
     return (
@@ -127,8 +137,8 @@ export function ModelPanel({ sessionId }: { sessionId: string | null }) {
     const pid = found!.project.id;
     setBusy(true);
     try {
-      await stopSession(pid, session.id);
-      await startSession(pid, session.id);
+      // Keeps this session's tab in front (restartSession), so the panel still shows it.
+      await restartSession(pid, session.id);
       setNeedsRestart(false);
       setDone("Applied.");
     } finally {
