@@ -74,6 +74,7 @@ import {
   readWelcomeState,
 } from "./welcome/welcomeState";
 import * as registry from "./monaco/registry";
+import { atOrUnder, movedPath } from "./paths";
 import { list as listExtensions, subscribe as subscribeExtensions } from "./extensions/registry";
 import {
   moveTab as reduceMoveTab,
@@ -2524,6 +2525,24 @@ export const useStore = create<AppState>((set, get) => {
       });
     }
   };
+  /** The file tabs of a project's layout that are on `path` or on a file under it. */
+  const openFileTabsUnder = (projectId: string, path: string): string[] => {
+    const refs = new Set<string>();
+    for (const g of get().layouts[projectId]?.groups ?? []) {
+      for (const t of g.tabs) if (t.kind === "file" && atOrUnder(path, t.ref)) refs.add(t.ref);
+    }
+    return [...refs];
+  };
+  /** Close one file's tab (in the first pane holding it) and let go of its buffer. */
+  const closeFileTab = (projectId: string, ref: string) => {
+    const g = get().layouts[projectId]?.groups.find((gr) =>
+      gr.tabs.some((t) => t.kind === "file" && t.ref === ref),
+    );
+    if (!g) return;
+    get().closeTab(projectId, g.id, ref);
+    registry.release(ref);
+    registry.disposeIfUnreferenced(ref);
+  };
   /** Stop a session's processes and mark it stopped, leaving every pane's focus where it
    *  is. `stopSession` adds the refocus; `restartSession` must not. */
   const stopInPlace = async (projectId: string, sessionId: string) => {
@@ -4173,11 +4192,16 @@ export const useStore = create<AppState>((set, get) => {
       })),
 
     renamePath: async (projectId, from, to) => {
-      // Block: a dirty open buffer must be saved or discarded first.
-      if (get().dirty[from]) {
+      // Block: an unsaved buffer of this file, or of ANY file under this folder, must be
+      // saved or discarded first. Only the path itself used to be asked, so renaming a
+      // folder went ahead and left its edited files' tabs pointing at paths that were gone.
+      const unsaved = Object.keys(get().dirty).filter((p) => atOrUnder(from, p));
+      if (unsaved.length) {
         void invoke("notify_user", {
           title: "Conduit",
-          body: "Save or discard changes before renaming this file.",
+          body: unsaved.includes(from)
+            ? "Save or discard changes before renaming this file."
+            : `Save or discard changes to the ${unsaved.length === 1 ? "open file" : `${unsaved.length} open files`} in this folder before renaming it.`,
         }).catch(() => {});
         return;
       }
@@ -4187,16 +4211,12 @@ export const useStore = create<AppState>((set, get) => {
         void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
         return;
       }
-      // If `from` is a (clean) open file tab: close old + release its model, open new.
-      const layout = get().layouts[projectId];
-      const g = layout?.groups.find((gr) =>
-        gr.tabs.some((t) => t.kind === "file" && t.ref === from),
-      );
-      if (g) {
-        get().closeTab(projectId, g.id, from);
-        registry.release(from);
-        registry.disposeIfUnreferenced(from);
-        get().openFile(projectId, to);
+      // Every (clean) open tab on `from`, or on a file under it: close the old one, release
+      // its model, open it where it is now.
+      for (const ref of openFileTabsUnder(projectId, from)) {
+        closeFileTab(projectId, ref);
+        const moved = movedPath(from, to, ref);
+        if (moved) get().openFile(projectId, moved);
       }
       // Re-list only the affected folder(s).
       get().bumpDir(parentDir(from));
@@ -4205,11 +4225,14 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     deletePath: async (projectId, path) => {
-      // Block: a dirty open buffer must be saved or discarded first.
-      if (get().dirty[path]) {
+      // Block as in renamePath: deleting a folder used to take its unsaved files with it.
+      const unsaved = Object.keys(get().dirty).filter((p) => atOrUnder(path, p));
+      if (unsaved.length) {
         void invoke("notify_user", {
           title: "Conduit",
-          body: "Save or discard changes before deleting this file.",
+          body: unsaved.includes(path)
+            ? "Save or discard changes before deleting this file."
+            : `Save or discard changes to the ${unsaved.length === 1 ? "open file" : `${unsaved.length} open files`} in this folder before deleting it.`,
         }).catch(() => {});
         return;
       }
@@ -4219,16 +4242,8 @@ export const useStore = create<AppState>((set, get) => {
         void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
         return;
       }
-      // Close a clean open tab for the deleted file + release its model.
-      const layout = get().layouts[projectId];
-      const g = layout?.groups.find((gr) =>
-        gr.tabs.some((t) => t.kind === "file" && t.ref === path),
-      );
-      if (g) {
-        get().closeTab(projectId, g.id, path);
-        registry.release(path);
-        registry.disposeIfUnreferenced(path);
-      }
+      // Close every clean open tab for what was deleted + release its model.
+      for (const ref of openFileTabsUnder(projectId, path)) closeFileTab(projectId, ref);
       get().bumpDir(parentDir(path));
     },
 

@@ -356,6 +356,11 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — The Agent profile never shows a connected service's address.** That address carries the service's key; the row now reads "connected service".
 - **Fixed — Changing model, reasoning or account no longer starts a stopped session or moves you off its tab.** A stopped or not-yet-started session keeps the change for its next start. Applying to a running one restarts it with its tab still in front.
 - **Fixed — The Subagents list keeps updating for background subagents.** It stopped reading once the main turn ended, so work that carried on in the background looked frozen.
+- **Fixed — The Files tab shows files an agent adds, removes or renames.** The tree listed a folder once and kept that until Refresh, which also folded every folder shut. It now lists the affected folders again when the set of changed files moves, and open folders stay open. Files git ignores still need Refresh.
+- **Fixed — Changes rows for renamed files and for names with spaces or accents open the right file.** Git writes those as `old -> new` or in quotes, and the row opened (and Discard was given) that text instead of the path.
+- **Fixed — Changes never shows another session's files.** After switching session the previous folder's rows stayed up until the new read finished, and a click or Discard then acted in the new folder. The list says "Reading changes…" until the read for the folder on screen has landed.
+- **Fixed — Renaming or deleting a folder asks about unsaved files inside it.** Only the folder itself was checked, so a delete took edited open files with it and a rename left their tabs on paths that were gone. Open tabs under a renamed folder now follow it.
+- **Fixed — File tree paths on Windows.** New files, renames, moves and Reveal in tree built paths with a forward slash, which gave one file two tabs and made Reveal do nothing.
 
 ## 0.60.1 — 2026-12-08
 

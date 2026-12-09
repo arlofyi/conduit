@@ -12,11 +12,14 @@ export interface Change {
 
 export function ChangesView({
   changes,
+  loading,
   projectId,
   dir,
   onDiscarded,
 }: {
   changes: Change[];
+  /** No read for `dir` has landed yet. "No changes" would be a claim nobody has checked. */
+  loading?: boolean;
   projectId: string;
   /** Directory the change paths are relative to (project root or worktree). */
   dir: string;
@@ -61,14 +64,15 @@ export function ChangesView({
     onDiscarded();
   };
 
+  if (loading) return <p className="placeholder">Reading changes…</p>;
   if (changes.length === 0)
     return <p className="placeholder">No changes against HEAD.</p>;
   return (
     <div className="panel-scroll">
-      {changes.map((c, i) => (
+      {changes.map((c) => (
         <div
           className="mono-row clickable"
-          key={i}
+          key={c.path}
           onClick={() => openDiff(c)}
           title="Open diff with HEAD"
         >

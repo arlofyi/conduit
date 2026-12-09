@@ -35,6 +35,8 @@ import { branchBarLabel } from "../sessionDirRule";
 import { projectSubOf } from "../hooks/useSessionDirs";
 import { useContinuityFeed } from "../hooks/useContinuityFeed";
 import { usePoint } from "../extensions/usePoint";
+import { dirsToRelist, realChanges } from "../gitChanges";
+import { joinPath } from "../paths";
 import { activeTabOr } from "../extensions/select";
 import { PluginSlot } from "../plugins/app/PluginSlot";
 import { PlusIcon, RefreshIcon } from "./Icons";
@@ -143,7 +145,19 @@ export function RightColumn({
     ? effectiveDirOf(selected.project, selected.session, sessionDirs)
     : project?.path ?? "";
 
-  const [changes, setChanges] = useState<Change[]>([]);
+  // The list is kept WITH the folder it was read in. After a switch to another session the
+  // last folder's rows used to stay up until the new read landed (seconds in a slow
+  // repository), and a click or a Discard on one then acted on the same relative path in
+  // the NEW folder.
+  const [changeRead, setChangeRead] = useState<{ dir: string; list: Change[] } | null>(null);
+  const changesKnown = changeRead !== null && changeRead.dir === workingDirectory;
+  const changes = useMemo(
+    () => (changeRead !== null && changeRead.dir === workingDirectory ? changeRead.list : []),
+    [changeRead, workingDirectory],
+  );
+  const bumpDir = useStore((s) => s.bumpDir);
+  // The changed paths of the last read, per folder: what `dirsToRelist` compares against.
+  const lastPaths = useRef<{ dir: string; paths: string[] } | null>(null);
   const [graph, setGraph] = useState<GraphCommit[]>([]);
   const [branch, setBranch] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -163,7 +177,7 @@ export function RightColumn({
   // actually changes (see below), since that's when the file set can differ.
   const refreshGit = useCallback(() => {
     if (!workingDirectory) {
-      setChanges([]);
+      setChangeRead(null);
       setGraph([]);
       setBranch(null);
       lastBranch.current = undefined;
@@ -176,8 +190,21 @@ export function RightColumn({
     const stillCurrent = () => currentDir.current === dir;
     const reads = [
       invoke<Change[]>("git_changes", { dir })
-        .then((c) => stillCurrent() && setChanges(c))
-        .catch(() => stillCurrent() && setChanges([])),
+        .then((c) => {
+          if (!stillCurrent()) return;
+          // Quoted names and `old -> new` become real paths (gitChanges.ts).
+          const list = realChanges(c);
+          setChangeRead({ dir, list });
+          // A path that entered or left the list is a file an agent made, removed or
+          // renamed: list those folders of the tree again. Folded-open folders stay open.
+          const paths = list.map((x) => x.path);
+          const prev = lastPaths.current?.dir === dir ? lastPaths.current.paths : null;
+          lastPaths.current = { dir, paths };
+          const dirs = dirsToRelist(prev, paths);
+          if (dirs === "remount") setRefreshKey((k) => k + 1);
+          else for (const d of dirs) bumpDir(d === "" ? dir : joinPath(dir, d));
+        })
+        .catch(() => stillCurrent() && setChangeRead({ dir, list: [] })),
       invoke<GraphCommit[]>("git_graph", { dir })
         .then((g) => stillCurrent() && setGraph(g))
         .catch(() => stillCurrent() && setGraph([])),
@@ -197,7 +224,7 @@ export function RightColumn({
     void Promise.allSettled(reads).then(() => {
       if (gitInFlight.current === dir) gitInFlight.current = null;
     });
-  }, [workingDirectory]);
+  }, [workingDirectory, bumpDir]);
 
   // Manual refresh button: full reload, including a file-tree remount.
   const refresh = useCallback(() => {
@@ -210,6 +237,7 @@ export function RightColumn({
   // never fires — we poll while the window is visible (mirrors useClaudeAmbient).
   useEffect(() => {
     lastBranch.current = undefined; // new working dir: don't treat first read as a switch
+    setGraph([]); // the last folder's history is not this one's
     refreshGit();
     if (!workingDirectory) return;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -333,6 +361,7 @@ export function RightColumn({
           ) : topTab === "changes" ? (
             <ChangesView
               changes={changes}
+              loading={!changesKnown}
               projectId={projectId}
               dir={workingDirectory}
               onDiscarded={refreshGit}
