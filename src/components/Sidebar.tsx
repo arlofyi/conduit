@@ -38,7 +38,15 @@ import {
   type ProductEntry,
 } from "../sidebarArrange";
 import { ProductDialog } from "./ProductDialog";
-import { AgentsSection, ConnectDialog, ServicesSection, useHireAgent, useLeadsAvailable, useMyOpenTasks } from "../agents/index";
+import {
+  AgentsSection,
+  ConnectDialog,
+  ServicesSection,
+  useAgentsProblem,
+  useHireAgent,
+  useLeadsAvailable,
+  useMyOpenTasks,
+} from "../agents/index";
 import { leadIsOpen, offersConductor, projectNameClick } from "../leadClick";
 import { heldSessions, needsYouCount } from "../nowList";
 import { hiddenIds, workCountTitle } from "../workSessions";
@@ -243,6 +251,9 @@ export function Sidebar() {
   );
   const openStart = useMemo(() => openReposStart(entries), [entries]);
   const hireAgent = useHireAgent();
+  // No engine (not in this build, or it did not start): both "+" are off and say why.
+  // Their dialogs would otherwise take a name and a brief before saying it cannot work.
+  const agentsProblem = useAgentsProblem();
   const agentsEnabled = useStore((s) => s.agentsEnabled);
   const [connecting, setConnecting] = useState(false);
   const openProductDialog = useStore((s) => s.openProductDialog);
@@ -398,14 +409,14 @@ export function Sidebar() {
             General): nothing here then asks for the engine, so nothing starts it. */}
         {agentsEnabled && (
           <>
-        <SectionLabel addTitle="Hire an agent" onAdd={hireAgent}>
+        <SectionLabel addTitle="Hire an agent" onAdd={hireAgent} offBecause={agentsProblem}>
           Agents
         </SectionLabel>
         <AgentsSection />
         {/* Services you connected (Sentry, Linear, ...): each is a chat, as an agent is.
             The same services are switched on for coding agents under Settings, MCP
             servers; servers you add by hand live only there. */}
-        <SectionLabel addTitle="Connect a service" onAdd={() => setConnecting(true)}>
+        <SectionLabel addTitle="Connect a service" onAdd={() => setConnecting(true)} offBecause={agentsProblem}>
           Services
         </SectionLabel>
         <ServicesSection />
@@ -565,15 +576,29 @@ function SectionLabel({
   children,
   addTitle,
   onAdd,
+  offBecause,
 }: {
   children: React.ReactNode;
   addTitle: string;
   onAdd: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  /** Set when the "+" cannot work right now: it is drawn off and its tooltip is this. */
+  offBecause?: string | null;
 }) {
+  const off = !!offBecause;
   return (
     <div className="section-label">
       <span>{children}</span>
-      <button className="section-add" title={addTitle} aria-label={addTitle} onClick={onAdd}>
+      {/* aria-disabled, not disabled: WebKit shows no tooltip on a disabled button, and
+          the tooltip is where the reason is. */}
+      <button
+        className="section-add"
+        title={off ? `${addTitle}: not available. ${offBecause}` : addTitle}
+        aria-label={addTitle}
+        aria-disabled={off || undefined}
+        onClick={(e) => {
+          if (!off) onAdd(e);
+        }}
+      >
         <PlusIcon size={12} />
       </button>
     </div>

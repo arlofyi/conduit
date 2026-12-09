@@ -77,6 +77,16 @@ export function useHiredAgents(): { count: number; hire: () => void } | null {
   }, [status, workspace, hire, count]);
 }
 
+/**
+ * Why nothing can be hired or connected right now, in the engine's own words ("This build
+ * of Conduit does not include the agents engine."), or null when the engine answered or
+ * has not been asked yet. For the host's "+" buttons: a dialog opened without an engine
+ * takes a name and a brief and only then says it cannot work. Never throws.
+ */
+export function useAgentsProblem(): string | null {
+  return use(StatusContext)?.error ?? null;
+}
+
 /** A function that opens the Hire dialog, for a "+" drawn by the host. */
 export function useHireAgent(): () => void {
   return useAgentsStatus().hire;
