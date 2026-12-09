@@ -211,6 +211,13 @@ describe("a tour of the app", () => {
   it("the other pages", async () => {
     await go("#/docs");
     await shot("docs", 2000);
+    // Both views are opt-in (Settings, General) and off in a new data directory.
+    await browser.execute(() => {
+      localStorage.setItem("conduit.canvasEnabled", "1");
+      localStorage.setItem("conduit.boardEnabled", "1");
+      location.reload();
+    });
+    await browser.pause(5000);
     await go("#/canvas");
     await shot("canvas", 1500);
     await go(`#/project/${projectId}/board`);
@@ -236,6 +243,20 @@ describe("a tour of the app", () => {
       await shot(`settings-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, 700);
     }
     await press("Escape");
+  });
+
+  it("the dark theme", async () => {
+    await browser.execute(() => {
+      localStorage.setItem("conduit.theme", "warm-near-black");
+      location.reload();
+    });
+    await browser.pause(5000);
+    await go("#/now");
+    await shot("dark-now", 1500);
+    await go("#/work");
+    await shot("dark-work", 2500);
+    await go(`#/project/${projectId}`);
+    await shot("dark-workspace", 2500);
   });
 
   it("the light theme", async () => {
