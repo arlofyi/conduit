@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useStore } from "../store";
 import type { McpServer } from "../agents";
 import { Dropdown } from "./Dropdown";
@@ -8,8 +8,9 @@ import { AgentGlyph } from "./AgentGlyph";
 import { PlusIcon } from "./Icons";
 import { Button, ButtonRow, Notice, SettingsSection } from "./ui";
 // "../agents/index", not "../agents": that name is src/agents.ts, the agent CLI list.
-import { ConnectDialog, disconnectService, useConnectedServices } from "../agents/index";
-import { serviceSync } from "../serviceSync";
+import { checkService, ConnectDialog, disconnectService, signInService, useConnectedServices } from "../agents/index";
+import { disconnectQuestion, outcomeLine, serviceRowState, unlistedServices } from "../serviceRows";
+import { confirmDialog } from "../confirmDialog";
 
 /**
  * MCP server registry matrix.
@@ -125,38 +126,59 @@ export function McpMatrix() {
     setFormOpen(false);
   };
 
-  // ---- Services: connected in the agents engine, listed here as servers (serviceSync.ts) ----
-  const readdressMcpServer = useStore((s) => s.readdressMcpServer);
+  // ---- Services: connected in the agents engine, listed here as servers ----
+  // The list is kept in step by `useServiceSync` (always mounted, App.tsx); this page only
+  // draws it. What each row says and offers is `serviceRows.ts`.
   const pushToast = useStore((s) => s.pushToast);
   const agentsEnabled = useStore((s) => s.agentsEnabled);
   const { services, awayFromHome, error: servicesError } = useConnectedServices();
   const [connecting, setConnecting] = useState(false);
-  const serviceById = useMemo(
-    () => new Map((services ?? []).map((service) => [service.connectorId, service])),
-    [services],
-  );
-  // One pass at a time: a pass awaits each agent's own CLI, and a second one started
-  // meanwhile would plan from a list the first is still changing.
-  const syncing = useRef(false);
-  useEffect(() => {
-    if (syncing.current) return;
-    const plan = serviceSync(useStore.getState().mcpServers, services);
-    if (plan.add.length + plan.remove.length + plan.readdress.length === 0) return;
-    syncing.current = true;
-    void (async () => {
-      try {
-        for (const name of plan.remove) await removeMcpServer(name);
-        // An address given out while the engine is off its usual port would stop working
-        // at the next start, so nothing new is listed or re-addressed until it is back.
-        if (!awayFromHome) {
-          for (const change of plan.readdress) await readdressMcpServer(change.name, change.url);
-          for (const server of plan.add) addMcpServer(server);
-        }
-      } finally {
-        syncing.current = false;
-      }
-    })();
-  }, [services, awayFromHome, mcpServers, addMcpServer, removeMcpServer, readdressMcpServer]);
+  const unlisted = useMemo(() => unlistedServices(mcpServers, services), [mcpServers, services]);
+  // Which service is being signed in to, checked or disconnected right now.
+  const [serviceBusy, setServiceBusy] = useState<Record<string, "sign-in" | "check" | "disconnect">>({});
+
+  const serviceDo = async (connectorId: string, name: string, what: "sign-in" | "check" | "disconnect") => {
+    if (serviceBusy[connectorId]) return;
+    if (what === "disconnect") {
+      const on = mcpServers.find((x) => x.serviceId === connectorId);
+      const agentsOn = on ? (mcpEnabled[on.name] ?? []).length : 0;
+      if (!(await confirmDialog(disconnectQuestion(name, agentsOn)))) return;
+    }
+    setServiceBusy((b) => ({ ...b, [connectorId]: what }));
+    try {
+      if (what === "sign-in") pushToast(outcomeLine(what, name, await signInService(connectorId)));
+      else if (what === "check") pushToast(outcomeLine(what, name, await checkService(connectorId)));
+      // A service is removed where it lives, in the engine. Its row then goes by the sync,
+      // which also takes it out of every agent it was on. Removing only the row would see
+      // it listed again a moment later.
+      else await disconnectService(connectorId);
+    } catch (e) {
+      const verb = what === "sign-in" ? "start signing in to" : what === "check" ? "check" : "disconnect";
+      pushToast(`Could not ${verb} ${name}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setServiceBusy((b) => {
+        const next = { ...b };
+        delete next[connectorId];
+        return next;
+      });
+    }
+  };
+
+  const serviceAction = (connectorId: string, name: string, action: "sign-in" | "check" | null) => {
+    if (!action) return null;
+    const busy = serviceBusy[connectorId];
+    return (
+      <Button
+        className="mcp-service-action"
+        disabled={busy !== undefined}
+        onClick={() => void serviceDo(connectorId, name, action)}
+      >
+        {action === "sign-in"
+          ? busy === "sign-in" ? "Opening your browser…" : "Sign in"
+          : busy === "check" ? "Checking…" : "Check again"}
+      </Button>
+    );
+  };
 
   const rowStyle: CSSProperties = {
     gridTemplateColumns: `1fr repeat(${cols.length}, 52px) 34px`,
@@ -179,8 +201,8 @@ export function McpMatrix() {
       {servicesError && <p className="mcp-scope-note">Services: {servicesError}</p>}
       {awayFromHome && (
         <p className="mcp-scope-note">
-          The agents engine is not on its usual port, so newly connected services are not
-          listed until Conduit is restarted.
+          The agents engine is not on its usual port, so a newly connected service cannot
+          be switched on for an agent until Conduit is restarted.
         </p>
       )}
       {/* The catalogue and its sign-in are the engine's (src/agents). Once a service is
@@ -205,8 +227,15 @@ export function McpMatrix() {
         </div>
 
         {/* Data rows */}
-        {mcpServers.map((server, ri) => (
-          <div key={server.name} role="row" className="mcp-row mcp-data-row" style={rowStyle}>
+        {mcpServers.map((server, ri) => {
+          const svc = server.serviceId ? serviceRowState(server.serviceId, services) : null;
+          return (
+          <div
+            key={server.name}
+            role="row"
+            className={"mcp-row mcp-data-row" + (svc && svc.tone !== "ok" ? " mcp-row-trouble" : "")}
+            style={rowStyle}
+          >
 
             {/* Name cell */}
             <div
@@ -217,16 +246,15 @@ export function McpMatrix() {
               onKeyDown={(e) => onCellKey(e, ri + 1, 0)}
             >
               <span className="mcp-server-name">{server.name}</span>
-              <span className="mcp-server-desc">
+              <span className={"mcp-server-desc" + (svc ? ` mcp-service-${svc.tone}` : "")} title={svc ? svc.line : undefined}>
                 {/* A service's address carries its key: say what it is, never show it. */}
-                {server.serviceId
-                  ? serviceById.get(server.serviceId)?.status === "needs_sign_in"
-                    ? "Service · needs you to sign in again"
-                    : "Service · signed in through Conduit"
+                {svc
+                  ? svc.line
                   : server.transport === "stdio"
                     ? server.command
                     : server.url}
               </span>
+              {svc && server.serviceId && serviceAction(server.serviceId, server.name, svc.action)}
             </div>
 
             {/* Agent toggle cells */}
@@ -236,13 +264,16 @@ export function McpMatrix() {
               const enabled = (mcpEnabled[server.name] ?? []).includes(agId);
               const isPending = busy === "pending";
               const errEntry  = typeof busy === "object" && busy !== null ? busy : null;
+              // A service that cannot answer now is not switched ON for an agent (the agent
+              // would store an address that does nothing). Switching off always works.
+              const blocked = !enabled && svc !== null && !svc.canSwitchOn;
               return (
                 <div
                   key={agId}
                   role="gridcell"
                   className="mcp-cell mcp-agent-cell"
                   tabIndex={focusPos[0] === ri + 1 && focusPos[1] === ci + 1 ? 0 : -1}
-                  title={errEntry ? errEntry.error : undefined}
+                  title={errEntry ? errEntry.error : blocked ? `${server.name} is not working now, so it cannot be switched on for an agent` : undefined}
                   onFocus={() => setFocusPos([ri + 1, ci + 1])}
                   onKeyDown={(e) => onCellKey(e, ri + 1, ci + 1)}
                 >
@@ -253,7 +284,7 @@ export function McpMatrix() {
                       (isPending ? " pending" : "") +
                       (errEntry  ? " error"   : "")
                     }
-                    disabled={isPending}
+                    disabled={isPending || blocked}
                     role="checkbox"
                     aria-checked={enabled}
                     aria-label={`${enabled ? "Disable" : "Enable"} ${server.name} for ${agentMeta(agId).label}`}
@@ -281,12 +312,10 @@ export function McpMatrix() {
                     ? `Disconnect ${server.name}: its sign-in is forgotten and it leaves every agent`
                     : `Remove ${server.name}`
                 }
-                // A service is removed where it lives, in the engine. Its row then goes by
-                // the sync above, which also takes it out of every agent it was on.
-                // Removing only the row would see it listed again a moment later.
+                disabled={server.serviceId ? serviceBusy[server.serviceId] !== undefined : false}
                 onClick={() =>
                   void (server.serviceId
-                    ? disconnectService(server.serviceId).catch((e) => pushToast(`Could not disconnect ${server.name}: ${String(e)}`))
+                    ? serviceDo(server.serviceId, server.name, "disconnect")
                     : removeMcpServer(server.name))
                 }
               >
@@ -294,10 +323,44 @@ export function McpMatrix() {
               </button>
             </div>
           </div>
-        ))}
+          );
+        })}
+
+        {/* Connected services with no row in the list (serviceRows.ts `unlistedServices`):
+            drawn so each still has its state and a way out. No switches: there is no
+            address to hand an agent for them now. */}
+        {unlisted.map((service) => {
+          const st = serviceRowState(service.connectorId, services);
+          return (
+            <div key={service.connectorId} role="row" className="mcp-row mcp-data-row mcp-row-trouble" style={rowStyle}>
+              <div role="gridcell" className="mcp-cell mcp-name-cell">
+                <span className="mcp-server-name">{service.name}</span>
+                <span className={`mcp-server-desc mcp-service-${st.tone}`} title={st.line}>
+                  {st.line}
+                  {st.tone === "ok" && awayFromHome ? " · no agent can be given it until Conduit is restarted" : ""}
+                </span>
+                {serviceAction(service.connectorId, service.name, st.action)}
+              </div>
+              {cols.map((agId) => (
+                <div key={agId} role="gridcell" className="mcp-cell mcp-agent-cell" aria-label="Not available" />
+              ))}
+              <div role="gridcell" className="mcp-cell mcp-remove-cell">
+                <button
+                  className="mcp-remove-btn"
+                  aria-label={`Disconnect ${service.name}`}
+                  title={`Disconnect ${service.name}: its sign-in is forgotten`}
+                  disabled={serviceBusy[service.connectorId] !== undefined}
+                  onClick={() => void serviceDo(service.connectorId, service.name, "disconnect")}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          );
+        })}
 
         {/* Empty state */}
-        {mcpServers.length === 0 && (
+        {mcpServers.length === 0 && unlisted.length === 0 && (
           <div role="row" className="mcp-row" style={rowStyle}>
             <div role="gridcell" className="mcp-cell mcp-empty">
               Nothing here yet. Connect a service, or add a local server.

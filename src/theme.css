@@ -4647,8 +4647,34 @@ input[type="number"]:focus {
   transition: opacity 0.1s, color 0.1s, background 0.1s;
 }
 
-.mcp-row:hover .mcp-remove-btn {
+.mcp-row:hover .mcp-remove-btn,
+.mcp-remove-btn:focus-visible,
+/* A service in trouble keeps its way out in sight. */
+.mcp-row-trouble .mcp-remove-btn {
   opacity: 1;
+}
+
+.mcp-remove-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* A connected service's state line and the one action beside it (serviceRows.ts). */
+.mcp-server-desc.mcp-service-warn {
+  color: var(--amber);
+}
+
+.mcp-server-desc.mcp-service-bad {
+  color: var(--red);
+}
+
+.mcp-service-action {
+  margin-top: 4px;
+}
+
+.mcp-toggle:disabled:not(.pending) {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .mcp-remove-btn:hover {

@@ -52,6 +52,7 @@ import { navKey } from "./navKey";
 import { paneKey } from "./paneKey";
 // "./agents/index", not "./agents": that name is src/agents.ts, the agent CLI list.
 import { AgentsProvider } from "./agents/index";
+import { ServiceSync } from "./hooks/useServiceSync";
 import { Welcome } from "./welcome/Welcome";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { TmuxNotice } from "./components/TmuxNotice";
@@ -1315,6 +1316,8 @@ export default function App() {
           unmounting it on a condition would remount the page under it: every visible
           terminal would detach and re-attach, and the agents' own caches would reset. */}
       <AgentsProvider selectedAgentId={openAgentId} onOpenAgent={openAgent} enabled={agentsEnabled}>
+      {/* Connected services <-> the MCP list. Always mounted, draws nothing. */}
+      <ServiceSync />
       {!sidebarCollapsed && <Sidebar />}
       {!welcomedAt && <Welcome />}
       {!sidebarCollapsed && (

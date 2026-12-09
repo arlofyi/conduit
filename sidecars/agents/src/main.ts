@@ -13,6 +13,7 @@ import { routes, taskKey, YOU } from "@rooms/shared";
 import { loadConfig } from "./config";
 import { openInBrowser } from "./openInBrowser";
 import { createInAppBrowser } from "./browser/browser";
+import { hostWords } from "./conduit/hostWords";
 import { createConnectors } from "./connectors/connectors";
 import { loadPassThroughSecret } from "./connectors/passThrough";
 import { createSecrets } from "./connectors/secrets";
@@ -74,7 +75,7 @@ async function main(): Promise<void> {
     redirectUrl: `http://127.0.0.1:${config.port}${routes.connectorSignedIn()}`,
     connectorOf: (connectorId) => getConnector(db, connectorId),
   });
-  const connectors = createConnectors({ db, ledger, secrets, signIns, readTools, openInBrowser });
+  const connectors = createConnectors({ db, ledger, secrets, signIns, readTools, openInBrowser, words: hostWords(config.embedded) });
   const accessOf = createAccessOf(db, connectors);
 
   // The watcher needs the turns, and the turns need the tools that arm the watcher. So the tools are

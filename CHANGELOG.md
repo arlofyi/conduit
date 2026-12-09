@@ -321,6 +321,21 @@ All notable changes to Conduit are documented here. This project uses
   agent's, a service's or a Lead's reply now copies the block (and says so if it could not).
   A link in a reply opens in your browser; no link there can move Conduit's own window any
   more.
+- **Fixed — a service in trouble stays on the MCP page.** A connected service whose check
+  failed used to vanish from Settings → MCP servers, and its only Disconnect button went
+  with it. It now stays as a row that says why it is not working, with Check again and
+  Disconnect. A connected service that has no row (the engine is off its usual port) is
+  listed too.
+- **Fixed — signing in to a service again.** A service that needs you to sign in again now
+  has a Sign in button on its row in Settings → MCP servers; the message that sent you to
+  the sidebar, where there was none, now names that page. No agent can be switched on for a
+  service while it cannot answer.
+- **Fixed — disconnecting a service asks first.** The ✕ on a service's row now says what is
+  forgotten and how many agents lose it before anything is disconnected.
+- **Fixed — a connected service reaches your agents without opening Settings.** A service
+  connected from the sidebar was only added to the MCP list, and a disconnected one only
+  taken out of your agents, once Settings → MCP servers was opened. Both now happen as soon
+  as the service changes.
 
 ## 0.60.1 — 2026-12-08
 

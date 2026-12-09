@@ -1,4 +1,4 @@
-import type { ConnectorStatus } from "@rooms/shared";
+import type { ConnectorResponse, ConnectorStatus } from "@rooms/shared";
 import { useMemo } from "react";
 import useSWR from "swr";
 import { routes } from "@rooms/shared";
@@ -21,6 +21,8 @@ export interface ConnectedServiceView {
   handle: string;
   name: string;
   status: ConnectorStatus;
+  /** The engine's sentence for why it is not working. Null when it is. */
+  problem: string | null;
   url: string;
 }
 
@@ -44,6 +46,29 @@ export async function disconnectService(connectorId: string): Promise<void> {
   await sendJson("DELETE", routes.connector(connectorId));
   // Everything read from the engine may name it: the services, the sidebar, its chat.
   await mutate(() => true);
+}
+
+/** How a service stands after something was done to it. The engine answers, it does not throw, when the service says no. */
+export interface ServiceOutcome {
+  status: ConnectorStatus;
+  problem: string | null;
+}
+
+/**
+ * Sends the browser to a service's sign-in page again. The engine opens the page; the
+ * list then polls until the sign-in lands (api/queries.ts `useConnectors`).
+ */
+export async function signInService(connectorId: string): Promise<ServiceOutcome> {
+  const { connector } = await sendJson<ConnectorResponse>("POST", routes.connectorSignIn(connectorId));
+  await mutate(routes.connectors());
+  return { status: connector.status, problem: connector.problem };
+}
+
+/** Asks a service again what it can do, which is also how a failed one is found to be back. */
+export async function checkService(connectorId: string): Promise<ServiceOutcome> {
+  const { connector } = await sendJson<ConnectorResponse>("POST", routes.connectorCheck(connectorId));
+  await mutate(routes.connectors());
+  return { status: connector.status, problem: connector.problem };
 }
 
 export function useConnectedServices(): ConnectedServices {
@@ -79,14 +104,17 @@ export function useConnectedServices(): ConnectedServices {
     const services = connectors.data.connectors.flatMap((connector): ConnectedServiceView[] => {
       const project = byId.get(connector.projectId);
       const path = paths[connector.projectId];
-      // A service that never connected has nothing to offer an agent yet.
-      if (!project || !path || connector.status === "failed") return [];
+      // A service whose check failed is still connected, and is still listed: its row is
+      // where it is checked again or disconnected. Whether an agent may be given it is
+      // decided from `status` by whoever reads this (src/serviceSync.ts, src/serviceRows.ts).
+      if (!project || !path) return [];
       return [
         {
           connectorId: connector.projectId,
           handle: project.handle,
           name: project.displayName,
           status: connector.status,
+          problem: connector.problem,
           url: origin + path,
         },
       ];
