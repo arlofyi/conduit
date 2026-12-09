@@ -5,6 +5,11 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — a sudo request on the phone could cover the whole app with nothing to press.**
+  The request stayed over every screen after the connection dropped, when neither button
+  could work, and Android's back button meant Deny. It is now shown only while connected
+  and comes back when the connection does; "Not now" (and back) sets it aside without
+  answering, and a "sudo request waiting" chip brings it back.
 - **Fixed — the phone said "Interrupted by you" when nothing was sent.** With the link to
   your computer down, Interrupt in a session's sheet wrote the interruption into the chat
   and showed the session as idle while the agent kept working. It now records an interrupt

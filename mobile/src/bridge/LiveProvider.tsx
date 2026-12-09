@@ -320,6 +320,10 @@ export interface LiveValue {
   sudo: SudoState;
   /** answer one; `password` only for a request that asks for it */
   sudoAnswer: (id: string, allow: boolean, password?: string) => void;
+  /** "Not now": take a request off the screen without answering it */
+  sudoLater: (id: string) => void;
+  /** bring back the requests set aside */
+  sudoReview: () => void;
   /** send one file into a session's `.conduit-uploads/`; resolves with its path or why not */
   upload: (sessionId: string, name: string, data: string) => Promise<UploadOutcome>;
   /** stop or delete sessions on the computer (the Chats list's selection) */
@@ -990,6 +994,9 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
             lastFailed = null;
           }
           if (wasReady && !ready) {
+            // A sudo request cannot be answered without the link, and its modal covers the
+            // whole app: take them down. The next connection's `sudoPending` restores them.
+            dispatchSudo({ t: "offline" });
             const at = lastFrameAt.current ?? Date.now();
             setLastSeen(at);
             // Remember what the phone knew, for "While you were away" once the link is back.
@@ -1623,6 +1630,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     },
     [dispatchSudo],
   );
+  const sudoLater = useCallback((id: string) => dispatchSudo({ t: "later", id }), [dispatchSudo]);
+  const sudoReview = useCallback(() => dispatchSudo({ t: "review" }), [dispatchSudo]);
   const approve = useCallback(
     (id: string, allow: boolean) => sendFor(id, { kind: "approve", allow }, approveMsg(id, allow)),
     [sendFor],
@@ -1823,6 +1832,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       approve,
       sudo,
       sudoAnswer,
+      sudoLater,
+      sudoReview,
       upload,
       sessionAction,
       fsList,
@@ -1871,6 +1882,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       approve,
       sudo,
       sudoAnswer,
+      sudoLater,
+      sudoReview,
       upload,
       sessionAction,
       fsList,
