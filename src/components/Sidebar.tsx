@@ -37,7 +37,7 @@ import {
 import { ProductDialog } from "./ProductDialog";
 import { AgentsSection, ConnectDialog, ServicesSection, useHireAgent, useLeadsAvailable, useMyOpenTasks } from "../agents/index";
 import { leadIsOpen, offersConductor, projectNameClick } from "../leadClick";
-import { needsYouCount } from "../nowList";
+import { heldSessions, needsYouCount } from "../nowList";
 import { hiddenIds, workCountTitle } from "../workSessions";
 import { isMacPlatform } from "../keyboardGuards";
 import {
@@ -255,7 +255,14 @@ export function Sidebar() {
       window.removeEventListener("keydown", onKey);
     };
   }, [addMenu]);
-  const needYou = useMemo(() => needsYouCount(visibleProjects, live), [visibleProjects, live]);
+  // The same count the Now page's "Needs you" section draws as cards: a session at
+  // `needsInput`, or one holding a question or permission (`nowList.needsYouCount`).
+  const asks = useStore((s) => s.asks);
+  const permissions = useStore((s) => s.permissions);
+  const needYou = useMemo(
+    () => needsYouCount(visibleProjects, live, heldSessions(Object.values(asks), Object.values(permissions))),
+    [visibleProjects, live, asks, permissions],
+  );
   // The open tasks that are with you, as the Work page counts them. Empty with agents off.
   const hiddenProjectIds = useMemo(() => hiddenIds(allProjects, visibleProjects), [allProjects, visibleProjects]);
   const withMe = useMyOpenTasks(hiddenProjectIds).length;

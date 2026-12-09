@@ -7565,70 +7565,29 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
   font-weight: 600;
   color: var(--text-bright);
 }
-.now-empty {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text-dim);
+
+/* ---- The Now page (src/now/). Nearly all of it is tw: utilities; these are the few
+   things utilities cannot say. ---- */
+/* The page is its own container, so the side column folds by the page's width, not the
+   window's: the sidebar and its width are not this page's to know. */
+.now-page { container-type: inline-size; }
+.now-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; }
+@container (min-width: 900px) {
+  .now-grid { grid-template-columns: minmax(0, 1fr) 280px; gap: 32px; }
 }
-.now-view {
-  max-width: 760px;
+.now-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+/* A card is a keyboard stop: its focus ring must show on all three themes. */
+.now-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.now-reply { field-sizing: content; }
+/* A held question or permission drawn INSIDE a Now card: the ask card's content without
+   its own frame, width or entrance, so there is no card inside a card. */
+.ask-card.now-held {
+  width: auto; max-width: none; padding: 0; border: 0; border-radius: 0;
+  background: none; box-shadow: none; animation: none;
 }
-.now-group {
-  margin-bottom: 22px;
-}
-.now-group h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 6px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-mid);
-}
-.now-count {
-  color: var(--text-dim);
-  font-variant-numeric: tabular-nums;
-}
-.now-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 7px 9px;
-  border-radius: 6px;
-  font-size: 12.5px;
-  color: var(--text-bright);
-  text-align: left;
-}
-.now-row:hover {
-  background: var(--hover);
-}
-.now-swatch {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  flex-shrink: 0;
-  background: var(--text-dim);
-}
-.now-project {
-  flex-shrink: 0;
-  font-weight: 600;
-}
-.now-session {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-mid);
-}
-.now-detail {
-  flex-shrink: 1;
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11.5px;
-  color: var(--text-dim);
+.decision-card.decision-card-flush { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+@media (prefers-reduced-motion: reduce) {
+  .now-peek-scrim { animation: none; }
 }
 
 /* ---- Products: a group of projects under one name ---- */

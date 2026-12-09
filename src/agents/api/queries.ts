@@ -319,6 +319,14 @@ export function useDocSearch(query: string) {
   });
 }
 
+/**
+ * Every schedule of every agent. Kept current by the sidecar's "schedules.changed" signal,
+ * so it is read once. Pass false to skip the request (and so never start the engine).
+ */
+export function useAllSchedules(enabled: boolean) {
+  return useSWR<SchedulesResponse, Error>(enabled ? scheduleRoutes.allSchedules() : null, getJson, LIVE);
+}
+
 /** One agent's schedules. Pass null to skip the request, for a dialog that is closed. */
 export function useSchedules(agentId: string | null) {
   return useSWR<SchedulesResponse, Error>(agentId && scheduleRoutes.schedules(agentId), getJson, LIVE);

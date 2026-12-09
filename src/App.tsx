@@ -17,6 +17,7 @@ import {
 } from "./store";
 import { type AgentId } from "./agents";
 import { applyCliOpenPayload, inThisWindow, type CliOpenPayload } from "./cliOpen";
+import { failureKind } from "./nowList";
 import { askGateOpen, askResolvedPlan, askShouldHandOff, type PendingAsk } from "./asks";
 import { parseBy, resolutionHold, type PendingPermission } from "./permissionView";
 import { handedOff, handOffView } from "./askHandoff";
@@ -463,11 +464,13 @@ export default function App() {
           break;
         case "sessionstart":
           // New or resumed session: clear any stale transient state.
+          st.setEnded(session, false);
           st.setCompacting(session, false);
           st.setActivity(session, undefined);
           break;
         case "sessionend":
           st.setStatus(session, "idle");
+          st.setEnded(session, true);
           st.setCompacting(session, false);
           st.setActivity(session, undefined);
           break;
@@ -476,6 +479,7 @@ export default function App() {
           // end state as fleet.rs `apply_event`, so the sidebar dot and fleet_list agree; no
           // "finished" alert, since nothing finished.
           st.setStatus(session, "done");
+          st.setFailed(session, failureKind(body?.error));
           st.setActivity(session, undefined);
           st.setCompacting(session, false);
           break;

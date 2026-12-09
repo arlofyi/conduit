@@ -12,6 +12,7 @@
  *   useMyOpenTasks   the open tasks that are with you, most pressing first, for the
  *                    sidebar's count and the Now page. Empty with agents off; never throws.
  *   useTaskSessions  the sessions open tasks point at, and how to report one finished
+ *   useAgentSchedules  every agent's schedules with the agents' names, for Conduit's Now page
  *
  * The CSS these need is pulled in by src/tailwind.css (./tokens.css), not from here, so
  * its place in the cascade does not depend on which module is evaluated first.
@@ -28,3 +29,5 @@ export { disconnectService, useConnectedServices, type ConnectedServiceView } fr
 export { WorkView } from "./features/work/WorkView";
 export { WorkHostContext, type HostProject, type TaskSession, type WorkHost } from "./features/work/host";
 export { useMyOpenTasks, useTaskSessions } from "./features/work/outside";
+// Schedules, for the Now page's "Up next". Only when the engine has answered.
+export { useAgentSchedules, type AgentSchedules } from "./features/schedule/useAgentSchedules";
