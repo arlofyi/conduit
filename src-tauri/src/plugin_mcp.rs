@@ -59,6 +59,13 @@ pub const NO_SUCH_TOOL: &str = "No such tool.";
 pub const ARGS_TOO_LARGE: &str = "The arguments are too large.";
 pub const TIMED_OUT: &str = "The plugin did not answer in time.";
 pub const NOT_RUNNING: &str = "The plugin is not running.";
+pub const TOO_MANY_CALLS: &str = "Too many calls are waiting.";
+/// The model API refuses a tool name longer than this, and one such name in a session's
+/// tool list breaks every turn of that session. Measured on the FULL name an agent sees.
+pub const MAX_FULL_TOOL_NAME: usize = 64;
+/// Calls waiting on an answer at once, per session and in all.
+pub const MAX_CALLS_PER_SESSION: usize = 8;
+pub const MAX_CALLS: usize = 64;
 const TRUNCATED: &str = "\n[truncated]";
 const MAX_BODY_BYTES: u64 = 1024 * 1024;
 
@@ -79,6 +86,11 @@ fn valid_tool_name(name: &str) -> bool {
             .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
+/// A description's characters: no control character but newline and tab.
+fn clean_description(d: &str) -> bool {
+    !d.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+}
+
 /// The name, description and schema limits. Err is a message for the plugin.
 pub fn valid_tool(t: &ToolSpec) -> Result<(), String> {
     if !valid_tool_name(&t.name) {
@@ -88,12 +100,22 @@ pub fn valid_tool(t: &ToolSpec) -> Result<(), String> {
         ));
     }
     let name = &t.name;
+    if name.contains("__") {
+        return Err(format!(
+            "tool {name}: a tool name may not contain \"__\": it separates the plugin id from the tool name"
+        ));
+    }
     if t.description.trim().is_empty() {
         return Err(format!("tool {name}: the description is empty"));
     }
     if t.description.len() > MAX_DESCRIPTION_BYTES {
         return Err(format!(
             "tool {name}: the description is over {MAX_DESCRIPTION_BYTES} bytes"
+        ));
+    }
+    if !clean_description(&t.description) {
+        return Err(format!(
+            "tool {name}: the description may not contain control characters other than newline and tab"
         ));
     }
     if t.input_schema.get("type").and_then(Value::as_str) != Some("object") {
@@ -118,6 +140,23 @@ pub fn wire_name(plugin_id: &str, tool: &str) -> String {
     format!("{}__{tool}", plugin_id.replace(['.', '-'], "_"))
 }
 
+/// PURE. The name an agent sees: `mcp__conduit-plugins__<wire name>`.
+pub fn full_tool_name(plugin_id: &str, tool: &str) -> String {
+    format!("mcp__{SERVER_NAME}__{}", wire_name(plugin_id, tool))
+}
+
+/// Err is the message for a tool whose full name is over `MAX_FULL_TOOL_NAME`.
+fn full_name_fits(plugin_id: &str, tool: &str) -> Result<(), String> {
+    let full = full_tool_name(plugin_id, tool);
+    let n = full.chars().count();
+    if n > MAX_FULL_TOOL_NAME {
+        return Err(format!(
+            "The tool name \"{tool}\" is too long for this plugin's id: agents see \"{full}\" ({n} characters, limit {MAX_FULL_TOOL_NAME})."
+        ));
+    }
+    Ok(())
+}
+
 /// PURE. At most `MAX_RESULT_BYTES`, cut on a UTF-8 boundary, with `\n[truncated]` after.
 pub fn truncate_result(mut text: String) -> String {
     if text.len() <= MAX_RESULT_BYTES {
@@ -136,6 +175,7 @@ type Outcome = Result<String, String>;
 
 struct Pending {
     plugin: String,
+    tool: String,
     tx: mpsc::Sender<Outcome>,
 }
 
@@ -143,8 +183,32 @@ struct Pending {
 struct Inner {
     /// Plugin id -> its tools, in the order it gave them.
     by_plugin: BTreeMap<String, Vec<ToolSpec>>,
-    /// Call id -> the plugin it went to and where its answer goes.
+    /// Call id -> the plugin and tool it went to and where its answer goes.
     pending: HashMap<String, Pending>,
+    /// Session id -> calls begun and not yet ended (`Tools::end`). Separate from
+    /// `pending`: an answered call still counts until its handler lets go.
+    waiting: HashMap<String, usize>,
+    waiting_total: usize,
+    /// Call id -> its session, for every call counted in `waiting`, so ending a call
+    /// twice releases its place once.
+    counted: HashMap<String, String>,
+}
+
+/// A call `begin` registered. End it with `Tools::end` (the handler's guard does).
+pub struct Call {
+    pub id: String,
+    pub plugin: String,
+    pub tool: String,
+    pub rx: mpsc::Receiver<Outcome>,
+}
+
+/// Why `begin` registered nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// No such tool, or its plugin is not allowed: `NO_SUCH_TOOL`.
+    NoSuchTool,
+    /// Over `MAX_CALLS_PER_SESSION` or `MAX_CALLS`: `TOO_MANY_CALLS`.
+    TooMany,
 }
 
 impl Inner {
@@ -157,6 +221,10 @@ impl Inner {
                 continue;
             }
             for t in tools {
+                // Second guard behind `set`: a name an agent could not use is never shown.
+                if full_name_fits(plugin, &t.name).is_err() {
+                    continue;
+                }
                 let wire = wire_name(plugin, &t.name);
                 match out.get(&wire) {
                     Some(_) => {
@@ -188,7 +256,8 @@ impl Tools {
     }
 
     /// Replaces `plugin`'s list. Refuses the whole list when it is over the limit, holds
-    /// an invalid tool, or names one tool twice; the old list then stays.
+    /// an invalid tool, a tool whose full name is too long, or names one tool twice; the
+    /// old list then stays. A waiting call to a tool the new list drops fails at once.
     pub fn set(&self, plugin: &str, tools: Vec<ToolSpec>) -> Result<(), String> {
         if tools.len() > MAX_TOOLS_PER_PLUGIN {
             return Err(format!(
@@ -197,16 +266,21 @@ impl Tools {
         }
         for (i, t) in tools.iter().enumerate() {
             valid_tool(t)?;
+            full_name_fits(plugin, &t.name)?;
             if tools[..i].iter().any(|o| o.name == t.name) {
                 return Err(format!("tool {} is named twice", t.name));
             }
         }
         let mut inner = self.lock();
+        let kept: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
         if tools.is_empty() {
             inner.by_plugin.remove(plugin);
         } else {
             inner.by_plugin.insert(plugin.to_string(), tools);
         }
+        fail_pending(&mut inner, |p| {
+            p.plugin == plugin && !kept.contains(&p.tool)
+        });
         Ok(())
     }
 
@@ -214,17 +288,7 @@ impl Tools {
     pub fn clear(&self, plugin: &str) {
         let mut inner = self.lock();
         inner.by_plugin.remove(plugin);
-        let ids: Vec<String> = inner
-            .pending
-            .iter()
-            .filter(|(_, p)| p.plugin == plugin)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in ids {
-            if let Some(p) = inner.pending.remove(&id) {
-                let _ = p.tx.send(Err(NO_SUCH_TOOL.to_string()));
-            }
-        }
+        fail_pending(&mut inner, |p| p.plugin == plugin);
     }
 
     /// MCP tool objects for the plugins in `allowed`, by wire name.
@@ -243,26 +307,56 @@ impl Tools {
             .collect()
     }
 
-    /// Registers a pending call and returns (call id, plugin, tool, receiver). None when
-    /// there is no such tool or its plugin is not in `allowed`.
-    #[allow(clippy::type_complexity)]
-    pub fn begin(
-        &self,
-        wire: &str,
-        allowed: &[String],
-    ) -> Option<(String, String, String, mpsc::Receiver<Outcome>)> {
+    /// Registers a pending call for `session`. Refused when there is no such tool, its
+    /// plugin is not in `allowed`, or too many calls are waiting. Every `Ok` must be
+    /// followed by `end(&call.id)`.
+    pub fn begin(&self, wire: &str, allowed: &[String], session: &str) -> Result<Call, Refused> {
         let mut inner = self.lock();
-        let (plugin, tool) = inner.index(allowed).remove(wire)??;
-        let call_id = uuid::Uuid::new_v4().to_string();
+        let (plugin, tool) = inner
+            .index(allowed)
+            .remove(wire)
+            .flatten()
+            .ok_or(Refused::NoSuchTool)?;
+        let mine = inner.waiting.get(session).copied().unwrap_or(0);
+        if mine >= MAX_CALLS_PER_SESSION || inner.waiting_total >= MAX_CALLS {
+            return Err(Refused::TooMany);
+        }
+        *inner.waiting.entry(session.to_string()).or_insert(0) += 1;
+        inner.waiting_total += 1;
+        let id = uuid::Uuid::new_v4().to_string();
+        inner.counted.insert(id.clone(), session.to_string());
         let (tx, rx) = mpsc::channel();
         inner.pending.insert(
-            call_id.clone(),
+            id.clone(),
             Pending {
                 plugin: plugin.clone(),
+                tool: tool.name.clone(),
                 tx,
             },
         );
-        Some((call_id, plugin, tool.name, rx))
+        Ok(Call {
+            id,
+            plugin,
+            tool: tool.name,
+            rx,
+        })
+    }
+
+    /// The handler is done with a call: forget it if still waiting, and release its
+    /// place in the caps.
+    pub fn end(&self, call_id: &str) {
+        let mut inner = self.lock();
+        inner.pending.remove(call_id);
+        let Some(session) = inner.counted.remove(call_id) else {
+            return;
+        };
+        if let Some(n) = inner.waiting.get_mut(&session) {
+            *n -= 1;
+            if *n == 0 {
+                inner.waiting.remove(&session);
+            }
+        }
+        inner.waiting_total -= 1;
     }
 
     /// Delivers the answer. False when the call is unknown, already answered, timed out
@@ -275,26 +369,37 @@ impl Tools {
         true
     }
 
-    /// Forgets a call nobody will wait for any more.
-    pub fn abandon(&self, call_id: &str) {
-        self.lock().pending.remove(call_id);
-    }
-
     /// How many calls are waiting (tests and diagnostics).
     pub fn pending_count(&self) -> usize {
         self.lock().pending.len()
     }
 }
 
-/// Removes a call's pending entry however its wait ends (answer, timeout, error, panic).
-struct PendingGuard<'a> {
+/// Fails, with `NO_SUCH_TOOL`, every waiting call `which` picks.
+fn fail_pending(inner: &mut Inner, which: impl Fn(&Pending) -> bool) {
+    let ids: Vec<String> = inner
+        .pending
+        .iter()
+        .filter(|(_, p)| which(p))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        if let Some(p) = inner.pending.remove(&id) {
+            let _ = p.tx.send(Err(NO_SUCH_TOOL.to_string()));
+        }
+    }
+}
+
+/// Ends a call however its wait ends (answer, timeout, error, panic): the pending entry
+/// goes and its place in the caps is released.
+struct CallGuard<'a> {
     tools: &'a Tools,
     call_id: String,
 }
 
-impl Drop for PendingGuard<'_> {
+impl Drop for CallGuard<'_> {
     fn drop(&mut self) {
-        self.tools.abandon(&self.call_id);
+        self.tools.end(&self.call_id);
     }
 }
 
@@ -462,10 +567,19 @@ fn call(ctx: &Ctx, session: &str, wire: &str, args: Value) -> Result<String, Str
         return Err(NO_SUCH_TOOL.into());
     }
     let allowed = (ctx.allowed)();
-    let Some((call_id, plugin, tool, rx)) = ctx.tools.begin(wire, &allowed) else {
-        return Err(NO_SUCH_TOOL.into());
-    };
-    let _guard = PendingGuard {
+    let Call {
+        id: call_id,
+        plugin,
+        tool,
+        rx,
+    } = ctx
+        .tools
+        .begin(wire, &allowed, session)
+        .map_err(|r| match r {
+            Refused::NoSuchTool => NO_SUCH_TOOL.to_string(),
+            Refused::TooMany => TOO_MANY_CALLS.to_string(),
+        })?;
+    let _guard = CallGuard {
         tools: &ctx.tools,
         call_id: call_id.clone(),
     };
@@ -668,24 +782,40 @@ mod tests {
         tools.set("a-b", vec![spec("x")]).unwrap();
         let both = ids(&["a.b", "a-b"]);
         assert_eq!(names(&tools.listed(&both)), vec!["a_b__only_dot"]);
-        assert!(tools.begin("a_b__x", &both).is_none());
+        assert!(tools.begin("a_b__x", &both, "s").is_err());
         // With only one of the pair allowed, there is no collision.
-        assert!(tools.begin("a_b__x", &ids(&["a-b"])).is_some());
+        assert!(tools.begin("a_b__x", &ids(&["a-b"]), "s").is_ok());
     }
 
     #[test]
     fn begin_and_finish_deliver_once() {
         let tools = Tools::new();
         tools.set("p", vec![spec("x")]).unwrap();
-        assert!(tools.begin("p__x", &ids(&["q"])).is_none(), "not allowed");
-        assert!(tools.begin("p__nope", &ids(&["p"])).is_none(), "unknown");
-        let (call, plugin, tool, rx) = tools.begin("p__x", &ids(&["p"])).unwrap();
-        assert_eq!((plugin.as_str(), tool.as_str()), ("p", "x"));
-        assert!(tools.finish(&call, Ok("hi".into())));
-        assert_eq!(rx.recv().unwrap(), Ok("hi".to_string()));
-        assert!(!tools.finish(&call, Ok("again".into())));
+        assert_eq!(
+            tools.begin("p__x", &ids(&["q"]), "s").err(),
+            Some(Refused::NoSuchTool),
+            "not allowed"
+        );
+        assert_eq!(
+            tools.begin("p__nope", &ids(&["p"]), "s").err(),
+            Some(Refused::NoSuchTool),
+            "unknown"
+        );
+        let call = tools.begin("p__x", &ids(&["p"]), "s").unwrap();
+        assert_eq!((call.plugin.as_str(), call.tool.as_str()), ("p", "x"));
+        assert!(tools.finish(&call.id, Ok("hi".into())));
+        assert_eq!(call.rx.recv().unwrap(), Ok("hi".to_string()));
+        assert!(!tools.finish(&call.id, Ok("again".into())));
         assert!(!tools.finish("nobody", Ok("x".into())));
         assert_eq!(tools.pending_count(), 0);
+        tools.end(&call.id);
+        assert_eq!(tools.lock().waiting_total, 0);
+        // A second end releases nothing more (no underflow, no other call's place).
+        let other = tools.begin("p__x", &ids(&["p"]), "s").unwrap();
+        tools.end(&call.id);
+        assert_eq!(tools.lock().waiting_total, 1);
+        tools.end(&other.id);
+        assert_eq!(tools.lock().waiting_total, 0);
     }
 
     #[test]
@@ -694,16 +824,138 @@ mod tests {
         tools.set("p", vec![spec("x")]).unwrap();
         tools.set("q", vec![spec("y")]).unwrap();
         let allowed = ids(&["p", "q"]);
-        let (pc, _, _, prx) = tools.begin("p__x", &allowed).unwrap();
-        let (qc, _, _, _qrx) = tools.begin("q__y", &allowed).unwrap();
+        let p = tools.begin("p__x", &allowed, "s").unwrap();
+        let q = tools.begin("q__y", &allowed, "s").unwrap();
         tools.clear("p");
-        assert_eq!(prx.try_recv().unwrap(), Err(NO_SUCH_TOOL.to_string()));
-        assert!(!tools.finish(&pc, Ok("late".into())));
+        assert_eq!(p.rx.try_recv().unwrap(), Err(NO_SUCH_TOOL.to_string()));
+        assert!(!tools.finish(&p.id, Ok("late".into())));
         assert_eq!(names(&tools.listed(&allowed)), vec!["q__y"]);
         assert!(
-            tools.finish(&qc, Ok("fine".into())),
+            tools.finish(&q.id, Ok("fine".into())),
             "another plugin's call survives"
         );
+    }
+
+    #[test]
+    fn a_new_list_fails_waiting_calls_to_the_tools_it_drops() {
+        let tools = Tools::new();
+        tools.set("p", vec![spec("x"), spec("y")]).unwrap();
+        let allowed = ids(&["p"]);
+        let x = tools.begin("p__x", &allowed, "s").unwrap();
+        let y = tools.begin("p__y", &allowed, "s").unwrap();
+        tools.set("p", vec![spec("y")]).unwrap();
+        assert_eq!(x.rx.try_recv().unwrap(), Err(NO_SUCH_TOOL.to_string()));
+        assert!(!tools.finish(&x.id, Ok("late".into())));
+        assert!(y.rx.try_recv().is_err(), "a kept tool's call still waits");
+        assert!(tools.finish(&y.id, Ok("fine".into())));
+    }
+
+    #[test]
+    fn a_tool_name_may_not_hold_the_separator() {
+        assert!(valid_tool(&spec("say_hi")).is_ok());
+        let err = valid_tool(&spec("say__hi")).unwrap_err();
+        assert!(err.contains("__") && err.contains("separates"), "{err}");
+    }
+
+    #[test]
+    fn a_description_holds_no_control_character_but_newline_and_tab() {
+        let mut t = spec("x");
+        t.description = "line one\n\tline two".into();
+        assert!(valid_tool(&t).is_ok());
+        for bad in [
+            "bell\u{7}",
+            "esc\u{1b}[31m",
+            "cr\r",
+            "nul\0",
+            "del\u{7f}",
+            "c1\u{85}",
+        ] {
+            t.description = bad.into();
+            assert!(valid_tool(&t).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_full_name_an_agent_sees_is_at_most_sixty_four_characters() {
+        assert_eq!(
+            full_tool_name("my.plug-in", "say_hi"),
+            "mcp__conduit-plugins__my_plug_in__say_hi"
+        );
+        // "mcp__conduit-plugins__" is 22, "p__" is 3: a 39-character tool name fits exactly.
+        let fits = format!("t{}", "a".repeat(38));
+        let over = format!("t{}", "a".repeat(39));
+        assert_eq!(full_tool_name("p", &fits).len(), MAX_FULL_TOOL_NAME);
+        let tools = Tools::new();
+        tools.set("p", vec![spec(&fits)]).unwrap();
+        let err = tools.set("p", vec![spec(&over)]).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "The tool name \"{over}\" is too long for this plugin's id: agents see \"{}\" (65 characters, limit 64).",
+                full_tool_name("p", &over)
+            )
+        );
+        assert_eq!(
+            names(&tools.listed(&ids(&["p"]))),
+            vec![format!("p__{fits}")]
+        );
+    }
+
+    #[test]
+    fn a_name_too_long_is_never_listed_or_called_even_if_registered() {
+        let tools = Tools::new();
+        let over = format!("t{}", "a".repeat(39));
+        // Bypass `set`'s check, as a future code path might.
+        tools
+            .lock()
+            .by_plugin
+            .insert("p".into(), vec![spec(&over), spec("ok")]);
+        let allowed = ids(&["p"]);
+        assert_eq!(names(&tools.listed(&allowed)), vec!["p__ok"]);
+        assert_eq!(
+            tools.begin(&format!("p__{over}"), &allowed, "s").err(),
+            Some(Refused::NoSuchTool)
+        );
+    }
+
+    #[test]
+    fn waiting_calls_are_capped_per_session_and_in_all() {
+        let tools = Tools::new();
+        tools.set("p", vec![spec("x")]).unwrap();
+        let allowed = ids(&["p"]);
+        let mut held: Vec<Call> = (0..MAX_CALLS_PER_SESSION)
+            .map(|_| tools.begin("p__x", &allowed, "s1").unwrap())
+            .collect();
+        assert_eq!(
+            tools.begin("p__x", &allowed, "s1").err(),
+            Some(Refused::TooMany)
+        );
+        // Another session is not held up by s1's.
+        let other = tools.begin("p__x", &allowed, "s2").unwrap();
+        tools.end(&other.id);
+        // Answered is not enough: the place is released when the handler ends the call.
+        let done = held.pop().unwrap();
+        assert!(tools.finish(&done.id, Ok("hi".into())));
+        assert!(tools.begin("p__x", &allowed, "s1").is_err());
+        tools.end(&done.id);
+        held.push(tools.begin("p__x", &allowed, "s1").unwrap());
+        for c in held.drain(..) {
+            tools.end(&c.id);
+        }
+
+        // The overall cap, across sessions that are each under theirs.
+        let mut all = Vec::new();
+        for i in 0..MAX_CALLS {
+            let s = format!("s{}", i % (MAX_CALLS / MAX_CALLS_PER_SESSION + 1));
+            all.push((tools.begin("p__x", &allowed, &s).unwrap(), s));
+        }
+        assert_eq!(
+            tools.begin("p__x", &allowed, "fresh").err(),
+            Some(Refused::TooMany)
+        );
+        let (c, _) = all.pop().unwrap();
+        tools.end(&c.id);
+        assert!(tools.begin("p__x", &allowed, "fresh").is_ok());
     }
 
     #[test]
@@ -741,11 +993,18 @@ mod tests {
     fn the_ports_are_reserved_and_clear_of_the_other_servers() {
         let reserved = crate::local_ports::CONDUIT_RESERVED;
         assert!(reserved.contains(PORTS.start()) && reserved.contains(PORTS.end()));
+        // The hook server (hooks.rs), fleet (fleet_mcp.rs) and root chat (root_mcp.rs)
+        // bind from literal ranges inside their `start` loops, with no constant to name:
+        // those literals are copied here and must follow them.
         for other in [
-            crate::app_mcp::PORTS,
-            crate::machines_mcp::PORTS,
-            crate::agents_host::PORTS,
+            8423..=8443, // hook server
             crate::docs_mcp::PORTS,
+            crate::bridge::BRIDGE_PORTS,
+            8475..=8495, // fleet
+            8496..=8516, // root chat
+            crate::machines_mcp::PORTS,
+            crate::app_mcp::PORTS,
+            crate::agents_host::PORTS,
         ] {
             assert!(PORTS.end() < other.start() || PORTS.start() > other.end());
         }
