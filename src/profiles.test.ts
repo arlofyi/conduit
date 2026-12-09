@@ -102,3 +102,34 @@ describe("eventInThisWindow", () => {
     expect(eventInThisWindow(true, "work", "deleted-profile" as string, known)).toBe(false);
   });
 });
+
+describe("deleting and naming a profile", () => {
+  it("says what is kept and what closes", async () => {
+    const { profileRemovalPrompt } = await import("./profiles");
+    expect(profileRemovalPrompt("Work", 3, 1, "switch")).toBe(
+      'Delete the profile "Work"?\n\nIts 3 projects and 1 room are kept and move to Default. No session is stopped.\n\nThis window goes back to Default.',
+    );
+    expect(profileRemovalPrompt("Work", 1, 0, "own")).toContain(
+      "Its 1 project is kept and moves to Default.",
+    );
+    expect(profileRemovalPrompt("Work", 1, 0, "own")).toContain("This window shows it and will close.");
+    expect(profileRemovalPrompt("Work", 0, 0, "main")).toContain("It has no projects or rooms.");
+    expect(profileRemovalPrompt("Work", 0, 0, "main")).toContain(
+      "This window goes back to Default. A second window open on it closes.",
+    );
+  });
+
+  it("refuses an empty, reserved or taken name", async () => {
+    const { profileNameProblem } = await import("./profiles");
+    const profiles = [
+      { id: "a", name: "Work" },
+      { id: "b", name: "Home" },
+    ];
+    expect(profileNameProblem("  ", profiles, null)).toBe("A profile needs a name.");
+    expect(profileNameProblem("default", profiles, null)).toContain("built-in");
+    expect(profileNameProblem(" work ", profiles, null)).toContain("already a profile");
+    // Its own name is not a clash, so a rename that only changes case goes through.
+    expect(profileNameProblem("WORK", profiles, "a")).toBeNull();
+    expect(profileNameProblem("Play", profiles, null)).toBeNull();
+  });
+});

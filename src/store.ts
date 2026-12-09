@@ -95,7 +95,7 @@ import {
   type PendingDecision,
 } from "./rootProposals";
 import { projectsNeedingRoutes, type RoutesByProject } from "./pendingDecisionRouting";
-import { inProfile, mountedInWindow, type Profile, type WindowProfile } from "./profiles";
+import { inProfile, mountedInWindow, profileNameProblem, type Profile, type WindowProfile } from "./profiles";
 import { type CanvasState, emptyCanvas, migrateNotes } from "./canvas";
 import type { ContinuityFeed } from "./continuityFeed";
 import {
@@ -1691,6 +1691,13 @@ interface AppState {
   activeProfileId: string | null;
   /** Create a profile and switch to it. */
   addProfile: (name: string) => Promise<void>;
+  /** The person's own "Move to project" (Rust `move_session_to_project`, the `session_move`
+   *  tool's rules). Resolves to Rust's refusal, or null when it moved. */
+  moveSessionToProject: (sessionId: string, toProjectId: string) => Promise<string | null>;
+  /** Rename a profile. Resolves to why it was not renamed, or null. */
+  renameProfile: (id: string, name: string) => Promise<string | null>;
+  /** Delete a profile. Its projects and rooms fall back to Default (Rust `remove_profile`). */
+  removeProfile: (id: string) => Promise<boolean>;
   /** Switch profiles (null = Default), repairing selection so the workspace never
    *  shows a project the sidebar hides. */
   setActiveProfile: (id: string | null) => Promise<void>;
@@ -3046,6 +3053,43 @@ export const useStore = create<AppState>((set, get) => {
       // to the profile it was opened for, not to this. Just append; the new profile is
       // picked up the next time a window is opened for it.
       if (!WINDOWED) await get().setActiveProfile(profile.id);
+    },
+
+    moveSessionToProject: async (sessionId, toProjectId) => {
+      try {
+        await invoke("move_session_to_project", { sessionId, projectId: toProjectId });
+      } catch (e) {
+        return String(e);
+      }
+      // Rust also emits `session-moved`, which the main window answers the same way; this
+      // call is what makes the move show at once in the window it was asked from.
+      await get().sessionMoved(sessionId, toProjectId);
+      return null;
+    },
+
+    renameProfile: async (id, name) => {
+      const problem = profileNameProblem(name, get().profiles, id);
+      if (problem) return problem;
+      const clean = name.trim();
+      const ok = await invoke<boolean>("rename_profile", { id, name: clean }).catch(() => false);
+      if (!ok) return "The profile could not be renamed.";
+      set((s) => ({ profiles: s.profiles.map((p) => (p.id === id ? { ...p, name: clean } : p)) }));
+      return null;
+    },
+
+    removeProfile: async (id) => {
+      const ok = await invoke<boolean>("remove_profile", { id }).catch(() => false);
+      if (!ok) return false;
+      // Rust has moved its projects and rooms to Default and cleared the active profile
+      // if it was this one. Take all of that back rather than guessing it here. (A window
+      // that was opened FOR this profile is destroyed by Rust before this line matters.)
+      const wasActive = get().activeProfileId === id;
+      set((s) => ({ profiles: s.profiles.filter((p) => p.id !== id) }));
+      await Promise.all([get().mergeSyncedSlices(), get().loadRootChats()]);
+      // Switch mode: this window was filtering by it. Default, with the usual selection
+      // repair, so the page never stays on a project the sidebar no longer lists.
+      if (wasActive) await get().setActiveProfile(null);
+      return true;
     },
 
     setActiveProfile: async (id) => {

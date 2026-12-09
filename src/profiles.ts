@@ -101,3 +101,59 @@ export function eventInThisWindow(
 ): boolean {
   return !windowed || eventInWindow(itemProfileId, windowProfileId, knownIds);
 }
+
+/** How many of something, in words a confirm can use ("1 project", "3 rooms"). */
+function count(n: number, one: string, many: string): string {
+  return n === 1 ? `1 ${one}` : `${n} ${many}`;
+}
+
+/**
+ * What the person is told before a profile is deleted. It says only what Rust does
+ * (`remove_profile`): the profile's projects and rooms are kept and fall back to Default,
+ * no session is stopped, and a second window open on it is closed.
+ *
+ * The delete is always asked from a window showing the profile. `here` is which kind:
+ * "switch" (one window, profiles switched in place: it goes back to Default), "main" (the
+ * main window in window mode: it stays, and a second window on the profile closes) or
+ * "own" (a window opened for this profile, which closes).
+ */
+export function profileRemovalPrompt(
+  name: string,
+  projects: number,
+  rooms: number,
+  here: "switch" | "main" | "own",
+): string {
+  const kept =
+    projects + rooms === 0
+      ? "It has no projects or rooms."
+      : `Its ${[
+          projects > 0 ? count(projects, "project", "projects") : "",
+          rooms > 0 ? count(rooms, "room", "rooms") : "",
+        ]
+          .filter(Boolean)
+          .join(" and ")} ${projects + rooms === 1 ? "is" : "are"} kept and ${
+          projects + rooms === 1 ? "moves" : "move"
+        } to Default.`;
+  const windows =
+    here === "own"
+      ? "This window shows it and will close."
+      : here === "main"
+        ? "This window goes back to Default. A second window open on it closes."
+        : "This window goes back to Default.";
+  return `Delete the profile "${name}"?\n\n${kept} No session is stopped.\n\n${windows}`;
+}
+
+/** A profile name as stored: trimmed, and never one already taken (case ignored). Null =
+ *  not a usable name, with the reason for the person. */
+export function profileNameProblem(
+  name: string,
+  profiles: Profile[],
+  selfId: string | null,
+): string | null {
+  const clean = name.trim();
+  if (!clean) return "A profile needs a name.";
+  if (clean.toLowerCase() === "default") return '"Default" is the built-in profile.';
+  if (profiles.some((p) => p.id !== selfId && p.name.trim().toLowerCase() === clean.toLowerCase()))
+    return `There is already a profile called "${clean}".`;
+  return null;
+}

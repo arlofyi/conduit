@@ -3071,6 +3071,19 @@ button {
   color: var(--text-bright);
   background: var(--hover);
 }
+/* Rename / delete for the profile shown: opens upward, like the dropdown beside it. */
+.profile-bar {
+  position: relative;
+}
+.profile-bar .profile-menu {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  right: 4px;
+}
+.profile-bar .profile-add-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 .profile-bar .profile-new-input {
   flex: 1;
   min-width: 0;
