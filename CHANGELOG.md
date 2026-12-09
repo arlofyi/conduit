@@ -24,6 +24,9 @@ All notable changes to Conduit are documented here. This project uses
   could break the canvas page. Saved settings are now read field by field: a bad value
   falls back to its default, and an MCP list that cannot be read is kept as a backup
   instead of being written over.
+- **Fixed — no editor errors on Linux when Conduit was started from the desktop.** The
+  project's type checker was looked for through zsh when the app had no `$SHELL`, and a
+  stock Ubuntu has no zsh. It now uses the account's own shell, like every other lookup.
 - **Fixed — board actions failed without a word.** A card that could not be added, moved or
   answered at a gate now says why, in place, and the typed title is kept. A board that
   cannot be read says so instead of showing "Loading board" for good. A blocked card no
