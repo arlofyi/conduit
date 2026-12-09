@@ -91,7 +91,7 @@ function assertStandsAlone(outfile: string): void {
     if (at === -1) continue;
     const around = built.subarray(Math.max(0, at - 60), at + spelling.length + 140).toString("latin1").replace(/[^\x20-\x7e]+/g, " ");
     console.error(`The binary names the folder it was built in, so it would only run here:\n  ...${around}...`);
-    console.error("Something compiled in finds its own files by path. Leave it out of the build (see runtime/noBrowser.ts).");
+    console.error("Something compiled in finds its own files by path. Leave it out of the build (see runtime/browserLib.ts).");
     process.exit(1);
   }
 }

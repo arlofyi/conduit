@@ -259,7 +259,7 @@ pub fn install(data_dir: &Path) -> Result<(), String> {
     });
     let _ = std::fs::remove_file(&tarball);
     match &result {
-        Ok(()) => crate::diag::info("browser-lib", &format!("installed {VERSION}")),
+        Ok(()) => crate::diag::info("browser-lib", format!("installed {VERSION}")),
         Err(_) => crate::diag::warn("browser-lib", "install failed"),
     }
     result
