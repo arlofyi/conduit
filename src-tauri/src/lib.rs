@@ -134,6 +134,7 @@ mod text_search;
 mod tmux;
 mod transcript;
 mod transcript_index;
+mod transcript_tail;
 mod transcript_user;
 mod turn_review;
 mod updates;
@@ -4880,6 +4881,7 @@ pub fn run() {
             tailscale::tailscale_open_app,
             claude_usage::fetch_claude_usage,
             transcript::session_transcript,
+            transcript_tail::session_tail,
             routing::agent_routes,
             routing::set_agent_route,
             routing::task_kinds,

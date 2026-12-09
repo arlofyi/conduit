@@ -5,6 +5,14 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — a Now page you can work from.** Now shows what is waiting on you, what is running and what finished, across the projects this window shows, with a summary line and a count for each. A session that needs you says how long it has waited and what for.
+- **Added — answer from Now.** A question or a tool permission Conduit is holding is answered on the session's own card on Now, with the same choices as before. While Now is showing, that item is drawn there and not also in the corner of the window. Work a room proposes to start is listed there too.
+- **Added — reply to a session without opening it.** A waiting, finished or idle session has a message box on Now. A stopped Claude session is started with your message as its first prompt; when a message cannot be delivered, the page says why and keeps your text.
+- **Added — peek at a conversation.** Peek opens the end of a Claude session's conversation in a panel over Now, with a reply box, without opening its terminal.
+- **Added — more on Now.** Working sessions show what they are doing, for how long, how full their context is and their running jobs. Finished sessions show the agent's last words, a failed turn says what failed, and "Mark seen" clears one without opening it. A side column shows the account limits closest to running out, running jobs, the next scheduled runs of hired agents, and Claude's service status when there is a problem. Idle, stopped and not yet started sessions are under "Earlier".
+- **Added — keyboard on Now.** J and K (or the arrows) move between cards, Enter opens the session, P peeks, R replies, 1 to 9 answer a held question, E marks a finished session seen.
+- **Changed — the number beside Now.** It now also counts a session whose question or permission Conduit is holding, from the moment it is held, so it always equals the session cards under "Needs you".
+
 ## 0.61.0 — 2026-12-09
 
 - **Added — pages from your agents.** A hired agent, a connected service or a project's

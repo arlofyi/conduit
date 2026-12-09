@@ -328,6 +328,27 @@ function Item({ item }: { item: TranscriptItem }) {
   return null;
 }
 
+/** A conversation's rows, as the rich session view draws them. Exported so the Now page's
+ *  peek panel shows a conversation with the same renderer, never a second one. The caller
+ *  supplies the `.chat-pane` / `.hq-column` frame the rows are styled inside. */
+export function ChatRows({ rows }: { rows: ChatRow[] }) {
+  // Keyed by `seq` (stable across polls), not the index: the list is a sliding tail, so
+  // an index key moves every row's state once the session passes it.
+  return (
+    <>
+      {rows.map((row, i) =>
+        row.type === "tools" ? (
+          <ToolsRow key={row.calls[0].event.seq ?? i} calls={row.calls} />
+        ) : row.type === "call" ? (
+          <CallLine key={row.call.event.seq ?? i} call={row.call} />
+        ) : (
+          <Item key={row.item.seq ?? i} item={row.item} />
+        ),
+      )}
+    </>
+  );
+}
+
 export function SessionChat({
   sessionId,
   onClose,
@@ -461,17 +482,7 @@ export function SessionChat({
               way.
             </p>
           ) : (
-            // Keyed by `seq` (stable across polls), not the index: the list is a sliding
-            // tail, so an index key moves every row's state once the session passes it.
-            rows.map((row, i) =>
-              row.type === "tools" ? (
-                <ToolsRow key={row.calls[0].event.seq ?? i} calls={row.calls} />
-              ) : row.type === "call" ? (
-                <CallLine key={row.call.event.seq ?? i} call={row.call} />
-              ) : (
-                <Item key={row.item.seq ?? i} item={row.item} />
-              ),
-            )
+            <ChatRows rows={rows} />
           )}
           {working && (
             <div className="hq-working">

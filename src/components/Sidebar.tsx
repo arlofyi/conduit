@@ -37,7 +37,7 @@ import {
 import { ProductDialog } from "./ProductDialog";
 import { AgentsSection, ConnectDialog, ServicesSection, useHireAgent, useLeadsAvailable } from "../agents/index";
 import { leadIsOpen, offersConductor, projectNameClick } from "../leadClick";
-import { needsYouCount } from "../nowList";
+import { heldSessions, needsYouCount } from "../nowList";
 import { isMacPlatform } from "../keyboardGuards";
 import {
   FolderIcon,
@@ -254,7 +254,14 @@ export function Sidebar() {
       window.removeEventListener("keydown", onKey);
     };
   }, [addMenu]);
-  const needYou = useMemo(() => needsYouCount(visibleProjects, live), [visibleProjects, live]);
+  // The same count the Now page's "Needs you" section draws as cards: a session at
+  // `needsInput`, or one holding a question or permission (`nowList.needsYouCount`).
+  const asks = useStore((s) => s.asks);
+  const permissions = useStore((s) => s.permissions);
+  const needYou = useMemo(
+    () => needsYouCount(visibleProjects, live, heldSessions(Object.values(asks), Object.values(permissions))),
+    [visibleProjects, live, asks, permissions],
+  );
   const globalView = useStore((s) => s.globalView);
   const pluginRows = usePoint("sidebarItems");
   const pluginStatus = usePoint("statusItems");

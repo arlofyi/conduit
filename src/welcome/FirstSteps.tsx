@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useStore } from "../store";
 import { useVisibleProjects } from "../hooks/useVisibleProjects";
 import { projectToOpen } from "./welcomeRules";
+import { askForNewSession } from "../now/nowActions";
 import { StateMark } from "./StateMark";
 import { Btn, Close } from "./StepParts";
 import {
@@ -132,7 +133,6 @@ function StepRow({ step, next, onAct }: StepRowProps) {
 function useStepActions(visibleIds: string[]): (id: FirstStepId) => void {
   const sendCommand = useStore((s) => s.sendCommand);
   const addRootChat = useStore((s) => s.addRootChat);
-  const selectProject = useStore((s) => s.selectProject);
 
   return (id) => {
     const state = useStore.getState();
@@ -148,19 +148,9 @@ function useStepActions(visibleIds: string[]): (id: FirstStepId) => void {
       case "session":
       case "conductor":
         if (!projectId) return;
-        // Selecting it first is what guarantees its row is drawn: a selected project is
-        // never folded into Quiet.
-        selectProject(projectId);
-        sendCommand({ kind: "new-session", projectId, conductor: id === "conductor" });
-        // A row that is still not drawn (inside a closed product) never takes the command.
-        // It is dropped then, so it cannot open a dialog later, out of nowhere.
-        setTimeout(() => {
-          const pending = useStore.getState().pendingCommand;
-          if (pending?.kind === "new-session" && pending.projectId === projectId) {
-            useStore.getState().clearCommand();
-          }
-        }, 500);
-        return;
+        // Selects the project, asks its row for the dialog, and drops the command if no
+        // row takes it (shared with the Now page's "New session").
+        return askForNewSession(projectId, id === "conductor");
       case "room":
         return void addRootChat();
       case "agent":
