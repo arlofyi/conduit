@@ -108,6 +108,7 @@ pub fn approval_matches(computed: &str, expected: &str) -> bool {
 pub fn approve_app_plugin(
     id: String,
     expected_hash: String,
+    app: tauri::AppHandle,
     store: State<'_, Arc<crate::store::Store>>,
 ) -> Result<(), String> {
     let dir = checked_dir(&id)?;
@@ -134,6 +135,8 @@ pub fn approve_app_plugin(
         r.enabled = true;
     });
     crate::plugin_agent::invalidate();
+    // A new approval may start, or (new hash) restart, the plugin's service.
+    crate::plugin_service::sync_soon(&app);
     Ok(())
 }
 
@@ -173,11 +176,13 @@ pub fn read_app_plugin(
 pub fn set_plugin_dev(
     id: String,
     dev: bool,
+    app: tauri::AppHandle,
     store: State<'_, Arc<crate::store::Store>>,
 ) -> Result<(), String> {
     checked_dir(&id)?;
     store.update_plugin_record(&id, |r| r.dev = dev);
     crate::plugin_agent::invalidate();
+    crate::plugin_service::sync_soon(&app);
     Ok(())
 }
 
@@ -271,7 +276,10 @@ fn env_safe_mode() -> bool {
 /// Computed once per process: consumes `.safe-once`, and a leftover `.loading`
 /// marker disables the plugin that never finished loading.
 #[tauri::command(async)]
-pub fn plugin_boot_state(store: State<'_, Arc<crate::store::Store>>) -> BootState {
+pub fn plugin_boot_state(
+    app: tauri::AppHandle,
+    store: State<'_, Arc<crate::store::Store>>,
+) -> BootState {
     BOOT.get_or_init(|| {
         let dir = plugins_dir();
         let once = dir.join(".safe-once");
@@ -290,6 +298,8 @@ pub fn plugin_boot_state(store: State<'_, Arc<crate::store::Store>>) -> BootStat
         if let Some(id) = &state.crashed {
             store.update_plugin_record(id, |r| r.enabled = false);
             crate::diag::warn("plugins", format!("{id} did not finish loading; disabled"));
+            // Its service, started at launch, stops with it.
+            crate::plugin_service::sync_soon(&app);
         }
         // What may run can have changed: a plugin disabled, safe mode decided.
         crate::plugin_agent::invalidate();

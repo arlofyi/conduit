@@ -419,7 +419,7 @@ fn child_path(opts: &RunOpts) -> Option<String> {
 
 /// The child's command, before any pipe is chosen. `own` is the plugin's folder (the
 /// default working directory); `path` is the PATH to use when the plugin set none.
-fn build_command(
+pub(crate) fn build_command(
     command: &str,
     args: &[String],
     opts: &RunOpts,

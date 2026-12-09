@@ -82,6 +82,7 @@ pub mod plugin_mcp;
 mod plugin_native;
 mod plugin_net;
 mod plugin_proc;
+pub mod plugin_service;
 mod plugins;
 mod port_tunnel;
 mod project_new;
@@ -3604,6 +3605,7 @@ fn quit_app(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     pty.kill_all();
     app.state::<Arc<jobs::Jobs>>().kill_all();
     app.state::<Arc<plugin_proc::PluginProcs>>().kill_all_now();
+    plugin_service::stop_all_for_quit(&app);
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.exit(0);
 }
@@ -3620,6 +3622,7 @@ fn prepare_for_update(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     pty.kill_all();
     app.state::<Arc<jobs::Jobs>>().kill_all();
     app.state::<Arc<plugin_proc::PluginProcs>>().kill_all_now();
+    plugin_service::stop_all_for_quit(&app);
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
     app.state::<Arc<machines::Machines>>().shut_down();
     app.state::<Arc<agents_host::AgentsHost>>().stop();
@@ -4162,6 +4165,9 @@ pub fn run() {
             let tasks = app.state::<Arc<TaskBoard>>().inner().clone();
             // Request bodies a crash left in `<dataDir>/plugin-tmp/`.
             plugin_net::sweep_tmp();
+            // App plugins' background programs: started now that the store has loaded (none
+            // in a no-plugins launch), then re-checked every `RECHECK_SECS`.
+            plugin_service::start(app.handle());
             vault_watch::start(
                 app.handle().clone(),
                 app.state::<Arc<vault_watch::VaultState>>().inner().clone(),
@@ -4790,6 +4796,12 @@ pub fn run() {
             plugin_proc::plugin_proc_kill,
             plugin_proc::plugin_kill_all,
             plugin_proc::plugin_kill_window,
+            plugin_service::plugin_service_status,
+            plugin_service::plugin_service_recent,
+            plugin_service::plugin_service_log,
+            plugin_service::plugin_service_send,
+            plugin_service::plugin_service_restart,
+            plugin_service::plugin_service_sync,
             plugin_net::plugin_http,
             plugin_net::plugin_secret_set,
             plugin_net::plugin_secret_get,
@@ -4808,6 +4820,7 @@ pub fn run() {
                 app_handle
                     .state::<Arc<plugin_proc::PluginProcs>>()
                     .kill_all_now();
+                plugin_service::stop_all_for_quit(app_handle);
                 app_handle.state::<Arc<machines::Machines>>().shut_down();
                 app_handle.state::<Arc<agents_host::AgentsHost>>().stop();
                 app_handle

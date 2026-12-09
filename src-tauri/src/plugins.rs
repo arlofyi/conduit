@@ -575,6 +575,7 @@ pub fn read_plugin_source(id: String) -> Result<String, String> {
 pub fn set_plugin_enabled(
     id: String,
     enabled: bool,
+    app: tauri::AppHandle,
     store: State<'_, Arc<crate::store::Store>>,
 ) -> Result<(), String> {
     if !is_valid_id(&id) {
@@ -582,6 +583,8 @@ pub fn set_plugin_enabled(
     }
     store.update_plugin_record(&id, |r| r.enabled = enabled);
     crate::plugin_agent::invalidate();
+    // Also the all-plugins switch, which calls this once per plugin.
+    crate::plugin_service::sync_soon(&app);
     Ok(())
 }
 
@@ -610,10 +613,16 @@ pub fn set_plugin_grants(
 }
 
 #[tauri::command(async)]
-pub fn remove_plugin(id: String, store: State<'_, Arc<crate::store::Store>>) -> Result<(), String> {
+pub fn remove_plugin(
+    id: String,
+    app: tauri::AppHandle,
+    store: State<'_, Arc<crate::store::Store>>,
+) -> Result<(), String> {
     if !is_valid_id(&id) {
         return Err("invalid plugin id".into());
     }
+    // Its service is stopped, and waited for, before its folder goes.
+    crate::plugin_service::stop_now(&app, &id);
     let dir = plugins_dir().join(&id);
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -621,6 +630,7 @@ pub fn remove_plugin(id: String, store: State<'_, Arc<crate::store::Store>>) -> 
     crate::plugin_agent::remove_snapshot(&id);
     store.remove_plugin_record(&id);
     crate::plugin_agent::invalidate();
+    crate::plugin_service::sync_soon(&app);
     Ok(())
 }
 
