@@ -163,8 +163,9 @@ fn is_this_computer(host: &str) -> bool {
 }
 
 /// PURE. A host made only of numbers (decimal or `0x` hex labels) that is not a plain
-/// dotted quad.
+/// dotted quad. A trailing dot (`127.1.`) is ignored, as a resolver ignores it.
 fn odd_number_host(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
     let numeric = host.split('.').all(|l| {
         !l.is_empty()
             && (l.bytes().all(|b| b.is_ascii_digit())
@@ -319,7 +320,7 @@ pub fn explain_git_failure(stderr: &str, url: &str) -> String {
     let last = ["fatal: ", "error: "]
         .iter()
         .fold(last, |l, p| l.strip_prefix(p).unwrap_or(l));
-    let last = scrub_addresses(last, url);
+    let last = clean_text(&scrub_addresses(last, url), MAX_PROBLEM);
     if last.is_empty() {
         GIT_FAILED.into()
     } else {
@@ -382,16 +383,22 @@ fn check_tree_with(dir: &Path, max_files: usize, max_bytes: u64) -> Result<(), S
     Ok(())
 }
 
-/// True once the files under `dir` pass `limit` bytes. Cheap and forgiving: it runs while
-/// git writes, so entries that vanish are skipped, and it stops at the first answer.
-fn size_over(dir: &Path, limit: u64) -> bool {
+/// True once the files under `dir` pass `limit` bytes or `max_entries` files and folders.
+/// Cheap and forgiving: it runs while git writes, so entries that vanish are skipped, and it
+/// stops at the first answer.
+fn size_over(dir: &Path, limit: u64, max_entries: usize) -> bool {
     let mut stack = vec![dir.to_path_buf()];
     let mut bytes = 0u64;
+    let mut entries = 0usize;
     while let Some(d) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else {
             continue;
         };
         for e in rd.flatten() {
+            entries += 1;
+            if entries > max_entries {
+                return true;
+            }
             let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
                 continue;
             };
@@ -492,6 +499,20 @@ fn scrubbed(name: &str) -> bool {
         || SCRUBBED_ENV.iter().any(|k| k.eq_ignore_ascii_case(name))
 }
 
+/// Removes from `cmd`'s environment every `inherited` name `scrubbed` matches (every
+/// `GIT_*`), and every `SCRUBBED_ENV` name. The variables git gets from Conduit are set
+/// after this.
+fn scrub_env(cmd: &mut Command, inherited: impl IntoIterator<Item = std::ffi::OsString>) {
+    for k in inherited {
+        if scrubbed(&k.to_string_lossy()) {
+            cmd.env_remove(&k);
+        }
+    }
+    for k in SCRUBBED_ENV {
+        cmd.env_remove(k);
+    }
+}
+
 /// The empty config file and the empty home folder inside a staging root.
 fn isolation(root: &Path) -> (PathBuf, PathBuf) {
     (root.join("gitconfig"), root.join("home"))
@@ -511,14 +532,7 @@ fn git_command(git: &Path, path: Option<&str>, args: &[String], root: &Path) -> 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .no_window();
-    for (k, _) in std::env::vars_os() {
-        if scrubbed(&k.to_string_lossy()) {
-            cmd.env_remove(&k);
-        }
-    }
-    for k in SCRUBBED_ENV {
-        cmd.env_remove(k);
-    }
+    scrub_env(&mut cmd, std::env::vars_os().map(|(k, _)| k));
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -602,14 +616,23 @@ struct GitOutput {
     stdout_cut: bool,
 }
 
+/// What `run_git` watches while git writes: a folder, and the bytes and the files and folders
+/// it may hold before git is killed as too large.
+#[derive(Clone, Copy)]
+struct Watch<'a> {
+    dir: &'a Path,
+    max_bytes: u64,
+    max_entries: usize,
+}
+
 /// Runs git in `root` (see `git_command`) to completion within `limit`, killing it (and its
-/// group) at the deadline or once `watch` holds more than `max_bytes`.
+/// group) at the deadline or once `watch` holds more than it may.
 fn run_git(
     git: &(PathBuf, Option<String>),
     args: &[String],
     root: &Path,
     limit: Duration,
-    watch: Option<(&Path, u64)>,
+    watch: Option<Watch>,
 ) -> Result<GitOutput, GitFailure> {
     let mut cmd = git_command(&git.0, git.1.as_deref(), args, root);
     let mut child = match cmd.spawn() {
@@ -635,10 +658,10 @@ fn run_git(
             kill_group(&mut child);
             return Err(GitFailure::TimedOut);
         }
-        if let Some((dir, max)) = watch {
+        if let Some(w) = watch {
             if now >= next_size {
                 next_size = now + SIZE_POLL;
-                if size_over(dir, max) {
+                if size_over(w.dir, w.max_bytes, w.max_entries) {
                     kill_group(&mut child);
                     return Err(GitFailure::TooLarge);
                 }
@@ -767,7 +790,12 @@ fn fetch(
         &args,
         &staging.root,
         Duration::from_secs(CLONE_SECS),
-        Some((&tree, MAX_TREE_BYTES * 2)),
+        // Twice the tree limits: `.git` is still there while git writes.
+        Some(Watch {
+            dir: &tree,
+            max_bytes: MAX_TREE_BYTES * 2,
+            max_entries: MAX_TREE_FILES * 2,
+        }),
     )
     .map_err(|f| explain(f, url))?;
 
@@ -1078,6 +1106,30 @@ pub(crate) fn update_for_store(
     })
 }
 
+/// The command's install. A record whose plugin folder is gone is stale (a removal that
+/// crashed half way, a folder deleted by hand): it is dropped, never reused, so a new plugin
+/// with that id arrives off and unapproved like any other, and an old approval can never
+/// cover its files. A record whose folder exists means the plugin is installed.
+pub(crate) fn install_for_store(
+    store: &crate::store::Store,
+    plugins_dir: &Path,
+    url: &str,
+    git_ref: Option<&str>,
+    allow_file: bool,
+) -> Result<String, String> {
+    let installed = |id: &str| {
+        if std::fs::symlink_metadata(plugins_dir.join(id)).is_ok() {
+            return true;
+        }
+        if store.list_plugins().iter().any(|r| r.id == id) {
+            store.remove_plugin_record(id);
+            crate::plugin_agent::invalidate();
+        }
+        false
+    };
+    install_in(plugins_dir, url, git_ref, &installed, allow_file)
+}
+
 /// Removes leftover ".staging-*" and ".old-*" folders. An `.old-*` folder whose plugin is
 /// missing (a crash between moving the installed version aside and putting the new one in)
 /// is put back instead: it is then the only copy.
@@ -1149,12 +1201,11 @@ pub async fn plugin_install_git(
         let git_ref = git_ref
             .map(|r| r.trim().to_string())
             .filter(|r| !r.is_empty());
-        let installed = |id: &str| store.list_plugins().iter().any(|r| r.id == id);
-        let result = install_in(
+        let result = install_for_store(
+            &store,
             &crate::plugins::plugins_dir(),
             &url,
             git_ref.as_deref(),
-            &installed,
             false,
         );
         match &result {
@@ -1321,6 +1372,68 @@ mod tests {
     }
 
     #[test]
+    fn scrub_env_removes_every_inherited_git_variable_and_keeps_a_proxy() {
+        let mut cmd = Command::new("git");
+        let planted = [
+            "GIT_ALLOW_PROTOCOL",
+            "GIT_SSL_NO_VERIFY",
+            "GIT_TRACE",
+            "git_dir",
+            "HTTPS_PROXY",
+            "PATH",
+        ];
+        scrub_env(&mut cmd, planted.iter().map(std::ffi::OsString::from));
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        let removed = |k: &str| envs.iter().any(|(n, v)| n == k && v.is_none());
+        for k in [
+            "GIT_ALLOW_PROTOCOL",
+            "GIT_SSL_NO_VERIFY",
+            "GIT_TRACE",
+            "git_dir",
+        ] {
+            assert!(removed(k), "{k} not removed: {envs:?}");
+        }
+        for k in SCRUBBED_ENV {
+            assert!(removed(k), "{k} not removed");
+        }
+        for k in ["HTTPS_PROXY", "PATH"] {
+            assert!(!envs.iter().any(|(n, _)| n == k), "{k} touched");
+        }
+    }
+
+    #[test]
+    fn a_trailing_dot_does_not_hide_an_odd_number() {
+        assert!(odd_number_host("127.1."));
+        assert!(odd_number_host("2130706433."));
+        assert!(!odd_number_host("192.0.2.1."));
+        assert!(!odd_number_host("example.com."));
+        assert_eq!(
+            check_url("https://127.1./x", false).unwrap_err(),
+            "Write a numeric host as four numbers, like 192.0.2.1."
+        );
+    }
+
+    #[test]
+    fn gits_last_line_is_cleaned_before_it_is_shown() {
+        let e = explain_git_failure("fatal: bad \u{1b}[31mthing\u{7}", "https://h.io/x");
+        assert_eq!(e, format!("{GIT_FAILED} bad [31mthing"));
+        let long = format!("fatal: {}", "x".repeat(500));
+        let e = explain_git_failure(&long, "https://h.io/x");
+        assert!(
+            e.chars().count() <= GIT_FAILED.len() + 1 + MAX_PROBLEM,
+            "{e}"
+        );
+    }
+
+    #[test]
     fn file_addresses_only_through_the_test_seam() {
         assert!(check_url("file:///x", false).is_err());
         assert!(check_url("file:///x", true).is_ok());
@@ -1450,8 +1563,8 @@ mod tests {
         std::fs::write(d.join("g"), vec![0u8; 500]).unwrap();
         assert!(check_tree_with(&d, 100, 1_100).is_ok());
         assert!(check_tree_with(&d, 100, 1_099).is_err());
-        assert!(size_over(&d, 1_099));
-        assert!(!size_over(&d, 1_100));
+        assert!(size_over(&d, 1_099, 100));
+        assert!(!size_over(&d, 1_100, 100));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1635,9 +1748,39 @@ mod tests {
             &args(&fill),
             &d,
             Duration::from_secs(20),
-            Some((&tree, 1024 * 1024)),
+            Some(Watch {
+                dir: &tree,
+                max_bytes: 1024 * 1024,
+                max_entries: 1_000,
+            }),
         );
         assert!(matches!(r, Err(GitFailure::TooLarge)), "{r:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // Too many files: stopped the same way, however small they are.
+        let many = d.join("many");
+        std::fs::create_dir_all(&many).unwrap();
+        let fill = format!(
+            "cd '{}' && i=0; while [ $i -lt 60 ]; do : > f$i; i=$((i+1)); done; /bin/sleep 30",
+            many.display()
+        );
+        let started = Instant::now();
+        let r = run_git(
+            &sh,
+            &args(&fill),
+            &d,
+            Duration::from_secs(20),
+            Some(Watch {
+                dir: &many,
+                max_bytes: 1024 * 1024,
+                max_entries: 50,
+            }),
+        );
+        assert!(matches!(r, Err(GitFailure::TooLarge)), "{r:?}");
+        assert_eq!(
+            explain(GitFailure::TooLarge, ""),
+            "The repository is too large."
+        );
         assert!(started.elapsed() < Duration::from_secs(10));
 
         // An error exit hands back stderr; a clean one, stdout.
@@ -1654,49 +1797,26 @@ mod tests {
         );
         let ok = run_git(&sh, &args("echo hi"), &d, Duration::from_secs(5), None).unwrap();
         assert_eq!(ok.stdout, b"hi\n");
-        // The child saw Conduit's hardened environment, and none of the parent's `GIT_*`.
-        let planted = [
-            ("GIT_ALLOW_PROTOCOL", "file"),
-            ("GIT_SSL_NO_VERIFY", "1"),
-            ("GIT_TRACE", "1"),
-            ("HTTPS_PROXY", "http://proxy.invalid:3128"),
-        ];
-        let before: Vec<_> = planted
-            .iter()
-            .map(|(k, _)| (*k, std::env::var_os(k)))
-            .collect();
-        for (k, v) in planted {
-            std::env::set_var(k, v);
-        }
+        // The child saw the values Conduit sets itself. (What is REMOVED from the inherited
+        // environment is `scrub_env`'s test: planting variables here would change the
+        // environment of every test in this binary.)
         let env = run_git(
             &sh,
-            &args("echo \"$GIT_TERMINAL_PROMPT|$GIT_CONFIG_NOSYSTEM|$GIT_CONFIG_GLOBAL|${GIT_ASKPASS-unset}|${npm_config_prefix-unset}|$HOME|$XDG_CONFIG_HOME|$HTTPS_PROXY\"; env"),
+            &args("echo \"$GIT_TERMINAL_PROMPT|$GIT_CONFIG_NOSYSTEM|$GIT_CONFIG_GLOBAL|${GIT_ASKPASS-unset}|${npm_config_prefix-unset}|$HOME|$XDG_CONFIG_HOME|$LC_ALL\""),
             &d,
             Duration::from_secs(5),
             None,
         );
-        for (k, v) in before {
-            match v {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
         let env = String::from_utf8_lossy(&env.unwrap().stdout).into_owned();
         assert_eq!(
             env.lines().next().unwrap(),
             format!(
-                "0|1|{}||unset|{}|{}|http://proxy.invalid:3128",
+                "0|1|{}||unset|{}|{}|C",
                 cfg.display(),
                 home.display(),
                 home.display()
             )
         );
-        for gone in ["GIT_ALLOW_PROTOCOL=", "GIT_SSL_NO_VERIFY=", "GIT_TRACE="] {
-            assert!(
-                !env.lines().any(|l| l.starts_with(gone)),
-                "{gone} passed through"
-            );
-        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1949,6 +2069,38 @@ mod tests {
         let e = update_for_store(&store, &plugins, "offme", true, &|| {}, &REAL).unwrap_err();
         assert_eq!(e, NOT_FROM_GIT);
         assert!(rec(&store).enabled);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_install_drops_a_stale_record_and_arrives_off() {
+        let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        if !have_git() {
+            return;
+        }
+        let root = temp("stale");
+        let repo = plugin_repo(&root, "ghost");
+        let plugins = root.join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        let store = crate::store::Store::for_test(&root.join("state"));
+        // A record left behind with its folder gone, approved and on.
+        store.update_plugin_record("ghost", |r| {
+            r.enabled = true;
+            r.dev = true;
+            r.consented_hash = "h".into();
+        });
+        let url = format!("file://{}", repo.display());
+        let id = install_for_store(&store, &plugins, &url, None, true).unwrap();
+        assert_eq!(id, "ghost");
+        assert!(plugins.join("ghost/manifest.json").is_file());
+        assert!(
+            !store.list_plugins().iter().any(|r| r.id == "ghost"),
+            "the stale record was reused"
+        );
+        // Installed now: a second install is refused, and the record question never arises.
+        let e = install_for_store(&store, &plugins, &url, None, true).unwrap_err();
+        assert!(e.contains("already installed"), "{e}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
