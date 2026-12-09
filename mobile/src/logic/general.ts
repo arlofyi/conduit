@@ -495,3 +495,19 @@ export function skillSuggestions(
 export function insertSkill(name: string): string {
   return `/${name.replace(/^\//, "")} `;
 }
+
+/** Why a chat's settings cannot be saved right now, said under the Save button. */
+export const SETTINGS_OFFLINE = "Not connected to your computer. Your changes are kept here until you close this sheet; save them once it is back.";
+
+/**
+ * The Save button and the "Discard your changes?" question of a chat's settings sheet.
+ * Closing asks whenever there are unsaved changes, connected or not: gating the question on
+ * "can save" let a sheet opened offline close and drop its edits without a word.
+ */
+export function settingsSaveState(o: { ready: boolean; saving: boolean; dirty: boolean }): { canSave: boolean; guardClose: boolean; reason: string | null } {
+  return {
+    canSave: o.ready && !o.saving && o.dirty,
+    guardClose: o.dirty,
+    reason: o.dirty && !o.ready && !o.saving ? SETTINGS_OFFLINE : null,
+  };
+}

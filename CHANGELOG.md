@@ -5,6 +5,11 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — a general chat's settings sheet on the phone dropped edits made while not connected.**
+  Closing the sheet asked "Discard your changes?" only when Save could work, so with the
+  link down it closed without asking. It now asks whenever there are unsaved changes, and
+  says under Save why it is off. The new-chat sheet says "Not connected" instead of
+  showing "Starting the chat…" with a spinner that could not finish.
 - **Added — forget any paired computer from the phone's Connect screen.** Each computer in
   "Paired with this phone" has its own Forget, so one that is gone for good can be removed
   without switching to it first.
