@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — a Lead or Conductor could not give more work to a session that had been stopped.**
+  A finished session is stopped after a few minutes, and a follow-up to it was refused
+  with no way to start it. Sending to a stopped session now starts it again with its
+  conversation and tells the orchestrator to send once it is up.
 - **Fixed — the limit on how many sessions an orchestrator may start was shown nowhere.**
   Settings → Orchestration has a "Limits in force" section: sessions per project, new
   sessions per minute, the time to answer a stop request, and how many of the limit each

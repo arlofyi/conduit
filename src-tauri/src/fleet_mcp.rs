@@ -82,7 +82,7 @@ pub fn tool_specs() -> Vec<Value> {
         }),
         json!({
             "name": "fleet_send",
-            "description": "Type text into a worker session (submitted with Enter). Waits while the user is typing in that terminal (answers `held` if they never stop; nothing was sent). Refuses a worker that is on a question or permission prompt, because the text would answer it; pass force: true only when that is what you mean.",
+            "description": "Type text into a worker session (submitted with Enter). A worker that was stopped is started again first and nothing is sent: the answer says so, and you send again once it is up. Waits while the user is typing in that terminal (answers `held` if they never stop; nothing was sent). Refuses a worker that is on a question or permission prompt, because the text would answer it; pass force: true only when that is what you mean.",
             "inputSchema": { "type": "object",
                 "properties": {
                     "id": { "type": "string" },
@@ -231,6 +231,31 @@ const SEND_HOLD_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// A worker on a question or a permission prompt must not be typed into: pasted text plus
 /// Enter answers the menu with whatever option is highlighted. `force` is the Conductor
 /// saying that answering is what it means.
+/// How long `fleet_send` waits for a session it asked Conduit to start to have a process.
+const WAKE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Whether the target of a `fleet_send` has to be started before anything can be typed
+/// into it: it was stopped (by the person, by the idle auto-stop, by the memory budget),
+/// or it has no process (parked at launch, or its tmux server is gone).
+fn needs_wake(stopped: bool, has_process: bool) -> bool {
+    stopped || !has_process
+}
+
+/// What an orchestrator is told when its `fleet_send` found the worker not running. The
+/// text is NOT typed in either case: an agent that is still starting up would lose it, or
+/// read it as an answer to a start-up prompt. `came_up` is whether the process appeared
+/// within `WAKE_WAIT`.
+fn wake_answer(came_up: bool) -> String {
+    if came_up {
+        "worker-was-stopped: Conduit has started it again with its conversation. Nothing was sent. Wait a few seconds for the agent to load, check it with fleet_list or fleet_peek, then call fleet_send again.".into()
+    } else {
+        format!(
+            "worker-not-running: Conduit was asked to start it, but it had no process after {} seconds. Nothing was sent. Check fleet_list before sending again.",
+            WAKE_WAIT.as_secs()
+        )
+    }
+}
+
 fn send_guard(target_status: &str, force: bool) -> Result<(), String> {
     if target_status == "needsInput" && !force {
         return Err(
@@ -519,6 +544,36 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
                     .is_some_and(|me| !crate::store::can_inject(me, &target))
             {
                 return Err("access-denied: injection blocked by the sharing policy".into());
+            }
+            // A worker that finished is stopped by the idle auto-stop after a few minutes,
+            // and this used to answer `worker-not-running` with no tool to start it: a Lead
+            // could only spawn a new worker without the first one's context. Starting stays
+            // with the window (it owns the terminal a spawn needs), as for app control's
+            // `session_start`.
+            if needs_wake(target.stopped, ctx.pty.has(id)) {
+                let project_id = fleet_caller::snapshot(&ctx.store, &ctx.caller)
+                    .map(|snap| snap.project_id)
+                    .ok_or("conductor-not-found")?;
+                let _ = ctx.app.emit(
+                    "mobile-session-action",
+                    json!({ "action": "start", "projectId": project_id, "sessionId": id }),
+                );
+                let began = std::time::Instant::now();
+                let mut came_up = false;
+                while began.elapsed() < WAKE_WAIT {
+                    if ctx.pty.has(id) {
+                        came_up = true;
+                        break;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(200));
+                }
+                // The Lead is told about a session it woke, as for one it messaged.
+                if came_up {
+                    if let Caller::Lead(project) = &ctx.caller {
+                        ctx.fleet.lead_news.drive(project, id);
+                    }
+                }
+                return Err(wake_answer(came_up));
             }
             let force = args.get("force").and_then(Value::as_bool) == Some(true);
             send_guard(&ctx.fleet.status_of(id).unwrap_or_default(), force)?;
@@ -1494,6 +1549,14 @@ mod tests {
 
     #[test]
     fn a_worker_on_a_dialog_is_not_typed_into_unless_forced() {
+        // A stopped or process-less target is woken, never typed into.
+        assert!(needs_wake(true, true));
+        assert!(needs_wake(false, false));
+        assert!(!needs_wake(false, true));
+        assert!(wake_answer(true).starts_with("worker-was-stopped"));
+        assert!(wake_answer(true).contains("Nothing was sent"));
+        assert!(wake_answer(false).starts_with("worker-not-running"));
+        assert!(wake_answer(false).contains(&WAKE_WAIT.as_secs().to_string()));
         let err = send_guard("needsInput", false).unwrap_err();
         assert!(err.starts_with("worker-awaiting-input"), "{err}");
         assert!(send_guard("needsInput", true).is_ok());
