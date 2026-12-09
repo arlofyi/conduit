@@ -146,12 +146,7 @@ pub struct ServiceSpec {
     pub env: std::collections::BTreeMap<String, String>,
 }
 
-// Re-exported so the stage 5 names live on `plugins`; later tasks use them.
-#[allow(unused_imports)]
-pub use crate::plugin_files::{
-    content_hash_v3, is_plugin_file_path, plugin_ref, read_files, uncovered, PluginRef, MAX_FILES,
-    MAX_FILES_TOTAL_BYTES, MAX_FILE_BYTES, PLUGIN_DIR_VAR,
-};
+use crate::plugin_files::{content_hash_v3, read_files};
 
 fn default_runtime() -> String {
     "worker".to_string()
@@ -442,7 +437,7 @@ pub fn read_skills(dir: &Path, m: &PluginManifest) -> Result<Vec<(String, Vec<u8
 
 /// The files of one plugin folder, as read, plus their hash.
 pub struct Bundle {
-    #[allow(dead_code)] // read by the service supervisor (a later task)
+    #[allow(dead_code)] // nothing reads it yet; the service supervisor (a later stage 5 task) will
     pub files: Vec<(String, Vec<u8>)>,
     pub skills: Vec<(String, Vec<u8>)>,
     pub manifest_raw: Vec<u8>,
@@ -966,6 +961,208 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
         assert!(e1.is_some_and(|e| e.contains("notes")));
         assert!(e2.is_some_and(|e| e.contains("notes")));
+    }
+
+    fn files_dir(extra: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("conduit-plugin-files-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            format!(
+                r#"{{"id":"hello","name":"H","version":"1.0.0","minAppVersion":"0.1.0","runtime":"app","apiVersion":1{extra}}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("main.js"), "module.exports = {}").unwrap();
+        for (p, body) in files {
+            let f = dir.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, body).unwrap();
+        }
+        dir
+    }
+
+    fn hash_of(extra: &str, files: &[(&str, &[u8])]) -> String {
+        let d = files_dir(extra, files);
+        let b = read_bundle(&d);
+        let _ = std::fs::remove_dir_all(&d);
+        b.unwrap().hash
+    }
+
+    #[test]
+    fn no_files_keeps_the_earlier_hash() {
+        let dir = files_dir("", &[]);
+        let b = read_bundle(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            b.hash,
+            content_hash(&b.manifest_raw, b.source.as_bytes(), b"")
+        );
+        // with skills
+        let dir = skill_dir(&[("notes", "x")]);
+        let b = read_bundle(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            b.hash,
+            content_hash_v2(&b.manifest_raw, b.source.as_bytes(), b"", &b.skills)
+        );
+        // a service alone, and `files: []`, change nothing about which hash is used
+        for extra in [r#","service":{"command":"node"}"#, r#","files":[]"#] {
+            let dir = files_dir(extra, &[]);
+            let b = read_bundle(&dir).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(
+                b.hash,
+                content_hash(&b.manifest_raw, b.source.as_bytes(), b""),
+                "{extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn files_change_the_hash_and_an_edit_rename_or_reorder_moves_it() {
+        let m = r#","files":["a.js","lib/b.js"]"#;
+        let base = hash_of(m, &[("a.js", b"1"), ("lib/b.js", b"2")]);
+        assert_eq!(base, hash_of(m, &[("a.js", b"1"), ("lib/b.js", b"2")]));
+        assert_ne!(base, hash_of(m, &[("a.js", b"1"), ("lib/b.js", b"3")]));
+        assert_ne!(base, hash_of("", &[]));
+        let reordered = r#","files":["lib/b.js","a.js"]"#;
+        assert_ne!(
+            base,
+            hash_of(reordered, &[("a.js", b"1"), ("lib/b.js", b"2")])
+        );
+        let renamed = r#","files":["a.js","lib/c.js"]"#;
+        assert_ne!(
+            base,
+            hash_of(renamed, &[("a.js", b"1"), ("lib/c.js", b"2")])
+        );
+        let (x, y) = (b"x".to_vec(), b"y".to_vec());
+        let h = |f: Vec<(String, Vec<u8>)>| content_hash_v3(b"m", b"j", b"", &[], &f);
+        let ab = h(vec![("a".into(), x.clone()), ("b".into(), y.clone())]);
+        assert_ne!(
+            ab,
+            h(vec![("b".into(), y.clone()), ("a".into(), x.clone())])
+        );
+        assert_ne!(
+            ab,
+            h(vec![("a".into(), x.clone()), ("c".into(), y.clone())])
+        );
+        assert_ne!(ab, h(vec![("a".into(), y), ("b".into(), x)]));
+    }
+
+    #[test]
+    fn files_and_service_validation_cases() {
+        let with = |extra: &str| {
+            parse_manifest(&format!(
+                r#"{{"id":"hello","name":"H","version":"1.0.0","minAppVersion":"0.1.0","runtime":"app","apiVersion":1{extra}}}"#
+            ))
+            .unwrap()
+        };
+        let many: Vec<String> = (0..65).map(|i| format!("\"f{i}\"")).collect();
+        for bad in [
+            format!(r#","files":[{}]"#, many.join(",")),
+            r#","files":["a","a"]"#.to_string(),
+            r#","files":["A.js","a.js"]"#.to_string(),
+            r#","files":["../a"]"#.to_string(),
+            r#","files":["a."]"#.to_string(),
+            r#","files":["Data.JSON"]"#.to_string(),
+            r#","files":[".conduit-source.json"]"#.to_string(),
+            r#","files":["MANIFEST.json"]"#.to_string(),
+            r#","service":{"command":"a b"}"#.to_string(),
+            r#","service":{"command":"/usr/bin/node"}"#.to_string(),
+            r#","service":{"command":"./run.js"}"#.to_string(),
+            r#","service":{"command":"-x"}"#.to_string(),
+            r#","service":{"command":""}"#.to_string(),
+            r#","service":{"command":"${pluginDir}"}"#.to_string(),
+            r#","service":{"command":"${pluginDir}/run.js"}"#.to_string(),
+            r#","service":{"command":"node","env":{"A=B":"1"}}"#.to_string(),
+        ] {
+            assert!(!problems_of(&with(&bad)).is_empty(), "{bad}");
+        }
+        let p = problems_of(&with(r#","files":["data.json"]"#));
+        assert!(
+            p.contains(&"\"data.json\" cannot be listed in \"files\"".to_string()),
+            "{p:?}"
+        );
+        // stage 4 servers: the command rule applies
+        for c in ["/usr/bin/node", "./server.js", "-x", ".."] {
+            let m = manifest_json(
+                "app",
+                &format!(r#"{{"mcpServers":{{"srv":{{"command":"{c}"}}}}}}"#),
+            );
+            assert!(!problems_of(&m).is_empty(), "{c}");
+        }
+        let mut m = manifest_json(
+            "app",
+            r#"{"mcpServers":{"srv":{"command":"node","args":["${pluginDir}/server.js"]}}}"#,
+        );
+        assert!(problems_of(&m).iter().any(|p| p.contains("MCP server srv")));
+        m.files = vec!["server.js".into()];
+        assert!(problems_of(&m).is_empty(), "{:?}", problems_of(&m));
+        let w = parse_manifest(
+            r#"{"id":"hello","name":"H","version":"1.0.0","minAppVersion":"0.1.0","files":["a"]}"#,
+        )
+        .unwrap();
+        assert!(problems_of(&w)
+            .iter()
+            .any(|p| p.contains("only a full-access plugin can list files or run a service")));
+        let ok = with(
+            r#","files":["run.js"],"service":{"command":"node","args":["${pluginDir}/run.js"],"env":{"A":"b"}}"#,
+        );
+        assert!(problems_of(&ok).is_empty(), "{:?}", problems_of(&ok));
+        let ok2 = with(r#","files":["run.sh"],"service":{"command":"${pluginDir}/run.sh"}"#);
+        assert!(problems_of(&ok2).is_empty(), "{:?}", problems_of(&ok2));
+    }
+
+    #[test]
+    fn a_missing_oversized_symlinked_or_over_total_file_is_refused() {
+        use crate::plugin_files::{MAX_FILES_TOTAL_BYTES, MAX_FILE_BYTES};
+        let dir = files_dir(r#","files":["a.js"]"#, &[]);
+        let e = read_bundle(&dir).err().unwrap();
+        assert!(e.contains("a.js"), "{e}");
+        std::fs::write(dir.join("a.js"), vec![b'a'; MAX_FILE_BYTES as usize + 1]).unwrap();
+        assert!(read_bundle(&dir).err().unwrap().contains("a.js"));
+        std::fs::write(dir.join("a.js"), vec![b'a'; MAX_FILE_BYTES as usize]).unwrap();
+        assert!(read_bundle(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+        // a file that is a directory
+        let dir = files_dir(r#","files":["a.js"]"#, &[]);
+        std::fs::create_dir_all(dir.join("a.js")).unwrap();
+        assert!(read_bundle(&dir).err().unwrap().contains("a.js"));
+        let _ = std::fs::remove_dir_all(&dir);
+        // over the total: five files of about 3.5 MiB (each under the per-file cap)
+        let names = ["a", "b", "c", "d", "e"];
+        let list: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+        let big = (7 * 1024 * 1024 / 2) as usize;
+        assert!((big as u64) < MAX_FILE_BYTES && 5 * big as u64 > MAX_FILES_TOTAL_BYTES);
+        let dir = files_dir(&format!(r#","files":[{}]"#, list.join(",")), &[]);
+        for n in names {
+            std::fs::write(dir.join(n), vec![b'a'; big]).unwrap();
+        }
+        let e = read_bundle(&dir).err().unwrap();
+        assert!(e.contains("together"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            let dir = files_dir(r#","files":["lib/b.js"]"#, &[]);
+            let outside =
+                std::env::temp_dir().join(format!("conduit-outside-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("b.js"), "secret").unwrap();
+            // a symlinked PARENT directory
+            std::os::unix::fs::symlink(&outside, dir.join("lib")).unwrap();
+            let e1 = read_bundle(&dir).err();
+            // a symlinked file
+            std::fs::remove_file(dir.join("lib")).unwrap();
+            std::fs::create_dir_all(dir.join("lib")).unwrap();
+            std::os::unix::fs::symlink(outside.join("b.js"), dir.join("lib/b.js")).unwrap();
+            let e2 = read_bundle(&dir).err();
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(&outside);
+            assert!(e1.is_some_and(|e| e.contains("b.js")));
+            assert!(e2.is_some_and(|e| e.contains("b.js")));
+        }
     }
 
     #[test]

@@ -1,5 +1,9 @@
 //! The files an app plugin's approval covers beyond main/styles/skills, and the rule that a
 //! program run from the plugin folder must be one of them. Pure helpers plus one safe reader.
+//!
+//! What the rule does NOT cover: a literal absolute path typed into an argument or env value
+//! (only `${pluginDir}` references are checked), and files a covered program reads or runs at
+//! run time (the program is approved; what it opens afterwards is not).
 
 use crate::plugins::PluginManifest;
 use std::collections::BTreeMap;
@@ -17,19 +21,26 @@ pub fn is_plugin_file_path(p: &str) -> bool {
             !s.is_empty()
                 && s != "."
                 && s != ".."
+                && !s.ends_with('.')
                 && s.bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
         })
 }
 
-/// A bare program name: `^[A-Za-z0-9._-]+$`, not `.` or `..`.
+/// A bare program name: `^[A-Za-z0-9._-]+$`, not `.` or `..`, not starting with `-`.
 pub fn is_bare_command(s: &str) -> bool {
     !s.is_empty()
+        && !s.starts_with('-')
         && s != "."
         && s != ".."
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
+
+const HINT: &str = "write it as its own value, e.g. \"--config\", \"${pluginDir}/config.json\"";
+
+/// Names `Conduit` itself writes or changes in the plugin folder: never covered by approval.
+const RESERVED: [&str; 3] = ["data.json", ".conduit-source.json", "manifest.json"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PluginRef {
@@ -45,7 +56,7 @@ pub fn plugin_ref(s: &str) -> Result<PluginRef, String> {
     }
     let Some(rest) = s.strip_prefix(PLUGIN_DIR_VAR) else {
         return Err(format!(
-            "{PLUGIN_DIR_VAR} may only appear at the start of a value"
+            "{PLUGIN_DIR_VAR} may only appear at the start of a value; {HINT}"
         ));
     };
     if rest.is_empty() {
@@ -54,7 +65,7 @@ pub fn plugin_ref(s: &str) -> Result<PluginRef, String> {
     match rest.strip_prefix('/') {
         Some(p) if is_plugin_file_path(p) => Ok(PluginRef::File(p.to_string())),
         _ => Err(format!(
-            "{PLUGIN_DIR_VAR} must be alone or followed by / and a file path"
+            "{PLUGIN_DIR_VAR} must be alone or followed by / and a file path; {HINT}"
         )),
     }
 }
@@ -81,6 +92,31 @@ pub fn uncovered(
             _ => {}
         }
     }
+    out
+}
+
+/// PURE. Problems with a program: `command` must be a bare name or `${pluginDir}/<file>`,
+/// then `uncovered` for every value.
+pub fn program_problems(
+    what: &str,
+    command: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    files: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let command_ok = match plugin_ref(command) {
+        Ok(PluginRef::None) => is_bare_command(command),
+        Ok(PluginRef::File(_)) => true,
+        Ok(PluginRef::Folder) => false,
+        Err(_) => true, // `uncovered` reports it
+    };
+    if !command_ok {
+        out.push(format!(
+            "{what}: the command must be a program name or {PLUGIN_DIR_VAR}/<a file listed in \"files\">"
+        ));
+    }
+    out.extend(uncovered(what, command, args, env, files));
     out
 }
 
@@ -180,35 +216,29 @@ pub fn validate_files_and_service(m: &PluginManifest, problems: &mut Vec<String>
     }
     let mut seen = std::collections::HashSet::new();
     for f in &m.files {
+        let lower = f.to_ascii_lowercase();
         if !is_plugin_file_path(f) {
             problems.push(format!("invalid file path '{f}'"));
-        } else if !seen.insert(f.as_str()) {
+        } else if RESERVED.contains(&lower.as_str()) {
+            problems.push(format!("\"{f}\" cannot be listed in \"files\""));
+        } else if !seen.insert(lower) {
             problems.push(format!("duplicate file '{f}'"));
         }
     }
     if let Some(s) = &m.service {
-        let cmd_ok = match plugin_ref(&s.command) {
-            Ok(PluginRef::None) => is_bare_command(&s.command),
-            Ok(PluginRef::File(_)) => true,
-            _ => false,
-        };
-        if !cmd_ok {
-            problems.push(format!(
-                "service command '{}' must be a bare program name or {PLUGIN_DIR_VAR}/<listed file>",
-                s.command
-            ));
-        }
         if s.env
             .keys()
             .any(|k| k.is_empty() || k.contains('=') || k.contains('\0'))
         {
             problems.push("service has an invalid env name".to_string());
         }
-        problems.extend(uncovered("service", &s.command, &s.args, &s.env, &m.files));
+        problems.extend(program_problems(
+            "service", &s.command, &s.args, &s.env, &m.files,
+        ));
     }
     for (name, srv) in &m.contributes.mcp_servers {
         if !srv.command.is_empty() {
-            problems.extend(uncovered(
+            problems.extend(program_problems(
                 &format!("MCP server {name}"),
                 &srv.command,
                 &srv.args,
@@ -216,5 +246,116 @@ pub fn validate_files_and_service(m: &PluginManifest, problems: &mut Vec<String>
                 &m.files,
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn file_path_grammar() {
+        for ok in ["a.js", "lib/a-b.js", ".hidden/x"] {
+            assert!(is_plugin_file_path(ok), "{ok}");
+        }
+        for bad in [
+            "", "/a", "a/", "a//b", "./a", "a/../b", "a b", "a\\b", "..", "a.", "dir./x",
+        ] {
+            assert!(!is_plugin_file_path(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn plugin_ref_cases() {
+        assert_eq!(plugin_ref("node"), Ok(PluginRef::None));
+        assert_eq!(plugin_ref("${pluginDir}"), Ok(PluginRef::Folder));
+        assert_eq!(
+            plugin_ref("${pluginDir}/a/b.js"),
+            Ok(PluginRef::File("a/b.js".into()))
+        );
+        for bad in [
+            "x${pluginDir}/a",
+            "--config=${pluginDir}/c.json",
+            "${pluginDir}/../x",
+            "${pluginDir}/a ${pluginDir}/b",
+            "${pluginDir}x",
+        ] {
+            assert!(plugin_ref(bad).is_err(), "{bad}");
+        }
+        let e = plugin_ref("--config=${pluginDir}/c.json").unwrap_err();
+        assert!(
+            e.ends_with(
+                "write it as its own value, e.g. \"--config\", \"${pluginDir}/config.json\""
+            ),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_service_must_run_a_listed_file() {
+        let none = BTreeMap::new();
+        let u = |c: &str, a: &[&str], e: &BTreeMap<String, String>, f: &[&str]| {
+            program_problems("service", c, &strs(a), e, &strs(f))
+        };
+        let e = u("${pluginDir}/run.sh", &[], &none, &[]);
+        assert_eq!(e.len(), 1);
+        assert_eq!(
+            e[0],
+            "service names ${pluginDir}/run.sh, which is not listed in \"files\""
+        );
+        assert!(u("${pluginDir}/run.sh", &[], &none, &["run.sh"]).is_empty());
+        assert_eq!(u("node", &["${pluginDir}/svc.js"], &none, &[]).len(), 1);
+        assert!(u("node", &["${pluginDir}/svc.js"], &none, &["svc.js"]).is_empty());
+        let env = BTreeMap::from([("P".to_string(), "${pluginDir}/c.json".to_string())]);
+        assert_eq!(u("node", &[], &env, &[]).len(), 1);
+        assert!(u("node", &["${pluginDir}"], &none, &[]).is_empty());
+        assert!(!u("node", &["--c=${pluginDir}/x"], &none, &["x"]).is_empty());
+        for cmd in [
+            "/usr/bin/node",
+            "./server.js",
+            "-x",
+            "..",
+            ".",
+            "",
+            "a b",
+            "${pluginDir}",
+        ] {
+            let p = u(cmd, &[], &none, &["server.js"]);
+            assert!(
+                p.iter().any(|m| m.starts_with(
+                    "service: the command must be a program name or ${pluginDir}/<a file listed in \"files\">"
+                )),
+                "{cmd}: {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_mcp_server_must_run_a_listed_file() {
+        let none = BTreeMap::new();
+        let what = "MCP server srv";
+        let args = strs(&["${pluginDir}/server.js"]);
+        let p = program_problems(what, "node", &args, &none, &[]);
+        assert_eq!(p.len(), 1);
+        assert!(p[0].contains("MCP server srv") && p[0].contains("server.js"));
+        assert!(program_problems(what, "node", &args, &none, &strs(&["server.js"])).is_empty());
+        for cmd in ["/usr/bin/node", "./server.js", "-x", ".."] {
+            assert!(
+                !program_problems(what, cmd, &[], &none, &[]).is_empty(),
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn v3_is_not_confusable_with_v2() {
+        assert_ne!(
+            content_hash_v3(b"m", b"j", b"s", &[], &[]),
+            crate::plugins::content_hash_v2(b"m", b"j", b"s", &[])
+        );
     }
 }
