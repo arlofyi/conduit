@@ -112,16 +112,18 @@ export function NowView() {
   const [peekId, setPeekId] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const openPeek = useCallback((sessionId: string) => setPeekId(sessionId), []);
-  const closePeek = useCallback(() => {
-    setPeekId((id) => {
-      if (id) {
-        requestAnimationFrame(() =>
-          root.current?.querySelector<HTMLElement>(`[data-now-card][data-session="${CSS.escape(id)}"]`)?.focus(),
-        );
-      }
-      return null;
-    });
-  }, []);
+  const closePeek = useCallback(() => setPeekId(null), []);
+  // Focus goes back once the panel is gone from the page, in an effect and not in an
+  // animation frame: a window that is covered or minimised runs no frames, and the card
+  // would never get focus back.
+  const peekedBefore = useRef<string | null>(null);
+  useEffect(() => {
+    const was = peekedBefore.current;
+    peekedBefore.current = peekId;
+    if (was && !peekId) {
+      root.current?.querySelector<HTMLElement>(`[data-now-card][data-session="${CSS.escape(was)}"]`)?.focus();
+    }
+  }, [peekId]);
   const peek = useMemo((): PeekTarget | null => {
     if (!peekId) return null;
     const of = (row: NowRow, noReply?: string): PeekTarget => ({

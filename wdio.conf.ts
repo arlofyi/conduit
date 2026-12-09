@@ -44,6 +44,16 @@ export const E2E_BIN_DIR = join(tmpdir(), "conduit-e2e-bin");
 if (platform() !== "win32") process.env.PATH = `${E2E_BIN_DIR}:${process.env.PATH ?? ""}`;
 
 /**
+ * Where the app under test installs the `conduit` command. The specs install it and one
+ * removes it again, and without this that was the developer's own command in
+ * `~/.local/bin`. The app reads this only in a build with the `wdio` feature
+ * (`cli_shim::install_dir`), so it does nothing to a released app. The specs call the
+ * command by the full path `install_cli_shim` reports, so it need not be on PATH.
+ */
+export const E2E_CLI_DIR = join(tmpdir(), "conduit-e2e-cli");
+if (platform() !== "win32") process.env.CONDUIT_E2E_CLI_DIR = E2E_CLI_DIR;
+
+/**
  * The service SPAWNS this path, so on macOS it must be the executable inside the bundle
  * — a `.app` is a directory and spawning it fails with EACCES. It still has to be the
  * bundled copy rather than `target/debug/conduit-tauri`, because only the bundle carries

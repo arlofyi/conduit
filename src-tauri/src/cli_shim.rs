@@ -898,6 +898,14 @@ pub fn install_dir() -> PathBuf {
     }
     #[cfg(not(windows))]
     {
+        // The GUI harness installs and REMOVES the command as part of its specs. On a
+        // developer's computer that was their real `conduit`: a run left them without
+        // one. Only a build with the harness's own feature reads this, so a shipped app
+        // has no such switch.
+        #[cfg(feature = "wdio")]
+        if let Some(dir) = std::env::var_os("CONDUIT_E2E_CLI_DIR").filter(|d| !d.is_empty()) {
+            return PathBuf::from(dir);
+        }
         let usr = PathBuf::from("/usr/local/bin");
         let there = fs::read_to_string(usr.join(shim_file_name())).ok();
         if use_shared_dir(
