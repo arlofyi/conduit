@@ -237,6 +237,9 @@ function MachineEditor({
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [checked, setChecked] = useState<MachineRun | null>(null);
   const [checking, setChecking] = useState(false);
+  const [confirmForget, setConfirmForget] = useState(false);
+  const [forgetting, setForgetting] = useState(false);
+  const [forgot, setForgot] = useState(false);
 
   const set = (changes: Partial<MachineDraft>) => setDraft((d) => ({ ...d, ...changes }));
   const problem = draftProblem(draft, machines, machine?.id ?? null);
@@ -264,6 +267,28 @@ function MachineEditor({
       if (sent.signIn === "password" && password) return invoke<Machine>("machine_set_password", { id: machine.id, password });
       return saved;
     });
+
+  // Forgetting acts at once, like saving a password does, and leaves the form open. The
+  // window only ever knows `hasPassword`: the answer comes back from Rust, and the list this
+  // form is drawn from is refreshed by Rust's own change event.
+  const forgetPassword = async () => {
+    if (!machine || forgetting) return;
+    setForgetting(true);
+    setError(null);
+    try {
+      const after = await invoke<Machine>("machine_forget_password", { id: machine.id });
+      setConfirmForget(false);
+      if (after.hasPassword) setError("The password is still in the Keychain. It could not be removed.");
+      else {
+        setPassword("");
+        setForgot(true);
+      }
+    } catch (e) {
+      setError(`The password was not forgotten. ${String(e)}`);
+    } finally {
+      setForgetting(false);
+    }
+  };
 
   const check = async () => {
     if (!machine) return;
@@ -340,9 +365,34 @@ function MachineEditor({
               value={password}
               autoComplete="off"
               placeholder={machine?.hasPassword ? "saved, type to replace" : "kept in the Keychain"}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                setForgot(false);
+              }}
             />
           </label>
+        )}
+        {draft.signIn === "password" && machine?.hasPassword && (
+          <div className="mach-actions">
+            {confirmForget ? (
+              <>
+                <span className="mp-note">
+                  Remove the saved password from the Keychain? Commands on {machine.name} cannot sign in until you save a new one.
+                </span>
+                <Button variant="danger" disabled={forgetting || busy} onClick={forgetPassword}>
+                  {forgetting ? "Forgetting" : "Forget it"}
+                </Button>
+                <Button disabled={forgetting} onClick={() => setConfirmForget(false)}>Keep it</Button>
+              </>
+            ) : (
+              <>
+                <span className="mp-note">A password is saved in the Keychain.</span>
+                <Button variant="ghost" disabled={busy} onClick={() => setConfirmForget(true)}>
+                  Forget password
+                </Button>
+              </>
+            )}
+          </div>
         )}
 
         <label className="ui-switch-label">
@@ -362,7 +412,11 @@ function MachineEditor({
         </div>
 
         {error && <Notice tone="error">{error}</Notice>}
-        {needsPassword && !password && !problem && <Notice tone="warn">No password saved yet.</Notice>}
+        {needsPassword && !password && !problem && (
+          <Notice tone="warn">
+            {forgot ? "The saved password was removed. Type a new one and save, or choose another way to sign in." : "No password saved yet."}
+          </Notice>
+        )}
 
         <div className="mach-actions">
           {machine &&

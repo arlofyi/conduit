@@ -14,6 +14,9 @@ All notable changes to Conduit are documented here. This project uses
   reorders and removes columns. Removing a column that holds cards asks which column they
   move to and moves them first. A card that names a column the board does not have now
   shows under "No column" instead of disappearing.
+- **Added — a machine's saved password can be removed.** A machine that signs in with a
+  password has a "Forget password" button in its form. Before, a saved password could only
+  be replaced.
 - **Added — the board can be turned off for a project's sessions.** Opening a project's
   board has always given the sessions started in it the board's task tools, with no way
   back. The board's toolbar and Settings → General now list that and can turn it off.
