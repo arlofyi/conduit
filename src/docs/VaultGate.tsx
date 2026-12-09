@@ -2,7 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { desktopOs } from "../platform";
-import { sayFailure } from "../plainError";
+import { explain } from "../tell";
 import { useDocsStore } from "./docsStore";
 import type { VaultStatus } from "./types";
 
@@ -33,7 +33,7 @@ export function VaultGate({ status }: { status: Exclude<VaultStatus, { state: "a
     try {
       await work();
     } catch (e) {
-      setError(sayFailure("open that vault", e));
+      setError(explain("open that vault", e, "docs-vault"));
     } finally {
       setBusy(false);
     }

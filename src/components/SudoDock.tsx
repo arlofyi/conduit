@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -88,7 +89,7 @@ function SudoCard({ req, sessionName }: { req: SudoRequest; sessionName: string 
       // On success the card goes when `sudo-resolved` drops it.
       await invoke("sudo_answer", { id: req.id, allow, password: pw });
     } catch (e) {
-      setError(String(e));
+      setError(explain("send that answer", e, "sudo"));
     } finally {
       inFlight.current = false;
       setSending(false);

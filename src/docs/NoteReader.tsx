@@ -1,7 +1,7 @@
+import { explain, tellError } from "../tell";
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { desktopOs, revealLabel } from "../platform";
-import { useStore } from "../store";
 import { useDocsStore } from "./docsStore";
 import { renderNote, type ReadingContext } from "./reading";
 import { drawnText, headingAbove, needleOf, pickBlock } from "./lineTarget";
@@ -32,7 +32,7 @@ const NESTED = `${BLOCKS},ul,ol,table`;
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 
 function fail(e: unknown): void {
-  useStore.getState().pushToast(String(e), "error");
+  tellError(explain("finish that in your vault", e, "docs"));
 }
 
 // The file list and aliases are the same for every note of one index. Building them once
@@ -159,7 +159,7 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
       if (isImage) {
         loadVaultImage(path)
           .then((src) => !stale && setImage(src))
-          .catch((e) => !stale && setError(String(e)));
+          .catch((e) => !stale && setError(explain("open that note", e, "docs-read")));
       }
       return () => {
         stale = true;
@@ -170,7 +170,7 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
       .catch((e) => {
         if (!stale) {
           setRead(null);
-          setError(String(e));
+          setError(explain("open that note", e, "docs-read"));
         }
       });
     return () => {

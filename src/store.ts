@@ -80,7 +80,7 @@ import {
 } from "./welcome/welcomeState";
 import * as registry from "./monaco/registry";
 import { atOrUnder, movedPath } from "./paths";
-import { couldNot, rawText } from "./plainError";
+import { couldNot, rawText, sayFailure } from "./plainError";
 import { reportError } from "./reportError";
 import { list as listExtensions, subscribe as subscribeExtensions } from "./extensions/registry";
 import {
@@ -4288,7 +4288,8 @@ export const useStore = create<AppState>((set, get) => {
         if (before) {
           set((st) => ({ pendingDecisions: addDecision(st.pendingDecisions, before) }));
         }
-        get().pushToast(`Could not start that work: ${String(e)}`, "error");
+        reportError("error", e, "approve-proposal");
+        get().pushToast(sayFailure("start that work", e), "error");
       }
     },
 
@@ -4557,7 +4558,8 @@ export const useStore = create<AppState>((set, get) => {
               get().pushToast(`Format on save skipped: ${outcome.message}`, "error");
             }
           } catch (e) {
-            get().pushToast(`Format on save skipped: ${String(e)}`, "error");
+            reportError("error", e, "format-on-save");
+            get().pushToast(`Format on save skipped. ${sayFailure("run the formatter", e)}`, "error");
           }
         }
         // The tab may have been closed (model disposed → entries.delete) while the async
@@ -4812,7 +4814,8 @@ export const useStore = create<AppState>((set, get) => {
       try {
         outcome = await formatBuffer(path, project.path, model, get().formatConfig);
       } catch (e) {
-        get().pushToast(`Format failed: ${String(e)}`, "error");
+        reportError("error", e, "format");
+        get().pushToast(sayFailure("format this file", e), "error");
         return;
       }
       switch (outcome.kind) {

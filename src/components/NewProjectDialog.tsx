@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -124,7 +125,7 @@ export function NewProjectDialog({
       await addProject(path);
       onClose();
     } catch (e) {
-      setError(String(e));
+      setError(explain("make that project", e, "new-project"));
       setBusy(false);
     }
   };

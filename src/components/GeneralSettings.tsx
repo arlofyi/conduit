@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { BoardSessionAccess } from "./BoardSessionAccess";
 import { useEffect, useState } from "react";
 import { desktopOs, shiftShortcut } from "../platform";
@@ -71,7 +72,7 @@ export function GeneralSettings() {
     try {
       setShim(await invoke<ShimStatus>(cmd));
     } catch (e) {
-      setShimError(String(e));
+      setShimError(explain("change the conduit command", e, "cli-shim"));
     }
   };
 

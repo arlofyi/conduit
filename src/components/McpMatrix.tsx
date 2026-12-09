@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import type { CSSProperties } from "react";
 import { useMemo, useState } from "react";
 import { useStore } from "../store";
@@ -166,7 +167,7 @@ export function McpMatrix() {
       else await disconnectService(connectorId);
     } catch (e) {
       const verb = what === "sign-in" ? "start signing in to" : what === "check" ? "check" : "disconnect";
-      pushToast(`Could not ${verb} ${name}: ${e instanceof Error ? e.message : String(e)}`);
+      pushToast(explain(`${verb} ${name}`, e, "service"), "error");
     } finally {
       setServiceBusy((b) => {
         const next = { ...b };

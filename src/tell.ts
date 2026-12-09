@@ -9,7 +9,7 @@
 // `get().pushToast(couldNot(...), "error")` and `reportError` directly.
 
 import { invoke } from "@tauri-apps/api/core";
-import { browserFailure, couldNot } from "./plainError";
+import { browserFailure, couldNot, sayFailure } from "./plainError";
 import { reportError } from "./reportError";
 import { useStore } from "./store";
 
@@ -22,6 +22,16 @@ export function tellError(text: string, e?: unknown, source = "action"): void {
 /** "Could not <what>: <plain reason>." as an error toast; the raw reason is logged. */
 export function tellCouldNot(what: string, e: unknown, source = "action"): void {
   tellError(couldNot(what, e), e, source);
+}
+
+/**
+ * The sentence to show for a failure, for an inline error line: Rust's own when it wrote
+ * one for a person, a plain one otherwise (`sayFailure`). The raw reason goes to the
+ * local log, which is what makes "the reason is in Settings, About, Diagnostics" true.
+ */
+export function explain(what: string, e: unknown, source = "action"): string {
+  reportError("error", e, source);
+  return sayFailure(what, e);
 }
 
 /** Open an http(s) address in the system's browser, and say so when that fails. */

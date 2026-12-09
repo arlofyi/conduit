@@ -2,6 +2,7 @@ import { useEffect, useCallback, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useStore } from "../store";
+import { boardErrorText } from "../board";
 import type { BoardSnapshot, ContinuityView } from "../store";
 
 const POLL_MS = 1500;
@@ -30,7 +31,7 @@ export function useBoard(projectId: string | null, enabled: boolean) {
       read = snap;
     } catch (e) {
       console.error("[board] list_board failed", e);
-      setError(String(e));
+      setError(boardErrorText(e));
     }
     try {
       const view = await invoke<ContinuityView>("list_continuity", { projectId });

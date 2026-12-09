@@ -1,3 +1,4 @@
+import { explain, tellError } from "../../tell";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../../store";
@@ -19,7 +20,7 @@ const REPLAY_STEP_MS = 45;
 const DRAW_LATEST_MS = 120;
 
 function fail(e: unknown): void {
-  useStore.getState().pushToast(String(e), "error");
+  tellError(explain("finish that in your vault", e, "docs"));
 }
 
 function paletteOf(el: HTMLElement): Palette {

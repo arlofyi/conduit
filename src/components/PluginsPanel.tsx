@@ -1,3 +1,4 @@
+import { reportError } from "../reportError";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -55,10 +56,15 @@ export function PluginsPanel() {
 
   // Something the person asked for did not happen: said on the page, never only in the console.
   const [actionError, setActionError] = useState<string | null>(null);
+  /** The line for the page; the raw reason goes to the local log. */
+  const said = (what: string, e: unknown) => {
+    reportError("error", e, "plugins");
+    return failureLine(what, e);
+  };
   /** Runs one action; a refusal (from Rust, or a plugin that would not stop) is shown. */
   const run = (what: string, action: () => Promise<unknown>) => {
     setActionError(null);
-    void action().catch((e) => setActionError(failureLine(what, e)));
+    void action().catch((e) => setActionError(said(what, e)));
   };
 
   useEffect(() => { run("read the plugins folder", () => refreshAndSyncPlugins()); }, []);
@@ -100,7 +106,7 @@ export function PluginsPanel() {
     try {
       await removePlugin(d.id);
     } catch (e) {
-      setActionError(failureLine(`remove ${name}`, e));
+      setActionError(said(`remove ${name}`, e));
       // Part of the folder may be gone: show what is really there now.
       void refresh().catch(() => {});
     } finally {
@@ -123,7 +129,7 @@ export function PluginsPanel() {
       if (restart.safe) await invoke("plugin_safe_restart");
       await relaunch();
     } catch (e) {
-      setRestartError(failureLine("restart Conduit", e));
+      setRestartError(said("restart Conduit", e));
       setRestarting(false);
     }
   };

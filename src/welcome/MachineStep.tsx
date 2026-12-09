@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
-import { copyText, openExternal } from "../tell";
+import { copyText, explain, openExternal } from "../tell";
 import type { AgentId, AgentInfo } from "../agents";
 import { desktopOs } from "../platform";
 import { StateMark } from "./StateMark";
@@ -55,7 +55,7 @@ export function MachineStep({ onBack, onNext }: MachineStepProps) {
       setFacts(found);
       setError(null);
     } catch (e) {
-      if (alive.current) setError(String(e));
+      if (alive.current) setError(explain("check this computer", e, "setup-facts"));
     } finally {
       inFlight.current = false;
       if (alive.current) setChecking(false);

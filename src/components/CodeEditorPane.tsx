@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { desktopOs, shiftShortcut } from "../platform";
 import { invoke } from "@tauri-apps/api/core";
-import { tellCouldNot } from "../tell";
+import { tellCouldNot, tellError } from "../tell";
 import { choosePreview, mdPreviewChoices, previewShown } from "../mdPreview";
 import type * as Monaco from "monaco-editor";
 import { monaco, languageFor, setLastFocusedEditor } from "../monaco/setup";
@@ -1116,7 +1116,7 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
                     onClick={() => {
                       void invoke("clipboard_write_text", { text: lspChip.command })
                         .then(() => setLspCopied(true))
-                        .catch((e) => useStore.getState().pushToast(`Could not copy: ${String(e)}`, "error"));
+                        .catch((e) => tellError("Could not copy that line to the clipboard. Try again.", e, "copy"));
                     }}
                   >
                     {lspCopied ? "Copied" : "Copy"}
