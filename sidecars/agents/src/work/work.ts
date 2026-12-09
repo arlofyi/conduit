@@ -140,7 +140,7 @@ async function leadTurn(leadOf: LeadOf, agent: Project, sheet: string, asUsual: 
       systemPrompt: conduitLeadSystemPrompt(agent, knowledge, { orchestrating: setup.orchestrating }),
       prompt: conduitLeadTaskPrompt(agent, sheet, history),
     }),
-    budget: { limits: LEAD_REPLY.limits, lookups: LEAD_REPLY.lookups, appToolCalls: 0 },
+    budget: { limits: LEAD_REPLY.limits, lookups: LEAD_REPLY.lookups, appToolCalls: LEAD_REPLY.trackerCalls },
     conduit: {
       outside: { name: FLEET_SERVER, url: setup.fleetUrl, maxCalls: LEAD_REPLY.fleetCalls },
       denied: setup.denied,

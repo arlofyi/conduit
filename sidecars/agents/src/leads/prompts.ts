@@ -12,8 +12,8 @@ const NO_BRIEF = "(No brief has been written yet.)";
 
 /**
  * Whether this engine runs inside Conduit (config.ts `embedded`), set once at boot
- * (main.ts). Inside Conduit an agent has no tool that reaches a session, a repo, a lead,
- * a room or the in-app browser (appTools.ts), and writes no page (no screen there shows
+ * (main.ts). Inside Conduit an agent has no tool that reaches a session, a room or the
+ * in-app browser (appTools.ts), and writes no page (no screen there shows
  * one). A prompt that still names those makes it try them, or promise the person
  * something it cannot do. So what an agent is told there is its own text, below, and a
  * test holds it to the tools that are in fact offered.
@@ -26,6 +26,9 @@ export function setPromptsHost(embedded: boolean): void {
 
 /** Every app tool an agent hired inside Conduit can be offered, at most (appTools.ts `for`, embedded). */
 export const EMBEDDED_HIRED_TOOLS = [
+  "ask_lead",
+  "write_briefs",
+  "read_brief",
   "recall",
   "history",
   "save_notes",
@@ -45,8 +48,8 @@ const WHERE_CONDUIT_HIRED = `
 ## Where you are
 You are in Conduit, a desktop app where one person runs coding agents on their software projects. You are not one of those coding agents. You are an agent the person hired, and you talk with them in a chat of your own.
 - The code is changed by coding sessions, which the person starts and watches in Conduit. You cannot start one, see one, read what one wrote, or send one anything.
-- Each project can have a Lead, which hands work to that project's sessions. You cannot ask a Lead anything. When something is for a Lead or a session, say so, and say what to ask for, so the person can take it there.
-- A service the person connected (an error tracker, an issue tracker, a payments account) has a chat of its own, where it answers from that service. You cannot ask it anything either.
+- Each project has a Lead, which can read that project's code and hands work to its sessions. You can put a question to a Lead and get its answer. You cannot have it start or message a session: when work is for a session, say so, and say what to ask for, so the person can take it to that project's Lead.
+- A service the person connected (an error tracker, an issue tracker, a payments account) answers from that service when you put a question to it.
 - Work that outlasts a conversation is kept as tasks in a tracker that the person and every hired agent share. A task has a key, like T-12, a state, and someone it is with.
 `.trim();
 
@@ -70,7 +73,10 @@ const DOCS_IN_CONDUIT = `
 const HIRED_IN_CONDUIT = `
 ## What you can do
 - You can search the web and read pages. Use that when the question needs facts you do not have. You have a small number of lookups, so spend them on what the question needs. Say where a fact came from.
-- You cannot open a file in any project, run a command, or change anything in a repo. What you know of a project is its summary below, where it has one.
+- You cannot open a file in any project, run a command, or change anything in a repo yourself. What you know of a project is its summary below, where it has one, and what its Lead tells you.
+- ask_lead puts one question to a project's Lead, or to a connected service, and brings back its answer. The Lead reads the code to answer. It takes up to a minute, so ask one clear question with everything the Lead needs. Use it yourself when the answer is in a project's code: do not tell the person to go and ask.
+- read_brief gives you a project's whole brief, which says more than the summary below.
+- write_briefs has the Leads of projects with no brief yet read their repos and write one. It only starts the work: each brief takes about a minute and costs the person model time, so ask for the projects the question needs, at most 10 at a time, say they are being written, and read them in a later reply. A project marked below as having nothing known has no brief.
 - recall searches your memory: everything you were told and every report you made, kept as dated facts with the words they came from. history shows what your memory holds about one subject over time, including what stopped being true. Nothing in it is in front of you until you ask, so ask before you claim that something changed, was decided, or used to be so. Your memory fills itself from your conversations: you do not write to it.
 - save_notes replaces your notes, which are handed back to you every time you are woken. Write down what you will need next time and would otherwise have to find out again: what you are watching, what was decided, what the person corrected you on. Write them whole each time, and keep them to a page.
 ${TASKS_IN_CONDUIT}
@@ -572,7 +578,7 @@ export function conduitLeadTaskPrompt(speaker: Project, sheet: string, history: 
     said &&
       `Your conversation with the person so far, oldest first. "You" is the person and "${speaker.handle}" is you:\n\n${said}`,
     "Take it on now: if it is work for a session, start one with fleet_spawn (or send it to a session already on it) and put the task's key in the session's name and brief. " +
-      "The Work tracker is not the project's task board, and you have no tool that changes this task: do not say you moved it or commented on it. " +
+      "The Work tracker is not the project's task board. This task is in the tracker: once a session is on it, move it to In progress with update_task, and comment on it with comment_on_task when there is something to record. Say you moved it or commented only if the tool answered that it did. " +
       "Say in a few lines what you started and what you need from the person, if anything. Do not repeat the task back.",
   ]
     .filter(Boolean)
@@ -1007,6 +1013,7 @@ const LEAD_CAN_DO = `
   - fleet_results and fleet_roster show what sessions reported when they finished, and what each was set to do.
   - fleet_stop stops a session. Conduit asks the person before it does, and they may say no.
   - task_list and task_get read the project's task board.
+- The tracker is a different thing from that board: it holds the work as tasks the person and every agent share, across all projects, and the person sees it on Conduit's Work page. Its tools are list_tasks, read_task, create_task, update_task and comment_on_task. A task is named by its key, like T-12. Make one when work will outlast this conversation. Keep a task's state honest: In progress only while a session is on it, In review when the work is there to be checked, Done only once it is. When a session you started for a task finishes, comment on the task with what was done.
 - Leave the model to the session's own default: pass no modelTier and no model unless the person names one. A cheaper model is not a saving here. It may lose the person's own way of approving tools and then stop to ask about every command with nobody at its terminal, and it is the likeliest to fumble reporting back. If the person asks for a cheap or a stronger model, do as they say and tell them which you used.
 - Start a session only for work the person asked for. One task, one session. Do not start several for one request unless the parts are truly separate.
 `.trim();

@@ -628,15 +628,22 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   differs: a missing row is `undefined` in Node and `null` in Bun. Two test runs must both
   be green: `pnpm test` (Node, real module) and
   `bunx --bun vitest run --config vitest.bun.config.ts` (Bun, the stand-in).
-- **Embedded, nothing reaches a session, a terminal, a repo or the browser**: the tools
+- **Embedded, nothing reaches a session, a terminal or the browser**: the tools
   (`appTools.ts` `embedded`), the routes (`isBlockedWhenEmbedded`) and their timers. Rooms'
-  agents drive tmux on Conduit's own socket and have leads read repos; neither passes the
-  input gate or the private-session rules. To give an agent one of these back, route it
-  through Conduit's own doors (`write_machine`, `session_is_private`), not around them.
-  The one thing given back so far is a project's Lead, and it came back that way: it
-  reaches sessions only through Conduit's fleet server and reads a repo behind a guard fed
-  by Conduit's private rule (see "Where the project Lead lives"). Rooms' own session tools
-  stay off for it too.
+  agents drive tmux on Conduit's own socket; that does not pass the input gate or the
+  private-session rules. To give an agent one of these back, route it through Conduit's own
+  doors (`write_machine`, `session_is_private`), not around them. A project's Lead came back
+  that way: it reaches sessions only through Conduit's fleet server (see "Where the project
+  Lead lives"). Rooms' own session tools stay off for everyone.
+- **Every repo read by the engine leaves private worktrees out, in ONE place**
+  (`leads/access.ts` `guardedAccess`, fed by `DeniedIn` from `main.ts`, which reads
+  Conduit's state afresh each time). A reply, an answer to another agent (`ask_lead`), a
+  brief and a persona all go through it; when Conduit's state cannot be read the repo is
+  not read at all. That guard is what let `ask_lead`, `read_brief` and `write_briefs` be
+  offered to a hired agent inside Conduit: without them it knew project names and nothing
+  else. A new wake that reads a repo must take its access from `guardedAccess` or
+  `createAccessOf`, never build `{ kind: "repo" }` by hand. A private session with no
+  worktree runs in the project root and cannot be kept out (same limit as root chat).
 - **The engine writes only under `<dataDir>/agents/`.** It reads `state.json` and must
   never write there or beside it (the orphan-sweep rule).
 - **Started by the window, not by Rust at launch**: the Agents section's first read calls
@@ -3947,9 +3954,12 @@ the agents engine (the Claude Agent SDK) and is shown as a chat, not a terminal.
   exactly those tools and a test compares the two lists on the engine side; nothing ties
   that list to `fleet_caller.rs` across the two languages. Changing `LEAD_REFUSED` or
   adding a fleet tool means reading `LEAD_FLEET_TOOLS` again by hand.
-- **A Lead turn gets no Rooms app tools** (`appTools: []`): no notes, tracker, docs, and
-  none of Rooms' tmux session tools. File reads and the fleet server are the whole
-  surface. That is why the chat has no Notes tab.
+- **A Lead turn gets the tracker's tools and no other app tool** (`appTools.forConduitLead`,
+  budget `LEAD_REPLY.trackerCalls`): `list_tasks`, `read_task`, `create_task`,
+  `update_task`, `comment_on_task`, the Work page's tasks. No notes, no docs, none of Rooms'
+  tmux session tools; that is why the chat has no Notes tab. Its prompt tells it the tracker
+  is not the project's task board (`task_list`/`task_get` on the fleet server): the names
+  are close and the two are different stores.
 - **The fleet server is in the Lead's allowed tools**, unlike machines and app control.
   The engine runs `permissionMode: "dontAsk"` with no terminal to ask in, so a tool not
   allowed is a tool refused. What bounds it instead is the server's own rules: the worker

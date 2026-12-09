@@ -40,7 +40,7 @@ const toolsNamedIn = (prompt: string) =>
   ]);
 
 /** Words that promise what an agent inside Conduit does not have. */
-const NOT_IN_CONDUIT = /Conduit Rooms|\brooms?\b|ask_lead|a lead's summary|start_session|message_session|list_sessions|read_session|read_brief|write_briefs|write_artifact|browser_|artifact|tags? you|@arlo/i;
+const NOT_IN_CONDUIT = /Conduit Rooms|\brooms?\b|a lead's summary|start_session|message_session|list_sessions|read_session|write_artifact|browser_|artifact|tags? you|@arlo/i;
 
 describe("what a hired agent is told inside Conduit", () => {
   beforeEach(() => setPromptsHost(true));
@@ -63,7 +63,7 @@ describe("what a hired agent is told inside Conduit", () => {
     }
   });
 
-  it("says nothing of rooms, of asking a lead, of sessions it could start, or of pages", () => {
+  it("says nothing of rooms, of sessions it could start, or of pages", () => {
     for (const prompt of Object.values(prompts())) expect(prompt).not.toMatch(NOT_IN_CONDUIT);
     expect(scheduledPrompt(agent, { title: "Daily", prompt: "Look." }, [], new Date(0))).not.toMatch(NOT_IN_CONDUIT);
   });
@@ -71,6 +71,7 @@ describe("what a hired agent is told inside Conduit", () => {
   it("says where it is and that it cannot reach a session", () => {
     expect(prompts().chat).toContain("You are in Conduit,");
     expect(prompts().chat).toMatch(/You cannot start one, see one, read what one wrote, or send one anything/);
+    expect(prompts().chat).toMatch(/ask_lead puts one question to a project's Lead/);
   });
 
   it("is not handed the titles of docs no tool of its can read", () => {

@@ -5,6 +5,17 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — a hired agent can ask a project's Lead, and have project briefs written.** A
+  hired agent used to know your projects by name only, and had no way to learn more. It can
+  now put a question to a project's Lead, which reads the code to answer; read a project's
+  whole brief; and have the Leads of projects with no brief write theirs. It still cannot
+  open a file, run a command, or reach a session itself.
+- **Added — a project's Lead can use the Work page's tasks.** It can list, read, create,
+  update and comment on tasks, so a task handed to a Lead is moved and commented on by the
+  Lead that took it.
+- **Fixed — a project brief or a persona could read a private session's worktree.** Only the
+  Lead's own replies kept out of them. Every read of a repo by an agent now leaves private
+  sessions' worktrees out, and reads nothing when Conduit cannot say which they are.
 - **Fixed — an agent's letter sat at the corner of its avatar.** The letter is now drawn in
   the middle of the box, and is no smaller than 8px, so a sidebar avatar can be read.
 - **Fixed — a task could only be dragged into a column that already held one.** On the Work

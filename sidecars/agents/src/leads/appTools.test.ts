@@ -157,12 +157,19 @@ describe("who gets which app tools", () => {
 });
 
 describe("inside Conduit", () => {
-  // Conduit decides who may read a session or a project (private sessions, the input
-  // gate). Until these tools go through Conduit's own doors, an agent there has none
-  // that reach a session or a repo.
-  it("gives a hired agent its notes, its memory, the tracker and docs, and nothing that reaches a session or a repo", () => {
+  // Conduit decides who may reach a session (private sessions, the input gate), so an
+  // agent there has no tool that does. It can ask a lead and have briefs written: those
+  // read a repo through the guard that leaves private worktrees out (access.ts).
+  it("gives a hired agent its notes, its memory, the tracker, docs and a lead to ask, and nothing that reaches a session", () => {
     const { appTools, agent } = setup(true);
-    expect(names(appTools.for(agent))).toEqual([...DOCS, ...TRACKER, "history", "recall", "save_notes"].sort());
+    expect(names(appTools.for(agent))).toEqual(
+      [...DOCS, ...TRACKER, "ask_lead", "history", "read_brief", "recall", "save_notes", "write_briefs"].sort(),
+    );
+  });
+
+  it("gives a project's Lead the tracker and nothing else of this app's", () => {
+    const { appTools, db } = setup(true);
+    expect(names(appTools.forConduitLead(getProject(db, "p1")!))).toEqual([...TRACKER].sort());
   });
 
   it("offers exactly the tools its prompt there names (prompts.ts EMBEDDED_HIRED_TOOLS)", () => {

@@ -2,7 +2,7 @@ import { describeStep, type Brief, type JoinProgress, type Project, type RepoPro
 import type { Ledger } from "../ledger/ledger";
 import type { Db } from "../store/db";
 import { listProductRepos, reposChangedAt } from "../store/products";
-import { accessFor } from "./access";
+import { guardedAccess, type DeniedIn } from "./access";
 import { BRIEF_LIMITS, cleanBrief, writeFirstBrief } from "./firstBrief";
 import { productBriefPrompt, productBriefSystemPrompt } from "./prompts";
 import { collectText, type LeadRuntime, type OnStep } from "./runtime";
@@ -33,12 +33,14 @@ interface Deps {
   db: Db;
   ledger: Ledger;
   runtime: LeadRuntime;
+  /** Inside Conduit: what in a repo is private and is not read into a brief (access.ts). */
+  deniedIn?: DeniedIn;
 }
 
 /** A product brief is mostly put together from briefs already written. The reads are for checking how repos connect. */
 const PRODUCT_BRIEF_READS = 12;
 
-export function createBriefs({ db, ledger, runtime }: Deps): Briefs {
+export function createBriefs({ db, ledger, runtime, deniedIn }: Deps): Briefs {
   /** One write in flight per speaker, so a persona and a first message never start two. */
   const writing = new Map<string, Promise<Brief>>();
 
@@ -91,7 +93,7 @@ export function createBriefs({ db, ledger, runtime }: Deps): Briefs {
         product,
         repos.map((repo) => ({ repo, brief: ledger.readBrief(repo.id) })),
       ),
-      access: accessFor(db, product, PRODUCT_BRIEF_READS),
+      access: await guardedAccess(db, product, PRODUCT_BRIEF_READS, deniedIn),
       limits: BRIEF_LIMITS,
     });
 
@@ -100,9 +102,12 @@ export function createBriefs({ db, ledger, runtime }: Deps): Briefs {
     return ledger.writeBrief(product.id, cleanBrief(body), "lead");
   }
 
-  function writeProjectBrief(project: Project, report?: ReportJoining): Promise<Brief> {
+  async function writeProjectBrief(project: Project, report?: ReportJoining): Promise<Brief> {
     const onStep: OnStep = (step) => report?.({ doing: describeStep(step, "doing"), repos: [] });
-    return writeFirstBrief(project, runtime, ledger, onStep);
+
+    const denied = deniedIn ? await deniedIn(project) : [];
+    if (denied === null) throw new Error(`Conduit could not say what is private in ${project.displayName}, so its repo was not read.`);
+    return writeFirstBrief(project, runtime, ledger, onStep, denied);
   }
 
   function ensure(project: Project, report?: ReportJoining): Promise<Brief | null> {

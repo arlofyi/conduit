@@ -24,7 +24,7 @@ import { createDocs } from "./docs/docs";
 import { createApp, listen } from "./http/server";
 import { createTerminalStreams } from "./http/terminalStreams";
 import { createSqliteLedger } from "./ledger/sqliteLedger";
-import { createAccessOf } from "./leads/access";
+import { createAccessOf, type DeniedIn } from "./leads/access";
 import { createAgentSdkRuntime } from "./leads/agentSdkRuntime";
 import { createAppTools } from "./leads/appTools";
 import { createBriefs } from "./leads/briefs";
@@ -67,7 +67,17 @@ async function main(): Promise<void> {
   const runtime = createAgentSdkRuntime({ claudePath: config.claudePath });
   const bus = createConversationBus();
   const settings = createSettings({ db, bus });
-  const briefs = createBriefs({ db, ledger, runtime });
+  // Inside Conduit a private session's worktree is read by nobody here: not for a reply,
+  // an answer to another agent, a brief or a persona (leads/access.ts). Asked afresh
+  // each time, because a session can be made private between two messages.
+  const deniedIn: DeniedIn | undefined = config.embedded
+    ? async (repo) => {
+        const projects = await readConduitProjects(config.conduitDataDir).catch(() => null);
+        if (!projects) return null;
+        return projects.find((candidate) => candidate.id === repo.id)?.deniedPaths ?? [];
+      }
+    : undefined;
+  const briefs = createBriefs({ db, ledger, runtime, deniedIn });
 
   const secrets = createSecrets(config.dataDir);
   const signIns = createSignIns({
@@ -80,7 +90,7 @@ async function main(): Promise<void> {
   // What agents are told follows where they run (leads/prompts.ts).
   setPromptsHost(config.embedded);
   const connectors = createConnectors({ db, ledger, secrets, signIns, readTools, openInBrowser, words: hostWords(config.embedded) });
-  const accessOf = createAccessOf(db, connectors);
+  const accessOf = createAccessOf(db, connectors, deniedIn);
 
   // The watcher needs the turns, and the turns need the tools that arm the watcher. So the tools are
   // handed a way to reach it, and it is made once the turns exist.
@@ -211,6 +221,7 @@ async function main(): Promise<void> {
     runtime,
     briefs,
     instructionsOf: (projectId) => getHiredAgent(db, projectId)?.instructions ?? null,
+    deniedIn,
   });
 
   // Jev when its key is set: built for classifying, and faster. Otherwise the local model.
