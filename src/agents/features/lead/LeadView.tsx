@@ -5,6 +5,7 @@ import { Badge, Button, ConfirmModal, ErrorBoundary, Notice, Spinner } from "@ag
 import { Composer } from "@agents/features/conversation/Composer";
 import { ConversationHeader } from "@agents/features/conversation/ConversationHeader";
 import { MessageStream } from "@agents/features/conversation/MessageStream";
+import { ChatWithDock } from "@agents/features/dock/Dock";
 import type { LeadSession } from "./sessionCards";
 import { SessionCardsContext } from "./StartedSessions";
 import { useLead } from "./useLead";
@@ -49,6 +50,7 @@ export function LeadView({
     <SessionCardsContext value={cards}>
     <div className="agents-root tw:flex tw:h-full tw:min-w-0 tw:flex-1 tw:flex-col tw:bg-panel tw:text-ui tw:text-bright">
       {phase.kind === "ready" ? (
+        <ChatWithDock place={`lead:${projectId}`}>
         <LeadChat
           conversationId={phase.conversationId}
           projectId={projectId}
@@ -56,6 +58,7 @@ export function LeadView({
           conductorName={conductorName}
           onRemoveConductor={onRemoveConductor}
         />
+        </ChatWithDock>
       ) : phase.kind === "loading" ? (
         <div role="status" className="tw:m-auto tw:flex tw:items-center tw:gap-2 tw:text-mid">
           <Spinner size={12} />
