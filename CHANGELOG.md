@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.60.2 — 2026-12-09
+
 - **Fixed — The Android app still closed when a Markdown file was opened.** 0.60.1 fixed one
   iPhone-only setting in the formatted preview; a second one stopped the app the same way.
   Both are now iPhone-only, and a test checks every setting the preview passes against what
