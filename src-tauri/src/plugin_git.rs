@@ -60,6 +60,12 @@ pub const TOO_LARGE: &str = "The repository is too large.";
 pub const GIT_FAILED: &str = "Git could not download that repository.";
 pub const SAFE_MODE: &str = "Plugins are off for this launch.";
 pub const NOT_FROM_GIT: &str = "This plugin was not installed from a git address.";
+pub const THIS_COMPUTER: &str = "That address is this computer.";
+/// Appended to an update's error once the plugin was switched off for it.
+pub const TURNED_OFF: &str =
+    "The plugin was turned off; turn it on again to keep using the old version.";
+/// How much of an id or a path from the repository an error shows.
+pub const MAX_SHOWN: usize = 80;
 
 /// Where an installed plugin came from.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -79,8 +85,9 @@ pub struct Source {
 // ---- Pure rules ----
 
 /// PURE. https only, a host, no userinfo ("@" before the host), no whitespace or control
-/// characters, at most 2,048 characters. `allow_file` (tests only) admits `file:///abs`.
-pub fn check_url(url: &str, allow_file: bool) -> Result<(), String> {
+/// characters, at most 2,048 characters, and not this computer. `allow_file` (tests only)
+/// admits `file:///abs`. Returns the address with its scheme in lower case.
+pub fn check_url(url: &str, allow_file: bool) -> Result<String, String> {
     if url.is_empty() {
         return Err("Enter a git address.".into());
     }
@@ -95,18 +102,18 @@ pub fn check_url(url: &str, allow_file: bool) -> Result<(), String> {
     {
         return Err("The address contains spaces or other characters it cannot have.".into());
     }
-    if allow_file {
-        if let Some(path) = url.strip_prefix("file://") {
-            return if path.starts_with('/') && path.len() > 1 {
-                Ok(())
-            } else {
-                Err("A file address must name an absolute folder.".into())
-            };
-        }
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let scheme = scheme.to_ascii_lowercase();
+    if allow_file && scheme == "file" {
+        return if rest.starts_with('/') && rest.len() > 1 {
+            Ok(format!("file://{rest}"))
+        } else {
+            Err("A file address must name an absolute folder.".into())
+        };
     }
-    let Some(rest) = url.strip_prefix("https://") else {
+    if scheme != "https" {
         return Err("Only https:// addresses can be installed.".into());
-    };
+    }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.contains('@') {
         return Err("The address must not contain a user name, password or token.".into());
@@ -124,7 +131,59 @@ pub fn check_url(url: &str, allow_file: bool) -> Result<(), String> {
     if !host_ok {
         return Err("The address has no host.".into());
     }
-    Ok(())
+    if is_this_computer(host) {
+        return Err(THIS_COMPUTER.into());
+    }
+    if odd_number_host(host) {
+        // `127.1`, `2130706433`, `0x7f.1`: forms a resolver may read as a loopback address.
+        return Err("Write a numeric host as four numbers, like 192.0.2.1.".into());
+    }
+    Ok(format!("https://{rest}"))
+}
+
+/// PURE. `localhost`, a loopback or an unspecified address.
+fn is_this_computer(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(v4) = h.parse::<std::net::Ipv4Addr>() {
+        return v4.is_loopback() || v4.is_unspecified();
+    }
+    if let Ok(v6) = h.parse::<std::net::Ipv6Addr>() {
+        return v6.is_loopback()
+            || v6.is_unspecified()
+            || v6
+                .to_ipv4_mapped()
+                .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified());
+    }
+    false
+}
+
+/// PURE. A host made only of numbers (decimal or `0x` hex labels) that is not a plain
+/// dotted quad.
+fn odd_number_host(host: &str) -> bool {
+    let numeric = host.split('.').all(|l| {
+        !l.is_empty()
+            && (l.bytes().all(|b| b.is_ascii_digit())
+                || l.strip_prefix("0x")
+                    .or_else(|| l.strip_prefix("0X"))
+                    .is_some_and(|x| x.bytes().all(|b| b.is_ascii_hexdigit())))
+    });
+    numeric && host.parse::<std::net::Ipv4Addr>().is_err()
+}
+
+/// PURE. Text from the repository (an id, a path, a problem naming one) made safe to show or
+/// log: control characters removed, at most `max` characters.
+pub fn clean_text(s: &str, max: usize) -> String {
+    let kept: String = s.chars().filter(|c| !c.is_control()).collect();
+    if kept.chars().count() <= max {
+        kept
+    } else {
+        let mut cut: String = kept.chars().take(max.saturating_sub(1)).collect();
+        cut.push('…');
+        cut
+    }
 }
 
 /// PURE. A branch or tag: `^[A-Za-z0-9._/-]{1,128}$`, not starting with "-".
@@ -285,7 +344,10 @@ fn check_tree_with(dir: &Path, max_files: usize, max_bytes: u64) -> Result<(), S
             let p = e.path();
             let meta = std::fs::symlink_metadata(&p)
                 .map_err(|_| "The downloaded files cannot be read.")?;
-            let rel = p.strip_prefix(dir).unwrap_or(&p).display().to_string();
+            let rel = clean_text(
+                &p.strip_prefix(dir).unwrap_or(&p).display().to_string(),
+                MAX_SHOWN,
+            );
             let ft = meta.file_type();
             if ft.is_symlink() {
                 return Err(format!(
@@ -416,53 +478,52 @@ fn find_git() -> Result<(PathBuf, Option<String>), GitFailure> {
     Ok((PathBuf::from("git"), None))
 }
 
-/// Environment variables of Conduit's own that would steer git elsewhere. None comes from
-/// the repository; they are removed so the person's shell setup cannot widen what runs.
-const SCRUBBED_ENV: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_SYSTEM",
-    "GIT_SSH",
-    "GIT_SSH_COMMAND",
-    "GIT_PROXY_COMMAND",
-    "GIT_EXEC_PATH",
-    "GIT_TEMPLATE_DIR",
-    "GIT_EXTERNAL_DIFF",
-    "SSH_ASKPASS",
-    "npm_config_prefix",
-];
+/// Removed from git's environment besides every `GIT_*` variable: Conduit's own environment
+/// (never the repository's), cleaned so the person's shell setup cannot widen what runs,
+/// what is trusted or where git looks. Proxy variables (`HTTPS_PROXY` ...) pass through.
+const SCRUBBED_ENV: &[&str] = &["SSH_ASKPASS", "npm_config_prefix", "CURL_HOME", "NETRC"];
 
-/// The git command: its own process group, no inherited descriptors, no window, no prompt,
-/// no config but Conduit's empty file.
-fn git_command(
-    git: &Path,
-    path: Option<&str>,
-    args: &[String],
-    cwd: &Path,
-    gitconfig: &Path,
-) -> Command {
+/// PURE. Whether git's child must not inherit this variable.
+fn scrubbed(name: &str) -> bool {
+    // Windows variable names are case-insensitive.
+    name.to_ascii_uppercase().starts_with("GIT_")
+        || SCRUBBED_ENV.iter().any(|k| k.eq_ignore_ascii_case(name))
+}
+
+/// The empty config file and the empty home folder inside a staging root.
+fn isolation(root: &Path) -> (PathBuf, PathBuf) {
+    (root.join("gitconfig"), root.join("home"))
+}
+
+/// The git command, run in `root` (a staging folder holding `gitconfig` and `home/`, both
+/// empty): its own process group, no inherited descriptors, no window, no prompt, no config
+/// and no home but Conduit's empty ones (`HOME` too, for a git older than 2.32 that ignores
+/// `GIT_CONFIG_GLOBAL`, and so curl reads no `~/.netrc`).
+fn git_command(git: &Path, path: Option<&str>, args: &[String], root: &Path) -> Command {
     use crate::NoWindow;
+    let (gitconfig, home) = isolation(root);
     let mut cmd = Command::new(git);
     cmd.args(args)
-        .current_dir(cwd)
+        .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .no_window();
+    for (k, _) in std::env::vars_os() {
+        if scrubbed(&k.to_string_lossy()) {
+            cmd.env_remove(&k);
+        }
+    }
     for k in SCRUBBED_ENV {
         cmd.env_remove(k);
     }
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", gitconfig)
+        .env("GIT_CONFIG_GLOBAL", &gitconfig)
         .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &home)
         // English messages, so `explain_git_failure` can recognise them.
         .env("LC_ALL", "C");
     if let Some(path) = path {
@@ -483,6 +544,7 @@ fn git_command(
     #[cfg(windows)]
     {
         use crate::agent::UserPath;
+        cmd.env("USERPROFILE", &home);
         cmd.user_path();
     }
     cmd
@@ -538,17 +600,16 @@ struct GitOutput {
     stdout_cut: bool,
 }
 
-/// Runs git to completion within `limit`, killing it (and its group) at the deadline or
-/// once `watch` holds more than `max_bytes`.
+/// Runs git in `root` (see `git_command`) to completion within `limit`, killing it (and its
+/// group) at the deadline or once `watch` holds more than `max_bytes`.
 fn run_git(
     git: &(PathBuf, Option<String>),
     args: &[String],
-    cwd: &Path,
-    gitconfig: &Path,
+    root: &Path,
     limit: Duration,
     watch: Option<(&Path, u64)>,
 ) -> Result<GitOutput, GitFailure> {
-    let mut cmd = git_command(&git.0, git.1.as_deref(), args, cwd, gitconfig);
+    let mut cmd = git_command(&git.0, git.1.as_deref(), args, root);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(GitFailure::NotInstalled),
@@ -636,7 +697,8 @@ fn retry_after_readonly(dir: &Path, _e: std::io::Error) -> std::io::Result<()> {
 
 // ---- Staging ----
 
-/// `plugins/.staging-<uuid>/`: `hooks/` (empty), `gitconfig` (empty), `tree/` (the clone).
+/// `plugins/.staging-<uuid>/`: `hooks/`, `home/` and `gitconfig` (all empty), `tree/` (the
+/// clone).
 /// Removed when dropped, whatever happened.
 struct Staging {
     root: PathBuf,
@@ -649,15 +711,13 @@ impl Staging {
         let made = std::fs::create_dir_all(plugins_dir)
             .and_then(|_| std::fs::create_dir(&staging.root))
             .and_then(|_| std::fs::create_dir(staging.hooks()))
-            .and_then(|_| std::fs::write(staging.gitconfig(), b""));
+            .and_then(|_| std::fs::create_dir(isolation(&staging.root).1))
+            .and_then(|_| std::fs::write(isolation(&staging.root).0, b""));
         made.map_err(|_| "Conduit could not make a folder to download into.".to_string())?;
         Ok(staging)
     }
     fn hooks(&self) -> PathBuf {
         self.root.join("hooks")
-    }
-    fn gitconfig(&self) -> PathBuf {
-        self.root.join("gitconfig")
     }
     fn tree(&self) -> PathBuf {
         self.root.join("tree")
@@ -673,6 +733,8 @@ impl Drop for Staging {
 /// A downloaded and checked plugin, still in its staging folder.
 struct Fetched {
     staging: Staging,
+    /// The address as checked (scheme in lower case).
+    url: String,
     manifest: PluginManifest,
     manifest_raw: Vec<u8>,
     commit: String,
@@ -686,7 +748,8 @@ fn fetch(
     git_ref: Option<&str>,
     allow_file: bool,
 ) -> Result<Fetched, String> {
-    check_url(url, allow_file)?;
+    let url = check_url(url, allow_file)?;
+    let url = url.as_str();
     if let Some(r) = git_ref {
         if !check_ref(r) {
             return Err("That branch or tag name is not valid.".into());
@@ -696,13 +759,11 @@ fn fetch(
     let staging = Staging::new(plugins_dir)?;
     let tree = staging.tree();
     let hooks = staging.hooks();
-    let cfg = staging.gitconfig();
     let args = clone_args(url, git_ref, &tree, &hooks, allow_file);
     run_git(
         &git,
         &args,
         &staging.root,
-        &cfg,
         Duration::from_secs(CLONE_SECS),
         Some((&tree, MAX_TREE_BYTES * 2)),
     )
@@ -720,7 +781,6 @@ fn fetch(
             &git,
             &a,
             &staging.root,
-            &cfg,
             Duration::from_secs(READ_SECS),
             None,
         )
@@ -740,7 +800,8 @@ fn fetch(
     }
     if let Some(link) = symlinks_in_listing(&listing.stdout).first() {
         return Err(format!(
-            "The repository contains a symbolic link ({link}), which a plugin may not have."
+            "The repository contains a symbolic link ({}), which a plugin may not have.",
+            clean_text(link, MAX_SHOWN)
         ));
     }
 
@@ -757,25 +818,29 @@ fn fetch(
         .map_err(|_| "The repository's manifest.json cannot be read.".to_string())?;
     let text = std::str::from_utf8(&manifest_raw)
         .map_err(|_| "The repository's manifest.json is not text.".to_string())?;
-    let manifest = parse_manifest(text)?;
+    let manifest = parse_manifest(text).map_err(|e| clean_text(&e, MAX_PROBLEM))?;
     // Before the id names any path.
     if !is_valid_id(&manifest.id) || manifest.id.starts_with('.') {
         return Err(format!(
             "The plugin id '{}' is not valid: lowercase letters, digits, '.' and '-'.",
-            manifest.id
+            clean_text(&manifest.id, MAX_SHOWN)
         ));
     }
     let problems = crate::plugins::folder_problems(&tree, &manifest, &manifest.id);
     if let Some(first) = problems.into_iter().next() {
-        return Err(first);
+        return Err(clean_text(&first, MAX_PROBLEM));
     }
     Ok(Fetched {
         staging,
+        url: url.to_string(),
         manifest,
         manifest_raw,
         commit,
     })
 }
+
+/// How much of a validation problem (which may quote the manifest) an error shows.
+const MAX_PROBLEM: usize = 200;
 
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
@@ -794,7 +859,8 @@ fn write_source(dir: &Path, source: &Source) -> Result<(), String> {
 
 /// Moves `from` to `to`, never replacing anything there. The check and the rename are two
 /// steps, so the result is checked too: on unix a rename onto an EMPTY folder that appeared
-/// in between succeeds, which is why `to` must then hold exactly the manifest staged.
+/// in between succeeds, which is why `to` must then hold exactly the manifest staged. If it
+/// does not, what the rename put there is removed.
 fn place(from: &Path, to: &Path, manifest_raw: &[u8]) -> Result<(), String> {
     let taken = || "A folder with that plugin's id appeared while it was installing.".to_string();
     if std::fs::symlink_metadata(to).is_ok() {
@@ -803,7 +869,55 @@ fn place(from: &Path, to: &Path, manifest_raw: &[u8]) -> Result<(), String> {
     std::fs::rename(from, to).map_err(|_| taken())?;
     match std::fs::read(to.join("manifest.json")) {
         Ok(bytes) if bytes == manifest_raw => Ok(()),
-        _ => Err(taken()),
+        _ => {
+            let _ = remove_tree(to);
+            Err(taken())
+        }
+    }
+}
+
+fn copy_file(from: &Path, to: &Path) -> std::io::Result<u64> {
+    std::fs::copy(from, to)
+}
+
+/// The two filesystem steps of a swap, replaceable in tests to make them fail.
+pub(crate) struct Seams {
+    pub place: fn(&Path, &Path, &[u8]) -> Result<(), String>,
+    pub copy: fn(&Path, &Path) -> std::io::Result<u64>,
+}
+
+/// What production uses.
+pub(crate) const REAL: Seams = Seams {
+    place,
+    copy: copy_file,
+};
+
+// ---- One operation per plugin id at a time ----
+
+static BUSY: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+static FREED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Held while a plugin's folder is being installed, updated or removed.
+pub(crate) struct IdLock(String);
+
+/// Waits until no install, update or removal of `id` is running, then holds `id` until the
+/// returned guard drops. Two plugins never wait on each other.
+pub(crate) fn lock_id(id: &str) -> IdLock {
+    let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    while busy.contains(id) {
+        busy = FREED.wait(busy).unwrap_or_else(|e| e.into_inner());
+    }
+    busy.insert(id.to_string());
+    IdLock(id.to_string())
+}
+
+impl Drop for IdLock {
+    fn drop(&mut self) {
+        BUSY.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+        FREED.notify_all();
     }
 }
 
@@ -819,15 +933,19 @@ pub fn install_in(
 ) -> Result<String, String> {
     let f = fetch(plugins_dir, url, git_ref, allow_file)?;
     let id = f.manifest.id.clone();
+    let _lock = lock_id(&id);
     let dest = plugins_dir.join(&id);
     if installed(&id) || std::fs::symlink_metadata(&dest).is_ok() {
-        return Err(format!("A plugin with the id '{id}' is already installed."));
+        return Err(format!(
+            "A plugin with the id '{}' is already installed.",
+            clean_text(&id, MAX_SHOWN)
+        ));
     }
     let tree = f.staging.tree();
     write_source(
         &tree,
         &Source {
-            url: url.to_string(),
+            url: f.url.clone(),
             r#ref: git_ref.unwrap_or("").to_string(),
             commit: f.commit.clone(),
             installed_at: now_secs(),
@@ -841,18 +959,18 @@ pub fn install_in(
 /// Replaces an installed plugin's folder with a fresh clone of its recorded source; carries
 /// data.json over; restores the old folder on any failure.
 pub fn update_in(plugins_dir: &Path, id: &str, allow_file: bool) -> Result<(), String> {
-    update_with(plugins_dir, id, allow_file, &|| {})
+    update_with(plugins_dir, id, allow_file, &|| {}, &REAL)
 }
 
 /// `update_in`, calling `before_swap` after the download is checked and before the old
-/// folder is touched: the command stops the plugin's service there (and waits for it), so
-/// the old version keeps running through the download and nothing runs from a folder that
-/// is being moved.
+/// folder is touched (the command switches the plugin off and stops its service there), so
+/// the old version keeps running through the download.
 pub(crate) fn update_with(
     plugins_dir: &Path,
     id: &str,
     allow_file: bool,
     before_swap: &dyn Fn(),
+    seams: &Seams,
 ) -> Result<(), String> {
     if !is_valid_id(id) {
         return Err("invalid plugin id".into());
@@ -864,7 +982,7 @@ pub(crate) fn update_with(
     if f.manifest.id != id {
         return Err(format!(
             "The new version's id is '{}', not '{id}', so it is a different plugin.",
-            f.manifest.id
+            clean_text(&f.manifest.id, MAX_SHOWN)
         ));
     }
     let tree = f.staging.tree();
@@ -876,24 +994,44 @@ pub(crate) fn update_with(
             ..source
         },
     )?;
+    swap_in(
+        plugins_dir,
+        &dir,
+        &tree,
+        &f.manifest_raw,
+        before_swap,
+        seams,
+    )
+}
 
+/// Puts the staged `tree` in place of `dir`: `before_swap`, then `dir` aside as `.old-*`,
+/// `tree` in, `data.json` carried over, the old folder deleted. Any failure after `dir`
+/// moved puts it back as it was.
+fn swap_in(
+    plugins_dir: &Path,
+    dir: &Path,
+    tree: &Path,
+    manifest_raw: &[u8],
+    before_swap: &dyn Fn(),
+    seams: &Seams,
+) -> Result<(), String> {
     before_swap();
     let old = plugins_dir.join(format!(".old-{}", uuid::Uuid::new_v4()));
-    std::fs::rename(&dir, &old)
+    std::fs::rename(dir, &old)
         .map_err(|_| "Conduit could not move the installed version aside.".to_string())?;
     let put_back = |why: String| -> String {
-        if std::fs::symlink_metadata(&dir).is_ok() {
-            let _ = remove_tree(&dir);
+        if std::fs::symlink_metadata(dir).is_ok() {
+            let _ = remove_tree(dir);
         }
-        let _ = std::fs::rename(&old, &dir);
+        let _ = std::fs::rename(&old, dir);
         why
     };
-    if let Err(e) = place(&tree, &dir, &f.manifest_raw) {
+    if let Err(e) = (seams.place)(tree, dir, manifest_raw) {
         return Err(put_back(e));
     }
     let data = old.join("data.json");
     if std::fs::symlink_metadata(&data).is_ok_and(|m| m.is_file())
-        && std::fs::copy(&data, dir.join("data.json")).is_err()
+        && (seams.copy)(&data, &dir.join("data.json")).is_err()
     {
         return Err(put_back(
             "Conduit could not carry the plugin's saved data over.".into(),
@@ -902,6 +1040,40 @@ pub(crate) fn update_with(
     // Left behind if this fails; the startup sweep takes it.
     let _ = remove_tree(&old);
     Ok(())
+}
+
+/// The command's update: before the old folder moves, the plugin's record (if it has one)
+/// is switched off and out of developer mode, for every runtime, and its service stopped
+/// (`stop`). Nothing of the new version can then run until the person turns it on, which
+/// for an app plugin means approving its new files. Approval and grants are kept. A failure
+/// after that point leaves the plugin off, and its error says so.
+pub(crate) fn update_for_store(
+    store: &crate::store::Store,
+    plugins_dir: &Path,
+    id: &str,
+    allow_file: bool,
+    stop: &dyn Fn(),
+    seams: &Seams,
+) -> Result<(), String> {
+    let turned_off = std::cell::Cell::new(false);
+    let before = || {
+        if store.list_plugins().iter().any(|r| r.id == id) {
+            store.update_plugin_record(id, |r| {
+                r.enabled = false;
+                r.dev = false;
+            });
+        }
+        turned_off.set(true);
+        crate::plugin_agent::invalidate();
+        stop();
+    };
+    update_with(plugins_dir, id, allow_file, &before, seams).map_err(|e| {
+        if turned_off.get() {
+            format!("{e} {TURNED_OFF}")
+        } else {
+            e
+        }
+    })
 }
 
 /// Removes leftover ".staging-*" and ".old-*" folders. An `.old-*` folder whose plugin is
@@ -940,9 +1112,22 @@ pub fn sweep(plugins_dir: &Path) {
 
 // ---- Commands ----
 
+/// PURE. What the log keeps of a failure: its sentence, without git's own last line (which
+/// can name a host). The person still sees the whole message.
+fn log_class(reason: &str) -> &str {
+    if reason.starts_with(GIT_FAILED) {
+        GIT_FAILED
+    } else {
+        reason
+    }
+}
+
 fn log_failure(what: &str, reason: &str) {
-    // `reason` never holds the address: every text built here scrubs it.
-    crate::diag::warn("plugins", format!("plugin {what} failed: {reason}"));
+    // Never the address: every text built here scrubs it, and git's line is dropped.
+    crate::diag::warn(
+        "plugins",
+        format!("plugin {what} failed: {}", log_class(reason)),
+    );
 }
 
 /// Installs a plugin from a public https git address. Returns its id. The plugin arrives
@@ -962,8 +1147,7 @@ pub async fn plugin_install_git(
         let git_ref = git_ref
             .map(|r| r.trim().to_string())
             .filter(|r| !r.is_empty());
-        let records = store.list_plugins();
-        let installed = |id: &str| records.iter().any(|r| r.id == id);
+        let installed = |id: &str| store.list_plugins().iter().any(|r| r.id == id);
         let result = install_in(
             &crate::plugins::plugins_dir(),
             &url,
@@ -981,26 +1165,38 @@ pub async fn plugin_install_git(
     .map_err(|e| format!("install task failed: {e}"))?
 }
 
-/// Updates a plugin installed from git to its source's latest commit. Its record is left
-/// as it is: the files changed, so the approval no longer matches and nothing of the new
-/// version runs until the person approves it again.
+/// Updates a plugin installed from git to its source's latest commit. Before its folder is
+/// touched the plugin is switched off and out of developer mode and its service stopped
+/// (`update_for_store`): the person turns it on again, approving the new files.
 #[tauri::command]
-pub async fn plugin_update_git(id: String, app: tauri::AppHandle) -> Result<(), String> {
+pub async fn plugin_update_git(
+    id: String,
+    app: tauri::AppHandle,
+    store: tauri::State<'_, Arc<crate::store::Store>>,
+) -> Result<(), String> {
     if crate::plugin_app::safe_mode() {
         return Err(SAFE_MODE.into());
     }
     if !is_valid_id(&id) {
         return Err("invalid plugin id".into());
     }
+    let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _lock = lock_id(&id);
         let stop = || crate::plugin_service::stop_now(&app, &id);
-        let result = update_with(&crate::plugins::plugins_dir(), &id, false, &stop);
+        let result = update_for_store(
+            &store,
+            &crate::plugins::plugins_dir(),
+            &id,
+            false,
+            &stop,
+            &REAL,
+        );
         if let Err(e) = &result {
             log_failure("update", e);
         }
         crate::plugin_agent::invalidate();
-        // Brings the registry back in line: the old version's service, if a failure put
-        // it back, starts again; the new version's does not (its hash is not approved).
+        // Brings the registry in line with the record, which is now off.
         crate::plugin_service::sync_soon(&app);
         result
     })
@@ -1040,6 +1236,86 @@ mod tests {
         assert_eq!(long.chars().count(), 2_049);
         assert!(check_url(&long, false).is_err());
         assert!(check_url(&long[..long.len() - 1], false).is_ok());
+    }
+
+    #[test]
+    fn check_url_normalises_the_scheme_and_refuses_this_computer() {
+        assert_eq!(
+            check_url("HTTPS://GitHub.com/A/b", false).unwrap(),
+            "https://GitHub.com/A/b"
+        );
+        assert_eq!(
+            check_url("HtTpS://h.io/x", false).unwrap(),
+            "https://h.io/x"
+        );
+        assert!(check_url("HTTP://h.io/x", false).is_err());
+        for here in [
+            "https://localhost/a",
+            "https://LOCALHOST:8443/a",
+            "https://localhost./a",
+            "https://x.localhost/a",
+            "https://127.0.0.1/a",
+            "https://127.9.8.7:443/a",
+            "https://0.0.0.0/a",
+            "https://[::1]/a",
+            "https://[::]/a",
+            "https://[::ffff:127.0.0.1]/a",
+        ] {
+            assert_eq!(check_url(here, false).unwrap_err(), THIS_COMPUTER, "{here}");
+        }
+        for odd in [
+            "https://127.1/a",
+            "https://2130706433/a",
+            "https://0x7f.1/a",
+            "https://0177.0.0.1/a",
+        ] {
+            assert!(check_url(odd, false).is_err(), "{odd}");
+        }
+        assert!(check_url("https://192.0.2.1/a", false).is_ok());
+        assert!(check_url("https://[2001:db8::1]/a", false).is_ok());
+        assert!(check_url("https://1password.example/a", false).is_ok());
+    }
+
+    #[test]
+    fn clean_text_caps_and_strips() {
+        assert_eq!(clean_text("a\u{1b}[31mb\nc", 80), "a[31mbc");
+        let long = "x".repeat(200);
+        let c = clean_text(&long, MAX_SHOWN);
+        assert_eq!(c.chars().count(), MAX_SHOWN);
+        assert!(c.ends_with('…'));
+        assert_eq!(clean_text("short", 80), "short");
+    }
+
+    #[test]
+    fn the_log_keeps_only_the_sentence() {
+        let full = format!("{GIT_FAILED} unable to access (address) Could not resolve host: x.io");
+        assert_eq!(log_class(&full), GIT_FAILED);
+        assert_eq!(log_class(NEEDS_SIGN_IN), NEEDS_SIGN_IN);
+    }
+
+    #[test]
+    fn every_git_variable_is_scrubbed() {
+        for k in [
+            "GIT_ALLOW_PROTOCOL",
+            "GIT_SSL_NO_VERIFY",
+            "GIT_SSL_CAINFO",
+            "GIT_TRACE_CURL",
+            "git_dir",
+            "SSH_ASKPASS",
+            "npm_config_prefix",
+            "NETRC",
+        ] {
+            assert!(scrubbed(k), "{k}");
+        }
+        for k in [
+            "HTTPS_PROXY",
+            "https_proxy",
+            "NO_PROXY",
+            "PATH",
+            "GITHUB_TOKEN_X",
+        ] {
+            assert!(!scrubbed(k), "{k}");
+        }
     }
 
     #[test]
@@ -1257,7 +1533,7 @@ mod tests {
     }
 
     #[test]
-    fn sweep_removes_leftovers_and_puts_back_an_orphaned_old_folder() {
+    fn sweep_removes_leftovers_and_keeps_what_is_installed() {
         let p = temp("sweep");
         std::fs::create_dir_all(p.join(".staging-1/tree")).unwrap();
         std::fs::create_dir_all(p.join(".old-2")).unwrap();
@@ -1321,8 +1597,9 @@ mod tests {
     fn a_download_is_killed_at_the_deadline_or_the_size_limit() {
         let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let d = temp("kill");
-        let cfg = d.join("gitconfig");
+        let (cfg, home) = isolation(&d);
         std::fs::write(&cfg, b"").unwrap();
+        std::fs::create_dir_all(&home).unwrap();
         let sh = (PathBuf::from("/bin/sh"), None);
         let args = |s: &str| vec!["-c".to_string(), s.to_string()];
 
@@ -1330,14 +1607,7 @@ mod tests {
         let pidfile = d.join("pid");
         let script = format!("/bin/sleep 30 & echo $! > '{}'; wait", pidfile.display());
         let started = Instant::now();
-        let r = run_git(
-            &sh,
-            &args(&script),
-            &d,
-            &cfg,
-            Duration::from_millis(800),
-            None,
-        );
+        let r = run_git(&sh, &args(&script), &d, Duration::from_millis(800), None);
         assert!(matches!(r, Err(GitFailure::TimedOut)), "{r:?}");
         assert!(started.elapsed() < Duration::from_secs(10));
         let pid: i32 = std::fs::read_to_string(&pidfile)
@@ -1362,7 +1632,6 @@ mod tests {
             &sh,
             &args(&fill),
             &d,
-            &cfg,
             Duration::from_secs(20),
             Some((&tree, 1024 * 1024)),
         );
@@ -1374,7 +1643,6 @@ mod tests {
             &sh,
             &args("echo 'fatal: nope' >&2; exit 3"),
             &d,
-            &cfg,
             Duration::from_secs(5),
             None,
         );
@@ -1382,31 +1650,304 @@ mod tests {
             matches!(&r, Err(GitFailure::Exit(e)) if e.contains("fatal: nope")),
             "{r:?}"
         );
-        let ok = run_git(
-            &sh,
-            &args("echo hi"),
-            &d,
-            &cfg,
-            Duration::from_secs(5),
-            None,
-        )
-        .unwrap();
+        let ok = run_git(&sh, &args("echo hi"), &d, Duration::from_secs(5), None).unwrap();
         assert_eq!(ok.stdout, b"hi\n");
-        // The child saw Conduit's hardened environment.
+        // The child saw Conduit's hardened environment, and none of the parent's `GIT_*`.
+        let planted = [
+            ("GIT_ALLOW_PROTOCOL", "file"),
+            ("GIT_SSL_NO_VERIFY", "1"),
+            ("GIT_TRACE", "1"),
+            ("HTTPS_PROXY", "http://proxy.invalid:3128"),
+        ];
+        let before: Vec<_> = planted
+            .iter()
+            .map(|(k, _)| (*k, std::env::var_os(k)))
+            .collect();
+        for (k, v) in planted {
+            std::env::set_var(k, v);
+        }
         let env = run_git(
             &sh,
-            &args("echo \"$GIT_TERMINAL_PROMPT|$GIT_CONFIG_NOSYSTEM|$GIT_CONFIG_GLOBAL|${GIT_ASKPASS-unset}|${npm_config_prefix-unset}\""),
+            &args("echo \"$GIT_TERMINAL_PROMPT|$GIT_CONFIG_NOSYSTEM|$GIT_CONFIG_GLOBAL|${GIT_ASKPASS-unset}|${npm_config_prefix-unset}|$HOME|$XDG_CONFIG_HOME|$HTTPS_PROXY\"; env"),
             &d,
-            &cfg,
             Duration::from_secs(5),
             None,
+        );
+        for (k, v) in before {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+        let env = String::from_utf8_lossy(&env.unwrap().stdout).into_owned();
+        assert_eq!(
+            env.lines().next().unwrap(),
+            format!(
+                "0|1|{}||unset|{}|{}|http://proxy.invalid:3128",
+                cfg.display(),
+                home.display(),
+                home.display()
+            )
+        );
+        for gone in ["GIT_ALLOW_PROTOCOL=", "GIT_SSL_NO_VERIFY=", "GIT_TRACE="] {
+            assert!(
+                !env.lines().any(|l| l.starts_with(gone)),
+                "{gone} passed through"
+            );
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A plugin folder and a staged tree for `swap_in`.
+    fn swap_fixture(what: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let p = temp(what);
+        let dir = p.join("plug");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), b"OLD").unwrap();
+        std::fs::write(dir.join("data.json"), b"{\"n\":1}").unwrap();
+        let tree = p.join(".staging-t").join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("manifest.json"), b"NEW").unwrap();
+        (p, dir, tree)
+    }
+
+    fn names(p: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(p)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn failing_place(_: &Path, _: &Path, _: &[u8]) -> Result<(), String> {
+        Err("place failed".into())
+    }
+
+    fn failing_copy(_: &Path, _: &Path) -> std::io::Result<u64> {
+        Err(std::io::Error::other("copy failed"))
+    }
+
+    #[test]
+    fn swap_runs_before_swap_first_and_carries_data_over() {
+        let (p, dir, tree) = swap_fixture("swap-ok");
+        let saw_old = std::cell::Cell::new(false);
+        let before = || saw_old.set(dir.join("manifest.json").is_file());
+        swap_in(&p, &dir, &tree, b"NEW", &before, &REAL).unwrap();
+        assert!(saw_old.get(), "before_swap ran after the old folder moved");
+        assert_eq!(std::fs::read(dir.join("manifest.json")).unwrap(), b"NEW");
+        assert_eq!(std::fs::read(dir.join("data.json")).unwrap(), b"{\"n\":1}");
+        assert_eq!(
+            names(&p),
+            vec![".staging-t".to_string(), "plug".to_string()]
+        );
+        std::fs::remove_dir_all(&p).unwrap();
+    }
+
+    #[test]
+    fn a_failed_place_puts_the_old_folder_back() {
+        let (p, dir, tree) = swap_fixture("swap-place");
+        let seams = Seams {
+            place: failing_place,
+            copy: copy_file,
+        };
+        assert_eq!(
+            swap_in(&p, &dir, &tree, b"NEW", &|| {}, &seams).unwrap_err(),
+            "place failed"
+        );
+        assert_eq!(std::fs::read(dir.join("manifest.json")).unwrap(), b"OLD");
+        assert!(dir.join("data.json").is_file());
+        assert!(
+            !names(&p).iter().any(|n| n.starts_with(".old-")),
+            "{:?}",
+            names(&p)
+        );
+        std::fs::remove_dir_all(&p).unwrap();
+    }
+
+    #[test]
+    fn a_failed_data_copy_puts_the_old_folder_back() {
+        let (p, dir, tree) = swap_fixture("swap-copy");
+        let seams = Seams {
+            place,
+            copy: failing_copy,
+        };
+        let e = swap_in(&p, &dir, &tree, b"NEW", &|| {}, &seams).unwrap_err();
+        assert!(e.contains("saved data"), "{e}");
+        assert_eq!(std::fs::read(dir.join("manifest.json")).unwrap(), b"OLD");
+        assert_eq!(std::fs::read(dir.join("data.json")).unwrap(), b"{\"n\":1}");
+        assert!(
+            !names(&p).iter().any(|n| n.starts_with(".old-")),
+            "{:?}",
+            names(&p)
+        );
+        std::fs::remove_dir_all(&p).unwrap();
+    }
+
+    #[test]
+    fn the_id_lock_serialises_one_id_only() {
+        let a = lock_id("lock-test-a");
+        // Another id is not held up.
+        drop(lock_id("lock-test-b"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = std::thread::spawn(move || {
+            let _b = lock_id("lock-test-a");
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(a);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        h.join().unwrap();
+    }
+
+    // ---- With the real git (skipped, saying so, where there is none) ----
+
+    #[cfg(unix)]
+    fn have_git() -> bool {
+        let ok = Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !ok {
+            eprintln!("NOTICE: git is not on PATH; skipping a plugin_git test");
+        }
+        ok
+    }
+
+    #[cfg(unix)]
+    fn test_git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    fn plugin_repo(root: &Path, id: &str) -> PathBuf {
+        let r = root.join("repo");
+        std::fs::create_dir_all(&r).unwrap();
+        test_git(&r, &["init", "-q", "-b", "main"]);
+        std::fs::write(
+            r.join("manifest.json"),
+            format!(r#"{{"id":"{id}","name":"H","version":"1.0.0","minAppVersion":"0.1.0","runtime":"app","apiVersion":1}}"#),
         )
         .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&env.stdout).trim(),
-            format!("0|1|{}||unset", cfg.display())
+        std::fs::write(r.join("main.js"), "1").unwrap();
+        test_git(&r, &["add", "-A"]);
+        test_git(&r, &["commit", "-q", "-m", "one"]);
+        r
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_itself_refuses_a_file_address_with_the_production_argv() {
+        let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        if !have_git() {
+            return;
+        }
+        let root = temp("file-refused");
+        let repo = plugin_repo(&root, "f");
+        let url = format!("file://{}", repo.display());
+        assert!(check_url(&url, false).is_err());
+        let st = root.join("st");
+        let (cfg, home) = isolation(&st);
+        std::fs::create_dir_all(st.join("hooks")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(&cfg, b"").unwrap();
+        let git = find_git().unwrap_or_else(|_| panic!("git"));
+        let args = clone_args(&url, None, &st.join("tree"), &st.join("hooks"), false);
+        let r = run_git(&git, &args, &st, Duration::from_secs(30), None);
+        assert!(
+            matches!(&r, Err(GitFailure::Exit(e)) if e.contains("transport 'file' not allowed")),
+            "{r:?}"
         );
-        std::fs::remove_dir_all(&d).unwrap();
+        assert!(!st.join("tree").join("manifest.json").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_turns_the_plugin_off_and_out_of_developer_mode() {
+        let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        if !have_git() {
+            return;
+        }
+        let root = temp("turn-off");
+        let repo = plugin_repo(&root, "offme");
+        let plugins = root.join("plugins");
+        let url = format!("file://{}", repo.display());
+        install_in(&plugins, &url, None, &|_| false, true).unwrap();
+        let store = crate::store::Store::for_test(&root.join("state"));
+        let on = |s: &crate::store::Store| {
+            s.update_plugin_record("offme", |r| {
+                r.enabled = true;
+                r.dev = true;
+                r.consented_hash = "h".into();
+            })
+        };
+        let rec = |s: &crate::store::Store| {
+            s.list_plugins()
+                .into_iter()
+                .find(|r| r.id == "offme")
+                .unwrap()
+        };
+        std::fs::write(repo.join("main.js"), "2").unwrap();
+        test_git(&repo, &["commit", "-q", "-am", "two"]);
+
+        // Success: off, out of developer mode, approval kept (it no longer matches).
+        on(&store);
+        let stopped = std::cell::Cell::new(false);
+        update_for_store(
+            &store,
+            &plugins,
+            "offme",
+            true,
+            &|| stopped.set(true),
+            &REAL,
+        )
+        .unwrap();
+        let r = rec(&store);
+        assert!(!r.enabled && !r.dev, "{r:?}");
+        assert_eq!(r.consented_hash, "h");
+        assert!(stopped.get());
+        assert_eq!(
+            std::fs::read_to_string(plugins.join("offme/main.js")).unwrap(),
+            "2"
+        );
+
+        // A failure after the swap began: rolled back, still off, and the error says so.
+        on(&store);
+        let seams = Seams {
+            place: failing_place,
+            copy: copy_file,
+        };
+        let e = update_for_store(&store, &plugins, "offme", true, &|| {}, &seams).unwrap_err();
+        assert!(e.ends_with(TURNED_OFF), "{e}");
+        let r = rec(&store);
+        assert!(!r.enabled && !r.dev, "{r:?}");
+        assert_eq!(
+            std::fs::read_to_string(plugins.join("offme/main.js")).unwrap(),
+            "2"
+        );
+
+        // A failure before the swap (no source) leaves the record alone.
+        on(&store);
+        std::fs::remove_file(plugins.join("offme").join(SOURCE_FILE)).unwrap();
+        let e = update_for_store(&store, &plugins, "offme", true, &|| {}, &REAL).unwrap_err();
+        assert_eq!(e, NOT_FROM_GIT);
+        assert!(rec(&store).enabled);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

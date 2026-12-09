@@ -370,3 +370,85 @@ fn sweep_clears_what_a_crash_left() {
     sweep(&fx.plugins());
     assert!(fx.names().is_empty(), "{:?}", fx.names());
 }
+
+/// The central promise, end to end: a hook the PARENT's environment points git at (both
+/// `GIT_TEMPLATE_DIR` and `init.templateDir` in a global config named by
+/// `GIT_CONFIG_GLOBAL`) never runs during an install. A plain clone with the same parent
+/// environment runs it, which proves the trap is armed.
+#[test]
+fn no_hook_runs_during_an_install() {
+    let Some(fx) = Fx::new() else { return };
+    let repo = plugin_repo(&fx, "repo", "hookless");
+    let marker = fx.root.join("hook-ran");
+    let tpl = fx.root.join("template");
+    std::fs::create_dir_all(tpl.join("hooks")).unwrap();
+    let hook = tpl.join("hooks").join("post-checkout");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let global = fx.root.join("global-gitconfig");
+    std::fs::write(
+        &global,
+        format!("[init]\n\ttemplateDir = {}\n", tpl.display()),
+    )
+    .unwrap();
+
+    let planted = [
+        ("GIT_TEMPLATE_DIR", tpl.as_os_str().to_owned()),
+        ("GIT_CONFIG_GLOBAL", global.as_os_str().to_owned()),
+    ];
+    let before: Vec<_> = planted
+        .iter()
+        .map(|(k, _)| (*k, std::env::var_os(k)))
+        .collect();
+    for (k, v) in &planted {
+        std::env::set_var(k, v);
+    }
+
+    // Armed: an ordinary clone in this environment runs the hook.
+    let plain = Command::new("git")
+        .args(["clone", "-q", "--", &fx.url(&repo)])
+        .arg(fx.root.join("plain"))
+        .output()
+        .unwrap();
+    let armed = plain.status.success() && marker.exists();
+    let _ = std::fs::remove_file(&marker);
+
+    let result = install_in(
+        &fx.plugins(),
+        &fx.url(&repo),
+        None,
+        &nothing_installed,
+        true,
+    );
+
+    for (k, v) in before {
+        match v {
+            Some(v) => std::env::set_var(k, v),
+            None => std::env::remove_var(k),
+        }
+    }
+    assert!(
+        armed,
+        "the plain clone did not run the hook: {}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    assert_eq!(result.unwrap(), "hookless");
+    assert!(!marker.exists(), "a hook ran during the install");
+    assert!(fx.plugins().join("hookless/main.js").is_file());
+}
+
+#[test]
+fn an_uppercase_scheme_is_stored_in_lower_case() {
+    let Some(fx) = Fx::new() else { return };
+    let repo = plugin_repo(&fx, "repo", "casey");
+    let url = format!("FILE://{}", repo.display());
+    install_in(&fx.plugins(), &url, None, &nothing_installed, true).unwrap();
+    let source: Source = serde_json::from_slice(
+        &std::fs::read(fx.plugins().join("casey").join(SOURCE_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(source.url, fx.url(&repo));
+}

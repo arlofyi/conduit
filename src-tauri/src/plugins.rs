@@ -651,6 +651,8 @@ pub async fn remove_plugin(
     }
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Never while an install or update of the same plugin is moving its folder.
+        let _lock = crate::plugin_git::lock_id(&id);
         store.update_plugin_record(&id, |r| r.enabled = false);
         crate::plugin_agent::invalidate();
         crate::plugin_service::stop_now(&app, &id);
