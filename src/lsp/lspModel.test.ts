@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  stoppedOwns,
+  stoppedStatus,
   chipFor,
   completionInsert,
   completionKindName,
@@ -61,6 +63,51 @@ describe("when a server may start", () => {
     expect(chipFor("start", status("missing", "npm install -g x"))?.title).toContain("npm install -g x");
     expect(chipFor("start", status("failed", "boom"))?.title).toBe("boom");
     expect(chipFor("start", status("none"))).toBeNull();
+  });
+  it("gives a missing server's install line as text to copy, not only a tooltip", () => {
+    const chip = chipFor("start", status("missing", "npm install -g x"));
+    expect(chip?.command).toBe("npm install -g x");
+    expect(chip?.action).toBe("retry");
+    expect(chip?.actionLabel).toBe("Check again");
+    expect(chipFor("start", status("missing", null))?.command).toBeUndefined();
+  });
+  it("says a stopped server stopped, and offers to start it again", () => {
+    const chip = chipFor("start", stoppedStatus(status("running")));
+    expect(chip?.label).toBe("Language server stopped");
+    expect(chip?.action).toBe("retry");
+    expect(chip?.title).toContain("tsc --lsp");
+    expect(chipFor("start", status("failed", "boom"))?.action).toBe("retry");
+    expect(chipFor("start", status("running"))?.action).toBe("none");
+  });
+});
+
+describe("which files a stopped server held", () => {
+  const held = (root: string, kind: string, pid: number | null = 7): LspStatus => ({
+    ...status("running"),
+    root,
+    kind,
+    pid,
+  });
+  const ts = "typescript-language-server";
+  it("is the server at exactly that root, not one rooted in a subfolder", () => {
+    const stop = { root: "/p", server: ts, pid: 7 };
+    expect(stoppedOwns(held("/p", ts), stop)).toBe(true);
+    // /p/packages/x has its own tsconfig and its own server, which is still running.
+    expect(stoppedOwns(held("/p/packages/x", ts, 9), stop)).toBe(false);
+    expect(stoppedOwns(held("/p", "rust-analyzer", 8), stop)).toBe(false);
+  });
+  it("compares the root as sent, so a backslash root matches itself", () => {
+    const root = "C:\\work\\p";
+    expect(stoppedOwns(held(root, ts), { root, server: ts, pid: 7 })).toBe(true);
+  });
+  it("does not let a late stop of the old server forget its replacement's files", () => {
+    expect(stoppedOwns(held("/p", ts, 12), { root: "/p", server: ts, pid: 7 })).toBe(false);
+    // An older host sends no pid: root and kind decide.
+    expect(stoppedOwns(held("/p", ts, 12), { root: "/p", server: ts })).toBe(true);
+  });
+  it("holds nothing without a running status that names its server", () => {
+    expect(stoppedOwns(status("running"), { root: "/p", server: ts })).toBe(false);
+    expect(stoppedOwns({ ...held("/p", ts), state: "failed" }, { root: "/p", server: ts, pid: 7 })).toBe(false);
   });
 });
 

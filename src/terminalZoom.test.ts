@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { LIVE_ZOOM_MIN, MAX_ZOOM } from "./canvas";
-import { FONT_LADDER, fontForZoom, rungsFor, snapZoom } from "./terminalZoom";
+import { CARD_H, CARD_W, LIVE_ZOOM_MIN, MAX_ZOOM, addNodeAt, emptyCanvas } from "./canvas";
+import { FONT_LADDER, fitSnapped, fontForZoom, resetZoom, rungsFor, snapZoom } from "./terminalZoom";
 
 describe("FONT_LADDER", () => {
   it("is strictly ascending integers", () => {
@@ -63,5 +63,53 @@ describe("fontForZoom", () => {
 
   it("returns the smallest rung below the legibility floor", () => {
     expect(fontForZoom(0.1, 13)).toBe(rungsFor(13)[0]);
+  });
+});
+
+describe("fitSnapped", () => {
+  // Two cards far from the board's origin: where the old Fit went wrong.
+  const far = addNodeAt(addNodeAt(emptyCanvas(), "a", "p", 5000, 4000), "b", "p", 6400, 4900);
+  const W = 1400;
+  const H = 900;
+
+  it("lands on a rung", () => {
+    const f = fitSnapped(far, W, H, 13);
+    expect(f.zoom).toBe(snapZoom(f.zoom, 13));
+  });
+
+  it("keeps the middle of the content in the middle of the view", () => {
+    const f = fitSnapped(far, W, H, 13);
+    const midX = (5000 + 6400 + CARD_W) / 2;
+    const midY = (4000 + 4900 + CARD_H) / 2;
+    expect(midX * f.zoom + f.pan.x).toBeCloseTo(W / 2, 6);
+    expect(midY * f.zoom + f.pan.y).toBeCloseTo(H / 2, 6);
+  });
+
+  it("leaves every card inside the view", () => {
+    const f = fitSnapped(far, W, H, 13);
+    for (const n of f.nodes) {
+      expect(n.x * f.zoom + f.pan.x).toBeGreaterThanOrEqual(0);
+      expect((n.x + CARD_W) * f.zoom + f.pan.x).toBeLessThanOrEqual(W);
+      expect(n.y * f.zoom + f.pan.y).toBeGreaterThanOrEqual(0);
+      expect((n.y + CARD_H) * f.zoom + f.pan.y).toBeLessThanOrEqual(H);
+    }
+  });
+});
+
+describe("resetZoom", () => {
+  it("goes to 100% about the middle of the view", () => {
+    const s = { ...emptyCanvas(), zoom: 0.5, pan: { x: -1500, y: -1100 } };
+    // The board point in the middle of an 1000 x 600 view before the reset.
+    const cx = (500 - s.pan.x) / s.zoom;
+    const cy = (300 - s.pan.y) / s.zoom;
+    const out = resetZoom(s, 1000, 600);
+    expect(out.zoom).toBe(1);
+    expect(cx * out.zoom + out.pan.x).toBeCloseTo(500, 6);
+    expect(cy * out.zoom + out.pan.y).toBeCloseTo(300, 6);
+  });
+
+  it("changes nothing at 100%", () => {
+    const s = { ...emptyCanvas(), pan: { x: 3, y: 4 } };
+    expect(resetZoom(s, 1000, 600)).toBe(s);
   });
 });

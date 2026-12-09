@@ -1018,10 +1018,7 @@ export default function App() {
       else if (payload.action === "start") void st.requestSessionStart(projectId, sessionId);
       else if (payload.action === "delete") void st.removeSession(projectId, sessionId);
       else if (payload.action === "restart") {
-        void (async () => {
-          await st.stopSession(projectId, sessionId);
-          await useStore.getState().startSession(projectId, sessionId);
-        })();
+        void st.restartSession(projectId, sessionId);
       } else if (payload.action === "rename" && payload.name) {
         void st.renameSession(projectId, sessionId, payload.name);
       }

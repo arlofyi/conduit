@@ -7,6 +7,9 @@ import { usePoint } from "../extensions/usePoint";
 import { menuItemsFor } from "../extensions/select";
 import { PluginMenuItems } from "../plugins/app/menuItems";
 import { desktopOs, revealLabel } from "../platform";
+// Separator-aware, so a path made here string-compares equal to the ones the tree lists
+// (Windows lists backslashes; a "/"-joined twin keyed a second tab for the same file).
+import { atOrUnder, canMoveInto, isUnder, joinPath } from "../paths";
 
 export interface DirEntry {
   name: string;
@@ -17,9 +20,6 @@ export interface DirEntry {
 type Pending = { parentDir: string; kind: "file" | "dir" } | null;
 type Menu = { x: number; y: number; entry: DirEntry | null } | null;
 
-function joinPath(dir: string, name: string): string {
-  return `${dir.replace(/\/+$/, "")}/${name}`;
-}
 
 // Shared context threaded down the recursive tree (avoids prop drilling churn).
 interface TreeCtx {
@@ -122,7 +122,7 @@ export function FileTree({
     // FileTree remount (Files/Changes toggle, Refresh, the 2.5s git poll), hijacking
     // the user's expansion state and scroll position forever.
     const done = () => useStore.getState().clearReveal();
-    if (!path.startsWith(rootDir + "/")) {
+    if (!isUnder(rootDir, path)) {
       done(); // outside this tree's root (worktree case) — nothing to reveal
       return;
     }
@@ -184,12 +184,11 @@ export function FileTree({
 
   const onDelete = async (entry: DirEntry) => {
     setMenu(null);
-    // Pre-block a dirty open buffer (store.deletePath is the authoritative guard).
-    if (useStore.getState().dirty[entry.path]) {
-      void invoke("notify_user", {
-        title: "Conduit",
-        body: "Save or discard changes before deleting this file.",
-      }).catch(() => {});
+    // Unsaved text in this file, or in any open file under this folder: store.deletePath
+    // refuses and says why. Asked BEFORE the "permanently?" question, which would otherwise
+    // be answered for nothing.
+    if (Object.keys(useStore.getState().dirty).some((p) => atOrUnder(entry.path, p))) {
+      await deletePath(projectId, entry.path);
       return;
     }
     const kind = entry.isDir ? "folder" : "file";
@@ -209,12 +208,7 @@ export function FileTree({
 
   // A drop into `targetDir` is refused when it would be a no-op (already there),
   // drop a folder onto itself, or drop a folder into its own descendant.
-  const isValidDropTarget = (dragPath: string | null, targetDir: string): boolean => {
-    if (!dragPath) return false;
-    if (targetDir === parentDir(dragPath)) return false;
-    if (targetDir === dragPath || targetDir.startsWith(dragPath + "/")) return false;
-    return true;
-  };
+  const isValidDropTarget = canMoveInto;
 
   const onRowDragStart = (e: DragEvent, path: string) => {
     dragPathRef.current = path;

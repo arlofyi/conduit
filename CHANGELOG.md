@@ -495,6 +495,50 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — a decision or message opened from Activity closes with Esc and shows a readable
   time.** The detail window in the right column's Activity tab ignored Esc and printed the
   raw timestamp.
+- **Fixed — Find in Files opens.** The Search tab in the right column, and Edit → Find in
+  Files (⇧⌘F), went straight back to Files. They now show the search panel.
+- **Fixed — a chat message to a stopped session is no longer lost.** In the rich session
+  view, sending a message to a session that is stopped or still waiting from the last run
+  used to clear the text and do nothing. Sending now starts the session and delivers the
+  message; if it cannot be delivered, the text stays in the box with the reason under it.
+  The box also says when the session is stopped.
+- **Fixed — closing one file no longer switches off errors in another.** In a repository
+  with nested projects (a `tsconfig.json` inside a package), closing the last file of one
+  language server made files held by another server lose their errors and completion.
+- **Fixed — a language server that stops says so.** The chip in the editor went on naming
+  the server as running after it crashed. It now reads "Language server stopped" with
+  "Start again" beside it; a failed start offers "Try again".
+- **Fixed — the install line for a missing language server can be copied.** It was only in
+  a tooltip. It is now shown beside "No language server" with Copy and "Check again".
+- **Fixed — reopening a file reads it again.** A file that could not be read, was binary or
+  was too large to edit kept that answer until Conduit was restarted, even after the file
+  was fixed and its tab closed and reopened.
+- **Fixed — completion details come from the right language server.** With a Rust and a
+  TypeScript server both running, the documentation for a suggestion could be asked of the
+  wrong one and come back empty.
+- **Fixed — tab keys follow the tabs you can see.** Ctrl+Tab and ⌘1 to ⌘9 (Alt+1 to 9 on
+  Windows and Linux) counted the hidden tabs of stopped sessions, so ⌘2 could land on a
+  stopped session instead of the second tab in the row.
+- **Fixed — the Activity tab stays on what you are reading.** It switched from Decisions to
+  Jobs by itself when the first job started.
+- **Fixed — the task board says when a change was refused.** A card that could not be
+  added, moved or approved failed without a word; adding now also keeps the title you typed.
+- **Fixed — Idle sessions stop while another page is open.** With Now, Docs, an agent chat, a Lead or the task board showing, the last project's open tabs counted as being watched and were never stopped by the idle rule. Only sessions actually drawn on screen are spared now.
+- **Fixed — The canvas keeps its cards through a reload.** Reloading the app while the canvas was showing emptied the board, because cards were checked against a session list that had not loaded yet.
+- **Fixed — Two windows no longer erase each other's canvas changes.** A card, note or section added in one window was lost the next time another window saved the board. Each window now takes in what the other saved and keeps its own pan and zoom.
+- **Fixed — Fit and the zoom reset on the canvas keep things in view.** Fit could land the cards off to one side on a board laid out far from its origin, and resetting to 100% threw the view somewhere else. Both now work about the middle of the view.
+- **Fixed — The canvas leaves the tab row and the Needs you list alone.** Scrolling over either panned the board instead, and dropping a session on the tab row also put a card on the board, half out of sight.
+- **Fixed — Escape and Delete on the canvas stay out of dialogs.** With Settings or another dialog open over the canvas, Escape also left the canvas and Delete could take the selected cards off the board.
+- **Fixed — A canvas card from another profile shows its summary.** In a profile window, a card whose session belongs to another profile had an empty body; it now shows status and activity like a zoomed-out card.
+- **Fixed — Saving agent memory or a skill no longer overwrites what the agent just wrote.** The file is read again before a save; if it changed since you opened it, you are told and can still save yours. A stray click outside the editor, or a text selection dragged past its edge, no longer closes it and discards unsaved text, and switching session closes it rather than saving into the other session.
+- **Fixed — The Agent profile never shows a connected service's address.** That address carries the service's key; the row now reads "connected service".
+- **Fixed — Changing model, reasoning or account no longer starts a stopped session or moves you off its tab.** A stopped or not-yet-started session keeps the change for its next start. Applying to a running one restarts it with its tab still in front.
+- **Fixed — The Subagents list keeps updating for background subagents.** It stopped reading once the main turn ended, so work that carried on in the background looked frozen.
+- **Fixed — The Files tab shows files an agent adds, removes or renames.** The tree listed a folder once and kept that until Refresh, which also folded every folder shut. It now lists the affected folders again when the set of changed files moves, and open folders stay open. Files git ignores still need Refresh.
+- **Fixed — Changes rows for renamed files and for names with spaces or accents open the right file.** Git writes those as `old -> new` or in quotes, and the row opened (and Discard was given) that text instead of the path.
+- **Fixed — Changes never shows another session's files.** After switching session the previous folder's rows stayed up until the new read finished, and a click or Discard then acted in the new folder. The list says "Reading changes…" until the read for the folder on screen has landed.
+- **Fixed — Renaming or deleting a folder asks about unsaved files inside it.** Only the folder itself was checked, so a delete took edited open files with it and a rename left their tabs on paths that were gone. Open tabs under a renamed folder now follow it.
+- **Fixed — File tree paths on Windows.** New files, renames, moves and Reveal in tree built paths with a forward slash, which gave one file two tabs and made Reveal do nothing.
 
 ## 0.60.1 — 2026-12-08
 

@@ -45,3 +45,28 @@ export function sessionInFront(
 export function continuityViewOpen(route: Route): boolean {
   return route.name === "project" && route.mode === "continuity";
 }
+
+/**
+ * Every session whose terminal is drawn right now: the active tab of each pane on a project
+ * page in panes mode, or every card on the canvas. None anywhere else.
+ *
+ * From the ROUTE, like the two rules above. Idle auto-stop spares a session that is on
+ * screen, and it used to ask `selectedProjectId`, which on a cover (Now, Work, Docs, an
+ * agent's chat, a Lead, home) and on the task board is only "the last project": that
+ * project's active tabs then counted as watched for as long as the cover stayed up, and
+ * were never stopped.
+ */
+export function sessionsOnScreen(
+  route: Route,
+  layouts: Record<string, ProjectLayout | undefined>,
+  canvasRefs: readonly string[],
+): Set<string> {
+  if (route.name === "canvas") return new Set(canvasRefs);
+  const out = new Set<string>();
+  if (route.name !== "project" || route.mode !== "panes") return out;
+  for (const g of layouts[route.projectId]?.groups ?? []) {
+    const tab = g.tabs.find((t) => t.ref === g.activeRef);
+    if (tab?.kind === "session") out.add(tab.ref);
+  }
+  return out;
+}

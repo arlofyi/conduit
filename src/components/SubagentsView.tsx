@@ -10,8 +10,12 @@ interface Subagent {
   updatedAt: number;
 }
 
-/** Only poll while the parent is working — an idle session's subagents cannot change. */
+/** How often the list is read while the parent is working. */
 const POLL_MS = 2_000;
+/** And while it is not. A background subagent keeps working after the parent's turn ends
+ *  (see "Where the session lifecycle lives"), so the list is still read, only less often.
+ *  It used to be read once, and a background fan-out then looked frozen at its first line. */
+const IDLE_POLL_MS = 10_000;
 
 /**
  * What a session's Task subagents are doing.
@@ -21,24 +25,27 @@ const POLL_MS = 2_000;
  * — rendered as an activity log (prose, `$ Tool arg`, `↳ result`) rather than raw JSON.
  */
 export function SubagentsView({ sessionId }: { sessionId: string }) {
-  const [agents, setAgents] = useState<Subagent[]>([]);
+  // Kept with the session it was read for: a read that fails for the next session must not
+  // leave the last session's subagents on screen under the new name.
+  const [read, setRead] = useState<{ sessionId: string; agents: Subagent[] }>({
+    sessionId,
+    agents: [],
+  });
+  const agents = read.sessionId === sessionId ? read.agents : [];
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const status = useStore((s) => liveState(s.live, sessionId).status);
 
   useEffect(() => {
     let alive = true;
-    const read = () => {
+    const readNow = () => {
       void invoke<Subagent[]>("session_subagents", { sessionId })
         .then((v) => {
-          if (alive) setAgents(v);
+          if (alive) setRead({ sessionId, agents: v });
         })
         .catch(() => {});
     };
-    read();
-    // Keep polling only while the parent is running. A finished fan-out stays on screen —
-    // the last thing each subagent did is often exactly what you came to read.
-    if (status !== "running") return () => { alive = false; };
-    const t = setInterval(read, POLL_MS);
+    readNow();
+    const t = setInterval(readNow, status === "running" ? POLL_MS : IDLE_POLL_MS);
     return () => {
       alive = false;
       clearInterval(t);

@@ -57,7 +57,7 @@ import {
   type GridNode,
   type Side,
 } from "./grid";
-import { nearestOnRef } from "./sessionHeader";
+import { cycleShownRef, nearestOnRef, offTabs, shownTabAt, type IsOff } from "./sessionHeader";
 import { pushDiff, popDiff, closeDiffs, diffQueueState, type PendingDiff } from "./ideBridge";
 import { chatDrafts, diffDrafts } from "./drafts";
 import { mergeSlices } from "./storeSync";
@@ -75,9 +75,9 @@ import {
   readWelcomeState,
 } from "./welcome/welcomeState";
 import * as registry from "./monaco/registry";
+import { atOrUnder, movedPath } from "./paths";
 import { list as listExtensions, subscribe as subscribeExtensions } from "./extensions/registry";
 import {
-  cycleTabRef,
   moveTab as reduceMoveTab,
   reopenTabAt as reduceReopenTabAt,
   splitTab as reduceSplitTab,
@@ -92,7 +92,7 @@ import {
 } from "./rootProposals";
 import { projectsNeedingRoutes, type RoutesByProject } from "./pendingDecisionRouting";
 import { inProfile, mountedInWindow, type Profile, type WindowProfile } from "./profiles";
-import { type CanvasState, canvasFromStored, emptyCanvas, migrateNotes } from "./canvas";
+import { type CanvasState, adoptBoard, canvasFromStored, emptyCanvas, migrateNotes, parseCanvas } from "./canvas";
 import type { ContinuityFeed } from "./continuityFeed";
 import {
   BOARD_ENABLED_KEY,
@@ -2107,6 +2107,9 @@ interface AppState {
   stopSession: (projectId: string, sessionId: string) => Promise<void>;
   /** Clear the stopped flag; TerminalView respawns and the agent resumes from there. */
   startSession: (projectId: string, sessionId: string) => Promise<void>;
+  /** Stop then start, with the session's tab left in front. For applying a change the agent
+   *  only reads at start (model, reasoning, account, conversation). */
+  restartSession: (projectId: string, sessionId: string) => Promise<void>;
   /** Stop every idle session in a project; resolves with how many were stopped. */
   stopIdleSessions: (projectId: string) => Promise<number>;
   /** An agent asked for this session to start (`session_start`, app_mcp.rs). Starts it
@@ -2570,8 +2573,7 @@ export const useStore = create<AppState>((set, get) => {
    *  what makes the tab go. Layout only: it must not unpark or start what it lands on. */
   const refocusAwayFromStopped = () => {
     const { projects, layouts } = get();
-    const isOff = (t: WsTab) =>
-      t.kind === "session" && !!findSession(projects, t.ref)?.session.stopped;
+    const isOff = stoppedTabs(projects);
     for (const [pid, l] of Object.entries(layouts)) {
       const moves = l.groups
         .map((g) => [g.id, nearestOnRef(g.tabs, g.activeRef, isOff)] as const)
@@ -2585,6 +2587,43 @@ export const useStore = create<AppState>((set, get) => {
         return d;
       });
     }
+  };
+  /** The file tabs of a project's layout that are on `path` or on a file under it. */
+  const openFileTabsUnder = (projectId: string, path: string): string[] => {
+    const refs = new Set<string>();
+    for (const g of get().layouts[projectId]?.groups ?? []) {
+      for (const t of g.tabs) if (t.kind === "file" && atOrUnder(path, t.ref)) refs.add(t.ref);
+    }
+    return [...refs];
+  };
+  /** Close one file's tab (in the first pane holding it) and let go of its buffer. */
+  const closeFileTab = (projectId: string, ref: string) => {
+    const g = get().layouts[projectId]?.groups.find((gr) =>
+      gr.tabs.some((t) => t.kind === "file" && t.ref === ref),
+    );
+    if (!g) return;
+    get().closeTab(projectId, g.id, ref);
+    registry.release(ref);
+    registry.disposeIfUnreferenced(ref);
+  };
+  /** Stop a session's processes and mark it stopped, leaving every pane's focus where it
+   *  is. `stopSession` adds the refocus; `restartSession` must not. */
+  const stopInPlace = async (projectId: string, sessionId: string) => {
+    await invoke("stop_session", { sessionId }).catch(() => {});
+    feedSession("session.stop", { id: sessionId });
+    set((s) => ({
+      projects: s.projects.map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              sessions: p.sessions.map((x) => (x.id === sessionId ? { ...x, stopped: true } : x)),
+            }
+          : p,
+      ),
+      // A stopped session has no agent, so no hook will ever clear a stale "running" —
+      // the sidebar would keep showing a working spinner for a process that's gone.
+      live: { ...s.live, [sessionId]: { ...EMPTY_LIVE } },
+    }));
   };
   /** Open (or re-activate, in the first group holding it) a session's tab in `projectId`'s
    *  layout and clear its "needs you". Shared by `selectSession`, which adds start and
@@ -3788,22 +3827,16 @@ export const useStore = create<AppState>((set, get) => {
     // reload would leave the terminal running against a killed PTY in between.
 
     stopSession: async (projectId, sessionId) => {
-      await invoke("stop_session", { sessionId }).catch(() => {});
-      feedSession("session.stop", { id: sessionId });
-      set((s) => ({
-        projects: s.projects.map((p) =>
-          p.id === projectId
-            ? {
-                ...p,
-                sessions: p.sessions.map((x) => (x.id === sessionId ? { ...x, stopped: true } : x)),
-              }
-            : p,
-        ),
-        // A stopped session has no agent, so no hook will ever clear a stale "running" —
-        // the sidebar would keep showing a working spinner for a process that's gone.
-        live: { ...s.live, [sessionId]: { ...EMPTY_LIVE } },
-      }));
+      await stopInPlace(projectId, sessionId);
       refocusAwayFromStopped();
+    },
+
+    restartSession: async (projectId, sessionId) => {
+      // Stop WITHOUT the refocus: this session is about to run again, and moving the pane
+      // to the next tab first left the person looking at another session after changing
+      // this one's model or reasoning. The active tab is always drawn, stopped or not.
+      await stopInPlace(projectId, sessionId);
+      await get().startSession(projectId, sessionId);
     },
 
     startSession: async (projectId, sessionId) => {
@@ -4222,11 +4255,16 @@ export const useStore = create<AppState>((set, get) => {
       })),
 
     renamePath: async (projectId, from, to) => {
-      // Block: a dirty open buffer must be saved or discarded first.
-      if (get().dirty[from]) {
+      // Block: an unsaved buffer of this file, or of ANY file under this folder, must be
+      // saved or discarded first. Only the path itself used to be asked, so renaming a
+      // folder went ahead and left its edited files' tabs pointing at paths that were gone.
+      const unsaved = Object.keys(get().dirty).filter((p) => atOrUnder(from, p));
+      if (unsaved.length) {
         void invoke("notify_user", {
           title: "Conduit",
-          body: "Save or discard changes before renaming this file.",
+          body: unsaved.includes(from)
+            ? "Save or discard changes before renaming this file."
+            : `Save or discard changes to the ${unsaved.length === 1 ? "open file" : `${unsaved.length} open files`} in this folder before renaming it.`,
         }).catch(() => {});
         return;
       }
@@ -4236,16 +4274,12 @@ export const useStore = create<AppState>((set, get) => {
         void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
         return;
       }
-      // If `from` is a (clean) open file tab: close old + release its model, open new.
-      const layout = get().layouts[projectId];
-      const g = layout?.groups.find((gr) =>
-        gr.tabs.some((t) => t.kind === "file" && t.ref === from),
-      );
-      if (g) {
-        get().closeTab(projectId, g.id, from);
-        registry.release(from);
-        registry.disposeIfUnreferenced(from);
-        get().openFile(projectId, to);
+      // Every (clean) open tab on `from`, or on a file under it: close the old one, release
+      // its model, open it where it is now.
+      for (const ref of openFileTabsUnder(projectId, from)) {
+        closeFileTab(projectId, ref);
+        const moved = movedPath(from, to, ref);
+        if (moved) get().openFile(projectId, moved);
       }
       // Re-list only the affected folder(s).
       get().bumpDir(parentDir(from));
@@ -4254,11 +4288,14 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     deletePath: async (projectId, path) => {
-      // Block: a dirty open buffer must be saved or discarded first.
-      if (get().dirty[path]) {
+      // Block as in renamePath: deleting a folder used to take its unsaved files with it.
+      const unsaved = Object.keys(get().dirty).filter((p) => atOrUnder(path, p));
+      if (unsaved.length) {
         void invoke("notify_user", {
           title: "Conduit",
-          body: "Save or discard changes before deleting this file.",
+          body: unsaved.includes(path)
+            ? "Save or discard changes before deleting this file."
+            : `Save or discard changes to the ${unsaved.length === 1 ? "open file" : `${unsaved.length} open files`} in this folder before deleting it.`,
         }).catch(() => {});
         return;
       }
@@ -4268,16 +4305,8 @@ export const useStore = create<AppState>((set, get) => {
         void invoke("notify_user", { title: "Conduit", body: String(e) }).catch(() => {});
         return;
       }
-      // Close a clean open tab for the deleted file + release its model.
-      const layout = get().layouts[projectId];
-      const g = layout?.groups.find((gr) =>
-        gr.tabs.some((t) => t.kind === "file" && t.ref === path),
-      );
-      if (g) {
-        get().closeTab(projectId, g.id, path);
-        registry.release(path);
-        registry.disposeIfUnreferenced(path);
-      }
+      // Close every clean open tab for what was deleted + release its model.
+      for (const ref of openFileTabsUnder(projectId, path)) closeFileTab(projectId, ref);
       get().bumpDir(parentDir(path));
     },
 
@@ -4493,7 +4522,8 @@ export const useStore = create<AppState>((set, get) => {
       if (!s.selectedProjectId) return;
       const g = activeGroup(s.layouts[s.selectedProjectId]);
       if (!g) return;
-      const ref = cycleTabRef(g, delta);
+      // Along the tabs the row draws: a stopped session's hidden tab is not a stop.
+      const ref = cycleShownRef(g.tabs, g.activeRef, delta, stoppedTabs(s.projects));
       if (ref) s.setActiveTab(s.selectedProjectId, g.id, ref);
     },
 
@@ -4501,10 +4531,10 @@ export const useStore = create<AppState>((set, get) => {
       const s = get();
       if (!s.selectedProjectId) return;
       const g = activeGroup(s.layouts[s.selectedProjectId]);
-      if (!g || g.tabs.length === 0) return;
-      const i = index >= 9 ? g.tabs.length - 1 : index - 1;
-      if (i >= g.tabs.length) return;
-      s.setActiveTab(s.selectedProjectId, g.id, g.tabs[i].ref);
+      if (!g) return;
+      // The Nth tab ON THE ROW (9 = the last), not the Nth in the layout.
+      const ref = shownTabAt(g.tabs, g.activeRef, index, stoppedTabs(s.projects));
+      if (ref) s.setActiveTab(s.selectedProjectId, g.id, ref);
     },
 
     toggleMaximizeGroup: (projectId) =>
@@ -5793,6 +5823,11 @@ export function liveState(live: Record<string, LiveState>, id: string): LiveStat
   return live[id] ?? EMPTY_LIVE;
 }
 
+/** Which tabs' sessions are turned off, for the tab row's rules (`sessionHeader.ts`). */
+function stoppedTabs(projects: Project[]): IsOff {
+  return offTabs((id) => !!findSession(projects, id)?.session.stopped);
+}
+
 export function findSession(
   projects: Project[],
   id: string,
@@ -5881,4 +5916,21 @@ export async function worktreeRemove(
   force: boolean,
 ): Promise<void> {
   await invoke("worktree_remove", { repoPath, worktreePath, force });
+}
+
+// Another window saved the board. Each window keeps it in memory and saves the whole of it,
+// so a window that never heard of the other's cards erased them with its next pan. Only a
+// readable value is adopted: a removed or unreadable key says nothing about what is on the
+// board. The `storage` event fires in the OTHER windows only, never the one that wrote.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key !== CANVAS_KEY || e.newValue === null) return;
+    let theirs: CanvasState;
+    try {
+      theirs = parseCanvas(e.newValue);
+    } catch {
+      return;
+    }
+    useStore.setState((st) => ({ canvas: adoptBoard(st.canvas, theirs) }));
+  });
 }

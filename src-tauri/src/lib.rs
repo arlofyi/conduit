@@ -1094,6 +1094,12 @@ fn pty_is_running(session_id: String, pty: State<Arc<PtyManager>>) -> bool {
     pty.has(&session_id)
 }
 
+/// See `PtyManager::kept_alive`. Runs tmux, so it is off the UI thread.
+#[tauri::command(async)]
+fn pty_kept_alive(session_id: String, pty: State<Arc<PtyManager>>) -> bool {
+    pty.kept_alive(&session_id)
+}
+
 /// What the Settings toggle needs to know: can this machine persist sessions at all, and
 /// which tmux would it use. `available: false` is what makes the toggle render disabled
 /// with an install hint instead of silently doing nothing when switched on.
@@ -4513,6 +4519,7 @@ pub fn run() {
             ide_at_mention,
             turn_review::turn_changes,
             pty_is_running,
+            pty_kept_alive,
             tmux_available,
             setup_facts,
             session_context,

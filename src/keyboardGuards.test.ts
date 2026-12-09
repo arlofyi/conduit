@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  modalOpen,
   blocksGlobalShortcut,
   isEditableTarget,
   isInTerminal,
@@ -116,5 +117,24 @@ describe("tabSwitchDigit", () => {
   it("requires a modifier -- a bare digit is typing", () => {
     expect(tabSwitchDigit(key("Digit1"), true)).toBeNull();
     expect(tabSwitchDigit(key("Digit1"), false)).toBeNull();
+  });
+});
+
+describe("modalOpen", () => {
+  it("is true while something marked aria-modal is in the page", () => {
+    const asked: string[] = [];
+    const doc = {
+      querySelector(sel: string) {
+        asked.push(sel);
+        return {};
+      },
+    };
+    expect(modalOpen(doc)).toBe(true);
+    expect(asked).toEqual(['[aria-modal="true"]']);
+  });
+
+  it("is false with no dialog, and with no document", () => {
+    expect(modalOpen({ querySelector: () => null })).toBe(false);
+    expect(modalOpen(undefined)).toBe(false);
   });
 });

@@ -6,7 +6,7 @@ import { callVerb, groupLabel, groupTools, imageSrc, taskLine, type Call, type C
 import { AGENTS } from "../agents";
 import { modeLabel, nextMode } from "../permissionMode";
 import { renderMarkdown, splitInsights } from "../markdown";
-import { pasteAndSubmit } from "../terminalInput";
+import { sendToSession } from "../sessionSend";
 import { chatDrafts } from "../drafts";
 import { ArrowUpIcon } from "./Icons";
 import { enhanceRichContent, handleRichClick } from "../richContent";
@@ -423,16 +423,43 @@ export function SessionChat({
     el.style.height = `${Math.min(el.scrollHeight, 280)}px`;
   }, [draft]);
 
+  // What keeps the agent from hearing a message right now. The terminal's own "stopped"
+  // and "waiting" hints are under this pane and cannot be seen, so the composer says it.
+  const stopped = useStore((s) => findSession(s.projects, sessionId)?.session.stopped ?? false);
+  const parked = useStore((s) => !!s.parkedSessions[sessionId]);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const send = () => {
     const text = draft.trim();
-    if (!text) return;
-    // Straight to the PTY, exactly as if it were typed: the agent is a real CLI and this
-    // pane is a nicer keyboard, not a different protocol. It goes as a bracketed paste
-    // with the Enter outside it -- a bare `${text}\r` is read as ONE paste and leaves the
-    // message sitting in the composer (see `pasteAndSubmit`).
-    void invoke("pty_write", { sessionId, data: pasteAndSubmit(text) }).catch(() => {});
-    setDraft("");
-    setPinned(true);
+    if (!text || sending) return;
+    setSending(true);
+    setSendError(null);
+    // `sendToSession` types it into a running agent exactly as if it were typed (a
+    // bracketed paste with the Enter outside it), and starts a stopped or waiting session
+    // first. The draft is cleared only once the message is on its way: a message that
+    // could not be sent stays here, with the reason under it.
+    void sendToSession(sessionId, text).then((r) => {
+      if (!mountedRef.current) {
+        // The pane went away while this was in flight and kept the text as a draft.
+        if (r.ok && chatDrafts.get(sessionId)?.trim() === text) chatDrafts.forget(sessionId);
+        else if (!r.ok) useStore.getState().pushToast(r.message, "error");
+        return;
+      }
+      setSending(false);
+      if (r.ok) {
+        setDraft((d) => (d.trim() === text ? "" : d));
+        setPinned(true);
+      } else {
+        setSendError(r.message);
+      }
+    });
   };
 
   // The permission-mode chip: forwards Shift+Tab to the PTY, which is exactly the
@@ -444,8 +471,12 @@ export function SessionChat({
   const mode = live?.permissionMode;
   const setPermissionMode = useStore((s) => s.setPermissionMode);
   const cycleMode = () => {
-    void invoke("pty_write", { sessionId, data: SHIFT_TAB }).catch(() => {});
-    if (mode) setPermissionMode(sessionId, nextMode(mode));
+    // The chip moves only when the key was delivered: a stopped session takes no key.
+    void invoke("pty_write", { sessionId, data: SHIFT_TAB })
+      .then(() => {
+        if (mode) setPermissionMode(sessionId, nextMode(mode));
+      })
+      .catch(() => {});
   };
 
   return (
@@ -504,7 +535,11 @@ export function SessionChat({
               placeholder="Message this session…"
               value={draft}
               spellCheck={false}
-              onChange={(e) => setDraft(e.target.value)}
+              readOnly={sending}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                if (sendError) setSendError(null);
+              }}
               onKeyDown={(e) => {
                 // Enter sends, Shift+Enter makes a newline — the convention every chat
                 // input uses. Everything else (Ctrl+C, Escape) belongs to the terminal
@@ -515,6 +550,11 @@ export function SessionChat({
                 }
               }}
             />
+            {sendError && (
+              <div role="alert" className="tw:px-3 tw:pb-1 tw:text-ui tw:text-bad">
+                {sendError}
+              </div>
+            )}
             <div className="hq-composer-foot">
               <div className="hq-composer-meta">
                 <span className="hq-chip">{agentLabel.toLowerCase()}</span>
@@ -525,11 +565,21 @@ export function SessionChat({
                 >
                   {modeLabel(mode) ?? "mode"} ⇧⇥
                 </button>
-                <span className="hq-hint">Enter to send · Shift+Enter for newline</span>
+                <span className="hq-hint">
+                  {sending
+                    ? stopped || parked
+                      ? "Starting the session…"
+                      : "Sending…"
+                    : stopped
+                      ? "Stopped. Sending a message starts it."
+                      : parked
+                        ? "Waiting since the last run. Sending a message opens it."
+                        : "Enter to send · Shift+Enter for newline"}
+                </span>
               </div>
               <button
                 className="hq-send"
-                disabled={!draft.trim()}
+                disabled={!draft.trim() || sending}
                 onClick={send}
                 aria-label="Send"
               >
