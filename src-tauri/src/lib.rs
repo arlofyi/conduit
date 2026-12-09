@@ -78,6 +78,7 @@ mod phone_usage;
 mod plugin_agent;
 mod plugin_app;
 mod plugin_files;
+pub mod plugin_git;
 pub mod plugin_mcp;
 mod plugin_native;
 mod plugin_net;
@@ -4165,6 +4166,8 @@ pub fn run() {
             let tasks = app.state::<Arc<TaskBoard>>().inner().clone();
             // Request bodies a crash left in `<dataDir>/plugin-tmp/`.
             plugin_net::sweep_tmp();
+            // Install/update folders a crash left in `<dataDir>/plugins/`.
+            plugin_git::sweep(&plugins::plugins_dir());
             // App plugins' background programs: started now that the store has loaded (none
             // in a no-plugins launch), then re-checked every `RECHECK_SECS`.
             plugin_service::start(app.handle());
@@ -4769,6 +4772,8 @@ pub fn run() {
             plugins::set_plugin_enabled,
             plugins::set_plugin_grants,
             plugins::remove_plugin,
+            plugin_git::plugin_install_git,
+            plugin_git::plugin_update_git,
             plugins::open_plugins_dir,
             plugin_app::approve_app_plugin,
             plugin_app::read_app_plugin,

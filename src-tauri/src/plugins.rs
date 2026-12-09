@@ -22,6 +22,9 @@ pub struct PluginDescriptor {
     /// SHA-256 over the manifest, main and styles bytes (see `content_hash`).
     /// Empty when the bundle cannot be read.
     pub content_hash: String,
+    /// Where the plugin was installed from, when Conduit installed it from a git address
+    /// (`.conduit-source.json` in its folder). `null` for a folder placed by hand.
+    pub source: Option<crate::plugin_git::Source>,
 }
 
 /// The plugins directory: `<data_dir>/plugins`. Created if missing.
@@ -497,22 +500,31 @@ pub fn read_bundle(dir: &Path) -> Result<Bundle, String> {
     })
 }
 
+/// The problems a plugin folder has when it is named `folder_name`: the manifest's own
+/// validation, then (app plugins) its skills and files. A listed plugin and a plugin about
+/// to be installed from git (whose folder is still a staging folder) both get exactly this.
+pub(crate) fn folder_problems(dir: &Path, m: &PluginManifest, folder_name: &str) -> Vec<String> {
+    let mut problems = validate_manifest(m, folder_name, env!("CARGO_PKG_VERSION"));
+    if is_app_runtime(m) && problems.is_empty() {
+        if let Err(e) = read_skills(dir, m) {
+            problems.push(e);
+        }
+        if let Err(e) = read_files(dir, m) {
+            problems.push(e);
+        }
+    }
+    problems
+}
+
 fn read_descriptor(dir: &Path, records: &[PluginRecord]) -> Option<PluginDescriptor> {
     let folder = dir.file_name()?.to_string_lossy().to_string();
     let manifest_path = dir.join("manifest.json");
     let raw = std::fs::read_to_string(&manifest_path).ok()?;
     let path = dir.to_string_lossy().to_string();
+    let source = crate::plugin_git::read_source(dir);
     match parse_manifest(&raw) {
         Ok(m) => {
-            let mut problems = validate_manifest(&m, &folder, env!("CARGO_PKG_VERSION"));
-            if is_app_runtime(&m) && problems.is_empty() {
-                if let Err(e) = read_skills(dir, &m) {
-                    problems.push(e);
-                }
-                if let Err(e) = read_files(dir, &m) {
-                    problems.push(e);
-                }
-            }
+            let problems = folder_problems(dir, &m, &folder);
             let record = records.iter().find(|r| r.id == m.id).cloned();
             let content_hash = read_bundle(dir).map(|b| b.hash).unwrap_or_default();
             Some(PluginDescriptor {
@@ -522,6 +534,7 @@ fn read_descriptor(dir: &Path, records: &[PluginRecord]) -> Option<PluginDescrip
                 problems,
                 record,
                 content_hash,
+                source,
             })
         }
         Err(e) => Some(PluginDescriptor {
@@ -531,6 +544,7 @@ fn read_descriptor(dir: &Path, records: &[PluginRecord]) -> Option<PluginDescrip
             problems: vec![e],
             record: None,
             content_hash: String::new(),
+            source,
         }),
     }
 }
@@ -543,6 +557,11 @@ pub fn list_plugins(store: State<'_, Arc<crate::store::Store>>) -> Vec<PluginDes
     let mut out = Vec::new();
     if let Ok(entries) = std::fs::read_dir(plugins_dir()) {
         for entry in entries.flatten() {
+            // `.staging-*` and `.old-*` are an install or update in progress (or a crash's
+            // leftovers): never a plugin.
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             let p = entry.path();
             if p.is_dir() {
                 if let Some(d) = read_descriptor(&p, &records) {
