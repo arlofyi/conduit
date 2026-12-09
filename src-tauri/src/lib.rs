@@ -1536,12 +1536,11 @@ fn set_root_chat_scope(
 /// chat's own profile, which is where its turns load them from. Async: listing
 /// Antigravity's models can wait up to `AGY_MODELS_WAIT`.
 #[tauri::command(async)]
-fn root_chat_options_list(
-    chat_id: Option<String>,
-    store: State<Arc<Store>>,
-) -> serde_json::Value {
+fn root_chat_options_list(chat_id: Option<String>, store: State<Arc<Store>>) -> serde_json::Value {
     let chat = chat_id.as_deref().and_then(|id| store.root_chat(id));
-    let own = chat.as_ref().and_then(|c| store.root_chat_config_dir(&c.id));
+    let own = chat
+        .as_ref()
+        .and_then(|c| store.root_chat_config_dir(&c.id));
     let (claude_cfg, agy_cfg) = match chat.as_ref().map(|c| c.agent) {
         Some(agent::AgentId::Antigravity) => (
             store.default_account_config_dir_for(agent::AgentId::Claude),
@@ -2901,7 +2900,12 @@ fn move_session_to_project(
     let projects = store.list();
     let (from, s) = projects
         .iter()
-        .find_map(|p| p.sessions.iter().find(|s| s.id == session_id).map(|s| (p, s)))
+        .find_map(|p| {
+            p.sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| (p, s))
+        })
         .ok_or_else(|| "That session is no longer here.".to_string())?;
     let to = projects
         .iter()
