@@ -1,6 +1,7 @@
 import {
   API_PREFIX,
   routes,
+  type DirectChatsResponse,
   type MessagesResponse,
   type StreamEvent,
   type WorkspaceSignal,
@@ -17,6 +18,7 @@ import {
   removeMessage,
   upsertMessage,
 } from "./cacheUpdates";
+import { repliedWhileAway } from "./awayReplies";
 import { foldBrowserNotice } from "./browserLive";
 import { openEventStream } from "./eventStream";
 import { clearJoinProgress, setJoinProgress } from "./liveJoining";
@@ -42,14 +44,29 @@ export function useWorkspaceEvents(enabled = true): Connection {
     // Conduit can switch agents off: then there is no engine to listen to, and a stream
     // that keeps trying to open would only start it again.
     if (!enabled) return;
+    // The chats as they were when the stream dropped, to find replies its gap swallowed (awayReplies.ts).
+    let chatsAtDrop: DirectChatsResponse["directChats"] | undefined;
+    let isUp = false;
     return openEventStream(routes.events(), {
       onEvent: (data) => foldEvent(JSON.parse(data) as StreamEvent, mutate, cache),
       onOpen: (again) => {
+        isUp = true;
         setConnection("live");
         // Events sent while we were away are gone. Refetch what they would have changed.
         if (again) void mutate(isConversationData);
+        if (again) {
+          const before = chatsAtDrop;
+          void mutate<DirectChatsResponse>(routes.directChats()).then((fresh) => {
+            for (const id of repliedWhileAway(before, fresh?.directChats)) replyArrived(id);
+          });
+        }
       },
-      onDrop: () => setConnection("reconnecting"),
+      onDrop: () => {
+        // Only the first drop of a gap: a retry that fails again must not move the mark forward.
+        if (isUp) chatsAtDrop = (cache.get(routes.directChats())?.data as DirectChatsResponse | undefined)?.directChats;
+        isUp = false;
+        setConnection("reconnecting");
+      },
     });
   }, [mutate, cache, enabled]);
 

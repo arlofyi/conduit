@@ -366,6 +366,10 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — what memory needs is said plainly.** The Hire dialog promised every agent a
   memory. An agent's memory needs Ollama running on this computer; without it nothing new is
   remembered. The dialog and the Memory tab now say so.
+- **Fixed — a chat says when it lost the agents engine.** If the agents engine stopped while
+  an agent, a service or a Lead was replying, the reply just stopped. The chat now says it
+  lost touch and is reconnecting. A reply that finished while the connection was down is
+  marked unread in the sidebar when it comes back.
 
 ## 0.60.1 — 2026-12-08
 

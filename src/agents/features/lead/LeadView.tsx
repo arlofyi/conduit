@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useDirectChats, useProjects } from "@agents/api/queries";
 import { Badge, Button, ConfirmModal, ErrorBoundary, Notice, Spinner } from "@agents/components/ui";
 import { Composer } from "@agents/features/conversation/Composer";
+import { ConnectionLine } from "@agents/features/conversation/ConnectionLine";
 import { ConversationHeader } from "@agents/features/conversation/ConversationHeader";
 import { MessageStream } from "@agents/features/conversation/MessageStream";
 import type { LeadSession } from "./sessionCards";
@@ -113,6 +114,8 @@ function LeadChat({ conversationId, projectId, projectName, conductorName, onRem
       </ErrorBoundary>
 
       {conductorName !== null && <ConductorLine conductorName={conductorName} onRemove={onRemoveConductor} />}
+
+      <ConnectionLine />
 
       {/* Keyed by conversation, so each project's Lead keeps its own draft and focus. */}
       <Composer key={conversationId} conversationId={conversationId} placeholder="Message the Lead" />
