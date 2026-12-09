@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.61.0 — 2026-12-09
+
 - **Added — pages from your agents.** A hired agent, a connected service or a project's
   Lead can answer with a page: a plan laid out, options side by side, a diagram. A card
   under the reply opens it in a panel beside the chat, which you can widen, fill the
