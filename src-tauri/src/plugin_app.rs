@@ -126,8 +126,8 @@ pub fn approve_app_plugin(
             "this plugin's files changed while you were reviewing it; review it again".into(),
         );
     }
-    crate::plugin_agent::approve_snapshot(&id, &bundle.hash, &m, &bundle.skills)
-        .map_err(|e| format!("could not save the plugin's skills for agents: {e}"))?;
+    crate::plugin_agent::approve_snapshot(&id, &bundle.hash, &m, &bundle.skills, &bundle.files)
+        .map_err(|e| format!("could not save the approved copy of the plugin's files: {e}"))?;
     let hash = bundle.hash;
     store.update_plugin_record(&id, |r| {
         r.consented_hash = hash;
@@ -156,10 +156,15 @@ pub fn read_app_plugin(
     let record = record_of(&store, &id);
     may_run(&m, &problems, record.as_ref(), &bundle.hash).map_err(|r| r.message().to_string())?;
     if record.as_ref().is_some_and(|r| r.dev) {
-        // Developer mode runs unpinned files, so sessions get the snapshot of the live
-        // hash (`<id>/<live hash>`); the approved hash's snapshot is left as it is.
-        if let Err(e) = crate::plugin_agent::ensure_snapshot(&id, &bundle.hash, &m, &bundle.skills)
-        {
+        // Developer mode runs unpinned files, so sessions and the service get the snapshot
+        // of the live hash (`<id>/<live hash>`); the approved hash's snapshot is left as it is.
+        if let Err(e) = crate::plugin_agent::ensure_snapshot(
+            &id,
+            &bundle.hash,
+            &m,
+            &bundle.skills,
+            &bundle.files,
+        ) {
             crate::diag::warn(
                 "plugins",
                 format!("could not refresh the skills snapshot of {id}: {e}"),

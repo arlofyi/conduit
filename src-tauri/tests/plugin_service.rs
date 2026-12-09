@@ -1,7 +1,7 @@
 //! The service supervisor against real programs: a stand-in service (`/bin/sh`) through
 //! start, a line each way, crash and restart up to `failed`, stop by SIGTERM with its whole
 //! process group, the quit-path kill, a stop during backoff, a restart on a new hash, and
-//! the re-check before every start.
+//! the re-check before every start, the spawn record and the startup sweep of a survivor.
 //!
 //! POSIX only; one test at a time, for the fork/fd race `tests/cli_jobs.rs` documents.
 
@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use conduit_tauri_lib::plugin_service::{ServiceSpec, Services, Timings, Wanted};
+use conduit_tauri_lib::plugin_service::{
+    observe_process, sweep_survivors, Lookup, Record, ServiceSpec, Services, Timings, Wanted,
+};
 use serde_json::Value;
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -61,7 +63,9 @@ fn short() -> Timings {
 
 fn services(fx: &Fx, t: Timings) -> Services {
     let sink = fx.events.clone();
+    // A PATH of its own: the login shell is never asked for one in a test.
     Services::with_timings(Arc::new(move |v| sink.lock().unwrap().push(v)), t)
+        .with_path(Arc::new(|| Some("/bin:/usr/bin".to_string())))
 }
 
 fn wanted(fx: &Fx, hash: &str, script: &str) -> Wanted {
@@ -69,11 +73,11 @@ fn wanted(fx: &Fx, hash: &str, script: &str) -> Wanted {
         id: "svc".into(),
         hash: hash.into(),
         dir: fx.dir.clone(),
+        files: None,
         spec: ServiceSpec {
             command: "/bin/sh".into(),
             args: vec!["-c".into(), script.into()],
-            // A PATH of its own: the login shell is never asked for one in a test.
-            env: BTreeMap::from([("PATH".to_string(), "/bin:/usr/bin".to_string())]),
+            env: BTreeMap::new(),
         },
     }
 }
@@ -396,5 +400,114 @@ fn send_says_not_reading_once_the_queue_is_full() {
         }
     }
     assert_eq!(answer.unwrap_err(), "The service is not reading.");
+    s.sync(vec![]);
+}
+
+fn read_record(dir: &std::path::Path) -> Option<Record> {
+    serde_json::from_slice(&std::fs::read(dir.join("svc.json")).ok()?).ok()
+}
+
+#[test]
+fn a_spawn_is_recorded_and_forgotten_when_reaped() {
+    let fx = fx();
+    let records = fx.dir.join("records");
+    let s = services(&fx, short()).with_records(records.clone());
+    s.sync(vec![wanted(&fx, "h1", ECHO)]);
+    assert!(eventually(5, || s.status("svc").state == "running"));
+    let pid = s.status("svc").pid.unwrap();
+    assert!(eventually(5, || read_record(&records).is_some()));
+    let rec = read_record(&records).unwrap();
+    assert_eq!(rec.pid, pid);
+    assert_eq!(
+        Some(rec.start_time.clone()),
+        observe_process(pid).map(|o| o.0)
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(records.join("svc.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    s.sync(vec![]);
+    assert!(
+        read_record(&records).is_none(),
+        "the record outlived the stop"
+    );
+    // `stop_all_now` takes it too.
+    s.sync(vec![wanted(&fx, "h2", ECHO)]);
+    assert!(eventually(5, || read_record(&records).is_some()));
+    s.stop_all_now();
+    assert!(read_record(&records).is_none());
+}
+
+/// A stand-in survivor: its own process group, as a service is.
+fn survivor() -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    Command::new("/bin/sleep")
+        .arg("300")
+        .process_group(0)
+        .spawn()
+        .unwrap()
+}
+
+fn exited(child: &mut std::process::Child) -> bool {
+    eventually(5, || child.try_wait().ok().flatten().is_some())
+}
+
+#[test]
+fn the_startup_sweep_kills_a_recorded_survivor_and_spares_a_reused_pid() {
+    let fx = fx();
+    let records = fx.dir.join("records");
+    std::fs::create_dir_all(&records).unwrap();
+    let mut left = survivor();
+    let mut stranger = survivor();
+    let (start, leader) = observe_process(left.id()).unwrap();
+    assert!(leader);
+    let write = |name: &str, r: &Record| {
+        std::fs::write(records.join(name), serde_json::to_vec(r).unwrap()).unwrap()
+    };
+    write(
+        "left.json",
+        &Record {
+            pid: left.id(),
+            start_time: start,
+        },
+    );
+    // Same pid shape, another start time: a pid that was reused since.
+    write(
+        "stranger.json",
+        &Record {
+            pid: stranger.id(),
+            start_time: "Thu Jan 1 00:00:00 1970".into(),
+        },
+    );
+    sweep_survivors(&records);
+    assert!(exited(&mut left), "the recorded survivor is still running");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        stranger.try_wait().unwrap().is_none(),
+        "a process whose start time differs was killed"
+    );
+    assert_eq!(
+        std::fs::read_dir(&records).unwrap().count(),
+        0,
+        "records kept"
+    );
+    let _ = stranger.kill();
+    let _ = stranger.wait();
+}
+
+#[test]
+fn restart_starts_a_qualifying_plugin_that_has_no_registered_service() {
+    let fx = fx();
+    let w = wanted(&fx, "h1", ECHO);
+    let found = w.clone();
+    let s = services(&fx, short()).with_lookup(Arc::new(move |_| Lookup::Wanted(found.clone())));
+    assert!(!s.has_any());
+    s.restart("svc").unwrap();
+    assert!(eventually(5, || s.status("svc").state == "running"));
+    assert!(eventually(5, || lines(&fx.events).contains(&"ready".to_string())));
     s.sync(vec![]);
 }

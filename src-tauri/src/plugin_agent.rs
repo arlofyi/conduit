@@ -1,9 +1,12 @@
-//! The approved skills of a full-access plugin, written as a generated Claude plugin
-//! under `<dataDir>/plugin-agent/<id>/<bundle hash>/`. The folder is named for the hash of
-//! the bundle whose bytes it holds (content-addressed), and a folder that exists is never
-//! changed: a session is handed the folder for the hash `may_run` just accepted, so it can
-//! only read the skills that hash covers. Only bytes that were hashed are written, never a
-//! re-read of the plugin folder. Skill text is never logged.
+//! The approved copy of a full-access plugin's skills and listed files, written as a
+//! generated Claude plugin under `<dataDir>/plugin-agent/<id>/<bundle hash>/`
+//! (`skills/<name>/SKILL.md`, and `files/<path>` for every path in the manifest's `files`).
+//! The folder is named for the hash of the bundle whose bytes it holds (content-addressed),
+//! and a folder that exists is never changed: a session is handed the folder for the hash
+//! `may_run` just accepted, so it can only read the skills that hash covers, and a program
+//! named `${pluginDir}/<listed file>` (a stdio MCP server, a service) runs the copy under
+//! `files/`, never the live plugin folder. Only bytes that were hashed are written, never a
+//! re-read of the plugin folder. Skill text and file contents are never logged.
 
 use crate::plugins::{
     is_app_runtime, is_valid_id, parse_manifest, read_bundle, validate_manifest,
@@ -19,7 +22,7 @@ use std::time::{Duration, Instant};
 /// it into `mcp__<server>__<tool>`, which must stay at most 64 characters.
 pub const MAX_SERVER_KEY_CHARS: usize = 40;
 
-fn base_dir() -> PathBuf {
+pub(crate) fn base_dir() -> PathBuf {
     crate::store::data_dir().join("plugin-agent")
 }
 
@@ -46,11 +49,15 @@ fn snapshot_dir_in(base: &Path, id: &str, hash: &str) -> Result<PathBuf, String>
 #[derive(Debug, Clone, PartialEq)]
 pub struct Contributor {
     pub id: String,
-    /// The snapshot of THIS bundle's skills (`<id>/<its hash>`), when it has skills and
-    /// the folder exists. Never the live plugin folder.
+    /// The snapshot of THIS bundle (`<id>/<its hash>`), as a `--plugin-dir`, when it has
+    /// skills and the folder exists. Never the live plugin folder.
     pub snapshot: Option<PathBuf>,
+    /// The snapshot's `files/` folder (the approved copy of the listed files), when the
+    /// manifest lists files and the folder exists. `${pluginDir}` in a stdio server expands
+    /// to it.
+    pub files: Option<PathBuf>,
     pub servers: BTreeMap<String, McpServerContribution>,
-    /// The plugin's live folder, for `${pluginDir}` in a stdio server. Never logged.
+    /// The plugin's live folder, given as `CONDUIT_PLUGIN_DIR`. Never logged.
     pub dir: PathBuf,
 }
 
@@ -97,24 +104,20 @@ fn contributors_in(
             let m = parse_manifest(std::str::from_utf8(&bundle.manifest_raw).ok()?).ok()?;
             let problems = validate_manifest(&m, &rec.id, version);
             crate::plugin_app::may_run(&m, &problems, Some(rec), &bundle.hash).ok()?;
-            let snapshot = if bundle.skills.is_empty() {
-                None
-            } else {
-                let _g = lock();
-                match ensure_snapshot_in(base, &rec.id, &bundle.hash, &m, &bundle.skills) {
-                    Ok(d) => Some(d),
-                    Err(e) => {
-                        crate::diag::warn(
-                            "plugins",
-                            format!("could not write the skills snapshot of {}: {e}", rec.id),
-                        );
-                        None
-                    }
-                }
-            };
+            let folder = snapshot_for(
+                base,
+                &rec.id,
+                &bundle.hash,
+                &m,
+                &bundle.skills,
+                &bundle.files,
+            );
             Some(Contributor {
                 id: rec.id.clone(),
-                snapshot,
+                snapshot: folder.clone().filter(|_| !bundle.skills.is_empty()),
+                files: folder
+                    .map(|d| d.join(FILES_DIR))
+                    .filter(|_| !bundle.files.is_empty()),
                 servers: m.contributes.mcp_servers,
                 dir: std::path::absolute(&dir).unwrap_or(dir),
             })
@@ -198,17 +201,59 @@ pub fn server_key(plugin_id: &str, name: &str) -> String {
     format!("plugin-{}_{name}", plugin_id.replace('.', "_"))
 }
 
-/// PURE. Every `${pluginDir}` in `s` replaced by `dir`, verbatim.
+/// The snapshot (`<id>/<hash>`) for a bundle that has skills or listed files, written from
+/// the bytes in hand if it is missing; `None` when it has neither, or when it cannot be
+/// written (logged with the plugin id only).
+pub(crate) fn snapshot_for(
+    base: &Path,
+    id: &str,
+    hash: &str,
+    m: &PluginManifest,
+    skills: &[(String, Vec<u8>)],
+    files: &[(String, Vec<u8>)],
+) -> Option<PathBuf> {
+    if skills.is_empty() && files.is_empty() {
+        return None;
+    }
+    let _g = lock();
+    match ensure_snapshot_in(base, id, hash, m, skills, files) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            crate::diag::warn(
+                "plugins",
+                format!("could not write the approved copy of {id}: {e}"),
+            );
+            None
+        }
+    }
+}
+
+/// PURE. Every `${pluginDir}` in `s` replaced by `dir`, verbatim. Callers pass the
+/// snapshot's `files/` folder, never the live plugin folder.
 pub fn expand_plugin_dir(s: &str, dir: &Path) -> String {
-    s.replace("${pluginDir}", &dir.to_string_lossy())
+    s.replace(crate::plugin_files::PLUGIN_DIR_VAR, &dir.to_string_lossy())
+}
+
+/// The environment variable holding a plugin's LIVE folder (its data, unlisted assets),
+/// for its stdio servers and its service alike.
+pub const PLUGIN_DIR_ENV: &str = "CONDUIT_PLUGIN_DIR";
+/// The environment variable holding the snapshot's `files/` folder: the approved copy of
+/// the listed files, set when the manifest lists files.
+pub const PLUGIN_FILES_ENV: &str = "CONDUIT_PLUGIN_FILES";
+/// The snapshot's sub-folder holding the listed files.
+pub const FILES_DIR: &str = "files";
+
+/// PURE. Whether a program's command, an argument or an env value names `${pluginDir}`.
+pub fn names_plugin_dir<'a>(values: impl IntoIterator<Item = &'a String>) -> bool {
+    values
+        .into_iter()
+        .any(|v| v.contains(crate::plugin_files::PLUGIN_DIR_VAR))
 }
 
 /// PURE. The `{"mcpServers": {...}}` block for a session, or None when there is
 /// nothing to add. A private session and one with its own MCP allowlist get none.
-/// The environment variable holding a plugin's folder, for its stdio servers and its
-/// service alike.
-pub const PLUGIN_DIR_ENV: &str = "CONDUIT_PLUGIN_DIR";
-
+/// `${pluginDir}` in a stdio server expands to the approved copy of the listed files (the
+/// snapshot's `files/`); a server that names it while that copy is missing is left out.
 pub fn mcp_block(contributors: &[Contributor], private: bool, strict: bool) -> Option<String> {
     if private || strict {
         return None;
@@ -233,20 +278,41 @@ pub fn mcp_block(contributors: &[Contributor], private: bool, strict: bool) -> O
             let v = if s.command.is_empty() {
                 serde_json::json!({ "type": "http", "url": s.url })
             } else {
-                let x = |v: &str| expand_plugin_dir(v, &c.dir);
+                let names = names_plugin_dir(
+                    std::iter::once(&s.command)
+                        .chain(s.args.iter())
+                        .chain(s.env.values()),
+                );
+                if names && c.files.is_none() {
+                    crate::diag::warn_once(
+                        &format!("plugin-server-files:{key}"),
+                        "plugins",
+                        format!(
+                            "{}: MCP server {name} skipped, the approved copy of its files is missing",
+                            c.id
+                        ),
+                    );
+                    continue;
+                }
+                let files = c.files.clone().unwrap_or_default();
+                let x = |v: &str| expand_plugin_dir(v, &files);
                 let mut o = serde_json::Map::new();
                 o.insert("command".into(), x(&s.command).into());
                 if !s.args.is_empty() {
                     let args: Vec<String> = s.args.iter().map(|a| x(a)).collect();
                     o.insert("args".into(), serde_json::json!(args));
                 }
-                // The folder reaches a server through its environment (a value of
-                // `${pluginDir}` alone is refused by validation), unless the manifest
-                // set that name itself.
+                // The live folder and the approved copy reach a server through its
+                // environment (a value of `${pluginDir}` alone is refused by validation),
+                // unless the manifest set that name itself.
                 let mut env: BTreeMap<String, String> =
                     s.env.iter().map(|(k, v)| (k.clone(), x(v))).collect();
                 env.entry(PLUGIN_DIR_ENV.to_string())
                     .or_insert_with(|| c.dir.to_string_lossy().into_owned());
+                if let Some(f) = &c.files {
+                    env.entry(PLUGIN_FILES_ENV.to_string())
+                        .or_insert_with(|| f.to_string_lossy().into_owned());
+                }
                 o.insert("env".into(), serde_json::json!(env));
                 serde_json::Value::Object(o)
             };
@@ -327,15 +393,16 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 
 /// Approval: the snapshot for the approved `hash`, then the plugin's older hash folders
 /// past `KEEP_OLD_SNAPSHOTS` removed (best effort: a folder a session holds open on Windows
-/// may stay). With no skills the plugin's whole snapshot folder goes.
+/// may stay). With no skills and no listed files the plugin's whole snapshot folder goes.
 pub fn approve_snapshot(
     id: &str,
     hash: &str,
     m: &PluginManifest,
     skills: &[(String, Vec<u8>)],
+    files: &[(String, Vec<u8>)],
 ) -> Result<(), String> {
     let _g = lock();
-    approve_snapshot_in(&base_dir(), id, hash, m, skills)
+    approve_snapshot_in(&base_dir(), id, hash, m, skills, files)
 }
 
 /// Developer mode: the snapshot for the live `hash`, if missing, then the same bound on
@@ -345,13 +412,14 @@ pub fn ensure_snapshot(
     hash: &str,
     m: &PluginManifest,
     skills: &[(String, Vec<u8>)],
+    files: &[(String, Vec<u8>)],
 ) -> Result<(), String> {
-    if skills.is_empty() {
+    if skills.is_empty() && files.is_empty() {
         return Ok(());
     }
     let _g = lock();
     let base = base_dir();
-    ensure_snapshot_in(&base, id, hash, m, skills)?;
+    ensure_snapshot_in(&base, id, hash, m, skills, files)?;
     remove_other_hashes(&base, id, hash);
     Ok(())
 }
@@ -374,21 +442,24 @@ fn approve_snapshot_in(
     hash: &str,
     m: &PluginManifest,
     skills: &[(String, Vec<u8>)],
+    files: &[(String, Vec<u8>)],
 ) -> Result<(), String> {
     snapshot_dir_in(base, id, hash)?;
-    if skills.is_empty() {
+    if skills.is_empty() && files.is_empty() {
         remove_snapshot_in(base, id);
         return Ok(());
     }
-    ensure_snapshot_in(base, id, hash, m, skills)?;
+    ensure_snapshot_in(base, id, hash, m, skills, files)?;
     remove_other_hashes(base, id, hash);
     Ok(())
 }
 
 /// How many hash folders besides the current one a plugin keeps. A session (which can
 /// outlive an app restart in tmux) keeps the folder it was started with as its
-/// `--plugin-dir` and may read a skill's body later, so recent ones stay; the bound keeps
-/// developer mode, which writes one folder per edit, from growing without end.
+/// `--plugin-dir` and may read a skill's body later, and an MCP server it started may be
+/// launched again from `files/`, so recent ones stay; the bound keeps developer mode, which
+/// writes one folder per edit, from growing without end. A running service's folder is
+/// always the current one: a service restarts when the hash changes.
 pub const KEEP_OLD_SNAPSHOTS: usize = 8;
 
 /// PURE. Which of a plugin's folders (`(name, modified)`) to remove: hash-named folders
@@ -438,10 +509,43 @@ fn sweep_staging(parent: &Path) {
     }
 }
 
-/// The snapshot folder for `hash`, written from `skills` if it does not exist. It is
-/// built in a uniquely named staging sibling and renamed into place only while the
-/// target does not exist; an existing target is never renamed over or modified (two
-/// writers of one hash write the same bytes, and the loser drops its staging folder).
+/// Writes `files` under `dir` (`dir/<path>`, folders created), each file mode 0o700 on
+/// unix so a listed script can be run.
+fn write_files(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+    for (rel, bytes) in files {
+        if !crate::plugin_files::is_plugin_file_path(rel) {
+            return Err("invalid file path".into());
+        }
+        let path = rel.split('/').fold(dir.to_path_buf(), |p, seg| p.join(seg));
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o700);
+        }
+        let mut f = opts.open(&path).map_err(|e| e.to_string())?;
+        std::io::Write::write_all(&mut f, bytes).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            // The umask may have taken bits off at creation.
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// The snapshot folder for `hash`, written from `skills` and `files` if it does not exist.
+/// It is built in a uniquely named staging sibling and renamed into place only while the
+/// target does not exist; an existing target is never renamed over and nothing in it is
+/// changed (two writers of one hash write the same bytes, and the loser drops its staging
+/// folder). One exception: a folder written before listed files were copied (no `files/`)
+/// gets its `files/` added the same way, staged and renamed in only while it is missing.
 /// Callers hold the lock.
 fn ensure_snapshot_in(
     base: &Path,
@@ -449,12 +553,29 @@ fn ensure_snapshot_in(
     hash: &str,
     m: &PluginManifest,
     skills: &[(String, Vec<u8>)],
+    files: &[(String, Vec<u8>)],
 ) -> Result<PathBuf, String> {
     let target = snapshot_dir_in(base, id, hash)?;
+    let parent = base.join(id);
     if target.is_dir() {
+        let have = target.join(FILES_DIR);
+        if files.is_empty() || have.is_dir() {
+            return Ok(target);
+        }
+        sweep_staging(&parent);
+        let staging = parent.join(format!(".new-{}", uuid::Uuid::new_v4()));
+        if let Err(e) = write_files(&staging, files) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+        if std::fs::rename(&staging, &have).is_err() {
+            let _ = std::fs::remove_dir_all(&staging);
+            if !have.is_dir() {
+                return Err("could not add the listed files".into());
+            }
+        }
         return Ok(target);
     }
-    let parent = base.join(id);
     std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
     sweep_staging(&parent);
     let staging = parent.join(format!(".new-{}", uuid::Uuid::new_v4()));
@@ -474,6 +595,9 @@ fn ensure_snapshot_in(
             let d = staging.join("skills").join(name);
             std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
             std::fs::write(d.join("SKILL.md"), bytes).map_err(|e| e.to_string())?;
+        }
+        if !files.is_empty() {
+            write_files(&staging.join(FILES_DIR), files)?;
         }
         Ok(())
     };
@@ -553,7 +677,7 @@ mod tests {
             ("a".to_string(), b"AA".to_vec()),
             ("b".to_string(), b"BB".to_vec()),
         ];
-        approve_snapshot_in(&b, "hello", H1, &manifest(), &skills).unwrap();
+        approve_snapshot_in(&b, "hello", H1, &manifest(), &skills, &[]).unwrap();
         let d = snapshot_dir_in(&b, "hello", H1).unwrap();
         assert_eq!(d, b.join("hello").join(H1));
         let meta: serde_json::Value =
@@ -572,12 +696,12 @@ mod tests {
             ]
         );
         // no leftover staging directory
-        approve_snapshot_in(&b, "hello", H1, &manifest(), &skills).unwrap();
+        approve_snapshot_in(&b, "hello", H1, &manifest(), &skills, &[]).unwrap();
         assert_eq!(names_in(&b.join("hello")), vec![H1]);
         // staging leftovers of a crashed run are swept, other plugins' are not
         std::fs::create_dir_all(b.join("hello").join(".new-x")).unwrap();
         std::fs::create_dir_all(b.join("hellox").join(".new-z")).unwrap();
-        ensure_snapshot_in(&b, "hello", H2, &manifest(), &skills).unwrap();
+        ensure_snapshot_in(&b, "hello", H2, &manifest(), &skills, &[]).unwrap();
         assert!(!b.join("hello").join(".new-x").exists());
         assert!(b.join("hellox").join(".new-z").exists());
         let _ = std::fs::remove_dir_all(&b);
@@ -587,7 +711,7 @@ mod tests {
     fn a_dotted_id_names_the_generated_plugin_with_dashes() {
         let b = base();
         let skills = vec![("a".to_string(), b"A".to_vec())];
-        approve_snapshot_in(&b, "com.acme.tools", H1, &manifest(), &skills).unwrap();
+        approve_snapshot_in(&b, "com.acme.tools", H1, &manifest(), &skills, &[]).unwrap();
         let d = snapshot_dir_in(&b, "com.acme.tools", H1).unwrap();
         let meta: serde_json::Value =
             serde_json::from_slice(&std::fs::read(d.join(".claude-plugin/plugin.json")).unwrap())
@@ -600,10 +724,10 @@ mod tests {
     fn an_existing_snapshot_is_never_modified() {
         let b = base();
         let a = ("a".to_string(), b"A".to_vec());
-        ensure_snapshot_in(&b, "hello", H1, &manifest(), &[a]).unwrap();
+        ensure_snapshot_in(&b, "hello", H1, &manifest(), &[a], &[]).unwrap();
         // Same hash, other bytes (cannot happen for a real hash): the folder stays as it was.
         let other = ("a".to_string(), b"OTHER".to_vec());
-        let d = ensure_snapshot_in(&b, "hello", H1, &manifest(), &[other]).unwrap();
+        let d = ensure_snapshot_in(&b, "hello", H1, &manifest(), &[other], &[]).unwrap();
         assert_eq!(std::fs::read(d.join("skills/a/SKILL.md")).unwrap(), b"A");
         assert_eq!(names_in(&b.join("hello")), vec![H1]);
         let _ = std::fs::remove_dir_all(&b);
@@ -623,8 +747,8 @@ mod tests {
             &"a".repeat(129),
         ] {
             assert!(snapshot_dir_in(&b, "hello", bad).is_err(), "{bad:?}");
-            assert!(ensure_snapshot_in(&b, "hello", bad, &manifest(), &s).is_err());
-            assert!(approve_snapshot_in(&b, "hello", bad, &manifest(), &s).is_err());
+            assert!(ensure_snapshot_in(&b, "hello", bad, &manifest(), &s, &[]).is_err());
+            assert!(approve_snapshot_in(&b, "hello", bad, &manifest(), &s, &[]).is_err());
         }
         assert!(snapshot_dir_in(&b, "../x", H1).is_err());
         assert!(!b.exists(), "nothing was written");
@@ -637,11 +761,11 @@ mod tests {
         // Nine older folders of "hello", written oldest first, and one of "other".
         let old: Vec<String> = (1..=9).map(|i| format!("{i:08x}")).collect();
         for h in &old {
-            ensure_snapshot_in(&b, "hello", h, &manifest(), &s).unwrap();
+            ensure_snapshot_in(&b, "hello", h, &manifest(), &s, &[]).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        ensure_snapshot_in(&b, "other", H1, &manifest(), &s).unwrap();
-        approve_snapshot_in(&b, "hello", H2, &manifest(), &s).unwrap();
+        ensure_snapshot_in(&b, "other", H1, &manifest(), &s, &[]).unwrap();
+        approve_snapshot_in(&b, "hello", H2, &manifest(), &s, &[]).unwrap();
         let mut want: Vec<String> = old[1..].to_vec();
         want.push(H2.to_string());
         want.sort();
@@ -686,8 +810,16 @@ mod tests {
     #[test]
     fn no_skills_removes_the_snapshot() {
         let b = base();
-        approve_snapshot_in(&b, "hello", H1, &manifest(), &[("a".into(), b"A".to_vec())]).unwrap();
-        approve_snapshot_in(&b, "hello", H2, &manifest(), &[]).unwrap();
+        approve_snapshot_in(
+            &b,
+            "hello",
+            H1,
+            &manifest(),
+            &[("a".into(), b"A".to_vec())],
+            &[],
+        )
+        .unwrap();
+        approve_snapshot_in(&b, "hello", H2, &manifest(), &[], &[]).unwrap();
         assert!(!b.join("hello").exists());
         let _ = std::fs::remove_dir_all(&b);
     }
@@ -719,6 +851,7 @@ mod tests {
         Contributor {
             id: id.into(),
             snapshot: has_skills.then(|| PathBuf::from(format!("/data/plugin-agent/{id}/{H1}"))),
+            files: None,
             servers: servers
                 .iter()
                 .map(|(n, s)| (n.to_string(), s.clone()))
@@ -871,9 +1004,16 @@ mod tests {
         );
     }
 
+    const FILES: &str = "/data/plugin-agent/acme/aaaa1111/files";
+
+    fn with_files(mut c: Contributor) -> Contributor {
+        c.files = Some(PathBuf::from(FILES));
+        c
+    }
+
     #[test]
-    fn a_stdio_server_names_its_own_folder_but_a_url_is_left_alone() {
-        let cs = vec![contributor(
+    fn a_stdio_server_runs_the_approved_copy_but_a_url_is_left_alone() {
+        let cs = vec![with_files(contributor(
             "acme",
             false,
             &[
@@ -881,23 +1021,65 @@ mod tests {
                     "local",
                     stdio(
                         "${pluginDir}/bin/srv",
-                        &["--root", "${pluginDir}"],
-                        &[("HOME_OF", "${pluginDir}/data")],
+                        &["--conf", "${pluginDir}/conf.json"],
+                        &[("HOME_OF", "${pluginDir}/data.txt")],
                     ),
                 ),
                 ("remote", http("https://e.com/${pluginDir}")),
             ],
-        )];
+        ))];
         let v: serde_json::Value =
             serde_json::from_str(&mcp_block(&cs, false, false).unwrap()).unwrap();
         let l = &v["mcpServers"]["plugin-acme_local"];
-        assert_eq!(l["command"], "/plugins/acme/bin/srv");
-        assert_eq!(l["args"], serde_json::json!(["--root", "/plugins/acme"]));
-        assert_eq!(l["env"]["HOME_OF"], "/plugins/acme/data");
+        assert_eq!(l["command"], format!("{FILES}/bin/srv"));
+        assert_eq!(
+            l["args"],
+            serde_json::json!(["--conf", format!("{FILES}/conf.json")])
+        );
+        assert_eq!(l["env"]["HOME_OF"], format!("{FILES}/data.txt"));
         assert_eq!(
             v["mcpServers"]["plugin-acme_remote"]["url"],
             "https://e.com/${pluginDir}"
         );
+    }
+
+    #[test]
+    fn mcp_block_expands_to_the_snapshot_and_sets_both_folders() {
+        let cs = vec![with_files(contributor(
+            "acme",
+            false,
+            &[("api", stdio("node", &["${pluginDir}/server.js"], &[]))],
+        ))];
+        let v: serde_json::Value =
+            serde_json::from_str(&mcp_block(&cs, false, false).unwrap()).unwrap();
+        let api = &v["mcpServers"]["plugin-acme_api"];
+        assert_eq!(
+            api["args"],
+            serde_json::json!([format!("{FILES}/server.js")])
+        );
+        assert_eq!(api["env"][PLUGIN_DIR_ENV], "/plugins/acme");
+        assert_eq!(api["env"][PLUGIN_FILES_ENV], FILES);
+        assert_eq!(PLUGIN_FILES_ENV, "CONDUIT_PLUGIN_FILES");
+    }
+
+    #[test]
+    fn a_server_naming_its_files_without_the_copy_is_left_out() {
+        let cs = vec![contributor(
+            "acme",
+            false,
+            &[
+                ("a", stdio("node", &["${pluginDir}/server.js"], &[])),
+                ("b", stdio("bin", &[], &[])),
+            ],
+        )];
+        let v: serde_json::Value =
+            serde_json::from_str(&mcp_block(&cs, false, false).unwrap()).unwrap();
+        let names: Vec<&String> = v["mcpServers"].as_object().unwrap().keys().collect();
+        assert_eq!(names, vec!["plugin-acme_b"]);
+        // No files: no CONDUIT_PLUGIN_FILES.
+        assert!(v["mcpServers"]["plugin-acme_b"]["env"]
+            .get(PLUGIN_FILES_ENV)
+            .is_none());
     }
 
     #[test]
@@ -1130,7 +1312,7 @@ mod tests {
         // Approval with skill text A.
         let a = read_bundle(&plugins.join("acme")).unwrap();
         let m = parse_manifest(std::str::from_utf8(&a.manifest_raw).unwrap()).unwrap();
-        approve_snapshot_in(&snaps, "acme", &a.hash, &m, &a.skills).unwrap();
+        approve_snapshot_in(&snaps, "acme", &a.hash, &m, &a.skills, &a.files).unwrap();
         let mut rec = approved(&plugins, "acme");
         // Developer mode on; an agent edits the skill to B; the reload writes B's snapshot.
         rec.dev = true;
@@ -1138,7 +1320,7 @@ mod tests {
         let dev = contributors_in(&snaps, &plugins, std::slice::from_ref(&rec), false);
         assert_eq!(snapshot_skill(&dev[0]), "B");
         let b = read_bundle(&plugins.join("acme")).unwrap();
-        ensure_snapshot_in(&snaps, "acme", &b.hash, &m, &b.skills).unwrap();
+        ensure_snapshot_in(&snaps, "acme", &b.hash, &m, &b.skills, &b.files).unwrap();
         // The agent restores A, developer mode goes off: the approved hash matches again.
         write_skill(&plugins, "acme", "A");
         rec.dev = false;
@@ -1169,5 +1351,134 @@ mod tests {
         assert!(dir.join(".claude-plugin/plugin.json").is_file());
         let _ = std::fs::remove_dir_all(&plugins);
         let _ = std::fs::remove_dir_all(&snaps);
+    }
+
+    fn write_manifest(plugins: &Path, id: &str, extra: &str) {
+        let dir = plugins.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            format!(
+                r#"{{"id":"{id}","name":"N","version":"1.0.0","minAppVersion":"0.1.0","runtime":"app","apiVersion":1{extra}}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("main.js"), "module.exports = {}").unwrap();
+    }
+
+    const SERVER_PLUGIN: &str = r#","files":["server.js","lib/util.js"],"contributes":{"mcpServers":{"api":{"command":"node","args":["${pluginDir}/server.js"]}}}"#;
+
+    fn write_server_plugin(plugins: &Path) {
+        write_manifest(plugins, "acme", SERVER_PLUGIN);
+        let d = plugins.join("acme");
+        std::fs::create_dir_all(d.join("lib")).unwrap();
+        std::fs::write(d.join("server.js"), "approved").unwrap();
+        std::fs::write(d.join("lib/util.js"), "util").unwrap();
+    }
+
+    #[test]
+    fn a_server_runs_the_approved_bytes_and_a_later_edit_stops_it() {
+        let plugins = base();
+        let snaps = base();
+        write_server_plugin(&plugins);
+        let rec = approved(&plugins, "acme");
+        let got = contributors_in(&snaps, &plugins, std::slice::from_ref(&rec), false);
+        assert_eq!(got.len(), 1);
+        let files = got[0].files.clone().unwrap();
+        assert_eq!(
+            files,
+            snaps.join("acme").join(&rec.consented_hash).join("files")
+        );
+        // A plugin with files and no skills: a snapshot, but no `--plugin-dir`.
+        assert_eq!(got[0].snapshot, None);
+        assert_eq!(std::fs::read(files.join("server.js")).unwrap(), b"approved");
+        assert_eq!(std::fs::read(files.join("lib/util.js")).unwrap(), b"util");
+        let v: serde_json::Value =
+            serde_json::from_str(&mcp_block(&got, false, false).unwrap()).unwrap();
+        assert_eq!(
+            v["mcpServers"]["plugin-acme_api"]["args"][0],
+            format!("{}/server.js", files.display())
+        );
+        // The live file is edited after approval: the copy keeps the approved bytes, and
+        // the plugin no longer passes `may_run`, so it contributes nothing.
+        std::fs::write(plugins.join("acme/server.js"), "edited").unwrap();
+        assert_eq!(std::fs::read(files.join("server.js")).unwrap(), b"approved");
+        let b = read_bundle(&plugins.join("acme")).unwrap();
+        let m = parse_manifest(std::str::from_utf8(&b.manifest_raw).unwrap()).unwrap();
+        assert_eq!(
+            crate::plugin_app::may_run(&m, &[], Some(&rec), &b.hash),
+            Err(crate::plugin_app::Refusal::NeedsApproval)
+        );
+        assert!(contributors_in(&snaps, &plugins, &[rec], false).is_empty());
+        let _ = std::fs::remove_dir_all(&plugins);
+        let _ = std::fs::remove_dir_all(&snaps);
+    }
+
+    #[test]
+    fn files_without_skills_keep_their_snapshot_at_approval() {
+        let b = base();
+        let files = vec![("run.sh".to_string(), b"echo".to_vec())];
+        approve_snapshot_in(&b, "hello", H1, &manifest(), &[], &files).unwrap();
+        let d = snapshot_dir_in(&b, "hello", H1).unwrap();
+        assert_eq!(std::fs::read(d.join("files/run.sh")).unwrap(), b"echo");
+        // Neither skills nor files: the plugin's snapshot folder goes.
+        approve_snapshot_in(&b, "hello", H2, &manifest(), &[], &[]).unwrap();
+        assert!(!b.join("hello").exists());
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_file_in_the_snapshot_is_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let b = base();
+        let files = vec![
+            ("run.sh".to_string(), b"#!/bin/sh".to_vec()),
+            ("a/b/c.js".to_string(), b"c".to_vec()),
+        ];
+        let d = ensure_snapshot_in(&b, "hello", H1, &manifest(), &[], &files).unwrap();
+        for rel in ["files/run.sh", "files/a/b/c.js"] {
+            let mode = std::fs::metadata(d.join(rel)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{rel}");
+        }
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn a_folder_written_before_files_were_copied_gets_them_and_nothing_else_changes() {
+        let b = base();
+        let skills = vec![("a".to_string(), b"A".to_vec())];
+        ensure_snapshot_in(&b, "hello", H1, &manifest(), &skills, &[]).unwrap();
+        let files = vec![("lib/x.js".to_string(), b"X".to_vec())];
+        let other = vec![("a".to_string(), b"OTHER".to_vec())];
+        let d = ensure_snapshot_in(&b, "hello", H1, &manifest(), &other, &files).unwrap();
+        assert_eq!(std::fs::read(d.join("files/lib/x.js")).unwrap(), b"X");
+        assert_eq!(std::fs::read(d.join("skills/a/SKILL.md")).unwrap(), b"A");
+        // Present now: never rewritten.
+        let again = vec![("lib/x.js".to_string(), b"Y".to_vec())];
+        ensure_snapshot_in(&b, "hello", H1, &manifest(), &skills, &again).unwrap();
+        assert_eq!(std::fs::read(d.join("files/lib/x.js")).unwrap(), b"X");
+        assert_eq!(names_in(&b.join("hello")), vec![H1]);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn a_sweep_keeps_the_snapshot_a_running_service_started_from() {
+        let b = base();
+        let files = vec![("run.sh".to_string(), b"echo".to_vec())];
+        // Ten older folders, then the one a service runs from, written FIRST (the oldest).
+        let running = "cccc0000";
+        ensure_snapshot_in(&b, "svc", running, &manifest(), &[], &files).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        for i in 1..=10 {
+            ensure_snapshot_in(&b, "svc", &format!("{i:08x}"), &manifest(), &[], &files).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // A sweep with the running service's hash as current (a service restarts when the
+        // hash changes, so the hash it runs is the current one).
+        remove_other_hashes(&b, "svc", running);
+        assert!(b.join("svc").join(running).join("files/run.sh").is_file());
+        assert_eq!(names_in(&b.join("svc")).len(), 1 + KEEP_OLD_SNAPSHOTS);
+        let _ = std::fs::remove_dir_all(&b);
     }
 }

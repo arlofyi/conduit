@@ -1,6 +1,8 @@
 //! A plugin's background program (stage 5, part B). An approved app plugin may name ONE
 //! `service` in its manifest; Conduit (Rust, not a window) keeps it running for exactly as
-//! long as the plugin passes `plugin_app::may_run` and the launch is not a no-plugins one.
+//! long as the plugin passes `plugin_app::may_run`, the launch is not a no-plugins one, and
+//! Conduit is open. It belongs to no single window, so closing a window does not stop it;
+//! closing the LAST window is the quit path, which stops it.
 //!
 //! Shape: a registry `id -> Service` (`Services`), one supervisor thread per service. The
 //! supervisor owns the run loop: start, read stdout into lines (to the sink and the
@@ -32,16 +34,28 @@
 //! right after a spawn, so nothing can start once it is set.
 //!
 //! Conduit's death WITHOUT a quit path (a crash, SIGKILL, power loss): the service is in its
-//! own process group, and nothing ends it except its own reaction. Its stdin is a pipe whose
-//! write end only Conduit held (std pipes are close-on-exec, and `close_inherited_fds` runs
-//! before every exec), so it sees end of input: a service SHOULD exit on stdin EOF. It also
-//! gets `CONDUIT_PARENT_PID` to watch. On Linux the kernel is asked as well
-//! (`PR_SET_PDEATHSIG` = SIGKILL, which fires when the supervisor THREAD that spawned it
-//! ends; that thread lives until the child is reaped). There is no startup sweep, so a
-//! relaunch after a crash can run a second copy beside a survivor that ignores all three.
+//! own process group, and nothing ends it at once except its own reaction. Its stdin is a
+//! pipe whose write end only Conduit held (std pipes are close-on-exec, and
+//! `close_inherited_fds` runs before every exec), so it sees end of input: a service SHOULD
+//! exit on stdin EOF. It also gets `CONDUIT_PARENT_PID` to watch. On Linux the kernel is
+//! asked as well (`PR_SET_PDEATHSIG` = SIGKILL, which fires when the supervisor THREAD that
+//! spawned it ends; that thread lives until the child is reaped); it signals the service's
+//! MAIN process only, not the rest of its group. A survivor that ignores all three is ended
+//! at the next launch of the same data directory (unix): every spawn records
+//! `<dataDir>/plugin-services/<id>.json` (`{ pid, startTime }`, created 0600, deleted when
+//! the child is reaped and by `stop_all_now`), and `start` SIGKILLs the group of each
+//! recorded pid that is alive with the SAME start time (read with `ps -o lstart=`, as
+//! `agent_activity` reads the process table) and still leads its own process group, before
+//! the first sync. Windows records nothing and sweeps nothing (no process group to end and
+//! no start-time reader there); a service that outlives a crash there runs until it exits.
 //!
-//! The window between hashing the files (`wanted`/`still_wanted`) and the exec is inherent:
-//! a file replaced in those milliseconds runs unapproved once; the next check stops it.
+//! What runs is the approved copy: `${pluginDir}/<listed file>` expands to the snapshot's
+//! `files/` folder (`plugin_agent`, `<dataDir>/plugin-agent/<id>/<hash>/files`), written from
+//! the very bytes whose hash `wanted`/`still_wanted` just checked. So there is no window
+//! between hashing and exec for listed files: an edit of the live folder after the check
+//! changes nothing that runs (a snapshot lives in Conduit's data directory, which the threat
+//! model says agents do not write). What a listed program reads at run time (unlisted files
+//! through `CONDUIT_PLUGIN_DIR`, its `node_modules`) is not covered.
 //!
 //! Nothing here logs a line, stderr, an argument or an environment value: `diag` lines carry
 //! the plugin id and a state.
@@ -86,7 +100,9 @@ pub const MAX_QUEUED_BYTES: usize = 8 * 1024 * 1024;
 
 const NOT_RUNNING: &str = "The service is not running.";
 const NOT_READING: &str = "The service is not reading.";
-const NO_SERVICE: &str = "This plugin has no service.";
+pub const NO_SERVICE: &str = "This plugin has no service.";
+pub const NOT_QUALIFIED: &str =
+    "The service is not running because the plugin is not approved or is off.";
 /// How often the supervisor looks at its child.
 const POLL: Duration = Duration::from_millis(50);
 /// How long a run's reader and writer threads get to finish once the child is gone. A
@@ -411,8 +427,23 @@ pub fn recheck_needed(
 pub struct Wanted {
     pub id: String,
     pub hash: String,
+    /// The plugin's live folder (`CONDUIT_PLUGIN_DIR`).
     pub dir: PathBuf,
+    /// The approved copy of the listed files for `hash` (the snapshot's `files/`), when the
+    /// manifest lists files. `${pluginDir}` expands to it.
+    pub files: Option<PathBuf>,
     pub spec: ServiceSpec,
+}
+
+/// What `restart` learns about a plugin that has no registered service.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Lookup {
+    /// The manifest names no service.
+    NoService,
+    /// It names one, but the plugin is off, unapproved or changed.
+    NotQualified,
+    /// It names one and may run.
+    Wanted(Wanted),
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -446,7 +477,10 @@ pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
 /// Asked before every (re)start with the plugin id and the hash the service was started
 /// for; `false` means "do not run it" (files edited since, approval gone).
 pub type StillWanted = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
-type PathFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+/// The PATH a service gets (in the app: the person's login-shell PATH).
+pub type PathFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+/// What `restart` asks for a plugin with no registered service.
+pub type LookupFn = Arc<dyn Fn(&str) -> Lookup + Send + Sync>;
 
 /// Everything one service's threads share. One mutex: see the module note.
 struct Shared {
@@ -495,7 +529,15 @@ pub struct Services {
     emit: Emit,
     timings: Timings,
     still_wanted: StillWanted,
+    lookup: LookupFn,
     path: PathFn,
+    /// Where each spawn records `{ pid, startTime }` for the crash sweep (unix); `None`
+    /// records nothing.
+    records: Option<PathBuf>,
+    /// The working directory when the person's home folder is missing (`None`: an empty
+    /// `plugin-service-cwd` folder under the data directory, made when first needed). Never
+    /// the plugin folder.
+    empty_cwd: Option<PathBuf>,
     queue_lines: usize,
     entries: Mutex<Registry>,
     sync_lock: Mutex<()>,
@@ -538,7 +580,10 @@ impl Services {
             emit,
             timings,
             still_wanted: Arc::new(|_, _| true),
+            lookup: Arc::new(|_| Lookup::NoService),
             path: default_path(),
+            records: None,
+            empty_cwd: None,
             queue_lines: MAX_QUEUED_LINES,
             entries: Mutex::new(Registry::default()),
             sync_lock: Mutex::new(()),
@@ -572,6 +617,26 @@ impl Services {
     /// The re-check asked before every (re)start (in the app: `still_runnable`).
     pub fn with_still_wanted(mut self, f: StillWanted) -> Self {
         self.still_wanted = f;
+        self
+    }
+
+    /// What `restart` asks about a plugin with no registered service (in the app: the
+    /// store and the disk).
+    pub fn with_lookup(mut self, f: LookupFn) -> Self {
+        self.lookup = f;
+        self
+    }
+
+    /// The PATH every service gets (default: the person's login-shell PATH).
+    pub fn with_path(mut self, f: PathFn) -> Self {
+        self.path = f;
+        self
+    }
+
+    /// Record each spawn's `{ pid, startTime }` in `dir/<id>.json` (unix), for the sweep
+    /// at the next launch (`sweep_survivors`).
+    pub fn with_records(mut self, dir: PathBuf) -> Self {
+        self.records = Some(dir);
         self
     }
 
@@ -700,13 +765,21 @@ impl Services {
     }
 
     /// Stops the service and starts it again at once, from a clean slate (clears
-    /// `failed`, the restart count and the backoff).
+    /// `failed`, the restart count and the backoff). A plugin with no registered service
+    /// is started if it qualifies (`lookup`); otherwise the answer says why not.
     pub fn restart(&self, id: &str) -> Result<(), String> {
         let _g = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.closed.load(Ordering::SeqCst) {
             return Err(NOT_RUNNING.into());
         }
-        let wanted = self.remove_and_stop(id).ok_or(NO_SERVICE)?;
+        let wanted = match self.remove_and_stop(id) {
+            Some(w) => w,
+            None => match (self.lookup)(id) {
+                Lookup::Wanted(w) => w,
+                Lookup::NotQualified => return Err(NOT_QUALIFIED.into()),
+                Lookup::NoService => return Err(NO_SERVICE.into()),
+            },
+        };
         self.start_service(wanted);
         Ok(())
     }
@@ -740,6 +813,12 @@ impl Services {
         #[cfg(windows)]
         for pid in pids {
             crate::jobs::kill_tree(pid);
+        }
+        #[cfg(unix)]
+        if let Some(dir) = &self.records {
+            for svc in &all {
+                let _ = std::fs::remove_file(record_path(dir, &svc.shared.id));
+            }
         }
     }
 
@@ -782,6 +861,8 @@ impl Services {
             timings: self.timings,
             still_wanted: self.still_wanted.clone(),
             path: self.path.clone(),
+            records: self.records.clone(),
+            empty_cwd: self.empty_cwd.clone(),
             closed: self.closed.clone(),
             base: self.base,
         };
@@ -914,6 +995,9 @@ struct Supervisor {
     timings: Timings,
     still_wanted: StillWanted,
     path: PathFn,
+    #[cfg_attr(windows, allow(dead_code))] // records are unix only
+    records: Option<PathBuf>,
+    empty_cwd: Option<PathBuf>,
     closed: Arc<AtomicBool>,
     base: Instant,
 }
@@ -1028,7 +1112,7 @@ impl Supervisor {
     /// exit (or the start error) as text.
     fn run_once(&self) -> Option<String> {
         let w = &self.wanted;
-        let mut cmd = match build(w, &self.path) {
+        let mut cmd = match build(w, &self.path, dirs::home_dir(), self.empty_cwd.as_deref()) {
             Ok(cmd) => cmd,
             Err(e) => return Some(e),
         };
@@ -1043,6 +1127,12 @@ impl Supervisor {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let pid = child.id();
+        // Recorded BEFORE the stop/closed check below: a quit that ran meanwhile is then
+        // seen there, and the record goes with the child.
+        #[cfg(unix)]
+        if let Some(dir) = &self.records {
+            write_record(dir, &self.shared.id, pid);
+        }
         let run = {
             let mut c = self.shared.lock();
             if c.stop || self.closed() {
@@ -1051,6 +1141,10 @@ impl Supervisor {
                 #[cfg(unix)]
                 kill_group(&child, libc::SIGKILL);
                 drop(c);
+                #[cfg(unix)]
+                if let Some(dir) = &self.records {
+                    forget_record(dir, &self.shared.id, pid);
+                }
                 #[cfg(windows)]
                 crate::jobs::kill_tree(pid);
                 let _ = child.kill();
@@ -1094,6 +1188,11 @@ impl Supervisor {
             }
             std::thread::sleep(POLL);
         };
+        // Reaped: its record goes (only if it still names this pid).
+        #[cfg(unix)]
+        if let Some(dir) = &self.records {
+            forget_record(dir, &self.shared.id, pid);
+        }
         // The run is over: the writer leaves, queued lines are dropped.
         {
             let mut c = self.shared.lock();
@@ -1114,27 +1213,51 @@ impl Supervisor {
     }
 }
 
-/// The service's command: no shell, the user's home as working directory (so a plugin
-/// file can only be named as `${pluginDir}/<listed file>`, which validation checks), the
-/// manifest's env after expansion, then Conduit's own variables (which win).
-fn build(w: &Wanted, path: &PathFn) -> Result<std::process::Command, String> {
-    let expand = |s: &str| crate::plugin_agent::expand_plugin_dir(s, &w.dir);
-    let mut env: HashMap<String, String> = w
-        .spec
+/// The service's command: no shell; the working directory is the person's `home` (when it
+/// is missing, `empty_cwd`, by default an empty `plugin-service-cwd` folder under the data
+/// directory, made here; never the plugin folder); `${pluginDir}` expands to the approved copy of the listed files (`w.files`),
+/// never the live folder; the manifest's env, then Conduit's own variables, which win; PATH
+/// from `path` (the person's login shell), never from the manifest (validation refuses one
+/// there too).
+fn build(
+    w: &Wanted,
+    path: &PathFn,
+    home: Option<PathBuf>,
+    empty_cwd: Option<&Path>,
+) -> Result<std::process::Command, String> {
+    use crate::plugin_agent::{
+        expand_plugin_dir, names_plugin_dir, PLUGIN_DIR_ENV, PLUGIN_FILES_ENV,
+    };
+    let spec = &w.spec;
+    let files = match &w.files {
+        Some(f) => f.clone(),
+        None if names_plugin_dir(
+            std::iter::once(&spec.command)
+                .chain(spec.args.iter())
+                .chain(spec.env.values()),
+        ) =>
+        {
+            return Err("the approved copy of the plugin's files is missing".into())
+        }
+        None => PathBuf::new(),
+    };
+    let expand = |s: &str| expand_plugin_dir(s, &files);
+    let mut env: HashMap<String, String> = spec
         .env
         .iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("PATH"))
         .map(|(k, v)| (k.clone(), expand(v)))
         .collect();
-    let child_path = if env.contains_key("PATH") {
-        None
-    } else {
-        path()
-    };
     env.insert("CONDUIT_PLUGIN_ID".into(), w.id.clone());
-    env.insert(
-        "CONDUIT_PLUGIN_DIR".into(),
-        w.dir.to_string_lossy().into_owned(),
-    );
+    env.insert(PLUGIN_DIR_ENV.into(), w.dir.to_string_lossy().into_owned());
+    match &w.files {
+        Some(f) => {
+            env.insert(PLUGIN_FILES_ENV.into(), f.to_string_lossy().into_owned());
+        }
+        None => {
+            env.remove(PLUGIN_FILES_ENV);
+        }
+    }
     env.insert("CONDUIT_PARENT_PID".into(), std::process::id().to_string());
     env.insert(
         "CONDUIT_PLUGIN_DATA".into(),
@@ -1144,31 +1267,36 @@ fn build(w: &Wanted, path: &PathFn) -> Result<std::process::Command, String> {
         env,
         ..Default::default()
     };
-    let args: Vec<String> = w.spec.args.iter().map(|a| expand(a)).collect();
-    let cwd = dirs::home_dir()
-        .filter(|h| h.is_dir())
-        .unwrap_or_else(|| w.dir.clone());
-    #[allow(unused_mut)] // only Linux adds to it
-    let mut cmd = crate::plugin_proc::build_command(
-        &expand(&w.spec.command),
-        &args,
-        &opts,
-        &cwd,
-        child_path,
-    )?;
-    // Linux: the kernel SIGKILLs the service when the thread that spawned it ends (the
-    // supervisor thread, which outlives the child), including when Conduit dies. Added as a
-    // SECOND pre_exec hook (std runs them in order), so stage 3's builder is unchanged.
+    let args: Vec<String> = spec.args.iter().map(|a| expand(a)).collect();
+    let cwd = match home.filter(|h| h.is_dir()) {
+        Some(h) => h,
+        None => {
+            let empty = empty_cwd
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| crate::store::data_dir().join("plugin-service-cwd"));
+            std::fs::create_dir_all(&empty)
+                .map_err(|_| "could not make the service's working folder".to_string())?;
+            empty
+        }
+    };
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut cmd =
+        crate::plugin_proc::build_command(&expand(&spec.command), &args, &opts, &cwd, path())?;
+    // Linux: the kernel SIGKILLs the service's MAIN process (not the rest of its group) when
+    // the thread that spawned it ends (the supervisor thread, which outlives the child),
+    // including when Conduit dies. Added as a SECOND pre_exec hook (std runs them in order),
+    // so stage 3's builder is unchanged.
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
         let parent = std::process::id() as libc::pid_t;
-        // SAFETY: prctl and getppid are async-signal-safe.
+        // SAFETY: prctl and getppid are async-signal-safe, and the error is built without
+        // allocating.
         unsafe {
             cmd.pre_exec(move || {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
                 if libc::getppid() != parent {
-                    return Err(std::io::Error::other("Conduit is gone"));
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
                 }
                 Ok(())
             });
@@ -1176,6 +1304,130 @@ fn build(w: &Wanted, path: &PathFn) -> Result<std::process::Command, String> {
     }
     Ok(cmd)
 }
+
+// ---- crash survivors (unix) ----
+
+/// `<dir>/<id>.json`.
+#[cfg_attr(windows, allow(dead_code))]
+fn record_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.json"))
+}
+
+/// What a spawn records for the sweep at the next launch.
+#[derive(Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    pub pid: u32,
+    pub start_time: String,
+}
+
+/// PURE. Whether the sweep kills a recorded process: it must be alive with the start time
+/// recorded (so the pid was not reused) and still lead its own process group (so the group
+/// signal reaches the service's group and nothing else).
+pub fn survivor_to_kill(
+    recorded_start: &str,
+    observed_start: Option<&str>,
+    is_group_leader: bool,
+) -> bool {
+    !recorded_start.is_empty() && observed_start == Some(recorded_start) && is_group_leader
+}
+
+/// The process's start time (`ps -o lstart=`, words joined by one space) and whether it
+/// leads its own process group; `None` if it is not running or `ps` cannot say.
+#[cfg(unix)]
+pub fn observe_process(pid: u32) -> Option<(String, bool)> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "pgid=,lstart=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| !l.trim().is_empty())?;
+    let mut words = line.split_whitespace();
+    let pgid: u32 = words.next()?.parse().ok()?;
+    let start = words.collect::<Vec<_>>().join(" ");
+    (!start.is_empty()).then_some((start, pgid == pid))
+}
+
+/// Records a spawn (created 0600). Best effort: without a start time nothing is recorded,
+/// and nothing is swept for it.
+#[cfg(unix)]
+fn write_record(dir: &Path, id: &str, pid: u32) {
+    let Some((start_time, _)) = observe_process(pid) else {
+        return;
+    };
+    let Ok(bytes) = serde_json::to_vec(&Record { pid, start_time }) else {
+        return;
+    };
+    if std::fs::create_dir_all(dir).is_ok() {
+        let _ = crate::machines::write_private(&record_path(dir, id), &bytes, 0o600);
+    }
+}
+
+/// Removes `id`'s record if it still names `pid` (a newer run may have replaced it).
+#[cfg(unix)]
+fn forget_record(dir: &Path, id: &str, pid: u32) {
+    let path = record_path(dir, id);
+    let names_it = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Record>(&b).ok())
+        .is_some_and(|r| r.pid == pid);
+    if names_it {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// The startup sweep: for every record in `dir`, SIGKILL the recorded process group if
+/// `survivor_to_kill` says so, then delete the record. Run before the first sync.
+#[cfg(unix)]
+pub fn sweep_survivors(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let rec = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Record>(&b).ok());
+        if let Some(rec) = rec {
+            let sane = rec.pid > 1 && rec.pid != std::process::id() && rec.pid <= i32::MAX as u32;
+            if sane {
+                let seen = observe_process(rec.pid);
+                let (start, leader) = match &seen {
+                    Some((s, l)) => (Some(s.as_str()), *l),
+                    None => (None, false),
+                };
+                if survivor_to_kill(&rec.start_time, start, leader) {
+                    // SAFETY: kill(2) on a group whose leader is the recorded, still-running
+                    // process (same start time), so not a recycled pid's group.
+                    unsafe {
+                        libc::kill(-(rec.pid as libc::pid_t), libc::SIGKILL);
+                    }
+                    crate::diag::warn(
+                        "plugins",
+                        format!(
+                            "service {}: ended a copy left running by an earlier crash",
+                            path.file_stem().unwrap_or_default().to_string_lossy()
+                        ),
+                    );
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Windows: nothing is recorded, so nothing is swept (module note).
+#[cfg(windows)]
+pub fn sweep_survivors(_dir: &Path) {}
 
 /// stdout: one chunk at a time, each line to the ring and the sink before the next read,
 /// so a flood is held back by the pipe, not buffered here.
@@ -1257,8 +1509,11 @@ fn declares_service(dir: &Path) -> bool {
         .is_some_and(|m| is_app_runtime(&m) && m.service.is_some())
 }
 
-/// One enabled record's service, read from the very bundle whose hash `may_run` checks.
-fn wanted_one(plugins_dir: &Path, rec: &PluginRecord) -> Option<Wanted> {
+/// One enabled record's service, read from the very bundle whose hash `may_run` checks,
+/// with the approved copy of its listed files for that hash (written from the bundle bytes
+/// in hand if missing, under `snapshots`). A plugin whose copy cannot be written is not
+/// wanted: its program would have nothing approved to run.
+fn wanted_one_in(snapshots: &Path, plugins_dir: &Path, rec: &PluginRecord) -> Option<Wanted> {
     if !rec.enabled || !is_valid_id(&rec.id) {
         return None;
     }
@@ -1271,10 +1526,24 @@ fn wanted_one(plugins_dir: &Path, rec: &PluginRecord) -> Option<Wanted> {
     let m = parse_manifest(std::str::from_utf8(&bundle.manifest_raw).ok()?).ok()?;
     let problems = crate::plugins::validate_manifest(&m, &rec.id, env!("CARGO_PKG_VERSION"));
     crate::plugin_app::may_run(&m, &problems, Some(rec), &bundle.hash).ok()?;
+    let files = if bundle.files.is_empty() {
+        None
+    } else {
+        let snap = crate::plugin_agent::snapshot_for(
+            snapshots,
+            &rec.id,
+            &bundle.hash,
+            &m,
+            &bundle.skills,
+            &bundle.files,
+        )?;
+        Some(snap.join(crate::plugin_agent::FILES_DIR))
+    };
     Some(Wanted {
         id: rec.id.clone(),
         hash: bundle.hash,
         dir: std::path::absolute(&dir).unwrap_or(dir),
+        files,
         spec: m.service?,
     })
 }
@@ -1295,13 +1564,27 @@ fn enabled_ids(store: &Store) -> std::collections::BTreeSet<String> {
 
 /// `wanted`, plus what the pass saw (for the re-check's skip rule).
 fn scan(store: &Store) -> (Vec<Wanted>, LastPass) {
-    let records = store.list_plugins();
+    scan_in(
+        &crate::plugin_agent::base_dir(),
+        &crate::plugins::plugins_dir(),
+        &store.list_plugins(),
+        crate::plugin_app::safe_mode(),
+    )
+}
+
+/// `scan` over an explicit snapshot base, plugins folder, records and safe-mode answer.
+fn scan_in(
+    snapshots: &Path,
+    plugins_dir: &Path,
+    records: &[PluginRecord],
+    safe_mode: bool,
+) -> (Vec<Wanted>, LastPass) {
     let enabled: std::collections::BTreeSet<String> = records
         .iter()
         .filter(|r| r.enabled)
         .map(|r| r.id.clone())
         .collect();
-    if crate::plugin_app::safe_mode() || enabled.is_empty() {
+    if safe_mode || enabled.is_empty() {
         return (
             Vec::new(),
             LastPass {
@@ -1310,15 +1593,14 @@ fn scan(store: &Store) -> (Vec<Wanted>, LastPass) {
             },
         );
     }
-    let dir = crate::plugins::plugins_dir();
     let mut any_service = false;
     let mut out = Vec::new();
     for r in records.iter().filter(|r| r.enabled && is_valid_id(&r.id)) {
-        if !declares_service(&dir.join(&r.id)) {
+        if !declares_service(&plugins_dir.join(&r.id)) {
             continue;
         }
         any_service = true;
-        if let Some(w) = wanted_one(&dir, r) {
+        if let Some(w) = wanted_one_in(snapshots, plugins_dir, r) {
             out.push(w);
         }
     }
@@ -1332,14 +1614,59 @@ fn scan(store: &Store) -> (Vec<Wanted>, LastPass) {
 }
 
 /// The production `still_wanted`: the plugin still passes `may_run` and its files still
-/// hash to what the service was started for.
+/// hash to what the service was started for (the approved copy for that hash is written
+/// again if it went missing).
 fn still_runnable(store: &Store, id: &str, hash: &str) -> bool {
-    if crate::plugin_app::safe_mode() {
+    still_runnable_in(
+        &crate::plugin_agent::base_dir(),
+        &crate::plugins::plugins_dir(),
+        &store.list_plugins(),
+        crate::plugin_app::safe_mode(),
+        id,
+        hash,
+    )
+}
+
+fn still_runnable_in(
+    snapshots: &Path,
+    plugins_dir: &Path,
+    records: &[PluginRecord],
+    safe_mode: bool,
+    id: &str,
+    hash: &str,
+) -> bool {
+    if safe_mode {
         return false;
     }
-    let rec = store.list_plugins().into_iter().find(|r| r.id == id);
-    rec.and_then(|r| wanted_one(&crate::plugins::plugins_dir(), &r))
+    records
+        .iter()
+        .find(|r| r.id == id)
+        .and_then(|r| wanted_one_in(snapshots, plugins_dir, r))
         .is_some_and(|w| w.hash == hash)
+}
+
+/// The production `lookup` for `restart`.
+fn lookup_in(
+    snapshots: &Path,
+    plugins_dir: &Path,
+    records: &[PluginRecord],
+    safe_mode: bool,
+    id: &str,
+) -> Lookup {
+    if !is_valid_id(id) || !declares_service(&plugins_dir.join(id)) {
+        return Lookup::NoService;
+    }
+    if safe_mode {
+        return Lookup::NotQualified;
+    }
+    match records
+        .iter()
+        .find(|r| r.id == id)
+        .and_then(|r| wanted_one_in(snapshots, plugins_dir, r))
+    {
+        Some(w) => Lookup::Wanted(w),
+        None => Lookup::NotQualified,
+    }
 }
 
 /// Makes the registry match the store and the disk now.
@@ -1406,15 +1733,29 @@ pub fn start(app: &AppHandle) {
     });
     let store = app.state::<Arc<Store>>().inner().clone();
     let check = store.clone();
+    let look = store.clone();
+    let records = crate::store::data_dir().join("plugin-services");
     let services = Arc::new(
         Services::new(emit)
-            .with_still_wanted(Arc::new(move |id, hash| still_runnable(&check, id, hash))),
+            .with_still_wanted(Arc::new(move |id, hash| still_runnable(&check, id, hash)))
+            .with_lookup(Arc::new(move |id| {
+                lookup_in(
+                    &crate::plugin_agent::base_dir(),
+                    &crate::plugins::plugins_dir(),
+                    &look.list_plugins(),
+                    crate::plugin_app::safe_mode(),
+                    id,
+                )
+            }))
+            .with_records(records.clone()),
     );
     app.manage(services.clone());
     let app = app.clone();
     std::thread::Builder::new()
         .name("plugin-service-recheck".into())
         .spawn(move || {
+            // Copies a crash left running are ended before anything new starts.
+            sweep_survivors(&records);
             sync_now(&app);
             loop {
                 std::thread::sleep(Duration::from_secs(RECHECK_SECS));
@@ -1712,6 +2053,7 @@ mod tests {
             id: id.into(),
             hash: hash.into(),
             dir: PathBuf::from("/x"),
+            files: None,
             spec: ServiceSpec::default(),
         }
     }
@@ -1744,5 +2086,258 @@ mod tests {
             ),
             Plan::default()
         );
+    }
+
+    #[test]
+    fn the_sweep_kills_only_a_live_group_leader_with_the_recorded_start() {
+        let at = "Wed Dec  9 10:00:00 2026";
+        assert!(survivor_to_kill(at, Some(at), true));
+        assert!(
+            !survivor_to_kill(at, Some("Wed Dec  9 10:00:01 2026"), true),
+            "pid reused"
+        );
+        assert!(!survivor_to_kill(at, None, true), "not running");
+        assert!(
+            !survivor_to_kill(at, Some(at), false),
+            "no longer leads its group"
+        );
+        assert!(!survivor_to_kill("", Some(""), true), "nothing recorded");
+    }
+
+    // ---- the production approval logic over real folders ----
+
+    fn temp(what: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("conduit-svc-{what}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    const SVC_MANIFEST: &str = r#"{"id":"svc","name":"S","version":"1.0.0","minAppVersion":"0.1.0","runtime":"RT","apiVersion":1,"files":["bin/svc.sh"],"service":{"command":"sh","args":["${pluginDir}/bin/svc.sh"]}}"#;
+
+    fn write_service_plugin(plugins: &Path, runtime: &str) {
+        let d = plugins.join("svc");
+        std::fs::create_dir_all(d.join("bin")).unwrap();
+        std::fs::write(d.join("manifest.json"), SVC_MANIFEST.replace("RT", runtime)).unwrap();
+        std::fs::write(d.join("main.js"), "module.exports = {}").unwrap();
+        std::fs::write(d.join("bin/svc.sh"), "echo approved").unwrap();
+    }
+
+    fn record(plugins: &Path, approve: bool, dev: bool) -> PluginRecord {
+        PluginRecord {
+            id: "svc".into(),
+            enabled: true,
+            dev,
+            consented_hash: if approve {
+                read_bundle(&plugins.join("svc")).unwrap().hash
+            } else {
+                String::new()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_approved_service_is_wanted_with_its_snapshot_and_an_edit_is_not() {
+        let (plugins, snaps) = (temp("plugins"), temp("snaps"));
+        write_service_plugin(&plugins, "app");
+        let rec = record(&plugins, true, false);
+        let recs = std::slice::from_ref(&rec);
+        let (w, pass) = scan_in(&snaps, &plugins, recs, false);
+        assert_eq!(w.len(), 1);
+        let files = snaps.join("svc").join(&rec.consented_hash).join("files");
+        assert_eq!(w[0].files.as_deref(), Some(files.as_path()));
+        assert_eq!(w[0].hash, rec.consented_hash);
+        assert_eq!(
+            std::fs::read(files.join("bin/svc.sh")).unwrap(),
+            b"echo approved"
+        );
+        assert!(pass.any_service);
+        assert!(still_runnable_in(
+            &snaps,
+            &plugins,
+            recs,
+            false,
+            "svc",
+            &rec.consented_hash
+        ));
+        assert_eq!(
+            lookup_in(&snaps, &plugins, recs, false, "svc"),
+            Lookup::Wanted(w[0].clone())
+        );
+        // A listed file edited: not wanted, not runnable, and the copy is unchanged.
+        std::fs::write(plugins.join("svc/bin/svc.sh"), "echo edited").unwrap();
+        assert!(scan_in(&snaps, &plugins, recs, false).0.is_empty());
+        assert!(!still_runnable_in(
+            &snaps,
+            &plugins,
+            recs,
+            false,
+            "svc",
+            &rec.consented_hash
+        ));
+        assert_eq!(
+            lookup_in(&snaps, &plugins, recs, false, "svc"),
+            Lookup::NotQualified
+        );
+        assert_eq!(
+            std::fs::read(files.join("bin/svc.sh")).unwrap(),
+            b"echo approved"
+        );
+        let _ = std::fs::remove_dir_all(&plugins);
+        let _ = std::fs::remove_dir_all(&snaps);
+    }
+
+    #[test]
+    fn developer_mode_runs_the_snapshot_of_the_live_hash() {
+        let (plugins, snaps) = (temp("plugins"), temp("snaps"));
+        write_service_plugin(&plugins, "app");
+        let rec = record(&plugins, false, true);
+        std::fs::write(plugins.join("svc/bin/svc.sh"), "echo live").unwrap();
+        let live = read_bundle(&plugins.join("svc")).unwrap().hash;
+        let (w, _) = scan_in(&snaps, &plugins, std::slice::from_ref(&rec), false);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].hash, live);
+        let files = w[0].files.clone().unwrap();
+        assert_eq!(files, snaps.join("svc").join(&live).join("files"));
+        assert_eq!(
+            std::fs::read(files.join("bin/svc.sh")).unwrap(),
+            b"echo live"
+        );
+        let _ = std::fs::remove_dir_all(&plugins);
+        let _ = std::fs::remove_dir_all(&snaps);
+    }
+
+    #[test]
+    fn a_worker_plugin_or_safe_mode_wants_nothing() {
+        let (plugins, snaps) = (temp("plugins"), temp("snaps"));
+        write_service_plugin(&plugins, "app");
+        let rec = record(&plugins, true, false);
+        let recs = std::slice::from_ref(&rec);
+        let (w, pass) = scan_in(&snaps, &plugins, recs, true);
+        assert!(w.is_empty() && !pass.any_service);
+        assert!(!still_runnable_in(
+            &snaps,
+            &plugins,
+            recs,
+            true,
+            "svc",
+            &rec.consented_hash
+        ));
+        assert_eq!(
+            lookup_in(&snaps, &plugins, recs, true, "svc"),
+            Lookup::NotQualified
+        );
+        let worker = temp("worker");
+        write_service_plugin(&worker, "worker");
+        let rec = record(&worker, true, false);
+        assert!(scan_in(&snaps, &worker, std::slice::from_ref(&rec), false)
+            .0
+            .is_empty());
+        assert_eq!(
+            lookup_in(&snaps, &worker, std::slice::from_ref(&rec), false, "svc"),
+            Lookup::NoService
+        );
+        assert!(!snaps.join("svc").exists(), "nothing was copied");
+        for d in [plugins, snaps, worker] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    // ---- what `build` produces ----
+
+    fn env_of(cmd: &std::process::Command, k: &str) -> Option<String> {
+        cmd.get_envs()
+            .find(|(n, _)| *n == std::ffi::OsStr::new(k))
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    #[test]
+    fn build_runs_the_snapshot_in_home_with_conduits_variables_and_the_shells_path() {
+        let home = temp("home");
+        let files = PathBuf::from("/data/plugin-agent/svc/abc/files");
+        let w = Wanted {
+            id: "svc".into(),
+            hash: "abc".into(),
+            dir: PathBuf::from("/plugins/svc"),
+            files: Some(files.clone()),
+            spec: ServiceSpec {
+                command: "${pluginDir}/bin/svc.sh".into(),
+                args: vec!["--conf".into(), "${pluginDir}/conf.json".into()],
+                env: BTreeMap::from([
+                    ("MODE".to_string(), "${pluginDir}/m.txt".to_string()),
+                    ("CONDUIT_PLUGIN_ID".to_string(), "spoof".to_string()),
+                    ("CONDUIT_PLUGIN_DIR".to_string(), "spoof".to_string()),
+                    ("CONDUIT_PLUGIN_FILES".to_string(), "spoof".to_string()),
+                    ("PATH".to_string(), "/evil".to_string()),
+                ]),
+            },
+        };
+        let path: PathFn = Arc::new(|| Some("/shell/bin:/usr/bin".to_string()));
+        let empty = home.join("unused");
+        let cmd = build(&w, &path, Some(home.clone()), Some(&empty)).unwrap();
+        assert_eq!(cmd.get_current_dir(), Some(home.as_path()));
+        assert_eq!(
+            Path::new(cmd.get_program()),
+            files.join("bin").join("svc.sh").as_path()
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "--conf".to_string(),
+                format!("{}/conf.json", files.display())
+            ]
+        );
+        assert_eq!(
+            env_of(&cmd, "MODE"),
+            Some(format!("{}/m.txt", files.display()))
+        );
+        assert_eq!(env_of(&cmd, "CONDUIT_PLUGIN_ID").as_deref(), Some("svc"));
+        assert_eq!(
+            env_of(&cmd, "CONDUIT_PLUGIN_DIR").as_deref(),
+            Some("/plugins/svc")
+        );
+        assert_eq!(
+            env_of(&cmd, "CONDUIT_PLUGIN_FILES"),
+            Some(files.to_string_lossy().into_owned())
+        );
+        assert_eq!(
+            env_of(&cmd, "CONDUIT_PLUGIN_DATA"),
+            Some(
+                Path::new("/plugins/svc")
+                    .join("data.json")
+                    .to_string_lossy()
+                    .into_owned()
+            )
+        );
+        assert_eq!(env_of(&cmd, "PATH").as_deref(), Some("/shell/bin:/usr/bin"));
+        assert!(!empty.exists());
+        // No home: an empty folder under the data directory, made for it.
+        let cmd = build(&w, &path, None, Some(&empty)).unwrap();
+        assert_eq!(cmd.get_current_dir(), Some(empty.as_path()));
+        assert!(empty.is_dir());
+        // No approved copy but a `${pluginDir}` reference: nothing to run.
+        let bare = Wanted { files: None, ..w };
+        assert!(build(&bare, &path, Some(home.clone()), Some(&empty)).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn restart_answers_by_what_the_plugin_is() {
+        let emit: Emit = Arc::new(|_| {});
+        let s = Services::new(emit.clone()).with_lookup(Arc::new(|id| match id {
+            "none" => Lookup::NoService,
+            _ => Lookup::NotQualified,
+        }));
+        assert_eq!(s.restart("none").unwrap_err(), NO_SERVICE);
+        assert_eq!(s.restart("off").unwrap_err(), NOT_QUALIFIED);
+        assert_eq!(
+            NOT_QUALIFIED,
+            "The service is not running because the plugin is not approved or is off."
+        );
+        assert!(!s.has_any());
     }
 }

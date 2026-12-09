@@ -440,7 +440,6 @@ pub fn read_skills(dir: &Path, m: &PluginManifest) -> Result<Vec<(String, Vec<u8
 
 /// The files of one plugin folder, as read, plus their hash.
 pub struct Bundle {
-    #[allow(dead_code)] // nothing reads it yet; the service supervisor (a later stage 5 task) will
     pub files: Vec<(String, Vec<u8>)>,
     pub skills: Vec<(String, Vec<u8>)>,
     pub manifest_raw: Vec<u8>,
@@ -517,16 +516,32 @@ pub(crate) fn folder_problems(dir: &Path, m: &PluginManifest, folder_name: &str)
 }
 
 fn read_descriptor(dir: &Path, records: &[PluginRecord]) -> Option<PluginDescriptor> {
+    descriptor_from(dir, records, read_bundle(dir))
+}
+
+/// The descriptor of `dir`, given its bundle as read. When the bundle reads, its manifest is
+/// parsed from the very bytes it hashed (`manifest_raw`), so the approval dialog can never
+/// show one manifest while approving another's hash; otherwise the manifest file is read on
+/// its own and the hash is empty (nothing can be approved).
+fn descriptor_from(
+    dir: &Path,
+    records: &[PluginRecord],
+    bundle: Result<Bundle, String>,
+) -> Option<PluginDescriptor> {
     let folder = dir.file_name()?.to_string_lossy().to_string();
-    let manifest_path = dir.join("manifest.json");
-    let raw = std::fs::read_to_string(&manifest_path).ok()?;
+    let (raw, content_hash) = match bundle {
+        Ok(b) => (String::from_utf8(b.manifest_raw).ok()?, b.hash),
+        Err(_) => (
+            std::fs::read_to_string(dir.join("manifest.json")).ok()?,
+            String::new(),
+        ),
+    };
     let path = dir.to_string_lossy().to_string();
     let source = crate::plugin_git::read_source(dir);
     match parse_manifest(&raw) {
         Ok(m) => {
             let problems = folder_problems(dir, &m, &folder);
             let record = records.iter().find(|r| r.id == m.id).cloned();
-            let content_hash = read_bundle(dir).map(|b| b.hash).unwrap_or_default();
             Some(PluginDescriptor {
                 id: m.id.clone(),
                 path,
@@ -1277,5 +1292,39 @@ mod tests {
                 .unwrap();
         let problems = validate_manifest(&m, "x", "0.14.0");
         assert!(!problems.is_empty()); // future-version requirement blocks it
+    }
+
+    #[test]
+    fn the_descriptor_shows_the_manifest_whose_bytes_were_hashed() {
+        let dir = std::env::temp_dir()
+            .join(format!("conduit-plugins-desc-{}", uuid::Uuid::new_v4()))
+            .join("hello");
+        std::fs::create_dir_all(&dir).unwrap();
+        let on_disk = r#"{"id":"hello","name":"A","version":"1.0.0","minAppVersion":"0.1.0","runtime":"app","apiVersion":1}"#;
+        std::fs::write(dir.join("manifest.json"), on_disk).unwrap();
+        std::fs::write(dir.join("main.js"), "x").unwrap();
+        // The bundle hashed other manifest bytes (the file changed between two reads).
+        let hashed = r#"{"id":"hello","name":"B","version":"2.0.0","minAppVersion":"0.1.0","runtime":"app","apiVersion":1}"#;
+        let bundle = Bundle {
+            files: Vec::new(),
+            skills: Vec::new(),
+            manifest_raw: hashed.as_bytes().to_vec(),
+            source: "x".into(),
+            styles: String::new(),
+            hash: "abc123".into(),
+        };
+        let d = descriptor_from(&dir, &[], Ok(bundle)).unwrap();
+        let m = d.manifest.unwrap();
+        assert_eq!((m.name.as_str(), m.version.as_str()), ("B", "2.0.0"));
+        assert_eq!(d.content_hash, "abc123");
+        // A bundle that does not read: the file's manifest, and no hash to approve.
+        let d = descriptor_from(&dir, &[], Err("no".into())).unwrap();
+        assert_eq!(d.manifest.unwrap().name, "A");
+        assert_eq!(d.content_hash, "");
+        // The real reader agrees with the file when nothing moves.
+        let d = read_descriptor(&dir, &[]).unwrap();
+        assert_eq!(d.manifest.unwrap().name, "A");
+        assert!(!d.content_hash.is_empty());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }
