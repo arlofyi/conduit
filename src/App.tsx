@@ -5,6 +5,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "./confirmDialog";
+import { lateAnswerNotice, stopConfirmMessage } from "./fleetStop";
 import {
   useStore,
   findSession,
@@ -600,12 +601,21 @@ export default function App() {
       ({ payload }) => {
         const found = findSession(useStore.getState().projects, payload.session);
         const name = found ? `"${found.session.name}"` : "A session";
+        // Stays for its reading time (`toastLifeMs`), and offers the session itself: the
+        // instruction is to run /resume THERE.
         useStore
           .getState()
           .pushToast(
             `${name} couldn't reopen its previous conversation, so Claude started a new one. ` +
-              `The previous one is still on disk — run /resume in that session to go back to it.`,
+              `The previous one is still on disk. Run /resume in that session to go back to it.`,
             "error",
+            found
+              ? {
+                  label: "Open session",
+                  run: () =>
+                    void useStore.getState().selectSession(found.project.id, found.session.id),
+                }
+              : undefined,
           );
       },
     );
@@ -1204,7 +1214,7 @@ export default function App() {
 
   // Conductor fleet events emitted by the in-app MCP server.
   useEffect(() => {
-    const unSpawn = listen<{ projectId: string; session: Session; task?: string }>(
+    const unSpawn = listen<{ projectId: string; session: Session; task?: string; focus?: boolean }>(
       "fleet-spawn",
       ({ payload }) => {
         const st = useStore.getState();
@@ -1214,7 +1224,7 @@ export default function App() {
         // (Task 9), so appending it here too would be redundant, and opening a tab in
         // this window's layout for a project it doesn't show would be outright wrong.
         if (inThisWindow(spawnProfile, st.windowProfile.profileId, st.profiles)) {
-          st.mergeSpawnedSession(payload.projectId, payload.session, payload.task);
+          st.mergeSpawnedSession(payload.projectId, payload.session, payload.task, payload.focus === true);
         }
         feedFleet("fleet.spawn", { session: payload.session.id });
       },
@@ -1225,6 +1235,8 @@ export default function App() {
       name: string;
       branch: string;
       dirty: boolean;
+      by?: string;
+      timeoutSecs?: number;
     }>("conductor-confirm", ({ payload }) => {
       const st = useStore.getState();
       const workerProfile = () => findSession(st.projects, payload.sessionId)?.project.profileId;
@@ -1235,17 +1247,17 @@ export default function App() {
       if (!inThisWindow(workerProfile, st.windowProfile.profileId, st.profiles)) {
         return;
       }
-      // Stop kills the worker's running process; its worktree files stay on disk.
-      const where = payload.branch ? ` (${payload.branch})` : "";
-      const msg = payload.dirty
-        ? `The Conductor wants to stop "${payload.name}"${where}.\n\nIt has uncommitted changes — those stay on disk, but its running process will be terminated. Allow?`
-        : `The Conductor wants to stop "${payload.name}"${where}. Its running process will be terminated. Allow?`;
-      void confirmDialog(msg).then((approved) =>
-        invoke("conductor_confirm_response", {
+      // Stop ends the worker's running process; its worktree files stay on disk. Rust
+      // waits `timeoutSecs` and then answers "no" itself, and the native dialog cannot be
+      // closed from here, so a "yes" given too late is told it stopped nothing.
+      void confirmDialog(stopConfirmMessage(payload)).then(async (approved) => {
+        const delivered = await invoke<boolean>("conductor_confirm_response", {
           requestId: payload.requestId,
           approved,
-        }).catch(() => {}),
-      );
+        }).catch(() => false);
+        const late = lateAnswerNotice(payload, approved, delivered === true);
+        if (late) useStore.getState().pushToast(late, "error");
+      });
     });
     return () => {
       void unSpawn.then((f) => f());

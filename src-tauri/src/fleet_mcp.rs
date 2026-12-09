@@ -579,14 +579,28 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
                 .as_deref()
                 .map(crate::worktree::is_dirty)
                 .unwrap_or(false);
+            let by = match ctx.caller {
+                Caller::Lead(_) => "lead",
+                Caller::Session(_) => "conductor",
+            };
             let approved = fleet::request_stop_confirmation(
-                &ctx.app, &ctx.fleet, id, &sess.name, &branch, dirty,
+                &ctx.app, &ctx.fleet, by, id, &sess.name, &branch, dirty,
             );
             if !approved {
                 return Ok("cancelled".into());
             }
-            ctx.pty.kill(id);
-            ctx.pty.kill_shells(id);
+            // The person's own stop, exactly (`retire`, never `kill`): the scrollback
+            // snapshot and the IDE listener survive, the status mirror and the persisted
+            // agent state read idle, and the session is marked stopped so it does not
+            // start again by itself at the next launch. A `kill` here destroyed the
+            // snapshot and told nobody.
+            crate::retire_session(&ctx.store, &ctx.pty, &ctx.fleet, id);
+            // The window runs its own (idempotent) stop, which clears its live-status map
+            // and the pane: the same event an app-control `session_stop` sends.
+            let _ = ctx.app.emit(
+                "mobile-session-action",
+                json!({ "action": "stop", "projectId": snap.project_id, "sessionId": id }),
+            );
             Ok("stopped".into())
         }
         "fleet_result" => {

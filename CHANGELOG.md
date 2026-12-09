@@ -5,6 +5,19 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — a stop you allowed for an orchestrator destroyed the session's scrollback and left it looking alive.**
+  Allowing a Conductor's or a Lead's request to stop a session now does exactly what your
+  own Stop does: the session is marked stopped, its tab and sidebar dot follow, its
+  scrollback is kept, and it no longer starts again by itself at the next launch.
+- **Fixed — the stop question said "The Conductor" when a Lead had asked.** It names who
+  asked, says the question is answered "no" after 60 seconds, and an Allow given after that
+  now says nothing was stopped instead of doing nothing in silence.
+- **Fixed — each session an orchestrator started took the pane you were in.** A session
+  started by a Conductor, a Lead or a phone now opens its tab without coming to the front.
+  A session you start from a "Start it" card still opens in front.
+- **Fixed — long messages disappeared after four seconds.** An error stays at least ten
+  seconds and any message stays long enough to read. "Couldn't reopen its previous
+  conversation" now also has an "Open session" button.
 - **Fixed — clicking a link in a room's reply replaced the whole app with that page.** A web
   link now opens in your browser and a `#heading` link scrolls to it. A link to a file says
   that a room cannot open it, instead of loading a blank page with no way back.

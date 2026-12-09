@@ -49,7 +49,7 @@ import {
 import { pageKindOf, shortcutAction } from "./shortcutScope";
 import { parseAutoSaveMode, saveRefusal, type AutoSaveMode } from "./autoSave";
 import { parseLspChoices, parseLspPref, type LspChoice, type LspPref } from "./lsp/lspModel";
-import { insertTabAt, joinGroup, openBeside, repairLayout } from "./layout";
+import { addTabInBackground, insertTabAt, joinGroup, openBeside, repairLayout } from "./layout";
 import {
   evened,
   neighbour,
@@ -2162,7 +2162,14 @@ interface AppState {
   sessionMoved: (sessionId: string, toProjectId: string) => Promise<void>;
 
   /** A session created by the backend (Conductor fleet_spawn): merge it in + open it. */
-  mergeSpawnedSession: (projectId: string, session: Session, task?: string) => void;
+  /** `focus`: bring the new tab to the front. True only for a session the person just
+   *  asked for; see `addTabInBackground`. */
+  mergeSpawnedSession: (
+    projectId: string,
+    session: Session,
+    task?: string,
+    focus?: boolean,
+  ) => void;
   /** Pending first prompts for backend-spawned sessions, keyed by session id. */
   pendingPrompts: Record<string, string>;
   /** Read + clear a session's pending first prompt (consumed once, at PTY spawn). */
@@ -3849,7 +3856,7 @@ export const useStore = create<AppState>((set, get) => {
       applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: session.id }));
     },
 
-    mergeSpawnedSession: (projectId, session, task) => {
+    mergeSpawnedSession: (projectId, session, task, focus = false) => {
       set((s) => ({
         projects: s.projects.map((p) =>
           p.id === projectId && !p.sessions.some((x) => x.id === session.id)
@@ -3860,7 +3867,14 @@ export const useStore = create<AppState>((set, get) => {
           ? { ...s.pendingPrompts, [session.id]: task }
           : s.pendingPrompts,
       }));
-      applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: session.id }));
+      // Only a session the person just asked for (an approved card) comes to the front.
+      // One an orchestrator or a phone started gets its tab without taking the pane from
+      // whatever the person is reading or typing into; `useSessionStarter` starts it with
+      // no terminal mounted, so the brief is not waiting on the tab being shown.
+      const tab: WsTab = { kind: "session", ref: session.id };
+      applyLayout(projectId, (l) =>
+        focus || l.groups.length === 0 ? rOpenTab(l, tab) : addTabInBackground(l, tab),
+      );
     },
 
     restorePendingPrompt: (sessionId, prompt) => {

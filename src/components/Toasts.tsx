@@ -17,9 +17,9 @@ function ToastItem({
 }) {
   const hasAction = action !== undefined;
   useEffect(() => {
-    const h = setTimeout(() => onDone(id), toastLifeMs(hasAction));
+    const h = setTimeout(() => onDone(id), toastLifeMs(hasAction, kind, body));
     return () => clearTimeout(h);
-  }, [id, onDone, hasAction]);
+  }, [id, onDone, hasAction, kind, body]);
   return (
     <div
       className={`toast ${kind}`}

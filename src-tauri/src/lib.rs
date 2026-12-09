@@ -1709,7 +1709,14 @@ fn approve_root_proposal(
     // path bridge.rs's `spawn_reply` uses.
     let _ = app.emit(
         "fleet-spawn",
-        serde_json::json!({ "projectId": out.project_id, "session": out.session, "task": out.task }),
+        // `focus`: the person just clicked "Start it", so this tab comes to the front. A
+        // session an orchestrator or a phone starts sends no `focus` and opens quietly.
+        serde_json::json!({
+            "projectId": out.project_id,
+            "session": out.session,
+            "task": out.task,
+            "focus": true,
+        }),
     );
     Ok(out.session.id)
 }
@@ -2644,14 +2651,17 @@ fn conductor_confirm_response(
     request_id: String,
     approved: bool,
     fleet: State<Arc<crate::fleet::FleetState>>,
-) {
-    if let Some(tx) = fleet
+) -> bool {
+    // False when the request is no longer waiting (it timed out, or another window
+    // answered first): the window then says that its answer changed nothing.
+    match fleet
         .pending_confirms
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&request_id)
     {
-        let _ = tx.send(approved);
+        Some(tx) => tx.send(approved).is_ok(),
+        None => false,
     }
 }
 
