@@ -32,13 +32,16 @@ A development build of Conduit started with `CONDUIT_DATA_DIR_NAME` set uses the
 of that name instead of `ConduitTauri`. The folder name must equal the manifest's `id`,
 or the plugin is refused.
 
-Three files:
+Three files, and more only when you ask for them:
 
 - `manifest.json`: who the plugin is.
 - `main.js`: the code. Plain CommonJS, no build step, no `import`.
 - `styles.css`: optional. Loaded while the plugin runs, removed when it stops.
+- Any other file you list under `files` (a service's program, a server's script), and
+  `skills/` folders. These are part of what the person approves.
 
-Conduit writes a fourth, `data.json`, when the plugin saves data. Do not ship one.
+Conduit writes `data.json` when the plugin saves data, and `.conduit-source.json` when the
+plugin was installed from git. Do not ship either.
 
 ## The manifest
 
@@ -565,9 +568,11 @@ under `files` in the manifest. Those files are part of what the person approves,
   right; `"--config=${pluginDir}/config.json"` is refused, and so is `${pluginDir}` alone
   (the folder) in `args` and `env` values, because `node ${pluginDir}` would run an
   unlisted `index.js`. `env` may not set `PATH`. A program that needs the folder reads the
-  environment variable `CONDUIT_PLUGIN_DIR`, which a service and a stdio MCP server both get.
+  environment variable `CONDUIT_PLUGIN_DIR`, which a service and a stdio MCP server both get. (A service's `CONDUIT_PLUGIN_DIR` is
+  always Conduit's; a stdio MCP server's manifest `env` may set its own, which then wins.)
 - **What listing does not cover:** files a listed program reads or runs afterwards (its
-  `node_modules`, data files, another script it starts). Bundle what you need into one
+  `node_modules`, data files, another script it starts), and a literal absolute path typed
+  into an argument or env value (only `${pluginDir}` references are checked). Bundle what you need into one
   listed file, and keep data in the plugin's `saveData`.
 
 ### Limits
@@ -625,9 +630,10 @@ The approval dialog shows the command line, so the person sees what will run.
   `restart`).
 - **If Conduit itself crashes or is force-killed, Conduit does not stop your service.**
   Write it to exit when its standard input closes (Conduit holds the only write end, so it
-  closes then), and optionally to watch `CONDUIT_PARENT_PID`. Do not start background
-  children of your own: they would outlive a stop. A service that ignores both can survive
-  a crash, and a relaunch may then run a second copy beside it.
+  closes then), and optionally to watch `CONDUIT_PARENT_PID`. When the plugin is turned off or
+  Conduit quits normally, Conduit ends the service's whole process group, children
+  included; only a crash of Conduit itself leaves them, and a service that ignores both
+  signals can survive that crash, so a relaunch may run a second copy beside it.
 
 ### Talking to it
 
@@ -654,7 +660,7 @@ await this.app.service.restart();
 ```
 
 - `status()` answers `state` (`off`, `starting`, `running`, `backoff` or `failed`), `pid`,
-  `restarts`, `sinceMs` (time in this state), `lastExit` (text) and `droppedLines`.
+  `restarts`, `sinceMs` (when the state last changed, in milliseconds since the Unix epoch), `lastExit` (text) and `droppedLines`.
 - `recent()`, `send(line)`, `restart()`, `onMessage(cb)` and `onStatus(cb)` are the rest.
   `onMessage` and `onStatus` return the function that removes the listener; stopping the
   plugin removes it too.
@@ -708,11 +714,16 @@ you must not write.
 - **Install runs nothing of yours.** The plugin arrives switched off and unapproved; the
   person turns it on through the usual approval dialog.
 - **An update** (the **Update** button on a plugin installed this way) downloads the same
-  address again and keeps the plugin's `data.json`. It turns the plugin OFF and turns
-  Developer mode off before the new files go in, and the person must switch it on and
-  approve the new files again. If anything fails the old version is put back, still off,
-  and the error says so. Nothing of the new version runs before approval.
-- The address must be a public host: `localhost`, `127.x` and `::1` are refused.
+  address again and keeps the plugin's `data.json`. A failure while downloading or checking
+  changes nothing: the plugin stays as it was, on if it was on. Once the new files are about
+  to replace the old, the plugin is turned OFF and Developer mode is cleared; the person
+  switches it on and approves the new files. A failure after that point puts the old files
+  back and leaves the plugin off, and the error ends with `The plugin was turned off; turn it
+  on again to keep using the old version.` Nothing of the new version runs before approval.
+- Only this computer's own addresses are refused: `localhost`, names ending `.localhost`,
+  `127.x`, `0.0.0.0`, `::1` and `::`, and odd numeric spellings of an address (`127.1`,
+  `2130706433`, `0x7f.1`, with the message `Write a numeric host as four numbers, like
+  192.0.2.1.`). Addresses on the local network (`10.x`, `192.168.x`) are not refused.
 - There is no agent tool for installing a plugin: it is the person's act.
 
 ### Limits

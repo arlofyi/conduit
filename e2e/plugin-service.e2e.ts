@@ -68,11 +68,18 @@ const row = async (): Promise<string | undefined> =>
 
 const pluginDir = () => join(e2eDataDir(), "plugins", PLUGIN);
 
-/** The command lines of this example's service processes (`sh <dir>/service.sh`). */
-function serviceProcesses(): string[] {
-  const out = execFileSync("ps", ["-axo", "command="], { encoding: "utf8" });
-  return out.split("\n").filter((l) => l.includes(`${pluginDir()}/service.sh`));
+/** This example's service processes (`sh <dir>/service.sh`), as { pid, command }. */
+function serviceProcesses(): { pid: number; command: string }[] {
+  const out = execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" });
+  return out
+    .split("\n")
+    .map((l) => /^\s*(\d+)\s+(.*)$/.exec(l))
+    .filter((m): m is RegExpExecArray => !!m && m[2].includes(`${pluginDir()}/service.sh`))
+    .map((m) => ({ pid: Number(m[1]), command: m[2] }));
 }
+
+/** The pids that were running when the plugin was approved: these exact ones must be gone. */
+let runPids: number[] = [];
 
 async function openPluginsPage(): Promise<void> {
   expect(await click(".settings-btn")).toBe(true);
@@ -103,6 +110,10 @@ async function paletteLabels(query: string): Promise<string[]> {
 
 (process.platform === "win32" ? describe.skip : describe)("a plugin with a background program", function () {
   before(() => {
+    // An orphan from an earlier crashed run would make "the process is gone" pass or fail by chance.
+    for (const p of serviceProcesses()) {
+      try { process.kill(p.pid, "SIGKILL"); } catch { /* already gone */ }
+    }
     rmSync(pluginDir(), { recursive: true, force: true });
     mkdirSync(join(e2eDataDir(), "plugins"), { recursive: true });
     cpSync(resolve(`examples/plugins/${PLUGIN}`), pluginDir(), { recursive: true });
@@ -147,7 +158,8 @@ async function paletteLabels(query: string): Promise<string[]> {
       "the row never read Service: running",
       30_000,
     );
-    expect(serviceProcesses().length).toBeGreaterThan(0);
+    runPids = serviceProcesses().map((p) => p.pid);
+    expect(runPids.length).toBeGreaterThan(0);
   });
 
   it("answers a line sent from a palette command", async () => {
@@ -158,17 +170,20 @@ async function paletteLabels(query: string): Promise<string[]> {
     );
     await openPalette("Hello service");
     // Record every toast from before the command runs: a toast may come and go between polls.
-    await browser.execute(() => {
-      const seen: string[] = [];
-      (window as any).__serviceToasts = seen;
-      const scan = () =>
-        document.querySelectorAll(".toast").forEach((t) => {
-          const body = (t.textContent ?? "").trim();
-          if (body && !seen.includes(body)) seen.push(body);
+    // A string, not a function: the spec bundler wraps named functions in a `__name` helper
+    // that does not exist inside the app's page.
+    await browser.execute(`
+      var seen = [];
+      window.__serviceToasts = seen;
+      var scan = function () {
+        document.querySelectorAll(".toast").forEach(function (t) {
+          var body = (t.textContent || "").trim();
+          if (body && seen.indexOf(body) < 0) seen.push(body);
         });
+      };
       new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, characterData: true });
       scan();
-    });
+    `);
     expect(await click(".palette-row", "Hello service: ping")).toBe(true);
     await waitFor(
       async () =>
@@ -189,7 +204,12 @@ async function paletteLabels(query: string): Promise<string[]> {
       "the row still reads Service: running",
       15_000,
     );
-    await waitFor(async () => serviceProcesses().length === 0, "service.sh is still running", 15_000);
+    await waitFor(
+      async () => serviceProcesses().every((p) => !runPids.includes(p.pid)),
+      "the service process that was running is still there",
+      15_000,
+    );
+    expect(serviceProcesses()).toEqual([]);
     await closeSettings();
   });
 

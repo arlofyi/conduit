@@ -94,7 +94,7 @@ declare module "conduit" {
     state: "off" | "starting" | "running" | "backoff" | "failed";
     pid: number | null;
     restarts: number;
-    /** Milliseconds since the state last changed. */
+    /** When the state last changed, in milliseconds since the Unix epoch (not a duration). */
     sinceMs: number;
     lastExit: string | null;
     /** Lines dropped because nobody read them fast enough. */

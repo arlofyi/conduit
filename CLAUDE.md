@@ -2608,8 +2608,10 @@ constants by `skill.test.ts`.
 - **Install** (`plugin_install_git`, `plugin_update_git`; refused in safe mode). The system
   `git` clones into `plugins/.staging-<uuid>/tree`. Address: https only (any case), no
   user info (`@` before the host), no whitespace, at most 2,048 characters, and this
-  computer's own addresses (`localhost`, `127.x`, `::1`) are refused with `That address is
-  this computer.` Argv: `-c core.hooksPath=<empty folder>` (a clone would run
+  computer's own addresses are refused with `That address is this computer.` (`localhost`,
+  names ending `.localhost`, `127.x`, `0.0.0.0`, `::1`, `::`), and odd numeric spellings
+  (`127.1`, `2130706433`, `0x7f.1`) with `Write a numeric host as four numbers, like
+  192.0.2.1.`; local-network addresses (`10.x`, `192.168.x`) are NOT refused Argv: `-c core.hooksPath=<empty folder>` (a clone would run
   post-checkout), `-c protocol.allow=never -c protocol.https.allow=always` (git's own
   allow list, so it also holds on a REDIRECT to ssh/git/file), `-c credential.helper=` and
   `GIT_TERMINAL_PROMPT=0`/`GIT_ASKPASS=` (a repository needing a sign-in fails with a
@@ -2629,10 +2631,13 @@ constants by `skill.test.ts`.
   installedAt; shown as `source` on the descriptor) is written into the folder and is not
   hashed or executed.
 - **The plugin arrives OFF and unapproved** (no record), and install runs nothing of it.
-  **An update turns the plugin off and clears developer mode** before the new files go in,
-  for every kind of plugin, so the new code needs the approval dialog again; it keeps
-  `data.json`; the service is stopped first; if any step fails the old folder is put back,
-  still off, and the error says so. `updatePluginFromGit` stops the plugin's window code in
+  **An update changes nothing until the files are about to be replaced**: a failure in the
+  download or the checks leaves the plugin as it was, on if it was on. Only then
+  (`update_for_store`, the `before` step) it turns the plugin OFF, clears developer mode and
+  stops its service, for every kind of plugin, so the new code needs the approval dialog
+  again; it keeps `data.json`. A failure after that point puts the old folder back and leaves
+  it off, and the error ends with `TURNED_OFF` ("The plugin was turned off; turn it on
+  again to keep using the old version."). `updatePluginFromGit` stops the plugin's window code in
   the calling window first. Leftover `.staging-*` and `.old-*` folders are swept at startup
   (an `.old-*` whose plugin is missing is put back). There is no agent tool for installing.
 - **Unverified:** the Windows and Linux arms of the service and git code compile under CI

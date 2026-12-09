@@ -459,21 +459,37 @@ describe("the conduit-plugins manual, stage 5", () => {
   });
 
   it("states the rulings the program rules rest on", () => {
-    expect(skill).toContain("An absolute or relative path as the command is refused");
-    expect(servicePart).toContain("working directory is the person's home folder");
-    expect(servicePart).toContain("does not stop your service");
-    expect(servicePart).toContain("standard input closes");
-    expect(filesPart).toContain("only at the START of a\n  value");
+    const flat = (t: string) => t.replace(/\s+/g, " ");
+    const files = flat(filesPart);
+    const service = flat(servicePart);
+    expect(flat(skill)).toContain("An absolute or relative path as the command is refused");
+    expect(service).toContain("working directory is the person's home folder");
+    expect(service).toContain("does not stop your service");
+    expect(service).toContain("standard input closes");
+    expect(service).toContain("when the state last changed, in milliseconds since the Unix epoch");
+    expect(service).not.toContain("time in this state");
+    expect(files).toContain("only at the START of a value");
+    expect(files).toContain("a literal absolute path typed into an argument or env value");
+    expect(flat(gitPart)).toContain("The plugin was turned off; turn it on again to keep using the old version.");
+    expect(gitPart).not.toContain("public host");
     // The rules are Rust's: the strings the manual leans on exist there.
-    const files = read(RUST.files);
-    expect(files).toContain('"data.json", ".conduit-source.json", "manifest.json"');
-    expect(files).toContain("may not set PATH");
-    expect(files).toContain("may only appear at the start of a value");
+    const rs = read(RUST.files);
+    expect(rs).toContain('"data.json", ".conduit-source.json", "manifest.json"');
+    expect(rs).toContain("may not set PATH");
+    expect(rs).toContain("may only appear at the start of a value");
     expect(read(RUST.service)).toContain("dirs::home_dir()");
+    expect(read(RUST.service)).toContain("epoch_ms()");
+    expect(read(RUST.git)).toContain("The plugin was turned off; turn it on again to keep using the old version.");
+    expect(read(DTS_PATH)).toContain("in milliseconds since the Unix epoch");
   });
 
   it("no longer teaches the stage 4 rules that stage 5 replaced", () => {
-    expect(skill).not.toContain("is not part of what the person approved");
-    expect(skill).not.toContain("`${pluginDir}` in `command`, `args` and\n  `env` values is replaced by your plugin's own folder (absolute)");
+    const flat = skill.replace(/\s+/g, " ");
+    expect(flat).not.toContain("is not part of what the person approved");
+    // `${pluginDir}` replaced in any position, or the folder allowed as a value.
+    expect(flat).not.toMatch(/`\$\{pluginDir\}` in `command`, `args` and `env` values is replaced by your plugin's own folder \(absolute\)/);
+    expect(flat).not.toMatch(/\$\{pluginDir\}[^.]*\b(anywhere|in any position)\b/i);
+    expect(flat).not.toMatch(/`\$\{pluginDir\}` alone[^.]*\b(is allowed|works|is fine)\b/i);
+    expect(flat).not.toMatch(/any (program|path)[^.]*as the command/i);
   });
 });

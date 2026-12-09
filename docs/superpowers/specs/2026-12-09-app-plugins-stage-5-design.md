@@ -226,3 +226,44 @@ tag.
   many plugins.
 - The install path against a real remote (redirects, a slow host, a huge repository cut
   off by the limit) is tested only against a local repository.
+
+## Changed during implementation
+
+The sections above are the design as ruled before the code. These are the places the code
+differs, each with the reason.
+
+- **A service's working directory is the user's home folder**, not the plugin folder: the
+  folder is only reachable as `CONDUIT_PLUGIN_DIR`, so a program cannot mistake it for a
+  place to write.
+- **`${pluginDir}` alone (the folder) is refused in args and env values, the variable may
+  appear only at the START of a value, and `env` may not set `PATH`.** `node ${pluginDir}`
+  would run an unlisted `index.js` and `NODE_PATH=${pluginDir}` would load unlisted files.
+- **A command is a bare program name or `${pluginDir}/<a listed file>`**, also for stage 4's
+  MCP servers; an absolute or relative path is refused, since it would run an unlisted file.
+  `CONDUIT_PLUGIN_DIR` is given to the program instead of the folder form.
+- **`files` may not list `data.json`, `.conduit-source.json` or `manifest.json`** (Conduit
+  writes the first two; the manifest is hashed already).
+- **Approval is re-checked before every start**, including a restart after a crash, not
+  only at sync and every 30 s: a crashed service must not come back as an edited program.
+- **`CONDUIT_PARENT_PID` is given to a service**, so it can notice that Conduit died.
+- **The status field is `sinceMs`, epoch milliseconds** (when the state last changed), not a
+  duration.
+- **The approval dialog shows the command as written** (`${pluginDir}` unexpanded) and the
+  names of the environment variables, not their values.
+- **Line events to windows are capped at 200 per second per service**; extra lines are
+  counted as dropped and still kept for `recent()`, so a chatty service cannot flood the
+  window thread that carries keystrokes.
+- **Services are killed at quit by a `closed` flag** checked at start and again after the
+  spawn, and a service mid-stop is killed too: otherwise a start racing a quit could leave a
+  process behind.
+- **There is no startup sweep after a crash (a known limit).** A service is not stopped when
+  Conduit itself crashes; it should exit on end of input, and a relaunch can run a second
+  copy beside one that does not.
+- **An update turns the plugin off and clears developer mode before the swap**, for every
+  kind of plugin (not only "needs approval again"): the old approval must not cover new
+  code, and a developer-mode plugin would otherwise run it at once. A failure before the
+  swap changes nothing; one after it restores the old files, leaves the plugin off, and says so.
+- **git runs with every `GIT_*` variable removed and an empty home folder**, besides the
+  planned options, so the person's shell setup and git config cannot widen what runs.
+- **This computer's own addresses are refused** (`localhost`, `127.x`, `::1` and odd numeric
+  spellings): a clone would reach services on the person's own machine.

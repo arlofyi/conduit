@@ -4,5 +4,5 @@
 # starts no other program, so nothing is left behind.
 echo ready
 while IFS= read -r line; do
-  echo "echo:$line"
+  printf 'echo:%s\n' "$line"
 done

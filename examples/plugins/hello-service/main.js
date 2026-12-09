@@ -4,23 +4,27 @@ const { Plugin } = require("conduit");
 
 module.exports = class HelloService extends Plugin {
   async onload() {
-    // The next line the service prints, or a timeout.
-    const nextLine = (ms) =>
-      new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { off(); reject(new Error("The service did not answer.")); }, ms);
-        const off = this.app.service.onMessage((line) => { clearTimeout(timer); off(); resolve(line); });
-      });
-
     this.addCommand({
       id: "ping",
       label: "Hello service: ping",
       run: async () => {
+        // Wait for the service's next "echo:" line; the timer and the listener are cleared
+        // on every path (answer, timeout, a rejected send).
+        let timer;
+        let off = () => {};
+        const answer = new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error("The service did not answer.")), 5000);
+          off = this.app.service.onMessage((line) => { if (line.startsWith("echo:")) resolve(line); });
+        });
+        answer.catch(() => {}); // a rejection is reported below, never left unobserved
         try {
-          const answer = nextLine(5000);
           await this.app.service.send("ping");
           this.app.toast(await answer);
         } catch (e) {
           this.app.toast(String((e && e.message) || e), "error");
+        } finally {
+          clearTimeout(timer);
+          off();
         }
       },
     });

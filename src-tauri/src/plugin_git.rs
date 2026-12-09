@@ -12,9 +12,11 @@
 //!     fails with a plain sentence.
 //!
 //! The plugin arrives with no record, so it lists as off and unapproved; the person turns
-//! it on through the same approval dialog as any other plugin. An update keeps the record
-//! untouched: the files changed, so the approval hash no longer matches and `may_run`
-//! refuses the new version until the person approves it again.
+//! it on through the same approval dialog as any other plugin. An update changes nothing
+//! while it downloads and checks; once the files are about to be replaced it turns the
+//! plugin OFF, clears developer mode and stops its service (`update_for_store`), so the new
+//! files need the approval dialog again. A failure after that point puts the old files back
+//! and leaves the plugin off.
 //!
 //! The address is never logged and never reaches a shell: it is one argv entry after `--`.
 
