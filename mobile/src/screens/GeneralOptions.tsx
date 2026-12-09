@@ -28,7 +28,7 @@ import { GlassCircle, Icon } from "../components/Glass";
 import { useListSelection } from "../data/ListSelection";
 import { secureBackend } from "../data/secureBackend";
 import { agentInfo } from "../logic/agents";
-import { ALL_PROFILES, resolveProfile } from "../logic/chatList";
+import { ALL_PROFILES, selectedProfile } from "../logic/chatList";
 import { glyphInk, mix } from "../logic/color";
 import {
   agentLabel,
@@ -99,7 +99,7 @@ export function useStartChat(onStarted: (chat: RootChat) => void) {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busy = useRef(false);
-  const sel = view ? resolveProfile(view, profileSel === undefined ? view.activeProfileId : profileSel) : null;
+  const sel = view ? selectedProfile(view, profileSel) : null;
   const ready = conn.phase === "ready";
 
   const start = useCallback(

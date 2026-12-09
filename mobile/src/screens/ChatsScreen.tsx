@@ -11,15 +11,7 @@ import { GlassCircle, Icon } from "../components/Glass";
 import { confirmText, prune, resultText, toggle, type SessionAction } from "../logic/selection";
 import { useListSelection } from "../data/ListSelection";
 import { mix, readableInk } from "../logic/color";
-import {
-  buildRows,
-  chipsFor,
-  resolveFilter,
-  resolveProfile,
-  sameRow,
-  type Chip,
-  type Row,
-} from "../logic/chatList";
+import { buildRows, chipsFor, resolveFilter, sameRow, type Chip, type Row, selectedProfile } from "../logic/chatList";
 import { connStatus } from "../logic/connCopy";
 import { CatchUpLine, OfflineStrip, useOfflineLine } from "../components/OfflineStrip";
 import { awayText } from "../logic/catchUp";
@@ -68,7 +60,7 @@ export function ChatsScreen({ navigation }: ChatsProps) {
   // A fresh view re-reads the clock too, so a row that just changed shows the right time.
   useEffect(() => setNow(Date.now()), [viewAt]);
 
-  const profileId = view ? resolveProfile(view, profileSel === undefined ? view.activeProfileId : profileSel) : null;
+  const profileId = view ? selectedProfile(view, profileSel) : null;
   const chips = useMemo(() => (view ? chipsFor(view, profileId, openPending) : []), [view, profileId, openPending]);
   // A filter whose chip is gone (nothing left to count, project removed) shows All.
   const activeFilter = view ? resolveFilter(chips, filter) : filter;

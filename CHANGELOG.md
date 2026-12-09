@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — the phone's new-session sheet offered projects from other profiles.** The
+  Sessions list shows one profile; its "+" sheet listed every profile's projects, so a
+  session started in one of them did not appear in the list you went back to. The sheet now
+  offers the same profile's projects, and says so when the profile has none.
 - **Fixed — pictures in a chat on the phone could not be opened.** An image in a session
   chat or a general chat was a cropped square with no tap. Tapping it now opens it full
   screen, where it can be zoomed, saved and shared.

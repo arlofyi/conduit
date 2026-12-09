@@ -15,7 +15,7 @@ import { useListSelection } from "../data/ListSelection";
 import { agentInfo } from "../logic/agents";
 import { accentFor } from "../logic/accent";
 import { activeModel, contextRing, effortText } from "../logic/sessionHeader";
-import { ALL_PROFILES, profileSheet, profileSummary, resolveProfile, isNeeds } from "../logic/chatList";
+import { ALL_PROFILES, profileSheet, profileSummary, selectedProfile } from "../logic/chatList";
 import { QUICK_ACTIONS, quickActionsFor, type QuickAction } from "../logic/quickActions";
 import { chatHeader, turnRunning } from "../logic/chatHeader";
 import { confirmText } from "../logic/selection";
@@ -179,7 +179,7 @@ export function ChatsMenuScreen({ navigation }: ChatsMenuProps) {
   const { view, currentMac } = useLive();
   const { profileSel, setProfileSel, setFilter } = useListSelection();
   const entries = view ? profileSheet(view) : [];
-  const selected = view ? resolveProfile(view, profileSel === undefined ? view.activeProfileId : profileSel) : null;
+  const selected = view ? selectedProfile(view, profileSel) : null;
   return (
     <SheetScaffold title={currentMac?.macName ?? "Sessions"} onClose={() => navigation.goBack()}>
       {entries.length > 0 && (
@@ -323,7 +323,7 @@ export function QuickActionsScreen({ navigation, route }: QuickActionsProps) {
   const running = !session?.stopped && turnRunning(headerState, sessionLive.compacting);
   const color = project ? accentFor(project) : null;
   const ring = contextRing(context ? context.fraction : null);
-  const needs = headerState === "needs" || (session ? isNeeds(session) && headerState !== "running" : false);
+  const needs = headerState === "needs";
   const working = !needs && running;
   const status = needs ? "Needs you" : working ? "Working" : session?.stopped ? "Stopped" : "Idle";
   const statusColor = needs ? p.amber : working ? p.green : p.textMid;

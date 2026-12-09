@@ -37,7 +37,7 @@ import { GeneralNewScreen, GeneralSettingsScreen } from "./src/screens/GeneralOp
 import { GeneralScopeScreen } from "./src/screens/GeneralScopeScreen";
 import { ChatsMenuScreen, QuickActionsScreen } from "./src/screens/Sheets";
 import { ListSelectionProvider, useListSelection } from "./src/data/ListSelection";
-import { needsCount, resolveProfile } from "./src/logic/chatList";
+import { needsCount, selectedProfile } from "./src/logic/chatList";
 import { openBySession } from "./src/logic/pending";
 import { ThemeProvider, useTheme } from "./src/theme/ThemeContext";
 import { ANDROID_SYMBOLS, type AppSymbol } from "./src/components/androidSymbols";
@@ -85,7 +85,7 @@ function Tabs() {
   const { palette } = useTheme();
   const { view, pending } = useLive();
   const { profileSel } = useListSelection();
-  const profile = view ? resolveProfile(view, profileSel === undefined ? view.activeProfileId : profileSel) : null;
+  const profile = view ? selectedProfile(view, profileSel) : null;
   // Pushed items count too: the poll never marks a held permission as needing you.
   const openPending = useMemo(() => openBySession(pending), [pending]);
   const needs = needsCount(view, profile, openPending);

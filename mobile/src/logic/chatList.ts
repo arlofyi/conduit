@@ -277,6 +277,29 @@ export function resolveProfile(view: WireProjectsView, sel: ProfileSel): Profile
   return view.profiles.some((p) => p.id === sel) ? sel : null;
 }
 
+/**
+ * The profile the lists show: the reader's pick in the Sessions menu, else the one active on
+ * the computer (`sel` undefined = never picked). Every list that is "this profile's" reads it
+ * here, so the Sessions list, its "+" sheet, the tab badge and the general chats agree.
+ */
+export function selectedProfile(view: WireProjectsView, sel: ProfileSel | undefined): ProfileSel {
+  return resolveProfile(view, sel === undefined ? view.activeProfileId : sel);
+}
+
+/** A profile's projects, in the computer's order -- including ones with no session yet (the
+ * new-session sheet starts their first). The same rule `buildRows` filters sessions by. */
+export function projectsInProfile(view: WireProjectsView, profileId: ProfileSel): WireViewProject[] {
+  return view.projects.filter((p) => inProfile(p, profileId));
+}
+
+/** The project a new session starts in: the reader's pick while it is still offered, else the
+ * list's project filter when it names one of them, else the first. null with none to offer. */
+export function defaultProject(projects: readonly WireViewProject[], picked: string | null, filter: ChatFilter): string | null {
+  if (picked !== null && projects.some((p) => p.id === picked)) return picked;
+  if (projects.some((p) => p.id === filter)) return filter;
+  return projects[0]?.id ?? null;
+}
+
 /** "Profile: <name>" label; an unknown id (profile deleted on your computer) reads as Default. */
 export function profileName(view: WireProjectsView, profileId: ProfileSel): string {
   if (profileId === ALL_PROFILES) return "All profiles";
