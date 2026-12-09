@@ -3,6 +3,7 @@ import {
   DEFAULT_LIFECYCLE,
   clampMinutes,
   idleStopTargets,
+  onScreenSessions,
   keepRunningIds,
   launchResumeTargets,
   legacyPinsToMigrate,
@@ -134,5 +135,18 @@ describe("keep running", () => {
   it("migrates only legacy pins for live, not-yet-pinned sessions", () => {
     expect(legacyPinsToMigrate({ a: true, b: true, gone: true }, sessions)).toEqual(["b"]);
     expect(legacyPinsToMigrate({}, sessions)).toEqual([]);
+  });
+});
+
+describe("onScreenSessions", () => {
+  it("is every pane's active tab on a project's panes page", () => {
+    expect([...onScreenSessions("panes", ["a", null, "b", undefined], ["c"])]).toEqual(["a", "b"]);
+  });
+  it("is every card on the canvas", () => {
+    expect([...onScreenSessions("canvas", ["a"], ["c", "d"])]).toEqual(["c", "d"]);
+  });
+  it("is nothing under a room, Now, Docs, a Lead, a board or home", () => {
+    // The last project's layout still has active tabs there; none of them is drawn.
+    expect(onScreenSessions("other", ["a", "b"], ["c"]).size).toBe(0);
   });
 });

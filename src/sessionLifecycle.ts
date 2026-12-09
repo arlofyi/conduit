@@ -168,6 +168,23 @@ export function idleStopTargets(input: IdleStopInput): { projectId: string; sess
   return out;
 }
 
+/**
+ * The sessions on screen, for "Also stop the session on screen": the active tab of every
+ * pane while a project's PANES page shows, every card while the canvas shows, and none on
+ * any other page. Under a room, Now, Docs, a Lead or a project's board the store still
+ * names a "last project", but none of its terminals is drawn; reading its layout there made
+ * a session nobody could see count as watched, so it was never stopped.
+ */
+export function onScreenSessions(
+  page: "panes" | "canvas" | "other",
+  paneActiveRefs: readonly (string | null | undefined)[],
+  canvasRefs: readonly string[],
+): Set<string> {
+  if (page === "canvas") return new Set(canvasRefs);
+  if (page !== "panes") return new Set();
+  return new Set(paneActiveRefs.filter((r): r is string => !!r));
+}
+
 /** Sessions pinned "keep running" -- exempt from the idle auto-stop. The pin is
  *  `Session.keepRunning` in the Rust store (so a paired phone reads and sets the same
  *  flag); it used to live in this machine's localStorage. */

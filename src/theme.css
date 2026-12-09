@@ -295,6 +295,25 @@ button {
   flex-shrink: 0;
 }
 
+/* Shown in the sidebar's place while it is hidden (App.tsx): one click brings it back. */
+.sidebar-rail {
+  width: 14px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--border);
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.sidebar-rail:hover,
+.sidebar-rail:focus-visible {
+  background: var(--hover);
+  color: var(--text-bright);
+}
+
 /* ---- Sidebar (ports SidebarView) ---- */
 .sidebar-scroll {
   flex: 1;

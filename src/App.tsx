@@ -45,6 +45,7 @@ import { useSessionStarter } from "./hooks/useSessionStarter";
 import { useSessionContext } from "./hooks/useSessionContext";
 import { getLastFocusedEditor } from "./monaco/setup";
 import { Sidebar } from "./components/Sidebar";
+import { ChevronRightIcon } from "./components/Icons";
 import { PageSwitch } from "./pages/PageSwitch";
 import { useRoute } from "./router/useRoute";
 import { router } from "./router/history";
@@ -1429,6 +1430,19 @@ export default function App() {
           terminal would detach and re-attach, and the agents' own caches would reset. */}
       <AgentsProvider selectedAgentId={openAgentId} onOpenAgent={openAgent} enabled={agentsEnabled}>
       {!sidebarCollapsed && <Sidebar />}
+      {/* The sidebar's way back when it is hidden. Without it the only ways were the View
+          menu and the palette, and on Windows and Linux a window may show no menu bar. A
+          narrow strip beside the page, never over it: a terminal owns its own pixels. */}
+      {sidebarCollapsed && (
+        <button
+          className="sidebar-rail"
+          title="Show sidebar"
+          aria-label="Show sidebar"
+          onClick={() => useStore.getState().toggleSidebar()}
+        >
+          <ChevronRightIcon size={10} />
+        </button>
+      )}
       {!welcomedAt && <Welcome />}
       {!sidebarCollapsed && (
         <div
