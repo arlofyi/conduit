@@ -1,3 +1,5 @@
+import { shareMenuLabel, shareNotice, shareTiming } from "../shareInProject";
+import { accountOptionLabel } from "../accountHealth";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -1222,12 +1224,16 @@ function SessionRow({
   const defaultAccounts = useStore((s) => s.defaultAccounts);
   // Which registered account this session resolves to (null = the env default / unconfigured).
   // Only shown once the user actually has accounts, so single-account users see no clutter.
+  const accountKeyNow = useMemo(
+    () => (accounts.length === 0 ? "default" : resolvedAccountKey(defaultAccounts, project, session)),
+    [accounts, defaultAccounts, project, session],
+  );
   const accountLabel = useMemo(() => {
-    if (accounts.length === 0) return null;
-    const key = resolvedAccountKey(defaultAccounts, project, session);
-    if (key === "default") return null;
-    return accounts.find((a) => a.id === key)?.label ?? null;
-  }, [accounts, defaultAccounts, project, session]);
+    if (accountKeyNow === "default") return null;
+    return accounts.find((a) => a.id === accountKeyNow)?.label ?? null;
+  }, [accounts, accountKeyNow]);
+  // Its folder is not on disk: the session really runs on the normal login.
+  const accountMissing = useStore((s) => s.missingAccounts.includes(accountKeyNow));
 
   // When the project is collapsed, keep "active work" in view: the selected session
   // and any row that shows a live status accessory (running / needs-you / compacting /
@@ -1343,8 +1349,23 @@ function SessionRow({
         </span>
       )}
       {!editing && accountLabel && (
-        <span className="account-chip" title={`Account: ${accountLabel}`}>
+        <span
+          className={accountMissing ? "account-chip missing" : "account-chip"}
+          title={
+            accountMissing
+              ? `Account: ${accountLabel}. Its folder was not found, so this session runs on your normal login.`
+              : `Account: ${accountLabel}`
+          }
+        >
           {accountLabel}
+        </span>
+      )}
+      {!editing && session.channels?.includes("project") && (
+        <span
+          className="share-chip"
+          title="Shares notes with this project's other sharing sessions (set from the session's menu)"
+        >
+          shared
         </span>
       )}
       {!editing && <TrustChip session={session} />}
@@ -1387,12 +1408,14 @@ function SessionRow({
   );
 }
 
-/** One room (a root chat) row. Reuses the session-row look; no live PTY, so the only state
- *  dot is "a turn is streaming right now". */
+/** One room (a root chat) row. Reuses the session-row look; no live PTY, so it shows two
+ *  states: "a turn is streaming right now", and "a reply arrived while you were elsewhere"
+ *  (`rootChatUnread`, cleared when the room is shown). */
 function RootChatRow({ chat }: { chat: RootChatMeta }) {
   const selected = useStore((s) => s.selectedRootChatId === chat.id);
   const editing = useStore((s) => s.editingRootChatId === chat.id);
   const running = useStore((s) => !!s.rootChatRunning[chat.id]);
+  const unread = useStore((s) => !!s.rootChatUnread[chat.id]);
   const openRootChat = useStore((s) => s.openRootChat);
   const openMenu = useStore((s) => s.openMenu);
   const startRootChatRename = useStore((s) => s.startRootChatRename);
@@ -1400,7 +1423,8 @@ function RootChatRow({ chat }: { chat: RootChatMeta }) {
   return (
     <div className="session-row-slot">
       <div
-        className={`session-row root-chat-row ${selected ? "selected" : ""}`}
+        className={`session-row root-chat-row ${selected ? "selected" : ""} ${unread ? "unread" : ""}`}
+        title={unread ? "New reply" : running ? "Working" : undefined}
         onClick={() => {
           if (!editing) void openRootChat(chat.id);
         }}
@@ -1430,6 +1454,7 @@ function RootChatRow({ chat }: { chat: RootChatMeta }) {
         ) : (
           <span className="name">{chat.title}</span>
         )}
+        {unread && !running && <span className="root-chat-unread" aria-label="New reply" />}
       </div>
     </div>
   );
@@ -1638,6 +1663,7 @@ function SessionContextMenu() {
   const privateMode = useStore((s) => s.privateMode);
   const accounts = useStore((s) => s.accounts);
   const setSessionAccount = useStore((s) => s.setSessionAccount);
+  const missingAccounts = useStore((s) => s.missingAccounts);
   const stopSession = useStore((s) => s.stopSession);
   const toggleKeepRunning = useStore((s) => s.toggleKeepRunning);
   const toggleAutoApprove = useStore((s) => s.toggleAutoApprove);
@@ -1919,6 +1945,27 @@ function SessionContextMenu() {
         seedMemory: menuSession.seedMemory ?? null,
         effort: menuSession.effort ?? null,
       });
+      // Rust reads the switch at spawn, so say when it takes hold, and offer the restart
+      // only where it costs nothing (between turns).
+      const target = menuSession;
+      const projectId = menu.projectId;
+      void invoke<boolean>("pty_is_running", { sessionId: sid })
+        .catch(() => false)
+        .then((hasProcess) => {
+          const st = useStore.getState();
+          const timing = shareTiming({
+            stopped: !!target.stopped,
+            hasProcess,
+            status: st.live[sid]?.status,
+          });
+          st.pushToast(
+            shareNotice(target.name, !sharedInProject, timing),
+            "info",
+            timing === "offer-restart"
+              ? { label: "Restart now", run: () => void useStore.getState().restartSession(projectId, sid) }
+              : undefined,
+          );
+        });
     }
     closeMenu();
   };
@@ -2038,7 +2085,7 @@ function SessionContextMenu() {
         onClick={toggleShareInProject}
         title="Join this project's horizontal mailbox: post/read short data-only notes with other opted-in sessions via fleet_note/fleet_inbox"
       >
-        {sharedInProject ? "Stop sharing in project" : "Share in project"}
+        {shareMenuLabel(sharedInProject)}
       </button>
       {eligibleAccounts.length > 0 && (
         <>
@@ -2063,13 +2110,15 @@ function SessionContextMenu() {
                 <button
                   key={a.id}
                   className={menuSession?.accountId === a.id ? "sel" : ""}
+                  disabled={missingAccounts.includes(a.id) && menuSession?.accountId !== a.id}
+                  title={missingAccounts.includes(a.id) ? `${a.configDir} was not found` : undefined}
                   onClick={() => {
                     void setSessionAccount(sid, a.id);
                     closeMenu();
                   }}
                 >
                   {menuSession?.accountId === a.id ? "✓ " : ""}
-                  {a.label}
+                  {accountOptionLabel(a.label, missingAccounts.includes(a.id))}
                 </button>
               ))}
             </div>

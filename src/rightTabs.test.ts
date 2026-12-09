@@ -44,6 +44,10 @@ describe("activity segments", () => {
     expect(activitySegments(2, false)).toEqual(["jobs"]);
     expect(activitySegments(0, true)).toEqual(["decisions", "messages"]);
     expect(activitySegments(1, true)).toEqual(["jobs", "decisions", "messages"]);
+    // The fleet segment exists only once a session has reported something.
+    expect(activitySegments(0, false, 3)).toEqual(["fleet"]);
+    expect(activitySegments(1, true, 1)).toEqual(["jobs", "fleet", "decisions", "messages"]);
+    expect(activitySegments(1, true, 0)).toEqual(["jobs", "decisions", "messages"]);
   });
   it("keeps the current segment when it still exists, else the first", () => {
     expect(pickSegment("decisions", ["jobs", "decisions", "messages"])).toBe("decisions");

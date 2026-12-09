@@ -457,3 +457,23 @@ export function insertTabAt(
   l.activeGroupId = g.id;
   return l;
 }
+
+/**
+ * Add `tab` to the active pane WITHOUT bringing it to the front.
+ *
+ * For a session something else started (an orchestrator's `fleet_spawn`, a phone): the
+ * person is looking at, and may be typing into, the tab that is active now, and each new
+ * worker used to take the pane from under them. A tab already open anywhere is left as it
+ * is. A pane that shows nothing (no active tab) does get the new tab as its active one:
+ * there is nothing there to keep in front. With no pane at all the layout is returned
+ * unchanged; the caller opens the tab the ordinary way, which makes a pane.
+ */
+export function addTabInBackground(layout: ProjectLayout, tab: WsTab): ProjectLayout {
+  if (layout.groups.some((g) => g.tabs.some((t) => t.ref === tab.ref))) return layout;
+  const l = clone(layout);
+  const g = l.groups.find((x) => x.id === l.activeGroupId) ?? l.groups[0];
+  if (!g) return layout;
+  g.tabs.push(tab);
+  if (g.activeRef == null || !g.tabs.some((t) => t.ref === g.activeRef)) g.activeRef = tab.ref;
+  return l;
+}

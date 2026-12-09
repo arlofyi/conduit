@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { isGitRepo, useStore, type SessionRole } from "../store";
 import { AGENTS, agentForNewSession, agentMeta, type AgentId } from "../agents";
+import { accountOptionLabel } from "../accountHealth";
 import { AgentGlyph } from "./AgentGlyph";
 import { Dropdown } from "./Dropdown";
 import { presetMeta } from "./EndpointEditor";
 import { effortRows, endpointRows, typedModel } from "../newSessionOptions";
-import { pickTarget, type TaskKind } from "../routing";
+import { pickTarget, routedModelFor, routeOverridden, type TaskKind } from "../routing";
 import { agyRow, availabilityFrom, claudeRow, codexAvailabilityRows, commandCodeRow } from "../usageRows";
 
 export function NewSessionDialog({
@@ -47,6 +48,7 @@ export function NewSessionDialog({
 }) {
   const defaultAgent = useStore((s) => s.defaultAgent);
   const accounts = useStore((s) => s.accounts);
+  const missingAccounts = useStore((s) => s.missingAccounts);
   const mcpServers = useStore((s) => s.mcpServers);
   const mcpEnabled = useStore((s) => s.mcpEnabled);
   /** Names the user UNCHECKED. Storing the exclusions (rather than the inclusions) means a
@@ -63,10 +65,6 @@ export function NewSessionDialog({
   const lowThresholdPct = useStore((s) => s.usagePrefs.lowThresholdPct);
   /** "" = pick the agent by hand, which is what this dialog did before routing existed. */
   const [task, setTask] = useState<TaskKind | "">("");
-  /** The model a route pinned, carried separately from `agent` so that overriding the
-   *  agent by hand drops the model too rather than sending it to a CLI that never
-   *  offered it. */
-  const [routedModel, setRoutedModel] = useState<string | null>(null);
   /** A model id typed by hand. It wins over the routed one; empty = routed, else default. */
   const [typedModelText, setTypedModelText] = useState("");
   const [effort, setEffort] = useState("");
@@ -138,7 +136,6 @@ export function NewSessionDialog({
   useEffect(() => {
     if (!decision?.target) return;
     setAgent(decision.target.agent);
-    setRoutedModel(decision.target.model ?? null);
   }, [decision]);
 
   useEffect(() => {
@@ -154,6 +151,10 @@ export function NewSessionDialog({
   // Account picker: the effective agent is Claude when the Conductor box is ticked. Only
   // accounts tagged for that agent are eligible; blank = inherit the project/global default.
   const effectiveAgent: AgentId = conductor ? "claude" : agent;
+  // The model the route contributes, for the agent this session will really be: derived
+  // on every render, so no way of changing the agent (a tile, Agent Teams, Conductor) can
+  // leave another CLI's model id behind. See `routedModelFor`.
+  const routedModel = routedModelFor(effectiveAgent, decision);
   const eligibleAccounts = accounts.filter((a) => a.agents.includes(effectiveAgent));
   // Drop a stale pick when switching to an agent that account isn't tagged for.
   useEffect(() => {
@@ -190,7 +191,7 @@ export function NewSessionDialog({
         ? null
         : mcpCandidates.filter((s) => !mcpOff.includes(s.name)).map((s) => s.name);
     if (conductor) {
-      onCreate({ name: name.trim() || undefined, useWorktree: false, agent: "claude", role: "conductor", account: acct, mcpServers: mcp, agentTeams, model: typed.model, ...extras });
+      onCreate({ name: name.trim() || undefined, useWorktree: false, agent: "claude", role: "conductor", account: acct, mcpServers: mcp, agentTeams, model, ...extras });
       return;
     }
     if (!isReady(agent)) return;
@@ -270,7 +271,6 @@ export function NewSessionDialog({
               onChange={(v) => {
                 const next = v as TaskKind | "";
                 setTask(next);
-                if (!next) setRoutedModel(null);
               }}
             />
             {decision && (
@@ -281,6 +281,8 @@ export function NewSessionDialog({
                 role="status"
               >
                 {decision.reason}
+                {routeOverridden(effectiveAgent, decision) &&
+                  ` This session will be ${agentMeta(effectiveAgent).label} instead, so the route's model is not used.`}
               </div>
             )}
           </>
@@ -301,10 +303,8 @@ export function NewSessionDialog({
                 onClick={() => {
                   if (!ready || conductor) return;
                   setAgent(a.id);
-                  // A hand-picked agent overrides the route. Drop the routed model with
-                  // it: it named a model for a DIFFERENT CLI, and passing it on would
-                  // either be rejected or, worse, silently mean something else.
-                  if (a.id !== decision?.target?.agent) setRoutedModel(null);
+                  // A hand-picked agent overrides the route; the routed model goes with it
+                  // by derivation (`routedModelFor`), and comes back with the routed agent.
                   // A typed model, an effort and an endpoint were chosen for the other agent.
                   if (a.id !== agent) {
                     setTypedModelText("");
@@ -330,7 +330,12 @@ export function NewSessionDialog({
               value={account}
               options={[
                 { value: "", label: `Default account for ${agentMeta(effectiveAgent).label}` },
-                ...eligibleAccounts.map((a) => ({ value: a.id, label: a.label })),
+                // An account whose folder is gone would silently run on the normal login.
+                ...eligibleAccounts.map((a) => ({
+                  value: a.id,
+                  label: accountOptionLabel(a.label, missingAccounts.includes(a.id)),
+                  disabled: missingAccounts.includes(a.id),
+                })),
               ]}
               onChange={setAccount}
             />

@@ -46,6 +46,10 @@ export interface DecisionRoute {
    *  the card is disabled either way, but "no agent available for this kind of work" is a
    *  verdict, and rendering a verdict from an empty table is a lie the user acts on. */
   routesPending?: boolean;
+  /** Why routing found nothing, in `pickTarget`'s own words ("None of these agents are
+   *  installed: ..."). Set only when `agent` is null and the table had loaded: the card
+   *  prints it instead of one fixed sentence, so the person knows what to fix. */
+  noAgentReason?: string;
 }
 
 /**
@@ -96,7 +100,7 @@ export function decisionRoute(
   if (!routes) return { agent: null, routesPending: true };
   const kind = (d.kind ?? "implementation") as TaskKind;
   const decision = pickTarget(routes.effective[kind], availability, threshold);
-  if (!decision?.target) return { agent: null };
+  if (!decision?.target) return { agent: null, noAgentReason: decision?.reason };
   return {
     agent: decision.target.agent,
     model: decision.target.model,

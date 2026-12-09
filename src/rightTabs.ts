@@ -34,12 +34,18 @@ export function bottomTabIds(hasActivity: boolean): BottomTab[] {
 /** A plugin tab in the store: `plugin:` plus the registry id (`<pluginId>:<localId>`). */
 export type PluginTabId = `plugin:${string}`;
 
-export type ActivitySegment = "jobs" | "decisions" | "messages";
+export type ActivitySegment = "jobs" | "fleet" | "decisions" | "messages";
 
 /** The Activity tab's segments, in order. Empty means the tab does not exist. */
-export function activitySegments(jobCount: number, feedAvailable: boolean): ActivitySegment[] {
+export function activitySegments(
+  jobCount: number,
+  feedAvailable: boolean,
+  fleetCount = 0,
+): ActivitySegment[] {
   const out: ActivitySegment[] = [];
   if (jobCount > 0) out.push("jobs");
+  // What sessions reported to each other (`fleetBoard.ts`): only once one has.
+  if (fleetCount > 0) out.push("fleet");
   if (feedAvailable) out.push("decisions", "messages");
   return out;
 }

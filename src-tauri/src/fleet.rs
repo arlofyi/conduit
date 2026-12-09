@@ -695,12 +695,39 @@ impl FleetState {
     }
 }
 
+/// How long a stop request waits for the person's answer before it is taken as "no".
+/// Sent with the request, so the window can say when an answer came too late.
+pub const STOP_CONFIRM_SECS: u64 = 60;
+
+/// The `conductor-confirm` event's payload. `by` is who asked ("lead" or "conductor"):
+/// a Lead may call `fleet_stop` too, and the dialog names the asker.
+pub(crate) fn stop_confirm_payload(
+    req_id: &str,
+    by: &str,
+    worker_id: &str,
+    worker_name: &str,
+    branch: &str,
+    dirty: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "requestId": req_id,
+        "by": by,
+        "sessionId": worker_id,
+        "name": worker_name,
+        "branch": branch,
+        "dirty": dirty,
+        "timeoutSecs": STOP_CONFIRM_SECS,
+    })
+}
+
 /// Ask the frontend to confirm stopping `worker`. Blocks the calling (MCP request)
-/// thread until the user answers or a 60s timeout elapses (default-deny). The
-/// frontend replies via the `conductor_confirm_response` command.
+/// thread until the user answers or `STOP_CONFIRM_SECS` elapses (default-deny). The
+/// frontend replies via the `conductor_confirm_response` command, which answers whether
+/// the request was still waiting.
 pub fn request_stop_confirmation(
     app: &tauri::AppHandle,
     fleet: &FleetState,
+    by: &str,
     worker_id: &str,
     worker_name: &str,
     branch: &str,
@@ -716,15 +743,11 @@ pub fn request_stop_confirmation(
         .insert(req_id.clone(), tx);
     let _ = app.emit(
         "conductor-confirm",
-        serde_json::json!({
-            "requestId": req_id,
-            "sessionId": worker_id,
-            "name": worker_name,
-            "branch": branch,
-            "dirty": dirty,
-        }),
+        stop_confirm_payload(&req_id, by, worker_id, worker_name, branch, dirty),
     );
-    let answer = rx.recv_timeout(Duration::from_secs(60)).unwrap_or(false);
+    let answer = rx
+        .recv_timeout(Duration::from_secs(STOP_CONFIRM_SECS))
+        .unwrap_or(false);
     fleet
         .pending_confirms
         .lock()
@@ -736,6 +759,19 @@ pub fn request_stop_confirmation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_request_names_who_asked_and_how_long_it_waits() {
+        let p = stop_confirm_payload("r1", "lead", "s1", "fix-auth", "feat/x", true);
+        assert_eq!(p["by"], "lead");
+        assert_eq!(p["timeoutSecs"], STOP_CONFIRM_SECS);
+        assert_eq!(p["requestId"], "r1");
+        assert_eq!(p["sessionId"], "s1");
+        assert_eq!(p["name"], "fix-auth");
+        assert_eq!(p["branch"], "feat/x");
+        assert_eq!(p["dirty"], true);
+        assert_eq!(p.as_object().unwrap().len(), 7);
+    }
 
     #[test]
     fn a_leads_addresses_carry_its_project_and_its_own_key() {

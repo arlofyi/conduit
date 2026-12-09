@@ -57,6 +57,86 @@ All notable changes to Conduit are documented here. This project uses
   addresses (for another app's Now page and timeline) read each session's conversation,
   private sessions included. No Conduit screen used them; inside Conduit they are now
   closed.
+- **Fixed — opening a room while its reply was arriving could drop the lines already shown.**
+  A running turn's lines are kept until the saved conversation has caught up with them.
+- **Fixed — a room opened in a second window while its turn ran showed no activity mark and no Stop.**
+  The window now asks whether a turn is running when the room is opened.
+- **Fixed — approving a dispatch for a project in another profile jumped to a project the sidebar did not list.**
+  The work still starts; the message says which profile the project is in instead of
+  moving you there.
+- **Fixed — quitting ended running `conduit run` jobs without asking.**
+  The quit question now counts running jobs and says they will be stopped.
+- **Fixed — what a session reported back to its orchestrator could only be read by agents.**
+  The Activity tab has a Fleet section once a session has reported: the brief each
+  started session was given, the result it handed back with its outcome and files (click
+  a file to open it, click the name to open the session), and the notes between sharing
+  sessions. It is kept for the current run of Conduit and says so.
+- **Fixed — "Share in project" did not say when it takes hold or which sessions share.**
+  The menu item says it applies on the next start, a message after the change offers to
+  restart a session that is between turns, and a sharing session carries a "shared" mark
+  on its sidebar row.
+- **Fixed — a Lead or Conductor could not give more work to a session that had been stopped.**
+  A finished session is stopped after a few minutes, and a follow-up to it was refused
+  with no way to start it. Sending to a stopped session now starts it again with its
+  conversation and tells the orchestrator to send once it is up.
+- **Fixed — the limit on how many sessions an orchestrator may start was shown nowhere.**
+  Settings → Orchestration has a "Limits in force" section: sessions per project, new
+  sessions per minute, the time to answer a stop request, and how many of the limit each
+  project is using. It says plainly that the Planned settings do not change these. The
+  page's scope can be set to any project, not only the one open behind Settings.
+- **Fixed — removing an account, or choosing another default account, made its Claude sessions start over.**
+  The conversation of every Claude session that moves is now copied to the account it
+  moves to, as it already was when you moved one session by hand, and a message says how
+  many were copied.
+- **Fixed — an account whose folder had been moved or deleted was still shown and offered as usable.**
+  Its sessions were quietly running on your normal login. Settings → Accounts now marks it
+  "folder not found", the session's account chip turns amber and says where the session
+  really runs, the account can no longer be newly chosen, and a message says so once when
+  it is found missing.
+- **Fixed — a room that started another room gave it access to every project.** The new
+  room keeps its parent's projects, agent, model and other settings, and a message says
+  which room started it.
+- **Fixed — ticking Agent Teams or Conductor after a route picked another agent sent that agent's model to Claude.**
+  The model a route picks is now used only while the session is that route's agent. The
+  note under "What is this session for?" says when you have chosen a different agent.
+- **Fixed — a "Start it" card showed only the first 220 characters of the work it would start.**
+  "Show all" opens the whole brief. The card also says which room asked (click it to open
+  that room) and how long ago, and the session it starts is named from the brief instead
+  of "Dispatched".
+- **Fixed — a "Start it" card did not follow a routing change.** A card that said no agent
+  was available now updates as soon as a route is saved in Settings → Routing, and it says
+  which agents are missing instead of one fixed sentence.
+- **Fixed — a card for a request that had expired came back every time "Start it" failed.**
+  It is removed, with a message that nothing was started.
+- **Fixed — Settings → Routing showed every agent in a list as usable.** Each row is marked
+  "not installed" or "low on quota" when session creation would skip it, and each kind of
+  work says which agent it would use right now. The lists can be set for any project from
+  the page, not only the one open behind Settings. A route that fails to save says so.
+- **Fixed — a stop you allowed for an orchestrator destroyed the session's scrollback and left it looking alive.**
+  Allowing a Conductor's or a Lead's request to stop a session now does exactly what your
+  own Stop does: the session is marked stopped, its tab and sidebar dot follow, its
+  scrollback is kept, and it no longer starts again by itself at the next launch.
+- **Fixed — the stop question said "The Conductor" when a Lead had asked.** It names who
+  asked, says the question is answered "no" after 60 seconds, and an Allow given after that
+  now says nothing was stopped instead of doing nothing in silence.
+- **Fixed — each session an orchestrator started took the pane you were in.** A session
+  started by a Conductor, a Lead or a phone now opens its tab without coming to the front.
+  A session you start from a "Start it" card still opens in front.
+- **Fixed — long messages disappeared after four seconds.** An error stays at least ten
+  seconds and any message stays long enough to read. "Couldn't reopen its previous
+  conversation" now also has an "Open session" button.
+- **Fixed — clicking a link in a room's reply replaced the whole app with that page.** A web
+  link now opens in your browser and a `#heading` link scrolls to it. A link to a file says
+  that a room cannot open it, instead of loading a blank page with no way back.
+- **Fixed — pressing Stop in a room printed "error: claude exited with signal 9".** The
+  thread now ends with "stopped". A turn that ends with an error and no reply at all now
+  shows that error instead of nothing.
+- **Fixed — deleting a room left its running turn going.** The turn is stopped with the
+  room, and Conduit's copy of the conversation is no longer written back after the delete.
+- **Fixed — a room gave no sign that its reply had arrived.** A room whose turn ended while
+  you were on another page is marked in the sidebar until you open it.
+- **Fixed — text typed in a room was lost on leaving the page.** The unsent message is kept
+  per room and is there when you come back.
 - **Fixed — every diagram in a document on the phone was saved under the last one's name.**
   Each is now "diagram 1", "diagram 2" and so on. A document whose diagram library did not
   load says so under each diagram instead of showing bare code.

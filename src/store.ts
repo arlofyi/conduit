@@ -49,7 +49,7 @@ import {
 import { pageKindOf, shortcutAction } from "./shortcutScope";
 import { parseAutoSaveMode, saveRefusal, type AutoSaveMode } from "./autoSave";
 import { parseLspChoices, parseLspPref, type LspChoice, type LspPref } from "./lsp/lspModel";
-import { insertTabAt, joinGroup, openBeside, repairLayout } from "./layout";
+import { addTabInBackground, insertTabAt, joinGroup, openBeside, repairLayout } from "./layout";
 import {
   evened,
   neighbour,
@@ -63,7 +63,8 @@ import {
 } from "./grid";
 import { cycleShownRef, nearestOnRef, offTabs, shownTabAt, type IsOff } from "./sessionHeader";
 import { pushDiff, popDiff, closeDiffs, diffQueueState, type PendingDiff } from "./ideBridge";
-import { chatDrafts, diffDrafts } from "./drafts";
+import { chatDrafts, diffDrafts, roomDrafts } from "./drafts";
+import { carriedNotice, missingInUse, missingNotice, newlyMissing } from "./accountHealth";
 import { mergeSlices } from "./storeSync";
 import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
@@ -89,11 +90,22 @@ import {
   splitTab as reduceSplitTab,
 } from "./layout";
 import { cleanupEdits } from "./trim";
-import { appendItem, type ChatItem, type RootChat } from "./rootChat";
+import {
+  appendItem,
+  clearUnread,
+  doneNotice,
+  historyOnOpen,
+  leavesUnread,
+  markUnread,
+  type ChatItem,
+  type RootChat,
+  type TurnDone,
+} from "./rootChat";
 import type { ChatScope } from "./rootChatOptions";
 import {
   addDecision,
   approvalFocus,
+  approveFailure,
   removeDecision,
   type PendingDecision,
 } from "./rootProposals";
@@ -1533,6 +1545,9 @@ export function inFrontIn(
 
 /** The account key a session resolves to (session → project default → global default →
  *  env default), mirroring the Rust resolver. Used by the usage bar's "selected" layout. */
+/** Turns this window has seen end, per room. Runtime only; see `openRootChat`. */
+const roomTurnsEnded = new Map<string, number>();
+
 export function resolvedAccountKey(
   defaultAccounts: DefaultAccounts,
   project: Project,
@@ -1785,6 +1800,9 @@ interface AppState {
    *  the transcript on disk is the source of truth, never persisted here. */
   rootChatItems: Record<string, ChatItem[]>;
   rootChatRunning: Record<string, boolean>;
+  /** Rooms whose last turn ended (a reply, or a failure) while another page was in front.
+   *  Runtime only, per window; cleared when the room is shown. */
+  rootChatUnread: Record<string, true>;
   /** Persisted. Spawn cwd for root chats; empty = home directory. */
   workspaceRoot: string;
   loadRootChats: () => Promise<void>;
@@ -1812,7 +1830,8 @@ interface AppState {
   startRootChatRename: (id: string) => void;
   cancelRootChatRename: () => void;
   rootChatItemArrived: (chatId: string, item: ChatItem) => void;
-  rootChatDone: (chatId: string) => void;
+  /** A turn ended. `done` is what Rust sent with it (see `doneNotice`). */
+  rootChatDone: (chatId: string, done?: TurnDone) => void;
   rootChatFailed: (chatId: string, message: string) => void;
 
   /** Work root chat proposed, waiting on your approval. Runtime-only; Rust owns it. */
@@ -1991,6 +2010,12 @@ interface AppState {
   /** Per-agent global default account (agent -> account id). */
   defaultAccounts: DefaultAccounts;
   loadAccounts: () => Promise<void>;
+  /** Ids of registered accounts whose folder is not on disk right now (Rust's
+   *  `accounts_missing`). A session set to one runs on the normal login. */
+  missingAccounts: string[];
+  /** Read `missingAccounts` again, and warn once about each one that sessions use. Run at
+   *  launch, when the window regains focus, and whenever the account list is loaded. */
+  checkAccountFolders: () => Promise<void>;
   discoverAccounts: () => Promise<Account[]>;
   /** Returns an error string (duplicate / missing dir) or null on success. */
   addAccount: (label: string, configDir: string) => Promise<string | null>;
@@ -2151,7 +2176,14 @@ interface AppState {
   sessionMoved: (sessionId: string, toProjectId: string) => Promise<void>;
 
   /** A session created by the backend (Conductor fleet_spawn): merge it in + open it. */
-  mergeSpawnedSession: (projectId: string, session: Session, task?: string) => void;
+  /** `focus`: bring the new tab to the front. True only for a session the person just
+   *  asked for; see `addTabInBackground`. */
+  mergeSpawnedSession: (
+    projectId: string,
+    session: Session,
+    task?: string,
+    focus?: boolean,
+  ) => void;
   /** Pending first prompts for backend-spawned sessions, keyed by session id. */
   pendingPrompts: Record<string, string>;
   /** Read + clear a session's pending first prompt (consumed once, at PTY spawn). */
@@ -2723,6 +2755,7 @@ export const useStore = create<AppState>((set, get) => {
     setPalette: (palette) => set({ palette }),
     rootChatItems: {},
     rootChatRunning: {},
+    rootChatUnread: {},
     workspaceRoot: readWorkspaceRoot(),
     editingRootChatId: null,
     pendingDecisions: [],
@@ -2758,6 +2791,7 @@ export const useStore = create<AppState>((set, get) => {
     agents: null,
     defaultAgent: readDefaultAgent(),
     accounts: [],
+    missingAccounts: [],
     defaultAccounts: {},
     privateMode: false,
     opencode: {
@@ -3242,6 +3276,25 @@ export const useStore = create<AppState>((set, get) => {
         invoke<DefaultAccounts>("get_default_accounts").catch(() => ({}) as DefaultAccounts),
       ]);
       set({ accounts, defaultAccounts });
+      void get().checkAccountFolders();
+    },
+    checkAccountFolders: async () => {
+      const missing = await invoke<string[]>("accounts_missing").catch(() => null);
+      // No answer is not "none missing": keep what was known.
+      if (!missing) return;
+      const st = get();
+      const fresh = newlyMissing(
+        missingInUse(st.missingAccounts, st.projects, st.defaultAccounts),
+        missingInUse(missing, st.projects, st.defaultAccounts),
+      );
+      const same =
+        missing.length === st.missingAccounts.length &&
+        missing.every((id) => st.missingAccounts.includes(id));
+      if (!same) set({ missingAccounts: missing });
+      if (fresh.length > 0) {
+        const labels = fresh.map((id) => st.accounts.find((a) => a.id === id)?.label ?? id);
+        st.pushToast(missingNotice(labels), "error");
+      }
     },
     discoverAccounts: async () => {
       try {
@@ -3259,14 +3312,24 @@ export const useStore = create<AppState>((set, get) => {
       await get().loadAccounts();
       return null;
     },
+    // Removing an account, or choosing another default, moves every session that used it
+    // to another account. Rust copies each Claude conversation to where its session now
+    // runs and answers how many it copied; a failure is said, not swallowed.
     removeAccount: async (id) => {
-      await invoke("remove_account", { accountId: id }).catch(() => {});
+      const carried = await invoke<number>("remove_account", { accountId: id }).catch(() => null);
+      const note = carriedNotice(carried);
+      if (note) get().pushToast(note.body, note.kind);
       await get().loadAccounts();
       // A removed account also detaches from any project defaults; refresh the tree.
       await get().load();
     },
     setDefaultAccount: async (agent, id) => {
-      await invoke("set_default_account", { agent, accountId: id }).catch(() => {});
+      const carried = await invoke<number>("set_default_account", { agent, accountId: id }).catch(
+        () => null,
+      );
+      const note = carriedNotice(carried);
+      if (note) get().pushToast(note.body, note.kind);
+      if (carried === null) return;
       set((s) => {
         const next = { ...s.defaultAccounts };
         if (id) next[agent] = id;
@@ -3275,9 +3338,14 @@ export const useStore = create<AppState>((set, get) => {
       });
     },
     setProjectDefaultAccount: async (projectId, agent, id) => {
-      await invoke("set_project_default_account", { projectId, agent, accountId: id }).catch(
-        () => {},
-      );
+      const carried = await invoke<number>("set_project_default_account", {
+        projectId,
+        agent,
+        accountId: id,
+      }).catch(() => null);
+      const note = carriedNotice(carried);
+      if (note) get().pushToast(note.body, note.kind);
+      if (carried === null) return;
       set((s) => ({
         projects: s.projects.map((p) => {
           if (p.id !== projectId) return p;
@@ -3838,7 +3906,7 @@ export const useStore = create<AppState>((set, get) => {
       applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: session.id }));
     },
 
-    mergeSpawnedSession: (projectId, session, task) => {
+    mergeSpawnedSession: (projectId, session, task, focus = false) => {
       set((s) => ({
         projects: s.projects.map((p) =>
           p.id === projectId && !p.sessions.some((x) => x.id === session.id)
@@ -3849,7 +3917,14 @@ export const useStore = create<AppState>((set, get) => {
           ? { ...s.pendingPrompts, [session.id]: task }
           : s.pendingPrompts,
       }));
-      applyLayout(projectId, (l) => rOpenTab(l, { kind: "session", ref: session.id }));
+      // Only a session the person just asked for (an approved card) comes to the front.
+      // One an orchestrator or a phone started gets its tab without taking the pane from
+      // whatever the person is reading or typing into; `useSessionStarter` starts it with
+      // no terminal mounted, so the brief is not waiting on the tab being shown.
+      const tab: WsTab = { kind: "session", ref: session.id };
+      applyLayout(projectId, (l) =>
+        focus || l.groups.length === 0 ? rOpenTab(l, tab) : addTabInBackground(l, tab),
+      );
     },
 
     restorePendingPrompt: (sessionId, prompt) => {
@@ -4135,8 +4210,10 @@ export const useStore = create<AppState>((set, get) => {
           rootChats: st.rootChats.filter((c) => c.id !== id),
           rootChatItems,
           rootChatRunning,
+          rootChatUnread: clearUnread(st.rootChatUnread, id),
         };
       });
+      roomDrafts.forget(id);
       await invoke("remove_root_chat", { id }).catch(() => {});
     },
 
@@ -4145,9 +4222,29 @@ export const useStore = create<AppState>((set, get) => {
       const items = await invoke<ChatItem[]>("root_chat_history", { chatId: id }).catch(
         () => [] as ChatItem[],
       );
-      // History replaces (the transcript is the source of truth); a turn streaming right
-      // now keeps appending on top via rootChatItemArrived.
-      set((st) => ({ rootChatItems: { ...st.rootChatItems, [id]: items } }));
+      // This window marks a room running only when IT sent the turn. One opened or
+      // reloaded mid-turn (a second window, the phone's turn) asks Rust, or the lines
+      // arrive with no pulse and no Stop. Only ever raised here: the `done` event lowers it.
+      // `ended` counts the turns this window has seen end in the room: an answer of
+      // "running" that a turn's end overtook must not raise the mark again for good.
+      const endedBefore = roomTurnsEnded.get(id) ?? 0;
+      const answered = await invoke<boolean>("root_chat_running", { chatId: id }).catch(() => false);
+      const running = answered && (roomTurnsEnded.get(id) ?? 0) === endedBefore;
+      // History replaces (the transcript is the source of truth), except that a running
+      // turn's streamed lines are not dropped for a transcript that is behind them: see
+      // `historyOnOpen`.
+      set((st) => {
+        const isRunning = running || !!st.rootChatRunning[id];
+        return {
+          rootChatItems: {
+            ...st.rootChatItems,
+            [id]: historyOnOpen(st.rootChatItems[id], items, isRunning) as ChatItem[],
+          },
+          ...(running && !st.rootChatRunning[id]
+            ? { rootChatRunning: { ...st.rootChatRunning, [id]: true } }
+            : {}),
+        };
+      });
     },
 
     // Leaves a room, a Now/Work/Docs view, an agent's chat, a Lead or a plugin's page for
@@ -4224,11 +4321,35 @@ export const useStore = create<AppState>((set, get) => {
         },
       })),
 
-    rootChatDone: (chatId) =>
-      set((st) => ({ rootChatRunning: { ...st.rootChatRunning, [chatId]: false } })),
+    rootChatDone: (chatId, done) =>
+      set((st) => {
+        roomTurnsEnded.set(chatId, (roomTurnsEnded.get(chatId) ?? 0) + 1);
+        const notice = doneNotice(st.rootChatItems[chatId], done ?? {});
+        return {
+        rootChatItems: notice
+          ? {
+              ...st.rootChatItems,
+              [chatId]: appendItem(st.rootChatItems[chatId], {
+                kind: "event",
+                event: "generic",
+                label: notice,
+              }),
+            }
+          : st.rootChatItems,
+        rootChatRunning: { ...st.rootChatRunning, [chatId]: false },
+        // A reply that landed while the person was elsewhere is marked on its row. Only
+        // for a room this window lists (another profile's turn is not this window's news).
+        rootChatUnread:
+          st.rootChats.some((c) => c.id === chatId) && leavesUnread(st.selectedRootChatId, chatId)
+            ? markUnread(st.rootChatUnread, chatId)
+            : st.rootChatUnread,
+        };
+      }),
 
     rootChatFailed: (chatId, message) =>
-      set((st) => ({
+      set((st) => {
+        roomTurnsEnded.set(chatId, (roomTurnsEnded.get(chatId) ?? 0) + 1);
+        return {
         rootChatItems: {
           ...st.rootChatItems,
           [chatId]: appendItem(st.rootChatItems[chatId], {
@@ -4238,7 +4359,12 @@ export const useStore = create<AppState>((set, get) => {
           }),
         },
         rootChatRunning: { ...st.rootChatRunning, [chatId]: false },
-      })),
+        rootChatUnread:
+          st.rootChats.some((c) => c.id === chatId) && leavesUnread(st.selectedRootChatId, chatId)
+            ? markUnread(st.rootChatUnread, chatId)
+            : st.rootChatUnread,
+      };
+      }),
 
     loadPendingDecisions: async (accept) => {
       const fetched = await invoke<PendingDecision[]>("list_pending_decisions").catch(
@@ -4280,16 +4406,30 @@ export const useStore = create<AppState>((set, get) => {
         // event; opening it here would race `repairLayout`, which prunes a tab whose
         // session is not in the store yet.
         if (before) {
-          const focus = approvalFocus(before);
-          go(routeToProject(focus.projectId));
+          const now = get();
+          const listed = now.projects.some(
+            (p) =>
+              p.id === before.projectId &&
+              inProfile(
+                p.profileId,
+                WINDOWED ? now.windowProfile.profileId : now.activeProfileId,
+                new Set(now.profiles.map((x) => x.id)),
+              ),
+          );
+          const focus = approvalFocus(before, listed);
+          if (focus.navigate) go(routeToProject(focus.projectId));
           get().pushToast(focus.toast);
         }
       } catch (e) {
-        if (before) {
+        // A proposal Rust refuses for good (expired, or answered elsewhere) does not come
+        // back: its button could only fail again. See `approveFailure`.
+        const failure = approveFailure(String(e));
+        if (before && !failure.gone) {
           set((st) => ({ pendingDecisions: addDecision(st.pendingDecisions, before) }));
         }
         reportError("error", e, "approve-proposal");
-        get().pushToast(sayFailure("start that work", e), "error");
+        // A refusal for good has its own sentence; any other cause goes through the plain wording.
+        get().pushToast(failure.gone ? failure.toast : sayFailure("start that work", e), "error");
       }
     },
 
@@ -5422,7 +5562,16 @@ export const useStore = create<AppState>((set, get) => {
           chain,
         });
         set({ routes });
-      } catch { /* fail-open: keep last-known */ }
+        // A card keeps its own project's table (`decisionRoutes`), fetched once. A route
+        // saved here, global or for any project, can change what those tables resolve to,
+        // so each loaded one is read again: a card that said "no agent available" follows
+        // the fix without a restart.
+        for (const p of Object.keys(get().decisionRoutes)) void get().loadDecisionRouting(p);
+      } catch (e) {
+        // Keep the last-known table, and say so: the row would otherwise snap back with
+        // no word on why.
+        get().pushToast(`Could not save that route: ${String(e)}`, "error");
+      }
     },
 
     refreshCommandCodeUsage: async () => {
@@ -6024,6 +6173,17 @@ router.setAlive((r) => {
 useStore.subscribe((s, prev) => {
   if (s.projects !== prev.projects)
     chatDrafts.prune(s.projects.flatMap((p) => p.sessions.map((x) => x.id)));
+});
+
+// A room's unsent text (`roomDrafts`) is forgotten by `removeRootChat`; it is not pruned
+// against `rootChats`, which is filtered by profile. Showing a room (a click, back/forward, a launch into it) clears its unread mark.
+useStore.subscribe((s, prev) => {
+  if (
+    s.selectedRootChatId &&
+    (s.selectedRootChatId !== prev.selectedRootChatId || s.rootChatUnread !== prev.rootChatUnread) &&
+    s.rootChatUnread[s.selectedRootChatId]
+  )
+    useStore.setState({ rootChatUnread: clearUnread(s.rootChatUnread, s.selectedRootChatId) });
 });
 
 // A stored plugin theme cannot apply at boot (no plugin is loaded yet), so it shows the

@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore, WINDOWED } from "../store";
-import { canSend, chatOptionsLabel, greeting, isRenderable, relativeTime, type ChatItem } from "../rootChat";
+import {
+  canSend,
+  chatOptionsLabel,
+  greeting,
+  isRenderable,
+  relativeTime,
+  roomLinkKind,
+  type ChatItem,
+} from "../rootChat";
+import { roomDrafts } from "../drafts";
+import { handleRichClick } from "../richContent";
 import { inProfile } from "../profiles";
 import { renderMarkdown } from "../markdown";
 import { ArrowUpIcon, ChatBubbleIcon } from "./Icons";
@@ -57,7 +67,7 @@ function HqHome({ chatId }: { chatId: string }) {
           changes nothing.
         </p>
       </div>
-      <Composer chatId={chatId} hero />
+      <Composer key={chatId} chatId={chatId} hero />
       {recents.length > 0 && (
         <section className="hq-recents">
           <h2 className="hq-recents-label">Recent</h2>
@@ -95,6 +105,20 @@ function HqThread({
   running: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const pushToast = useStore((s) => s.pushToast);
+
+  // Every click on a link in a reply is taken here: an anchor that reaches the webview
+  // navigates the whole app away, and there is no way back to the terminals short of a
+  // restart. A web link opens in the browser and `#heading` scrolls; a room belongs to no
+  // project, so a file link has nothing to open against and says so.
+  const onReplyClick = (e: React.MouseEvent) => {
+    const a = (e.target as Element).closest("a");
+    const kind = a ? roomLinkKind(a.getAttribute("href") ?? "") : "none";
+    handleRichClick(e, {});
+    if (kind === "file") {
+      pushToast("A room cannot open a file link. Open the file from its project instead.");
+    }
+  };
 
   // Pin to the bottom as items stream in.
   useEffect(() => {
@@ -108,7 +132,7 @@ function HqThread({
         {title}
         {meta && <span className="hq-thread-meta"> · {meta}</span>}
       </div>
-      <div className="hq-scroll" ref={scrollRef}>
+      <div className="hq-scroll" ref={scrollRef} onClick={onReplyClick}>
         <div className="hq-column">
           {items.map((item, i) =>
             item.kind === "bubble" ? (
@@ -135,7 +159,7 @@ function HqThread({
       </div>
       <div className="hq-thread-composer">
         <div className="hq-column">
-          <Composer chatId={chatId} />
+          <Composer key={chatId} chatId={chatId} />
         </div>
       </div>
     </div>
@@ -148,7 +172,13 @@ function Composer({ chatId, hero = false }: { chatId: string; hero?: boolean }) 
   const running = useStore((s) => !!s.rootChatRunning[chatId]);
   const send = useStore((s) => s.sendRootChat);
   const stop = useStore((s) => s.stopRootChat);
-  const [draft, setDraft] = useState("");
+  // The page unmounts on every route change, so the text lives in `roomDrafts` as it is
+  // typed and is read back here. Keyed by chat: the composer is remounted per room below.
+  const [draft, setDraftState] = useState(() => roomDrafts.get(chatId) ?? "");
+  const setDraft = (text: string) => {
+    roomDrafts.save(chatId, text, { live: true, unchanged: "" });
+    setDraftState(text);
+  };
   const ref = useRef<HTMLTextAreaElement | null>(null);
 
   // Auto-grow with the draft, capped so the card never eats the screen.

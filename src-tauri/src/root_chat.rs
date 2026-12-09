@@ -24,6 +24,33 @@ pub struct RootChatState {
     /// The workspace root the desktop last sent with a turn. Only the desktop knows it (it
     /// is a frontend setting), so a turn sent from a phone reuses it; home if never set.
     workspace_root: Mutex<Option<String>>,
+    /// Turns the person asked to stop, as chat id -> the pid of the child that was killed.
+    /// The reader thread takes its own entry when the stream ends, so a stopped turn ends
+    /// as "done", not as "claude exited with signal 9". Keyed with the pid so a stop can
+    /// never be read by the turn that starts after it.
+    stopped: Mutex<HashMap<String, u32>>,
+}
+
+/// How a turn's stream ended, as the reader thread reports it.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum TurnEnd {
+    /// The agent printed its own last line (a result, or an error it named): already sent.
+    Reported,
+    /// No last line because the person stopped the turn. Not an error.
+    Stopped,
+    /// No last line and nobody asked: the child died or never started.
+    Failed,
+}
+
+/// `saw_done` wins: a stop that lands after the result line changes nothing.
+pub(crate) fn turn_end(saw_done: bool, stopped: bool) -> TurnEnd {
+    if saw_done {
+        TurnEnd::Reported
+    } else if stopped {
+        TurnEnd::Stopped
+    } else {
+        TurnEnd::Failed
+    }
 }
 
 impl RootChatState {
@@ -67,7 +94,25 @@ impl RootChatState {
             .unwrap_or_else(|e| e.into_inner())
             .get_mut(chat_id)
         {
+            // Recorded BEFORE the kill: the reader thread sees EOF the moment the child
+            // dies and asks at once whether this was a stop.
+            self.stopped
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(chat_id.to_string(), c.id());
             crate::pty::kill_process_tree(c);
+        }
+    }
+
+    /// Whether the turn run by child `pid` was stopped by the person. Takes the mark, so
+    /// it is read once, and only by the turn it was made for.
+    fn take_stopped(&self, chat_id: &str, pid: u32) -> bool {
+        let mut map = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        if map.get(chat_id) == Some(&pid) {
+            map.remove(chat_id);
+            true
+        } else {
+            false
         }
     }
 
@@ -557,8 +602,13 @@ pub fn send_turn(
         // no reader left, so it does not outlive the turn. Per-turn file name, so this
         // never deletes the config of a turn that started after ours ended.
         remove_file_opt(mcp_file.as_deref());
+        // Asked for every turn, so a mark never outlives the turn it was made for.
+        let end = turn_end(saw_done, state_arc.take_stopped(&chat_id, pid));
+        // A room deleted mid-turn (`remove_root_chat` stops the turn) must not get its
+        // copy written back: nothing would ever remove it again.
+        let room_exists = store_arc.root_chat(&chat_id).is_some();
         // The turn is on disk now: keep Conduit's own copy of it (see room_transcripts.rs).
-        if let Some(projects) = mirror_from.as_deref() {
+        if let Some(projects) = mirror_from.as_deref().filter(|_| room_exists) {
             if let Some(source) = crate::pty::transcript_path(&chat_id, projects) {
                 if let Err(e) = crate::room_transcripts::save(&mirror_dir, &chat_id, &source) {
                     crate::diag::warn(
@@ -571,7 +621,16 @@ pub fn send_turn(
                 }
             }
         }
-        if !saw_done {
+        if end == TurnEnd::Stopped {
+            // The person pressed Stop. The phone gets the plain "done" it already knows;
+            // the window is also told why, so it can say "Stopped" in the thread.
+            state_arc.publish(json!({ "event": "done", "chatId": chat_id }));
+            let _ = app.emit(
+                "root-chat-done",
+                json!({ "chatId": chat_id, "stopped": true }),
+            );
+        }
+        if end == TurnEnd::Failed {
             // Joined only when the message needs it: a grandchild still holding stderr
             // open would otherwise park this thread after a turn that went fine. Left
             // unjoined, the drain thread simply ends at that EOF.
@@ -723,6 +782,14 @@ pub fn root_chat_stop(chat_id: String, state: State<Arc<RootChatState>>) {
     // A tree kill: the child is the `cmd.exe /C` wrapper, and killing only it on Windows
     // left the real `claude -p` running the turn to the end.
     state.stop(&chat_id);
+}
+
+/// Whether a turn is running for this room right now. A window's own "running" mark is
+/// set when IT sends; one opened or reloaded while a turn runs asks here, or it shows
+/// lines arriving with no pulse and no Stop.
+#[tauri::command]
+pub fn root_chat_running(chat_id: String, state: State<Arc<RootChatState>>) -> bool {
+    state.is_running(&chat_id)
 }
 
 /// Parse a chat's transcript into renderable items. Shared by the `root_chat_history`
@@ -1424,6 +1491,30 @@ mod tests {
         );
         assert_eq!(title_from("  "), None);
         assert_eq!(title_from(&"a".repeat(60)).unwrap().chars().count(), 40);
+    }
+
+    #[test]
+    fn a_stopped_turn_is_not_a_failed_turn() {
+        assert_eq!(turn_end(true, false), TurnEnd::Reported);
+        // A stop that lands after the result line changes nothing.
+        assert_eq!(turn_end(true, true), TurnEnd::Reported);
+        assert_eq!(turn_end(false, true), TurnEnd::Stopped);
+        assert_eq!(turn_end(false, false), TurnEnd::Failed);
+    }
+
+    #[test]
+    fn a_stop_mark_is_read_once_and_only_by_its_own_turn() {
+        let state = RootChatState::default();
+        state
+            .stopped
+            .lock()
+            .unwrap()
+            .insert("chat".to_string(), 41);
+        // The next turn (another pid) does not inherit the stop.
+        assert!(!state.take_stopped("chat", 42));
+        assert!(!state.take_stopped("other", 41));
+        assert!(state.take_stopped("chat", 41));
+        assert!(!state.take_stopped("chat", 41));
     }
 
     #[test]

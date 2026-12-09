@@ -48,3 +48,7 @@ export const diffDrafts = createDrafts();
 
 /** The rich session view's unsent composer text, by session id. Pruned on session removal. */
 export const chatDrafts = createDrafts();
+
+/** A room's unsent composer text, by chat id. The room page unmounts on every route
+ *  change, so the text is kept here as it is typed. Pruned when a room is removed. */
+export const roomDrafts = createDrafts();

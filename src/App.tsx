@@ -1,3 +1,4 @@
+import { quitJobsLine, runningJobCount, type Job } from "./jobs";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { browserFailure } from "./plainError";
 import { tellError } from "./tell";
@@ -7,6 +8,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { confirmDialog } from "./confirmDialog";
+import { lateAnswerNotice, stopConfirmMessage } from "./fleetStop";
 import {
   useStore,
   findSession,
@@ -34,7 +36,7 @@ import {
   tabSwitchDigit,
 } from "./keyboardGuards";
 
-import { type ChatItem } from "./rootChat";
+import { forkNotice, type ChatItem } from "./rootChat";
 import { type PendingDecision } from "./rootProposals";
 import { awaitsUser, holdsOffWorking, needsKind, notificationStatus } from "./statusRules";
 import { hookCwd } from "./sessionDirRule";
@@ -286,6 +288,8 @@ export default function App() {
         // `inThisWindow` finds every card's (missing) profile trivially matching this
         // window's (null) default and accepts it -- every OTHER window's cards too, in
         // every window, until the next reload happened to lose the race the other way.
+        // An account whose folder is gone (moved, a drive unplugged) is said once.
+        void useStore.getState().checkAccountFolders();
         void useStore.getState().loadPendingDecisions((projectId) => {
           const st = useStore.getState();
           const cardProfile = () => st.projects.find((p) => p.id === projectId)?.profileId;
@@ -608,12 +612,21 @@ export default function App() {
       ({ payload }) => {
         const found = findSession(useStore.getState().projects, payload.session);
         const name = found ? `"${found.session.name}"` : "A session";
+        // Stays for its reading time (`toastLifeMs`), and offers the session itself: the
+        // instruction is to run /resume THERE.
         useStore
           .getState()
           .pushToast(
             `${name} couldn't reopen its previous conversation, so Claude started a new one. ` +
-              `The previous one is still on disk — run /resume in that session to go back to it.`,
+              `The previous one is still on disk. Run /resume in that session to go back to it.`,
             "error",
+            found
+              ? {
+                  label: "Open session",
+                  run: () =>
+                    void useStore.getState().selectSession(found.project.id, found.session.id),
+                }
+              : undefined,
           );
       },
     );
@@ -637,12 +650,17 @@ export default function App() {
       if (!inThisWindow(chatProfile, st.windowProfile.profileId, st.profiles)) return;
       st.rootChatItemArrived(payload.chatId, payload.item);
     });
-    const unDone = listen<{ chatId: string }>("root-chat-done", ({ payload }) => {
+    const unDone = listen<{
+      chatId: string;
+      stopped?: boolean;
+      isError?: boolean;
+      result?: string;
+    }>("root-chat-done", ({ payload }) => {
       phoneTurns.delete(payload.chatId);
       const st = useStore.getState();
       const chatProfile = () => st.rootChats.find((c) => c.id === payload.chatId)?.profileId;
       if (!inThisWindow(chatProfile, st.windowProfile.profileId, st.profiles)) return;
-      st.rootChatDone(payload.chatId);
+      st.rootChatDone(payload.chatId, payload);
     });
     const unErr = listen<{ chatId: string; message: string }>(
       "root-chat-error",
@@ -699,7 +717,7 @@ export default function App() {
       if (!inThisWindow(cardProfile, st.windowProfile.profileId, st.profiles)) return;
       st.decisionArrived(payload);
     });
-    const unCreated = listen<{ id: string; title: string; seed: string }>(
+    const unCreated = listen<{ id: string; title: string; seed: string; parentId?: string }>(
       "root-chat-created",
       ({ payload }) => {
         // The `chat_fork` MCP tool tells the model its seed was "seeded" as the new
@@ -714,10 +732,19 @@ export default function App() {
           .getState()
           .loadRootChats()
           .then(() => {
-            if (!payload.seed) return;
             const st = useStore.getState();
             const chatProfile = () => st.rootChats.find((c) => c.id === payload.id)?.profileId;
             if (!inThisWindow(chatProfile, st.windowProfile.profileId, st.profiles)) return;
+            // Say where the new row came from: it is about to start spending a turn.
+            // Only for a fork (`parentId`): a room made on a phone uses this event too.
+            if (payload.parentId) {
+              const parent = st.rootChats.find((c) => c.id === payload.parentId);
+              st.pushToast(forkNotice(parent?.title, payload.title ?? "New Chat"), "info", {
+                label: "Open",
+                run: () => void useStore.getState().openRootChat(payload.id),
+              });
+            }
+            if (!payload.seed) return;
             void st.sendRootChat(payload.id, payload.seed);
           });
       },
@@ -918,6 +945,19 @@ export default function App() {
             // The frontend `live` map can lag the Rust hook mirror; consult the authoritative
             // Rust signal too so a real running agent never gets silently killed on quit.
             const rustRunning = await invoke<boolean>("any_agent_running").catch(() => false);
+            // Jobs are killed on quit (Rust holds the quit for them too).
+            const jobsLine = quitJobsLine(
+              runningJobCount(await invoke<Job[]>("jobs_list").catch(() => [] as Job[])),
+            );
+            if (running.length === 0 && !rustRunning && jobsLine) {
+              const okJobs = await ask(`${jobsLine} Quit?`, {
+                title: "Conduit",
+                kind: "warning",
+                okLabel: "Quit Anyway",
+                cancelLabel: "Cancel",
+              });
+              if (!okJobs) return;
+            }
             if (running.length > 0 || rustRunning) {
               const names = running.map((s) => s.name).join(", ");
               const who = names || "an agent";
@@ -930,10 +970,11 @@ export default function App() {
               const persists = cur.persistSessions && cur.tmuxAvailable !== false;
               const subject = plural ? `${running.length} sessions are` : `${who} is`;
               const suffix = names && plural ? ` (${names})` : "";
+              const jobsTail = jobsLine ? ` ${jobsLine}` : "";
               const okRun = await ask(
-                persists
+                (persists
                   ? `${subject} still working${suffix}. Quit? ${plural ? "They" : "It"} will keep running in the background, and Conduit will reattach next launch.`
-                  : `${subject} still working${suffix}. Quit and stop ${plural ? "them" : "it"}? Conversation history is kept.`,
+                  : `${subject} still working${suffix}. Quit and stop ${plural ? "them" : "it"}? Conversation history is kept.`) + jobsTail,
                 {
                   title: "Conduit",
                   kind: persists ? "info" : "warning",
@@ -1207,7 +1248,7 @@ export default function App() {
 
   // Conductor fleet events emitted by the in-app MCP server.
   useEffect(() => {
-    const unSpawn = listen<{ projectId: string; session: Session; task?: string }>(
+    const unSpawn = listen<{ projectId: string; session: Session; task?: string; focus?: boolean }>(
       "fleet-spawn",
       ({ payload }) => {
         const st = useStore.getState();
@@ -1217,7 +1258,7 @@ export default function App() {
         // (Task 9), so appending it here too would be redundant, and opening a tab in
         // this window's layout for a project it doesn't show would be outright wrong.
         if (inThisWindow(spawnProfile, st.windowProfile.profileId, st.profiles)) {
-          st.mergeSpawnedSession(payload.projectId, payload.session, payload.task);
+          st.mergeSpawnedSession(payload.projectId, payload.session, payload.task, payload.focus === true);
         }
         feedFleet("fleet.spawn", { session: payload.session.id });
       },
@@ -1228,6 +1269,8 @@ export default function App() {
       name: string;
       branch: string;
       dirty: boolean;
+      by?: string;
+      timeoutSecs?: number;
     }>("conductor-confirm", ({ payload }) => {
       const st = useStore.getState();
       const workerProfile = () => findSession(st.projects, payload.sessionId)?.project.profileId;
@@ -1238,17 +1281,17 @@ export default function App() {
       if (!inThisWindow(workerProfile, st.windowProfile.profileId, st.profiles)) {
         return;
       }
-      // Stop kills the worker's running process; its worktree files stay on disk.
-      const where = payload.branch ? ` (${payload.branch})` : "";
-      const msg = payload.dirty
-        ? `The Conductor wants to stop "${payload.name}"${where}.\n\nIt has uncommitted changes — those stay on disk, but its running process will be terminated. Allow?`
-        : `The Conductor wants to stop "${payload.name}"${where}. Its running process will be terminated. Allow?`;
-      void confirmDialog(msg).then((approved) =>
-        invoke("conductor_confirm_response", {
+      // Stop ends the worker's running process; its worktree files stay on disk. Rust
+      // waits `timeoutSecs` and then answers "no" itself, and the native dialog cannot be
+      // closed from here, so a "yes" given too late is told it stopped nothing.
+      void confirmDialog(stopConfirmMessage(payload)).then(async (approved) => {
+        const delivered = await invoke<boolean>("conductor_confirm_response", {
           requestId: payload.requestId,
           approved,
-        }).catch(() => {}),
-      );
+        }).catch(() => false);
+        const late = lateAnswerNotice(payload, approved, delivered === true);
+        if (late) useStore.getState().pushToast(late, "error");
+      });
     });
     return () => {
       void unSpawn.then((f) => f());
@@ -1415,6 +1458,9 @@ export default function App() {
       const st = useStore.getState();
       const id = globalSelectedSessionId(st);
       if (id && st.live[id]?.status === "needsInput") st.setStatus(id, "idle");
+      // A drive can go while the app is behind another window. One stat per account, and
+      // only when accounts are registered at all.
+      if (st.accounts.length > 0) void st.checkAccountFolders();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);

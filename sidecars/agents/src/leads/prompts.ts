@@ -1002,7 +1002,7 @@ const LEAD_CAN_DO = `
   - fleet_list shows this project's sessions and what each is doing. Look before you claim anything about a session.
   - fleet_capabilities says what each kind of agent is good at and what it costs. Check it before you choose an agent for work you have not handed out before.
   - fleet_spawn starts a session on a task. Give it a short name and a brief that stands on its own: what to do, where, what done looks like, and what to leave alone. The session knows nothing of this chat.
-  - fleet_send gives a running session more work or an answer. It is refused while that session waits on a question or a permission prompt, because your text would answer it. Look with fleet_peek first.
+  - fleet_send gives a running session more work or an answer. It is refused while that session waits on a question or a permission prompt, because your text would answer it. Look with fleet_peek first. A session that was stopped is started again by your fleet_send and nothing is sent that time: the answer says so. Send again in your next turn, or after fleet_list shows it is up.
   - fleet_peek shows the recent output of one session's terminal.
   - fleet_results and fleet_roster show what sessions reported when they finished, and what each was set to do.
   - fleet_stop stops a session. Conduit asks the person before it does, and they may say no.

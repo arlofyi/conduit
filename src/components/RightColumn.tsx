@@ -15,6 +15,7 @@ import { FileTree } from "./FileTree";
 import { ChangesView, type Change } from "./ChangesView";
 import { SessionTab } from "./SessionTab";
 import { ActivityTab } from "./ActivityTab";
+import { useFleetBoard } from "../hooks/useFleetBoard";
 import { TerminalsTab, type TerminalsTabHandle } from "./TerminalsTab";
 import { ContinuityDetail, type ContinuityRow } from "./ContinuityPanels";
 import { supersededMap } from "../continuityFeed";
@@ -90,7 +91,9 @@ export function RightColumn({
   );
   // The Activity tab exists only while it has a segment (jobs, or an available feed). If it
   // vanishes while selected, fall back to Terminals rather than rendering a headless panel.
-  const hasActivity = activitySegments(jobs.length, feedAvailable).length > 0;
+  // What this project's sessions reported to each other (briefs, results, notes).
+  const fleet = useFleetBoard(projectId);
+  const hasActivity = activitySegments(jobs.length, feedAvailable, fleet.length).length > 0;
   const bottomTab = activeTabOr(
     storedBottomTab,
     bottomTabIds(hasActivity),
@@ -439,6 +442,7 @@ export function RightColumn({
             <ActivityTab
               projectId={projectId}
               jobs={jobs}
+              fleet={fleet}
               sessionNames={sessionNames}
               feedAvailable={feedAvailable}
               onOpenRow={setDetail}
