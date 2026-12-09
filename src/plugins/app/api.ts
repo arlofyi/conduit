@@ -14,7 +14,7 @@ import { formatRoute, parseRoute, type Route } from "../../router/routes";
 import { AppEvents } from "./events";
 import { reportPluginError } from "./host";
 import { Plugin, type PluginApp } from "./plugin";
-import type { ToolSpec } from "./tools";
+import { toolMirror, type ToolSpec } from "./tools";
 import { HOST_MODULES, makeRequire } from "./requireShim";
 import {
   ProcRouter, ProcSink, argsOf, bytesArg, fromBase64, httpRequest, nonEmpty, quietKill, removeRecursive, runOpts, spawnOpts, text, toBase64,
@@ -27,6 +27,8 @@ export const procRouter = new ProcRouter();
 export const appEvents = new AppEvents();
 
 export interface ConduitApp extends PluginApp {
+  /** Host only: withdraws this plugin's tools once nothing is in flight. */
+  closeTools(): Promise<void>;
   store: typeof useStore;
   invoke: typeof invoke;
   router: Router;
@@ -122,8 +124,14 @@ function ownId(own: string, asked: string): string {
 export interface PluginLife { stopped: boolean }
 
 export function buildApp(id: string, life: PluginLife = { stopped: false }): ConduitApp {
-  // Tool lists reach Rust one at a time, in order: a later list must never be overtaken.
-  let toolsChain: Promise<void> = Promise.resolve();
+  // Only the main window serves tools; the others run the plugin but register none.
+  const mirror = useStore.getState().windowProfile.isMain
+    ? toolMirror(
+        async (tools) => { await invoke("plugin_tools_set", { id, tools }); },
+        async () => { await invoke("plugin_tools_clear", { id }); },
+        (what, e) => reportPluginError(id, what, e),
+      )
+    : { set: () => {}, close: async () => {} };
   // Every native call passes this plugin's OWN id; the API has no way to name another.
   return {
     paths: () => invoke("plugin_paths", { id }),
@@ -202,13 +210,8 @@ export function buildApp(id: string, life: PluginLife = { stopped: false }): Con
         await invoke("plugin_secret_delete", { id, key: nonEmpty("secrets.delete", "key", key) });
       },
     },
-    // Only the main window serves tools; the others run the plugin but never register any.
-    setTools: (tools: ToolSpec[]) => {
-      if (!useStore.getState().windowProfile.isMain || life.stopped) return;
-      toolsChain = toolsChain
-        .then(() => invoke("plugin_tools_set", { id, tools }))
-        .then(() => undefined, (e) => reportPluginError(id, "tools were refused", e));
-    },
+    setTools: (tools: ToolSpec[]) => mirror.set(tools),
+    closeTools: () => mirror.close(),
     store: useStore,
     invoke,
     router,

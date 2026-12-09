@@ -15,6 +15,12 @@ const NAME = /^[a-z][a-z0-9_]{0,47}$/;
 const DESCRIPTION_MAX = 2048;
 const SCHEMA_MAX = 16 * 1024;
 
+/** What agents see: `mcp__<server>__<tool>`, with the server named after the plugin id. */
+export const FULL_NAME_MAX = 64;
+export function fullToolName(pluginId: string, toolName: string): string {
+  return `mcp__conduit-plugins__${pluginId.replace(/[.-]/g, "_")}__${toolName}`;
+}
+
 const bytes = (s: string): number => new TextEncoder().encode(s).length;
 
 function bad(field: string, want: string): never {
@@ -24,11 +30,12 @@ function bad(field: string, want: string): never {
 export function checkTool(t: unknown): ToolDef {
   if (typeof t !== "object" || t === null) throw new TypeError("addTool: expects an object");
   const a = t as Record<string, unknown>;
-  if (typeof a.name !== "string" || !NAME.test(a.name)) {
-    bad("name", "1 to 48 characters: a lowercase letter, then lowercase letters, digits or `_`");
+  if (typeof a.name !== "string" || !NAME.test(a.name) || a.name.includes("__")) {
+    bad("name", "1 to 48 characters: a lowercase letter, then lowercase letters, digits or single `_` (no `__`)");
   }
-  if (typeof a.description !== "string" || a.description === "" || bytes(a.description) > DESCRIPTION_MAX) {
-    bad("description", `a string of 1 to ${DESCRIPTION_MAX} bytes`);
+  if (typeof a.description !== "string" || a.description === "" || bytes(a.description) > DESCRIPTION_MAX
+    || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(a.description)) {
+    bad("description", `a string of 1 to ${DESCRIPTION_MAX} bytes, with no control characters but newline and tab`);
   }
   if (typeof a.run !== "function") bad("run", "a function");
   let inputSchema: object | undefined;
@@ -56,7 +63,7 @@ function messageOf(e: unknown): string {
   return typeof e === "string" ? e : String(e);
 }
 
-/** Runs a handler and turns whatever happens into what Rust expects. Never throws. */
+/** Runs a handler and turns (Rust truncates a result over 256 KiB; nothing is cut here) whatever happens into what Rust expects. Never throws. */
 export async function answer(
   run: ToolDef["run"], args: unknown, ctx: { sessionId: string }, timeoutMs: number,
 ): Promise<{ ok: boolean; text: string }> {
@@ -66,7 +73,8 @@ export async function answer(
   });
   const done = (async () => {
     try {
-      const v = await run(args, ctx);
+      const fn = run; // unbound: the handler gets no `this`
+      const v = await fn(args, ctx);
       if (typeof v === "string") return { ok: true, text: v };
       if (v === undefined) return { ok: true, text: "" };
       const text = JSON.stringify(v, null, 2);
@@ -92,4 +100,60 @@ export function agentGifts(manifest: { contributes?: { skills?: string[]; mcpSer
   const servers = Object.keys(manifest.contributes?.mcpServers ?? {});
   if (servers.length) out.push(`${servers.length} ${plural(servers.length, "MCP server", "MCP servers")}: ${servers.join(", ")}`);
   return out;
+}
+
+export interface ToolCall { callId: string; plugin: string; tool: string; args: unknown; session: string }
+
+/** Decides one agent call: finds the tool and answers, whatever happens. Never throws. */
+export async function serveCall(
+  find: (plugin: string, tool: string) => ToolDef | undefined,
+  call: ToolCall,
+  timeoutMs: number,
+): Promise<{ callId: string; ok: boolean; text: string }> {
+  const tool = find(call.plugin, call.tool);
+  if (!tool) return { callId: call.callId, ok: false, text: "No such tool." };
+  const r = await answer(tool.run, call.args, { sessionId: String(call.session ?? "") }, timeoutMs);
+  return { callId: call.callId, ...r };
+}
+
+export interface ToolMirror { set(specs: ToolSpec[]): void; close(): Promise<void> }
+
+/**
+ * Keeps Rust's list of a plugin's tools equal to the latest one, sending one list at a time.
+ * `close` makes the end state "cleared": it drops a queued list, waits for the one in
+ * flight, then clears exactly once. Nothing sent after it. Never rejects.
+ */
+export function toolMirror(
+  send: (specs: ToolSpec[]) => Promise<void>,
+  clear: () => Promise<void>,
+  onError: (what: string, e: unknown) => void,
+): ToolMirror {
+  let inFlight: Promise<void> | null = null;
+  let pending: ToolSpec[] | null = null;
+  let closing: Promise<void> | null = null;
+  const pump = async (first: ToolSpec[]): Promise<void> => {
+    let next: ToolSpec[] | null = first;
+    while (next) {
+      try { await send(next); } catch (e) { onError("tools were refused", e); }
+      next = closing ? null : pending;
+      pending = null;
+    }
+    inFlight = null;
+  };
+  return {
+    set(specs) {
+      if (closing) return;
+      if (inFlight) { pending = specs; return; }
+      inFlight = pump(specs);
+    },
+    close() {
+      if (closing) return closing;
+      pending = null;
+      closing = (async () => {
+        await inFlight;
+        try { await clear(); } catch (e) { onError("could not withdraw its tools", e); }
+      })();
+      return closing;
+    },
+  };
 }

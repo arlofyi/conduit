@@ -15,24 +15,21 @@ import { parseHotkey, matchesHotkey } from "./app/hotkeys";
 import type { AppEventName } from "./app/events";
 import type { ProcEvent } from "./app/native";
 import { toolOf } from "./app/plugin";
-import { answer } from "./app/tools";
+import { serveCall, type ToolCall } from "./app/tools";
 
 export { appEvents };
 
 /** Under Rust's 120 s wait for a tool's answer. */
 export const TOOL_TIMEOUT_MS = 110_000;
 
-interface ToolCall { callId: string; plugin: string; tool: string; args: unknown; session: string }
-
 /** Answers an agent's call of a plugin's tool. Main window only. Never logs arguments or results. */
 export async function serveToolCall(c: ToolCall): Promise<void> {
-  let result: { ok: boolean; text: string };
-  const plugin = appPluginHost.pluginOf(c.plugin);
-  const tool = plugin ? toolOf(plugin, c.tool) : undefined;
-  if (!tool) result = { ok: false, text: "No such tool." };
-  else result = await answer(tool.run.bind(tool), c.args, { sessionId: String(c.session ?? "") }, TOOL_TIMEOUT_MS);
+  const r = await serveCall((plugin, tool) => {
+    const p = appPluginHost.pluginOf(plugin);
+    return p ? toolOf(p, tool) : undefined;
+  }, c, TOOL_TIMEOUT_MS);
   try {
-    await invoke("plugin_tool_result", { callId: c.callId, ok: result.ok, text: result.text });
+    await invoke("plugin_tool_result", { callId: r.callId, ok: r.ok, text: r.text });
   } catch (e) {
     reportPluginError(c.plugin, "could not return a tool result", e);
   }

@@ -4,7 +4,7 @@ import type { MenuTarget, RightTabProps } from "../../extensions/points";
 import type { AppEvents } from "./events";
 import { usableHotkey } from "./hotkeys";
 import { PLUGIN_ID } from "../../router/routes";
-import { checkTool, toSpec, type ToolDef, type ToolSpec } from "./tools";
+import { FULL_NAME_MAX, checkTool, fullToolName, toSpec, type ToolDef, type ToolSpec } from "./tools";
 
 export interface PluginApp {
   events: AppEvents;
@@ -223,6 +223,10 @@ export class Plugin {
 
   addTool(t: ToolDef): void {
     const def = checkTool(t);
+    const full = fullToolName(this.manifest.id, def.name);
+    if (full.length > FULL_NAME_MAX) {
+      throw new TypeError(`addTool: the name "${def.name}" is too long: agents see "${full}", at most ${FULL_NAME_MAX} characters`);
+    }
     let tools = toolsOf.get(this);
     if (!tools) { tools = new Map(); toolsOf.set(this, tools); }
     if (tools.has(def.name)) throw new Error(`addTool: a tool named "${def.name}" is already added`);

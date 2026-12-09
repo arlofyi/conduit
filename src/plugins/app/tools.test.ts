@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentGifts, answer, checkTool, toSpec } from "./tools";
+import { agentGifts, answer, checkTool, fullToolName, serveCall, toSpec, toolMirror, type ToolSpec } from "./tools";
 
 const good = { name: "word_count", description: "Counts words.", run: () => "3" };
 
@@ -57,5 +57,89 @@ describe("agentGifts", () => {
     expect(agentGifts({ contributes: { mcpServers: { a: {}, b: {} } } })).toEqual(["2 MCP servers: a, b"]);
     expect(agentGifts({})).toEqual([]);
     expect(agentGifts({ contributes: { skills: [], mcpServers: {} } })).toEqual([]);
+  });
+});
+
+describe("name rules", () => {
+  it("refuses __ and control characters", () => {
+    bad({ name: "a__b" }, "name");
+    bad({ description: "x\u0007y" }, "description");
+    expect(checkTool({ ...good, description: "a\nb\tc" }).description).toBe("a\nb\tc");
+  });
+  it("fullToolName maps . and - and has a 64 character boundary", () => {
+    expect(fullToolName("my.plug-in", "go")).toBe("mcp__conduit-plugins__my_plug_in__go");
+    const prefix = fullToolName("p", "").length;
+    expect(fullToolName("p", "a".repeat(64 - prefix))).toHaveLength(64);
+    expect(fullToolName("p", "a".repeat(65 - prefix))).toHaveLength(65);
+  });
+});
+
+describe("serveCall", () => {
+  const call = { callId: "c1", plugin: "p", tool: "t", args: { x: 1 }, session: "s9" };
+  it("answers a found tool, passing args and the session", async () => {
+    let seen: unknown[] = [];
+    const tool = { name: "t", description: "d", run(this: unknown, a: unknown, c: unknown) { seen = [a, c, this]; return "ok"; } };
+    const r = await serveCall(() => tool, call, 1000);
+    expect(r).toEqual({ callId: "c1", ok: true, text: "ok" });
+    expect(seen[0]).toEqual({ x: 1 });
+    expect(seen[1]).toEqual({ sessionId: "s9" });
+    expect(seen[2]).toBeUndefined();
+  });
+  it("an unknown tool and a throwing one", async () => {
+    expect(await serveCall(() => undefined, call, 1000)).toEqual({ callId: "c1", ok: false, text: "No such tool." });
+    const r = await serveCall(() => ({ name: "t", description: "d", run: () => { throw new Error("no"); } }), call, 1000);
+    expect(r).toEqual({ callId: "c1", ok: false, text: "no" });
+  });
+});
+
+describe("toolMirror", () => {
+  const spec = (n: string): ToolSpec => ({ name: n, description: "d", inputSchema: { type: "object" } });
+  function rig() {
+    const sent: string[][] = [];
+    const gates: (() => void)[] = [];
+    let rust: string[] = [];
+    let failNext = false;
+    const errors: string[] = [];
+    const m = toolMirror(
+      (specs) => new Promise<void>((res, rej) => {
+        sent.push(specs.map((s) => s.name));
+        gates.push(() => { if (failNext) { failNext = false; rej(new Error("x")); } else { rust = specs.map((s) => s.name); res(); } });
+      }),
+      async () => { rust = []; },
+      (what) => errors.push(what),
+    );
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    return { m, sent, gates, errors, tick, rust: () => rust, fail: () => { failNext = true; } };
+  }
+  it("coalesces to the latest list", async () => {
+    const r = rig();
+    r.m.set([spec("a")]); r.m.set([spec("b")]); r.m.set([spec("c")]);
+    r.gates[0](); await r.tick(); r.gates[1](); await r.tick();
+    expect(r.sent).toEqual([["a"], ["c"]]);
+    expect(r.rust()).toEqual(["c"]);
+  });
+  it("close waits for the in-flight send, drops the queued list, then clears", async () => {
+    const r = rig();
+    r.m.set([spec("a")]); r.m.set([spec("b")]);
+    let closed = false;
+    const c = r.m.close().then(() => { closed = true; });
+    await r.tick();
+    expect(closed).toBe(false);
+    r.gates[0](); await c;
+    expect(r.sent).toEqual([["a"]]);
+    expect(r.rust()).toEqual([]);
+  });
+  it("set after close sends nothing", async () => {
+    const r = rig();
+    await r.m.close();
+    r.m.set([spec("a")]);
+    expect(r.sent).toEqual([]);
+  });
+  it("a rejected send is reported and the next set works", async () => {
+    const r = rig();
+    r.fail(); r.m.set([spec("a")]); r.gates[0](); await r.tick();
+    expect(r.errors).toEqual(["tools were refused"]);
+    r.m.set([spec("b")]); r.gates[1](); await r.tick();
+    expect(r.rust()).toEqual(["b"]);
   });
 });

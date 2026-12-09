@@ -241,4 +241,10 @@ describe("runOnunload", () => {
     expect(() => p.addTool({ name: "Bad", description: "x", run: () => "" })).toThrow(/addTool: name/);
     expect(app.setTools).not.toHaveBeenCalled();
   });
+
+  it("a tool whose full name passes 64 characters is a TypeError naming addTool", () => {
+    const p = new Plugin(fakeApp(), { id: "a".repeat(30), name: "N", version: "1" });
+    expect(() => p.addTool({ name: "b".repeat(30), description: "d", run: () => "" })).toThrow(/addTool: .*64/);
+    p.addTool({ name: "b".repeat(3), description: "d", run: () => "" });
+  });
 });

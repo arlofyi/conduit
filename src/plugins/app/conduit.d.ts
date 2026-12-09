@@ -181,8 +181,11 @@ declare module "conduit" {
     /** A tool the coding agents in the user's sessions can call while the plugin runs. `run`
      *  receives the arguments the agent sent and the calling session; a string result is
      *  returned as is, anything else as JSON; a throw is reported to the agent as an error.
-     *  Give up after 110 s. `name`: lowercase letters, digits and `_`, up to 48, starting
-     *  with a letter; at most 32 tools per plugin. */
+     *  `run` is called as a plain function (no `this`). Gives up after 110 s; a result over
+     *  256 KiB is truncated. `name`: lowercase letters, digits and single `_` (no `__`), up to 48,
+     *  starting with a letter; agents see `mcp__conduit-plugins__<plugin id, `.` and `-` as `_`>__<name>`,
+     *  which must be at most 64 characters. `description`: no control characters but newline and
+     *  tab. At most 32 tools per plugin. */
     addTool(tool: {
       name: string; description: string; inputSchema?: { type: "object"; [key: string]: unknown };
       run: (args: unknown, ctx: { sessionId: string }) => unknown | Promise<unknown>;

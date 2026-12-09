@@ -36,7 +36,7 @@ export function AppPluginConsentDialog({
         {gifts.length > 0 && (
           <div className="settings-intro">
             <p>It also gives the coding agents in your sessions:</p>
-            <ul>{gifts.map((g) => <li key={g}>{g}</li>)}</ul>
+            <ul>{gifts.map((g, i) => <li key={`${i}:${g}`}>{g}</li>)}</ul>
           </div>
         )}
         <p className="settings-intro">It can add tools for them while it runs.</p>

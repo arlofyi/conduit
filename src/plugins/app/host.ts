@@ -33,6 +33,8 @@ interface Entry {
   /** Shared with the plugin's `app`: a spawn that resolves after this is set kills its
    *  process at once (`buildApp`). */
   life: PluginLife;
+  /** Withdraws the plugin's tools after any list in flight (`ConduitApp.closeTools`). */
+  closeTools: () => Promise<void>;
 }
 
 function messageOf(e: unknown): string {
@@ -119,8 +121,9 @@ class AppPluginHostImpl {
 
       const Ctor = exp as typeof Plugin;
       const m = desc.manifest;
-      const plugin = new Ctor(buildApp(id, life), { id: m.id, name: m.name, version: m.version });
-      const e: Entry = { id, plugin, style, dead: false, life };
+      const app = buildApp(id, life);
+      const plugin = new Ctor(app, { id: m.id, name: m.name, version: m.version });
+      const e: Entry = { id, plugin, style, dead: false, life, closeTools: () => app.closeTools() };
       entry = e;
       const result = await runOnload(plugin, ONLOAD_TIMEOUT_MS, (err) => this.fail(e, err));
       if (typeof result === "object") {
@@ -182,7 +185,7 @@ class AppPluginHostImpl {
     else if (typeof unloaded === "object") reportPluginError(id, "onunload failed", unloaded.error);
     disposeAll(e.plugin);
     await this.killOwnProcesses(id);
-    await this.clearTools(id);
+    await e.closeTools();
     e.style?.remove();
     this.notify();
   }
@@ -260,7 +263,7 @@ class AppPluginHostImpl {
     e.life.stopped = true;
     e.style?.remove();
     void this.killOwnProcesses(e.id);
-    void this.clearTools(e.id);
+    void e.closeTools();
     if (this.running.get(e.id) === e) this.running.delete(e.id);
     this.errors.set(e.id, messageOf(err));
     reportPluginError(e.id, "onload failed", err);
