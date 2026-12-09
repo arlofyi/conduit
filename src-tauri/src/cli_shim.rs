@@ -27,6 +27,7 @@ pub const LEGACY_MARKERS: &[&str] = &[
     "conduit-cli-shim-v2",
     "conduit-cli-shim-v3",
     "conduit-cli-shim-v4",
+    "conduit-cli-shim-v5",
 ];
 
 /// The contract both `conduit` commands follow, so the answer does not depend on which
@@ -1348,6 +1349,27 @@ mod tests {
                 assert!(t.contains(f), "{f}");
             }
         }
+    }
+
+    /// The marker has been bumped six times and the v5 -> v6 bump forgot to add v5 here.
+    /// A shim with an unlisted marker reads as someone else's file: Settings says "not
+    /// installed", and install and remove both refuse to touch it, for good.
+    #[test]
+    fn every_marker_below_the_current_one_is_a_legacy_marker() {
+        let current: u32 = SHIM_MARKER
+            .rsplit_once("-v")
+            .and_then(|(_, n)| n.parse().ok())
+            .expect("the marker ends in -v<number>");
+        let prefix = SHIM_MARKER.rsplit_once("-v").unwrap().0;
+        for n in 1..current {
+            let marker = format!("{prefix}-v{n}");
+            assert!(
+                LEGACY_MARKERS.contains(&marker.as_str()),
+                "{marker} is missing from LEGACY_MARKERS"
+            );
+            assert!(is_ours(&format!("#!/bin/sh\n# {marker}\n")));
+        }
+        assert_eq!(LEGACY_MARKERS.len() as u32, current - 1);
     }
 
     #[test]

@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — the `conduit` command could not be updated or removed.** A command installed
+  by Conduit 0.57 to 0.60 was read as someone else's file, so Settings showed it as not
+  installed and both Install and Remove refused with "already exists and was not written
+  by Conduit". It is recognised again and updates in place.
 - **Added — language servers in the editor.** For TypeScript, JavaScript and Rust:
   completion as you type, hover, parameter hints, go to definition (F12 or ⌘-click, across
   files) and errors as you type. Conduit uses the server the project or your computer
