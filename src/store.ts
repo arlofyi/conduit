@@ -64,6 +64,7 @@ import {
 import { cycleShownRef, nearestOnRef, offTabs, shownTabAt, type IsOff } from "./sessionHeader";
 import { pushDiff, popDiff, closeDiffs, diffQueueState, type PendingDiff } from "./ideBridge";
 import { chatDrafts, diffDrafts, roomDrafts } from "./drafts";
+import { carriedNotice, missingInUse, missingNotice, newlyMissing } from "./accountHealth";
 import { mergeSlices } from "./storeSync";
 import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
@@ -2003,6 +2004,12 @@ interface AppState {
   /** Per-agent global default account (agent -> account id). */
   defaultAccounts: DefaultAccounts;
   loadAccounts: () => Promise<void>;
+  /** Ids of registered accounts whose folder is not on disk right now (Rust's
+   *  `accounts_missing`). A session set to one runs on the normal login. */
+  missingAccounts: string[];
+  /** Read `missingAccounts` again, and warn once about each one that sessions use. Run at
+   *  launch, when the window regains focus, and whenever the account list is loaded. */
+  checkAccountFolders: () => Promise<void>;
   discoverAccounts: () => Promise<Account[]>;
   /** Returns an error string (duplicate / missing dir) or null on success. */
   addAccount: (label: string, configDir: string) => Promise<string | null>;
@@ -2777,6 +2784,7 @@ export const useStore = create<AppState>((set, get) => {
     agents: null,
     defaultAgent: readDefaultAgent(),
     accounts: [],
+    missingAccounts: [],
     defaultAccounts: {},
     privateMode: false,
     opencode: {
@@ -3261,6 +3269,25 @@ export const useStore = create<AppState>((set, get) => {
         invoke<DefaultAccounts>("get_default_accounts").catch(() => ({}) as DefaultAccounts),
       ]);
       set({ accounts, defaultAccounts });
+      void get().checkAccountFolders();
+    },
+    checkAccountFolders: async () => {
+      const missing = await invoke<string[]>("accounts_missing").catch(() => null);
+      // No answer is not "none missing": keep what was known.
+      if (!missing) return;
+      const st = get();
+      const fresh = newlyMissing(
+        missingInUse(st.missingAccounts, st.projects, st.defaultAccounts),
+        missingInUse(missing, st.projects, st.defaultAccounts),
+      );
+      const same =
+        missing.length === st.missingAccounts.length &&
+        missing.every((id) => st.missingAccounts.includes(id));
+      if (!same) set({ missingAccounts: missing });
+      if (fresh.length > 0) {
+        const labels = fresh.map((id) => st.accounts.find((a) => a.id === id)?.label ?? id);
+        st.pushToast(missingNotice(labels), "error");
+      }
     },
     discoverAccounts: async () => {
       try {
@@ -3278,14 +3305,24 @@ export const useStore = create<AppState>((set, get) => {
       await get().loadAccounts();
       return null;
     },
+    // Removing an account, or choosing another default, moves every session that used it
+    // to another account. Rust copies each Claude conversation to where its session now
+    // runs and answers how many it copied; a failure is said, not swallowed.
     removeAccount: async (id) => {
-      await invoke("remove_account", { accountId: id }).catch(() => {});
+      const carried = await invoke<number>("remove_account", { accountId: id }).catch(() => null);
+      const note = carriedNotice(carried);
+      if (note) get().pushToast(note.body, note.kind);
       await get().loadAccounts();
       // A removed account also detaches from any project defaults; refresh the tree.
       await get().load();
     },
     setDefaultAccount: async (agent, id) => {
-      await invoke("set_default_account", { agent, accountId: id }).catch(() => {});
+      const carried = await invoke<number>("set_default_account", { agent, accountId: id }).catch(
+        () => null,
+      );
+      const note = carriedNotice(carried);
+      if (note) get().pushToast(note.body, note.kind);
+      if (carried === null) return;
       set((s) => {
         const next = { ...s.defaultAccounts };
         if (id) next[agent] = id;
@@ -3294,9 +3331,14 @@ export const useStore = create<AppState>((set, get) => {
       });
     },
     setProjectDefaultAccount: async (projectId, agent, id) => {
-      await invoke("set_project_default_account", { projectId, agent, accountId: id }).catch(
-        () => {},
-      );
+      const carried = await invoke<number>("set_project_default_account", {
+        projectId,
+        agent,
+        accountId: id,
+      }).catch(() => null);
+      const note = carriedNotice(carried);
+      if (note) get().pushToast(note.body, note.kind);
+      if (carried === null) return;
       set((s) => ({
         projects: s.projects.map((p) => {
           if (p.id !== projectId) return p;

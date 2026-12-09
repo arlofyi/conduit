@@ -2703,36 +2703,54 @@ fn add_account(
     store.add_account(label, config_dir)
 }
 
-#[tauri::command]
+/// Ids of registered accounts whose folder is not on disk right now. Its own command, not
+/// a field on `Account`: that struct is what `state.json` stores.
+#[tauri::command(async)]
+fn accounts_missing(store: State<Arc<Store>>) -> Vec<String> {
+    crate::phone_accounts::missing_accounts(&store.list_accounts())
+}
+
+/// The three commands below can move sessions to another account without naming them.
+/// Each is async and goes through `carrying_conversations`, which copies the Claude
+/// conversation of every session that moved (transcripts can be tens of MB: never on the
+/// UI thread). Each answers how many conversations were copied.
+#[tauri::command(async)]
 fn remove_account(
     account_id: String,
     store: State<Arc<Store>>,
     agy_usage: State<Arc<crate::agy_usage::AgyUsageState>>,
     auth: State<Arc<crate::claude_usage::ClaudeAuth>>,
-) {
-    store.remove_account(&account_id);
+) -> usize {
+    let carried = crate::phone_accounts::carrying_conversations(&store, || {
+        store.remove_account(&account_id)
+    });
     // Evict the removed account's cached usage/token so its row/limits don't linger.
     agy_usage.evict(&account_id);
     auth.evict(&account_id);
+    carried
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_default_account(
     agent: crate::agent::AgentId,
     account_id: Option<String>,
     store: State<Arc<Store>>,
-) {
-    store.set_default_account(agent, account_id);
+) -> usize {
+    crate::phone_accounts::carrying_conversations(&store, || {
+        store.set_default_account(agent, account_id)
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_project_default_account(
     project_id: String,
     agent: crate::agent::AgentId,
     account_id: Option<String>,
     store: State<Arc<Store>>,
-) {
-    store.set_project_default_account(&project_id, agent, account_id);
+) -> usize {
+    crate::phone_accounts::carrying_conversations(&store, || {
+        store.set_project_default_account(&project_id, agent, account_id)
+    })
 }
 
 #[tauri::command]
@@ -4774,6 +4792,7 @@ pub fn run() {
             conductor_confirm_response,
             set_project_layout,
             list_accounts,
+            accounts_missing,
             get_default_accounts,
             discover_accounts,
             add_account,

@@ -1,8 +1,9 @@
 /**
  * What removing a registered account does, said before it is done. Rust's `remove_account`
  * unpins every session from it and drops it from the defaults; nothing on disk is deleted.
- * The sessions then run on the default account, whose folder does not hold their
- * conversations, so they start fresh the next time they start.
+ * The sessions then run on the default account. A Claude session's conversation is copied
+ * there (`phone_accounts::carrying_conversations`), so it continues; another agent keeps
+ * its history in its own store under the account, so its sessions start fresh.
  *
  * Pure and standalone: `store.ts` cannot be imported under the node-env vitest.
  */
@@ -45,11 +46,7 @@ export function accountRemovalPrompt(label: string, use: AccountUse): string {
       "",
       `${sessions === 1 ? "1 session uses" : `${sessions} sessions use`} it. ${
         sessions === 1 ? "It goes" : "They go"
-      } back to the default account and ${
-        sessions === 1 ? "starts" : "start"
-      } a new conversation the next time ${sessions === 1 ? "it starts" : "they start"}: the old ${
-        sessions === 1 ? "one stays" : "ones stay"
-      } in this account's folder.`,
+      } back to the default account. A Claude session's conversation is copied there, so it continues the next time the session starts. A session of another agent starts a new conversation: its old one stays in this account's folder.`,
     );
   }
   if (use.rooms > 0) {

@@ -1,3 +1,4 @@
+import { accountOptionLabel } from "../accountHealth";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -1196,12 +1197,16 @@ function SessionRow({
   const defaultAccounts = useStore((s) => s.defaultAccounts);
   // Which registered account this session resolves to (null = the env default / unconfigured).
   // Only shown once the user actually has accounts, so single-account users see no clutter.
+  const accountKeyNow = useMemo(
+    () => (accounts.length === 0 ? "default" : resolvedAccountKey(defaultAccounts, project, session)),
+    [accounts, defaultAccounts, project, session],
+  );
   const accountLabel = useMemo(() => {
-    if (accounts.length === 0) return null;
-    const key = resolvedAccountKey(defaultAccounts, project, session);
-    if (key === "default") return null;
-    return accounts.find((a) => a.id === key)?.label ?? null;
-  }, [accounts, defaultAccounts, project, session]);
+    if (accountKeyNow === "default") return null;
+    return accounts.find((a) => a.id === accountKeyNow)?.label ?? null;
+  }, [accounts, accountKeyNow]);
+  // Its folder is not on disk: the session really runs on the normal login.
+  const accountMissing = useStore((s) => s.missingAccounts.includes(accountKeyNow));
 
   // When the project is collapsed, keep "active work" in view: the selected session
   // and any row that shows a live status accessory (running / needs-you / compacting /
@@ -1317,7 +1322,14 @@ function SessionRow({
         </span>
       )}
       {!editing && accountLabel && (
-        <span className="account-chip" title={`Account: ${accountLabel}`}>
+        <span
+          className={accountMissing ? "account-chip missing" : "account-chip"}
+          title={
+            accountMissing
+              ? `Account: ${accountLabel}. Its folder was not found, so this session runs on your normal login.`
+              : `Account: ${accountLabel}`
+          }
+        >
           {accountLabel}
         </span>
       )}
@@ -1616,6 +1628,7 @@ function SessionContextMenu() {
   const privateMode = useStore((s) => s.privateMode);
   const accounts = useStore((s) => s.accounts);
   const setSessionAccount = useStore((s) => s.setSessionAccount);
+  const missingAccounts = useStore((s) => s.missingAccounts);
   const stopSession = useStore((s) => s.stopSession);
   const toggleKeepRunning = useStore((s) => s.toggleKeepRunning);
   const toggleAutoApprove = useStore((s) => s.toggleAutoApprove);
@@ -2044,13 +2057,15 @@ function SessionContextMenu() {
                 <button
                   key={a.id}
                   className={menuSession?.accountId === a.id ? "sel" : ""}
+                  disabled={missingAccounts.includes(a.id) && menuSession?.accountId !== a.id}
+                  title={missingAccounts.includes(a.id) ? `${a.configDir} was not found` : undefined}
                   onClick={() => {
                     void setSessionAccount(sid, a.id);
                     closeMenu();
                   }}
                 >
                   {menuSession?.accountId === a.id ? "✓ " : ""}
-                  {a.label}
+                  {accountOptionLabel(a.label, missingAccounts.includes(a.id))}
                 </button>
               ))}
             </div>

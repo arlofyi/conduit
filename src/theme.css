@@ -3369,6 +3369,8 @@ label.board-detail-section { display: block; }
   flex-shrink: 0;
 }
 
+.account-missing-note { color: var(--amber); }
+.account-chip.missing { color: var(--amber); background: color-mix(in srgb, var(--amber) 16%, transparent); }
 /* Which account a session runs under (only shown when >1 account is configured). */
 .account-chip {
   font-size: 9px;

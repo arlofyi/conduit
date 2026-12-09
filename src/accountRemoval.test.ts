@@ -36,8 +36,9 @@ describe("the removal confirm", () => {
     const text = accountRemovalPrompt("Work", { pinned: 1, byDefault: 2, rooms: 1 });
     expect(text).toContain("3 sessions use it. They go back to the default account");
     expect(text).toContain("1 room keeps its history there and will open empty.");
+    expect(text).toContain("A Claude session's conversation is copied there");
     expect(accountRemovalPrompt("Work", { pinned: 1, byDefault: 0, rooms: 0 })).toContain(
-      "1 session uses it. It goes back to the default account and starts a new conversation",
+      "1 session uses it. It goes back to the default account.",
     );
   });
 });

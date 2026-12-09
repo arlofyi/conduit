@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { isGitRepo, useStore, type SessionRole } from "../store";
 import { AGENTS, agentForNewSession, agentMeta, type AgentId } from "../agents";
+import { accountOptionLabel } from "../accountHealth";
 import { AgentGlyph } from "./AgentGlyph";
 import { Dropdown } from "./Dropdown";
 import { presetMeta } from "./EndpointEditor";
@@ -47,6 +48,7 @@ export function NewSessionDialog({
 }) {
   const defaultAgent = useStore((s) => s.defaultAgent);
   const accounts = useStore((s) => s.accounts);
+  const missingAccounts = useStore((s) => s.missingAccounts);
   const mcpServers = useStore((s) => s.mcpServers);
   const mcpEnabled = useStore((s) => s.mcpEnabled);
   /** Names the user UNCHECKED. Storing the exclusions (rather than the inclusions) means a
@@ -328,7 +330,12 @@ export function NewSessionDialog({
               value={account}
               options={[
                 { value: "", label: `Default account for ${agentMeta(effectiveAgent).label}` },
-                ...eligibleAccounts.map((a) => ({ value: a.id, label: a.label })),
+                // An account whose folder is gone would silently run on the normal login.
+                ...eligibleAccounts.map((a) => ({
+                  value: a.id,
+                  label: accountOptionLabel(a.label, missingAccounts.includes(a.id)),
+                  disabled: missingAccounts.includes(a.id),
+                })),
               ]}
               onChange={setAccount}
             />

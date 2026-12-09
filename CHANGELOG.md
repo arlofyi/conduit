@@ -5,6 +5,15 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — removing an account, or choosing another default account, made its Claude sessions start over.**
+  The conversation of every Claude session that moves is now copied to the account it
+  moves to, as it already was when you moved one session by hand, and a message says how
+  many were copied.
+- **Fixed — an account whose folder had been moved or deleted was still shown and offered as usable.**
+  Its sessions were quietly running on your normal login. Settings → Accounts now marks it
+  "folder not found", the session's account chip turns amber and says where the session
+  really runs, the account can no longer be newly chosen, and a message says so once when
+  it is found missing.
 - **Fixed — a room that started another room gave it access to every project.** The new
   room keeps its parent's projects, agent, model and other settings, and a message says
   which room started it.

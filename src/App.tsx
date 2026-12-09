@@ -279,6 +279,8 @@ export default function App() {
         // `inThisWindow` finds every card's (missing) profile trivially matching this
         // window's (null) default and accepts it -- every OTHER window's cards too, in
         // every window, until the next reload happened to lose the race the other way.
+        // An account whose folder is gone (moved, a drive unplugged) is said once.
+        void useStore.getState().checkAccountFolders();
         void useStore.getState().loadPendingDecisions((projectId) => {
           const st = useStore.getState();
           const cardProfile = () => st.projects.find((p) => p.id === projectId)?.profileId;
@@ -1433,6 +1435,9 @@ export default function App() {
       const st = useStore.getState();
       const id = globalSelectedSessionId(st);
       if (id && st.live[id]?.status === "needsInput") st.setStatus(id, "idle");
+      // A drive can go while the app is behind another window. One stat per account, and
+      // only when accounts are registered at all.
+      if (st.accounts.length > 0) void st.checkAccountFolders();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
