@@ -115,6 +115,7 @@ export class Plugin {
         },
       })
       : app;
+    // `own` wraps `app` through its prototype: spreading it would lose the app's members.
     this.app = own;
     this.manifest = manifest;
   }

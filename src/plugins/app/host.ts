@@ -168,6 +168,7 @@ class AppPluginHostImpl {
         return;
       }
       // A failed plugin kept no entry, but its window may still track programs it started.
+      this.dropRouters(id);
       await this.killOwnProcesses(id);
       await this.clearTools(id);
       const hadError = this.errors.delete(id);
@@ -184,6 +185,7 @@ class AppPluginHostImpl {
     if (unloaded === "slow") reportPluginError(id, `onunload did not finish in ${ONUNLOAD_TIMEOUT_MS / 1000} s`, "timed out");
     else if (typeof unloaded === "object") reportPluginError(id, "onunload failed", unloaded.error);
     disposeAll(e.plugin);
+    this.dropRouters(id);
     await this.killOwnProcesses(id);
     await e.closeTools();
     e.style?.remove();
@@ -208,14 +210,19 @@ class AppPluginHostImpl {
   /** Kills the processes THIS window started for the plugin: Rust records which window
    *  started each one. Other windows run their own copy of the plugin and keep theirs; the
    *  app-wide kill (turned off or removed) is the store's `plugin_kill_all`. */
+  /** Synchronous, and called BEFORE any await: a quick restart's new listeners must not be
+   *  removed by this (old) instance's late drop. */
+  private dropRouters(id: string): void {
+    procRouter.dropPlugin(id);
+    serviceEvents.dropPlugin(id);
+  }
+
   private async killOwnProcesses(id: string): Promise<void> {
     try {
       await invoke("plugin_kill_window", { id });
     } catch (err) {
       reportPluginError(id, "could not kill its processes", err);
     }
-    procRouter.dropPlugin(id);
-    serviceEvents.dropPlugin(id);
   }
 
   /** Stops every running plugin, last started first. */
@@ -263,6 +270,7 @@ class AppPluginHostImpl {
     e.dead = true;
     e.life.stopped = true;
     e.style?.remove();
+    this.dropRouters(e.id);
     void this.killOwnProcesses(e.id);
     void e.closeTools();
     if (this.running.get(e.id) === e) this.running.delete(e.id);

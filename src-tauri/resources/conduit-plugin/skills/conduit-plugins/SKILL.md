@@ -547,3 +547,4 @@ const status = await this.app.service.status();
 - `status()`, `recent()`, `send(line)`, `restart()`, `onMessage(cb)` and `onStatus(cb)`.
 - `send` writes one line: no newline in it, at most 1 MiB.
 - Without a `service` in the manifest, `status()` says `off` and `send` and `restart` reject.
+- Lines that arrive while the plugin restarts are not delivered to `onMessage`; call `recent()` in `onload` to catch up. After the plugin stops these methods reject.

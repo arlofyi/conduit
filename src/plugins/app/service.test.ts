@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  checkLine, serviceEnvNames, serviceLabel, serviceLine, serviceRouter, OFF_STATUS, type ServiceStatus,
+  makeService, checkLine, serviceEnvNames, serviceLabel, serviceLine, serviceRouter, OFF_STATUS, type ServiceStatus,
 } from "./service";
 
 const st = (o: Partial<ServiceStatus> = {}): ServiceStatus => ({ ...OFF_STATUS, ...o });
@@ -107,5 +107,45 @@ describe("checkLine", () => {
   });
   it("rejects a non-string", () => {
     expect(() => checkLine(5)).toThrow(/service\.send/);
+  });
+});
+
+describe("makeService", () => {
+  const mk = (o: { hasService?: boolean; stopped?: boolean } = {}) => {
+    const call = vi.fn(async () => undefined);
+    const router = serviceRouter(() => {});
+    const api = makeService({ id: "p", hasService: o.hasService ?? true, stopped: () => o.stopped ?? false, call, router });
+    return { call, router, api };
+  };
+  it("without a service, status is off with all six fields and calls nothing", async () => {
+    const { api, call } = mk({ hasService: false });
+    expect(await api.status()).toEqual({ state: "off", pid: null, restarts: 0, sinceMs: 0, lastExit: null, droppedLines: 0 });
+    expect(await api.recent()).toEqual([]);
+    expect(call).not.toHaveBeenCalled();
+  });
+  it("without a service, send and restart reject", async () => {
+    const { api, call } = mk({ hasService: false });
+    await expect(api.send("x")).rejects.toThrow("This plugin has no service.");
+    await expect(api.restart()).rejects.toThrow("This plugin has no service.");
+    expect(call).not.toHaveBeenCalled();
+  });
+  it("once stopped, the four methods reject and listeners register nothing", async () => {
+    const { api, call, router } = mk({ stopped: true });
+    await expect(api.status()).rejects.toThrow();
+    await expect(api.recent()).rejects.toThrow();
+    await expect(api.send("x")).rejects.toThrow();
+    await expect(api.restart()).rejects.toThrow();
+    const cb = vi.fn();
+    const off = api.onMessage(cb); api.onStatus(cb);
+    expect(() => off()).not.toThrow();
+    router.deliver({ id: "p", kind: "line", line: "x" });
+    router.deliver({ id: "p", kind: "status", status: st() });
+    expect(cb).not.toHaveBeenCalled();
+    expect(call).not.toHaveBeenCalled();
+  });
+  it("a good send calls plugin_service_send with id and line", async () => {
+    const { api, call } = mk();
+    await api.send("ping");
+    expect(call).toHaveBeenCalledWith("plugin_service_send", { id: "p", line: "ping" });
   });
 });

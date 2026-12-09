@@ -110,3 +110,46 @@ export function checkLine(line: unknown): string {
   }
   return line;
 }
+
+type Router = ReturnType<typeof serviceRouter>;
+
+/** The `app.service` of one plugin copy. `call` is the Tauri `invoke`, passed in so this stays pure. */
+export function makeService(opts: {
+  id: string;
+  hasService: boolean;
+  stopped: () => boolean;
+  call: (cmd: string, args: object) => Promise<unknown>;
+  router: Router;
+}): ServiceApi {
+  const { id, hasService, stopped, call, router } = opts;
+  const gone = () => new Error("the plugin was stopped");
+  return {
+    status: async () => {
+      if (stopped()) throw gone();
+      return hasService ? (await call("plugin_service_status", { id })) as ServiceStatus : { ...OFF_STATUS };
+    },
+    recent: async () => {
+      if (stopped()) throw gone();
+      return hasService ? (await call("plugin_service_recent", { id })) as string[] : [];
+    },
+    send: async (line) => {
+      const l = checkLine(line);
+      if (stopped()) throw gone();
+      if (!hasService) throw new Error(NO_SERVICE);
+      await call("plugin_service_send", { id, line: l });
+    },
+    restart: async () => {
+      if (stopped()) throw gone();
+      if (!hasService) throw new Error(NO_SERVICE);
+      await call("plugin_service_restart", { id });
+    },
+    onMessage: (cb) => {
+      if (typeof cb !== "function") throw new TypeError("service.onMessage: callback must be a function");
+      return stopped() ? () => {} : router.onLine(id, cb);
+    },
+    onStatus: (cb) => {
+      if (typeof cb !== "function") throw new TypeError("service.onStatus: callback must be a function");
+      return stopped() ? () => {} : router.onStatus(id, cb);
+    },
+  };
+}

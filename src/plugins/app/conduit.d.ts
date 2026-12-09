@@ -101,9 +101,13 @@ declare module "conduit" {
     droppedLines: number;
   }
 
+  /** After the plugin stops, every method rejects and `onMessage`/`onStatus` register nothing.
+   *  Callbacks are called as plain functions, not bound to `this`. */
   export interface Service {
     status(): Promise<ServiceStatus>;
-    /** The most recent output lines held. */
+    /** The most recent output lines held. Lines that arrive while the plugin restarts (the old
+     *  copy dropped, the new one's `onload` not finished) are not delivered to listeners: call
+     *  this to catch up. */
     recent(): Promise<string[]>;
     /** Write one line (no newline in it, at most 1 MiB) to the program's input. */
     send(line: string): Promise<void>;

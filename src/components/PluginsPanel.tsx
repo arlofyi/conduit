@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -31,46 +31,60 @@ function needsConsent(d: PluginDescriptor): boolean {
 /** The state of a plugin's background program, its Restart button and its log. It reads the
  *  status once and then follows the `plugin-service` events: it does not poll. The log is
  *  fetched when opened and on Refresh, and shown as text only. */
-function ServiceRow({ id }: { id: string }) {
+function ServiceRow({ id, enabled }: { id: string; enabled: boolean }) {
   const [status, setStatus] = useState<ServiceStatus>(OFF_STATUS);
   const [error, setError] = useState<string | null>(null);
   const [showLog, setShowLog] = useState(false);
   const [log, setLog] = useState<string | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  const alive = useRef(true);
   useEffect(() => {
-    let live = true;
+    alive.current = true;
     let unlisten: (() => void) | null = null;
+    let eventSeen = false;
     void listen<ServiceEvent>("plugin-service", ({ payload }) => {
-      if (live && payload.id === id && payload.kind === "status" && payload.status) setStatus(payload.status);
-    }).then((u) => { if (live) unlisten = u; else u(); }).catch(() => {});
+      if (alive.current && payload.id === id && payload.kind === "status" && payload.status) {
+        eventSeen = true;
+        setStatus(payload.status);
+      }
+    }).then((u) => { if (alive.current) unlisten = u; else u(); }).catch(() => {});
     void invoke<ServiceStatus>("plugin_service_status", { id })
-      .then((s) => { if (live) setStatus(s); })
+      .then((s) => { if (alive.current && !eventSeen) setStatus(s); })
       .catch(() => {});
-    return () => { live = false; unlisten?.(); };
+    return () => { alive.current = false; unlisten?.(); };
   }, [id]);
   const loadLog = useCallback(async () => {
+    setError(null);
     try {
-      setLog(await invoke<string>("plugin_service_log", { id }));
+      const text = await invoke<string>("plugin_service_log", { id });
+      if (alive.current) setLog(text);
     } catch (e) {
+      if (!alive.current) return;
       setLog(null);
       setError(e instanceof Error ? e.message : String(e));
     }
   }, [id]);
   const restart = async () => {
+    if (restarting) return;
+    setRestarting(true);
     setError(null);
     try {
       await invoke("plugin_service_restart", { id });
-      setStatus(await invoke<ServiceStatus>("plugin_service_status", { id }));
+      const s = await invoke<ServiceStatus>("plugin_service_status", { id });
+      if (alive.current) setStatus(s);
     } catch (e) {
-      setError(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+      if (alive.current) setError(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+    } finally {
+      if (alive.current) setRestarting(false);
     }
   };
   const label = serviceLabel(status);
   return (
     <div className="tw:mt-1 tw:text-note tw:text-mid">
       <div className="tw:flex tw:items-center tw:gap-2">
-        <span>{label.text}</span>
-        {label.detail && <span className="tw:text-dim">{label.detail}</span>}
-        <Button variant="secondary" onClick={() => void restart()}>Restart</Button>
+        {enabled && <span>{label.text}</span>}
+        {enabled && label.detail && <span className="tw:text-dim">{label.detail}</span>}
+        {enabled && <Button variant="secondary" disabled={restarting} onClick={() => void restart()}>Restart</Button>}
         <Button
           variant="secondary"
           onClick={() => { const next = !showLog; setShowLog(next); if (next) void loadLog(); }}
@@ -205,7 +219,7 @@ export function PluginsPanel() {
                 {isApp && d.manifest && agentGifts(d.manifest).map((g) => (
                   <div key={g} className="tw:mt-0.5 tw:text-note tw:text-mid">Gives agents: {g}</div>
                 ))}
-                {isApp && d.manifest?.service && d.record?.enabled && <ServiceRow id={d.id} />}
+                {isApp && d.manifest?.service && <ServiceRow id={d.id} enabled={!!d.record?.enabled} />}
                 {state === "needs-approval" && (
                   <div className="tw:mt-1 tw:flex tw:items-center tw:gap-2 tw:text-note tw:text-mid">
                     <span>This plugin's files changed since you approved it. It is not running.</span>

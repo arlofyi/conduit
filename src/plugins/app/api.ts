@@ -14,7 +14,7 @@ import { formatRoute, parseRoute, type Route } from "../../router/routes";
 import { AppEvents } from "./events";
 import { reportPluginError } from "./host";
 import { Plugin, type PluginApp } from "./plugin";
-import { NO_SERVICE, OFF_STATUS, checkLine, serviceRouter, type ServiceApi, type ServiceStatus } from "./service";
+import { makeService, serviceRouter, type ServiceApi } from "./service";
 import { toolMirror, type ToolSpec } from "./tools";
 import { HOST_MODULES, makeRequire } from "./requireShim";
 import {
@@ -128,40 +128,6 @@ function ownId(own: string, asked: string): string {
  *  are still seen as stopped. */
 export interface PluginLife { stopped: boolean }
 
-function buildService(id: string, life: PluginLife, hasService: boolean): ServiceApi {
-  const stopped = () => new Error("the plugin was stopped");
-  const none = () => Promise.reject(new Error(NO_SERVICE));
-  return {
-    status: async () => {
-      if (life.stopped) throw stopped();
-      return hasService ? invoke<ServiceStatus>("plugin_service_status", { id }) : { ...OFF_STATUS };
-    },
-    recent: async () => {
-      if (life.stopped) throw stopped();
-      return hasService ? invoke<string[]>("plugin_service_recent", { id }) : [];
-    },
-    send: async (line) => {
-      const l = checkLine(line);
-      if (life.stopped) throw stopped();
-      if (!hasService) return none();
-      await invoke("plugin_service_send", { id, line: l });
-    },
-    restart: async () => {
-      if (life.stopped) throw stopped();
-      if (!hasService) return none();
-      await invoke("plugin_service_restart", { id });
-    },
-    onMessage: (cb) => {
-      if (typeof cb !== "function") throw new TypeError("service.onMessage: callback must be a function");
-      return life.stopped ? () => {} : serviceEvents.onLine(id, cb);
-    },
-    onStatus: (cb) => {
-      if (typeof cb !== "function") throw new TypeError("service.onStatus: callback must be a function");
-      return life.stopped ? () => {} : serviceEvents.onStatus(id, cb);
-    },
-  };
-}
-
 export function buildApp(id: string, life: PluginLife = { stopped: false }, hasService = false): ConduitApp {
   // Only the main window serves tools; the others run the plugin but register none.
   const mirror = useStore.getState().windowProfile.isMain
@@ -249,7 +215,7 @@ export function buildApp(id: string, life: PluginLife = { stopped: false }, hasS
         await invoke("plugin_secret_delete", { id, key: nonEmpty("secrets.delete", "key", key) });
       },
     },
-    service: buildService(id, life, hasService),
+    service: makeService({ id, hasService, stopped: () => life.stopped, call: (cmd, args) => invoke(cmd, args as Record<string, unknown>), router: serviceEvents }),
     setTools: (tools: ToolSpec[]) => mirror.set(tools),
     closeTools: () => mirror.close(),
     store: useStore,
