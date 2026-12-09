@@ -1,3 +1,4 @@
+import { CHROME_PAGE, type BrowserFact } from "../browserSetup";
 import type { DesktopOs } from "../platform";
 
 /**
@@ -27,6 +28,8 @@ export interface SetupFacts {
   tmuxInstall: string | null;
   gitInstall: string | null;
   platform: "macos" | "windows" | "linux";
+  /** What the in-app browser needs. Absent from a build that does not report it. */
+  browser?: BrowserFact;
 }
 
 export type RowState = "ready" | "partial" | "missing";
@@ -38,11 +41,11 @@ export interface FixStep {
   /** A page to open, where the thing is downloaded. */
   link?: { label: string; url: string };
   /** Conduit can run this step itself: the row draws an Install button for it. */
-  install?: "claude";
+  install?: "claude" | "browser";
 }
 
 export interface SetupRow {
-  id: "claude" | "tmux" | "git" | "curl";
+  id: "claude" | "tmux" | "git" | "curl" | "browser";
   name: string;
   /** What Conduit uses it for, in a sentence. */
   purpose: string;
@@ -75,7 +78,9 @@ export function setupRows(facts: SetupFacts, claudeInstall: string | null): Setu
   const needed = [claudeRow(facts.claude, claudeInstall)];
   if (facts.tmux) needed.push(tmuxRow(facts.tmux, facts.tmuxInstall));
   if (facts.curl !== null) needed.push(curlRow(facts.curl));
-  return { needed, optional: [gitRow(facts.git, facts.gitInstall)] };
+  const optional = [gitRow(facts.git, facts.gitInstall)];
+  if (facts.browser) optional.push(browserRow(facts.browser));
+  return { needed, optional };
 }
 
 /**
@@ -191,6 +196,41 @@ function gitRow(git: SetupFacts["git"], install: string | null): SetupRow {
         : { say: "Install it from its page.", link: GIT_PAGE },
     ],
     without: "Without it a session works straight in your folder.",
+  };
+}
+
+function browserRow(browser: BrowserFact): SetupRow {
+  const row = {
+    id: "browser",
+    name: "In-app browser",
+    purpose: "Agents browse the web beside their chat, where you can watch and take over.",
+  } as const;
+
+  if (browser.chrome && browser.library) {
+    return { ...row, state: "ready", found: "Ready", fix: [], without: null };
+  }
+
+  const fix: FixStep[] = [];
+  if (!browser.library) {
+    fix.push({
+      say:
+        browser.libraryVersion === null
+          ? "Conduit downloads a small driver that runs Chrome for your agents."
+          : "The driver here is older than this version of Conduit needs. Install the new one:",
+      install: "browser",
+    });
+  }
+  if (!browser.chrome) {
+    fix.push({ say: "It uses the Google Chrome on this computer, and found none.", link: CHROME_PAGE });
+  }
+
+  return {
+    ...row,
+    // Part done once a driver of any version is here. Chrome alone is not a step taken toward this.
+    state: browser.libraryVersion !== null ? "partial" : "missing",
+    found: null,
+    fix,
+    without: "Without it agents cannot browse the web beside their chat.",
   };
 }
 

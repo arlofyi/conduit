@@ -1,3 +1,4 @@
+import { browserSetting, CHROME_PAGE, type BrowserFact } from "../browserSetup";
 import { useEffect, useState } from "react";
 import { desktopOs, shiftShortcut } from "../platform";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -64,6 +65,34 @@ export function GeneralSettings() {
       .then(setShim)
       .catch(() => {});
   }, []);
+
+  const [browser, setBrowser] = useState<BrowserFact | null>(null);
+  const [browserBusy, setBrowserBusy] = useState(false);
+  const [browserError, setBrowserError] = useState<string | null>(null);
+
+  // Read on open and whenever the window is returned to: Chrome may have been installed meanwhile.
+  useEffect(() => {
+    const read = () =>
+      void invoke<BrowserFact>("browser_fact")
+        .then(setBrowser)
+        .catch(() => {});
+    read();
+    window.addEventListener("focus", read);
+    return () => window.removeEventListener("focus", read);
+  }, []);
+
+  const runBrowser = async (cmd: "browser_lib_install" | "browser_lib_remove") => {
+    setBrowserBusy(true);
+    setBrowserError(null);
+    try {
+      await invoke(cmd);
+    } catch (e) {
+      setBrowserError(String(e));
+    }
+    setBrowser(await invoke<BrowserFact>("browser_fact").catch(() => null));
+    setBrowserBusy(false);
+  };
+  const browserSays = browser ? browserSetting(browser) : null;
 
   const runShim = async (cmd: "install_cli_shim" | "remove_cli_shim") => {
     setShimError(null);
@@ -176,6 +205,41 @@ export function GeneralSettings() {
         onChange={setAgentsEnabled}
         detail="Agents you hire, their schedules, and the services you connect all run on Conduit's agents engine. Off = the engine is stopped and never started: the Agents and Services sections leave the sidebar, schedules stop, and a service switched on for a coding agent stops answering until this is back on. Nothing is deleted."
       />
+
+      {agentsEnabled && (
+        <SettingRow
+          id="in-app-browser"
+          title="In-app browser"
+          detail="Agents you hire browse the web in a browser of their own, docked beside their chat, where you can watch and take over. It runs the Google Chrome on this computer through a small driver that Conduit downloads from the npm registry and checks before installing. It keeps its own sign-ins, apart from yours."
+          status={
+            browserSays || browserError ? (
+              <>
+                {browserSays?.line}
+                {browserError && <> {browserError}</>}
+              </>
+            ) : undefined
+          }
+          trailing={
+            <>
+              {browserSays?.needsChrome && (
+                <Button variant="secondary" onClick={() => void invoke("open_external", { url: CHROME_PAGE.url }).catch(() => {})}>
+                  {CHROME_PAGE.label}
+                </Button>
+              )}
+              {browserSays?.action && (
+                <Button variant="primary" disabled={browserBusy} onClick={() => void runBrowser("browser_lib_install")}>
+                  {browserBusy ? "Installing" : browserSays.action === "update" ? "Update" : "Install"}
+                </Button>
+              )}
+              {browserSays?.canRemove && (
+                <Button variant="secondary" disabled={browserBusy} onClick={() => void runBrowser("browser_lib_remove")}>
+                  Remove
+                </Button>
+              )}
+            </>
+          }
+        />
+      )}
 
       <SettingRow
         id="language-servers"

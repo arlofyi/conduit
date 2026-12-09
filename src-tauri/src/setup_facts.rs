@@ -72,6 +72,8 @@ pub struct SetupFacts {
     pub tmux_install: Option<String>,
     pub git_install: Option<String>,
     pub platform: &'static str,
+    /// What the in-app browser needs: Chrome, and the driver Conduit installs on request.
+    pub browser: crate::browser_lib::BrowserFact,
 }
 
 /// The first dotted number in a `--version` line: `tmux 3.5a`, `git version 2.50.1 (Apple
@@ -371,6 +373,7 @@ pub fn read() -> SetupFacts {
         tmux_install: tmux::install_hint_here().map(|hint| hint.command),
         git_install: git_install_hint(platform(), on_path),
         platform: platform(),
+        browser: crate::browser_lib::fact(&crate::store::data_dir()),
     }
 }
 
@@ -518,6 +521,12 @@ mod tests {
             tmux_install: None,
             git_install: None,
             platform: "macos",
+            browser: crate::browser_lib::BrowserFact {
+                chrome: true,
+                library: false,
+                library_version: None,
+                wanted_version: "1".into(),
+            },
         };
         let json = serde_json::to_value(&facts).unwrap();
         let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
@@ -525,6 +534,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "browser",
                 "claude",
                 "curl",
                 "git",

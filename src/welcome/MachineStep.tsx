@@ -40,6 +40,8 @@ export function MachineStep({ onBack, onNext }: MachineStepProps) {
   /** The agent whose installer is running. One at a time: they share a package manager. */
   const [installing, setInstalling] = useState<AgentId | null>(null);
   const [installError, setInstallError] = useState<{ id: AgentId; says: string } | null>(null);
+  const [browserInstalling, setBrowserInstalling] = useState(false);
+  const [browserError, setBrowserError] = useState<string | null>(null);
   const alive = useRef(true);
   const inFlight = useRef(false);
 
@@ -82,6 +84,20 @@ export function MachineStep({ onBack, onNext }: MachineStepProps) {
     void check();
   };
 
+  /** The browser's driver: a download Conduit makes and checks itself. */
+  const installBrowser = async () => {
+    setBrowserInstalling(true);
+    setBrowserError(null);
+    try {
+      await invoke("browser_lib_install");
+    } catch (e) {
+      if (alive.current) setBrowserError(String(e));
+    }
+    if (!alive.current) return;
+    setBrowserInstalling(false);
+    void check();
+  };
+
   const claudeInstall = agents?.find((a) => a.id === "claude")?.installCommand ?? null;
   const ready = facts ? claudeReady(facts) : true;
 
@@ -108,6 +124,9 @@ export function MachineStep({ onBack, onNext }: MachineStepProps) {
           installing={installing}
           installError={installError}
           onInstall={(id) => void install(id)}
+          browserInstalling={browserInstalling}
+          browserError={browserError}
+          onInstallBrowser={() => void installBrowser()}
         />
       ) : error ? (
         <div className="welcome-notice" role="alert">
@@ -134,10 +153,13 @@ interface FoundProps {
   installing: AgentId | null;
   installError: { id: AgentId; says: string } | null;
   onInstall: (id: AgentId) => void;
+  browserInstalling: boolean;
+  browserError: string | null;
+  onInstallBrowser: () => void;
 }
 
 /** One list, what Conduit does little without first. Only a row that is not ready says which kind it is. */
-function Found({ facts, agents, claudeInstall, installing, installError, onInstall }: FoundProps) {
+function Found({ facts, agents, claudeInstall, installing, installError, onInstall, browserInstalling, browserError, onInstallBrowser }: FoundProps) {
   const { needed, optional } = setupRows(facts, claudeInstall);
   const others = facts.otherAgents.map((a) => a.label);
   const more = agents.filter((a) => a.id !== "claude");
@@ -157,7 +179,14 @@ function Found({ facts, agents, claudeInstall, installing, installError, onInsta
           />
         ))}
         {optional.map((row) => (
-          <CheckRow key={row.id} row={row} needed={false} installing={false} installError={null} onInstall={() => {}} />
+          <CheckRow
+            key={row.id}
+            row={row}
+            needed={false}
+            installing={row.id === "browser" && browserInstalling}
+            installError={row.id === "browser" ? browserError : null}
+            onInstall={row.id === "browser" ? onInstallBrowser : () => {}}
+          />
         ))}
       </ul>
 
@@ -271,6 +300,13 @@ function Fix({ step, installing, onInstall }: { step: FixStep; installing: boole
             </Btn>
           )}
         </div>
+      )}
+
+      {/* A step Conduit runs that has no line to paste: the browser's driver. */}
+      {!command && step.install && (
+        <Btn small variant="primary" disabled={installing} onClick={onInstall}>
+          {installing ? "Installing" : "Install"}
+        </Btn>
       )}
 
       {link && (
