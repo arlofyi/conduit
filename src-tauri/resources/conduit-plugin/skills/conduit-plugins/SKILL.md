@@ -314,7 +314,10 @@ await this.app.fs.remove(p.plugin + "/out", { recursive: true });
 - **Conduit's own data folder cannot be written.** `fs.writeText`, `fs.writeBytes`,
   `fs.mkdir` and `fs.remove` refuse anything in it except the plugin's own folder (the
   error says it is off limits). That folder holds `state.json`, the approvals and tokens;
-  do not read them either. A write path containing `.` or `..` is refused.
+  do not read them either. A write path containing `..` is refused.
+- A write to a symlinked file writes through the link: the file it points to gets the new
+  contents and the link stays a link (a dotfiles-managed `~/.zshrc` keeps pointing at its
+  repository). Where the link leads must be writable too.
 - Do not write the plugin's own `manifest.json`, `main.js` or `styles.css`: approval is
   pinned to them, so the plugin stops and asks the person again. Keep settings in
   `saveData`, and other files in a subfolder of the plugin's folder.
@@ -364,9 +367,11 @@ await jq.end(); // closes its input; a filter such as jq or cat finishes only th
   `proc.kill` ends the program and everything it started; on a program that already ended
   it does nothing.
 - **Programs stop with the plugin.** A program still running is killed when the plugin is
-  turned off or removed, and when Conduit quits; a window that stops the plugin kills the
-  programs that window started. A program that a finished program left running in the
-  background (`sh -c "server &"`) is not tracked and keeps running, so do not do that.
+  turned off or removed, when the window that started it closes (or stops the plugin), and
+  when Conduit quits. A program that a finished program left running in the background
+  (`sh -c "server &"`) is not tracked and keeps running, so do not do that.
+- `spawn` takes `cwd` and `env` only: `stdin` and `timeoutMs` are a `TypeError` there.
+  Write to the program with `proc.write`, and end it with `proc.kill`.
 - `exec` and `spawn` share one limit of running programs per plugin; past it both are
   refused until one ends.
 
@@ -375,6 +380,7 @@ await jq.end(); // closes its input; a filter such as jq or cat finishes only th
 `this.app.http.fetch` makes a request without the browser's rules (no CORS), through curl:
 
 ```js
+const token = await this.app.secrets.get("api-token");
 const res = await this.app.http.fetch("https://api.example.com/items", {
   method: "POST",
   headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
@@ -392,8 +398,10 @@ const png = await this.app.http.fetch("https://example.com/logo.png", { response
 - The `body` you send is a string. A response is text unless you ask for
   `responseType: "base64"`, which you need for anything binary.
 - Redirects are followed. An `https` request only follows `https` redirects. On a redirect
-  to another host `Authorization` and `Cookie` are dropped. A POST redirected by 301, 302
-  or 303 arrives as a GET.
+  to another host ONLY `Authorization` and `Cookie` are dropped; every other header you set
+  is sent to the new host too. So a credential belongs in `Authorization`, never in a
+  header of your own such as `X-Api-Key`. A POST redirected by 301, 302 or 303 arrives as
+  a GET.
 - `HEAD` returns no body and cannot carry one. A header with an empty value is refused.
   The person's `~/.curlrc` is ignored.
 

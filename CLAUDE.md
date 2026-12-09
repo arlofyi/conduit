@@ -2301,18 +2301,28 @@ computer") is tied to `conduit.d.ts` and to the Rust constants by `skill.test.ts
   mode) or invalid. The frontend cannot be trusted to have stopped a plugin in time: another
   window may have turned it off, an agent may have edited its files, and a stopped plugin's
   late promise still reaches Rust. The gate's Ok is the plugin's own folder.
-- **The kill commands are NOT gated: `plugin_proc_kill` and `plugin_kill_all`** (both check
-  only `is_valid_id`; a kill still has to name a process of that plugin). A window stops a
+- **The kill commands are NOT gated: `plugin_proc_kill`, `plugin_kill_all` and
+  `plugin_kill_window`** (all check only `is_valid_id`; a kill still has to name a process,
+  or a window's processes, of that plugin). A window stops a
   plugin precisely when it stopped being runnable (files moved, approval lost, turned off
   elsewhere); a gated kill would be refused exactly then and leave its programs running.
   Ending a process is always safe. `plugin_proc_close_stdin` and `plugin_proc_write` ARE
   gated.
-- **Anything that can wait is an `async fn` that runs its body in `spawn_blocking`**
-  (`plugin_exec`, `plugin_spawn`, `plugin_proc_write`, both kills, `plugin_http`, the three
-  secrets commands). A sync fn under `#[tauri::command(async)]` runs on a Tokio WORKER
-  thread, one per core, and an exec may wait 10 minutes: a few at once would stall every
-  async command and event in the app. The file commands, `plugin_paths` and
-  `plugin_proc_close_stdin` do no waiting and stay `(async)` sync fns.
+- **Every native command that can wait is an `async fn` that runs its body in
+  `spawn_blocking`** (`plugin_paths`, every `plugin_fs_*`, `plugin_exec`, `plugin_spawn`,
+  `plugin_proc_write`, the three kills, `plugin_http`, the three secrets commands). A sync
+  fn under `#[tauri::command(async)]` runs on a Tokio WORKER thread, one per core, and an
+  exec may wait 10 minutes, a file call reads or writes 16 MiB, removes a tree or re-hashes
+  the bundle in `gate`: a few at once would stall every async command and event in the app.
+  Only `plugin_proc_close_stdin` stays an `(async)` sync fn. The gate runs first INSIDE the
+  closure; a `JoinError` becomes the `Err` string.
+- **`plugin_exec` and `plugin_spawn` run the gate twice**: first, and again right before the
+  child starts, once the login-shell `PATH` is resolved (up to 10 s on a cold cache). A
+  plugin turned off in that window has already had `plugin_kill_all` run, so a child started
+  after it would never be killed. The frontend closes the rest of the gap: when
+  `plugin_spawn` resolves for a plugin copy the host has stopped meanwhile
+  (`PluginLife.stopped`, set by `stop`/`fail`, captured by `buildApp`), `api.ts` kills the
+  process at once and rejects with `the plugin was stopped`.
 - **Programs run without a shell** (`Command::new(command).args(args)`), so an argument is
   never re-read as shell syntax; a plugin that wants a pipe runs `sh -c` itself. The child
   gets the login shell's `PATH` (`plugin_proc::user_path`: `<login_shell> -i -l -c` with
@@ -2338,20 +2348,27 @@ computer") is tied to `conduit.d.ts` and to the Rust constants by `skill.test.ts
   `exec` back to `spawn()`: running a program that does not exist "succeeded" and the
   child aborted (measured with plugin `exec`). `exec` closes those itself, so nothing
   changes for the new program.
-- **Every exit path kills plugin programs.** `PluginProcs::kill_all` beside `Jobs::kill_all`
-  in `quit_app`, `prepare_for_update` and `RunEvent::ExitRequested` (lib.rs), and in the
-  clean-quit branch of `menu.rs`'s quit. `kill_all_for(id)` behind `plugin_kill_all`,
-  which the store calls from `stopPluginById` (`killPluginProcesses`) when a plugin is
-  disabled or removed. Accepted: a child a FINISHED program left in the background
-  (`sh -c 'x &'`) is untracked once its parent is reaped, and is not killed.
-- **Processes are owned per window in the frontend.** An app plugin runs in every window;
-  `procRouter` (`api.ts`, a `ProcRouter`) knows only the processes THIS window started.
-  The `plugin-proc` event reaches every window; one for an unknown process is held
-  (`HOLD_OUTPUT_MS` 2 s, an exit `HOLD_EXIT_MS` 60 s, at most 256 per plugin) so a handle
-  that registers after its first output still gets it. A window that stops a plugin
-  (files changed, re-sync, a failed start) kills its own processes
-  (`AppPluginHost.killOwnProcesses`, one `plugin_proc_kill` each); only disable and
-  remove call `plugin_kill_all`, which ends that plugin's programs in every window.
+- **Every quit path kills plugin programs with `PluginProcs::kill_all_now`**: SIGKILL to
+  each registered group under the lock, no grace (Windows: `taskkill /T /F`, as always).
+  The four paths: `RunEvent::ExitRequested`, `quit_app` and `prepare_for_update` (lib.rs),
+  beside `Jobs::kill_all`, and the clean-quit branch of `menu.rs`'s quit. TERM-then-KILL is
+  no use there: the 3 s KILL thread dies with the app, so a program ignoring TERM outlived
+  Conduit. `kill_all_for(id)` behind `plugin_kill_all`, which the store calls from
+  `stopPluginById` (`killPluginProcesses`) when a plugin is disabled or removed app-wide.
+  Accepted: a child a FINISHED program left in the background (`sh -c 'x &'`) is untracked
+  once its parent is reaped, and is not killed.
+- **Processes are owned per window, in the Rust registry.** An app plugin runs in every
+  window, and each `PluginProcs` entry records the label of the window that started it
+  (`plugin_exec`/`plugin_spawn` take the calling `tauri::Window`). A window that stops its
+  copy of a plugin (files changed, re-sync, a failed start) calls `plugin_kill_window`
+  (`AppPluginHost.killOwnProcesses`, once; `kill_for_window(id, label)`), which ends that
+  window's processes of that plugin and leaves other windows' copies alone. A DESTROYED
+  window's processes are killed (`kill_window(label)` from `WindowEvent::Destroyed` in
+  lib.rs, on its own thread). Disable and remove call `plugin_kill_all`, which ends the
+  plugin's programs in every window. `procRouter` (`api.ts`, a `ProcRouter`) only routes
+  output to the handles THIS window holds: the `plugin-proc` event reaches every window; one
+  for an unknown process is held (`HOLD_OUTPUT_MS` 2 s, an exit `HOLD_EXIT_MS` 60 s, at most
+  256 per plugin) so a handle that registers after its first output still gets it.
 - **curl's argument list is fixed** (`curl_args`); nothing a plugin supplies becomes an
   option. `-q` comes FIRST (curl honours it nowhere else), so `~/.curlrc` cannot add
   `--location-trusted`, `-k` or `--trace` to a request carrying secrets. `--globoff` stops
@@ -2375,8 +2392,11 @@ computer") is tied to `conduit.d.ts` and to the Rust constants by `skill.test.ts
 - **Conduit's data folder cannot be written, except the plugin's own folder**
   (`write_allowed`, run by both writes, `mkdir` and `remove`): the deepest existing ancestor
   is canonicalized, components compare case-insensitively (APFS, NTFS), both where the name
-  lives and what it leads to are checked (a link in the data dir), and a `.`/`..` component
-  is refused. `remove_allowed` adds floors: the home folder, a filesystem root, any folder
+  lives and what it leads to are checked (a link in the data dir), and a `..` component
+  is refused. **A write follows a symlink to its target** (`write_checked`): the target must
+  pass `write_allowed` too, and the atomic temp file is made beside the target, so the link
+  survives instead of being replaced by a regular file (a dotfiles-managed `~/.zshrc`).
+  `remove_allowed` adds floors: the home folder, a filesystem root, any folder
   that CONTAINS the data folder. Reads go anywhere. **These are guards against accidents,
   not containment**: a plugin is trusted code with `invoke` (any command, any id, its own
   or another plugin's) and the user's rights. Do not cite them as a boundary.

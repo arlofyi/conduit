@@ -48,7 +48,9 @@ declare module "conduit" {
   }
 
   export interface ExecResult {
-    /** The exit code, or null when the program was killed (timeout or signal). */
+    /** The exit code. On macOS and Linux `null` means the program was killed by a signal
+     *  (a timeout, `kill`, the plugin stopping). On Windows a killed program reports a
+     *  non-null code, so check `timedOut` rather than `code === null` there. */
     code: number | null;
     stdout: string;
     stderr: string;
