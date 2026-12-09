@@ -176,7 +176,10 @@ impl AgentsHost {
                 if let Some(found) = read_endpoint(data_dir, child.id()) {
                     return Ok(found);
                 }
-                crate::diag::warn("agents", "engine is running but its runtime file is not readable");
+                crate::diag::warn(
+                    "agents",
+                    "engine is running but its runtime file is not readable",
+                );
             } else {
                 crate::diag::warn("agents", format!("engine is no longer running: {state:?}"));
             }
@@ -259,7 +262,9 @@ fn spawn(data_dir: &Path, skip: &[u16]) -> Result<(Child, u16), String> {
             "agents",
             format!(
                 "no engine binary beside the app ({:?}) or in the build's binaries folder",
-                std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf))
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(Path::to_path_buf))
             ),
         );
         "This build of Conduit does not include the agents engine.".to_string()

@@ -2751,9 +2751,8 @@ fn remove_account(
     agy_usage: State<Arc<crate::agy_usage::AgyUsageState>>,
     auth: State<Arc<crate::claude_usage::ClaudeAuth>>,
 ) -> usize {
-    let carried = crate::phone_accounts::carrying_conversations(&store, || {
-        store.remove_account(&account_id)
-    });
+    let carried =
+        crate::phone_accounts::carrying_conversations(&store, || store.remove_account(&account_id));
     // Evict the removed account's cached usage/token so its row/limits don't linger.
     agy_usage.evict(&account_id);
     auth.evict(&account_id);

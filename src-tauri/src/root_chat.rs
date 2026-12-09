@@ -1505,11 +1505,7 @@ mod tests {
     #[test]
     fn a_stop_mark_is_read_once_and_only_by_its_own_turn() {
         let state = RootChatState::default();
-        state
-            .stopped
-            .lock()
-            .unwrap()
-            .insert("chat".to_string(), 41);
+        state.stopped.lock().unwrap().insert("chat".to_string(), 41);
         // The next turn (another pid) does not inherit the stop.
         assert!(!state.take_stopped("chat", 42));
         assert!(!state.take_stopped("other", 41));
