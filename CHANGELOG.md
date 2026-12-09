@@ -5,6 +5,58 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — a file that could not be created, renamed, moved or deleted said nothing in the window.**
+  The reason went out as a system notification, which is not shown when notifications are
+  off or a Focus mode is on. It is now a message in the window, in plain words ("something
+  with that name is already there"), and the name you typed stays in the row so you can
+  change it. Discarding changes, showing the diff, "Reveal in Finder", "Open in VS Code"
+  and a worktree that could not be removed say theirs the same way; the last one says
+  where the folder still is.
+- **Fixed — error messages showed the system's raw text.** Lines such as "Permission denied
+  (os error 13)" or a full path are replaced by a sentence saying what did not happen and
+  what to do, in the file tree, Settings (Mobile, Docs, Plugins, Command Code,
+  Orchestration, Machines), Docs, the task board, Now and a pane that could not start. The
+  original text is kept in Settings → About → Diagnostics.
+- **Fixed — "Copy Path" and "Copy Relative Path" on a file tab could copy nothing.** They
+  now copy every time and say "Path copied". Copying the diagnostics report, the tmux
+  install line and the orchestration rules is fixed the same way.
+- **Fixed — a link that could not be opened in the browser did nothing.** Conduit now says
+  so and names the site. A mail link in a document copies the address, where it used to
+  do nothing at all.
+- **Fixed — "Open that window" and the profile menu did nothing when the window could not be opened.**
+  They now say it could not be opened.
+- **Fixed — pasting a picture into a terminal could do nothing.** When the picture cannot
+  be saved for the agent to read, Conduit says so.
+- **Fixed — a session that never started in the background was only noted in the log.**
+  After its third failed try Conduit names the session and says to open it or stop and
+  start it again.
+- **Fixed — a service that refused to sign in showed only a "Sign in" button.** The reason
+  the service gave ("could not be reached", "did not accept that token") is shown under
+  the service, and the "finish signing in" notice turns into the reason with "Try again".
+  The list of services says why it could not be loaded.
+- **Fixed — "Hire an agent" and "Connect a service" opened forms that could not work.** In a
+  build without the agents engine, or when it did not start, both "+" buttons are off and
+  their tooltip says why, instead of taking a name and a brief first.
+- **Changed — the starter schedules for a hired agent.** "Morning review", "Drift check" and
+  "Weekly summary" now ask for the tasks in Work, the agent's notes and your docs. They
+  used to ask it to go through every project's sessions and to ask a lead, which a hired
+  agent cannot do in Conduit.
+- **Fixed — after "Restart without plugins" the Plugins page had no way back.** Its restart
+  button offered "Restart without plugins" again. It now reads "Restart with plugins", and
+  the notice says how plugins come back.
+- **Fixed — a Markdown file forgot whether it showed Preview or Source.** Splitting the pane,
+  dragging the tab to another pane, or visiting another page and coming back reset it to
+  the default. The choice is now kept for the run; two panes on the same file can still
+  show source in one and the preview in the other.
+- **Changed — the canvas is called the canvas.** Its setting, its tooltips and "Remove from
+  canvas" no longer call it a board, which is the name of the task board.
+- **Changed — the language-server chip names the server.** "Start rust-analyzer" or "Start
+  TypeScript server", with the server in the tooltip and in the question asked before it
+  starts; a missing or failed server is named in the chip too.
+- **Fixed — the agents engine could be asked for every session's last words.** Two of its
+  addresses (for another app's Now page and timeline) read each session's conversation,
+  private sessions included. No Conduit screen used them; inside Conduit they are now
+  closed.
 - **Fixed — every diagram in a document on the phone was saved under the last one's name.**
   Each is now "diagram 1", "diagram 2" and so on. A document whose diagram library did not
   load says so under each diagram instead of showing bare code.
