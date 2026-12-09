@@ -209,7 +209,8 @@
 }
 .prose pre:hover .copy-code,
 .prose pre .copy-code:focus-visible,
-.prose pre .copy-code[data-copied] {
+.prose pre .copy-code[data-copied],
+.prose pre .copy-code[data-failed] {
   opacity: 1;
 }
 .prose pre .copy-code:hover {
@@ -220,6 +221,9 @@
 }
 .prose pre .copy-code[data-copied] {
   color: var(--green);
+}
+.prose pre .copy-code[data-failed] {
+  color: var(--red);
 }
 
 .prose blockquote {

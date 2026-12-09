@@ -317,6 +317,10 @@ All notable changes to Conduit are documented here. This project uses
   conversation: the history stays visible, and the next message continues where the room
   left off. Existing rooms are copied on launch. A room whose transcript was already deleted
   before this version cannot be recovered. Antigravity rooms are unchanged.
+- **Fixed — Copy and links in agent replies.** The Copy button on a code block in a hired
+  agent's, a service's or a Lead's reply now copies the block (and says so if it could not).
+  A link in a reply opens in your browser; no link there can move Conduit's own window any
+  more.
 
 ## 0.60.1 — 2026-12-08
 
