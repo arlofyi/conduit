@@ -548,7 +548,9 @@ export function createAppTools({
 
   return {
     for(speaker, reply) {
-      const attached = reply ? [writeArtifact(speaker, reply)] : [];
+      // Inside Conduit no screen shows a page an agent wrote, so nobody there is offered the tool:
+      // an agent that used it told the person about a card that never appeared.
+      const attached = reply && !embedded ? [writeArtifact(speaker, reply)] : [];
       // A connector works in its service. Of Rooms' own tools it only writes pages.
       if (speaker.kind === "connector") return attached.map(answeringRefusals);
 

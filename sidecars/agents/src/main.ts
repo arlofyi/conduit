@@ -1,5 +1,6 @@
 import { createChannelService } from "./chat/channelService";
 import { createVaultDocs } from "./conduit/vaultDocs";
+import { setPromptsHost } from "./leads/prompts";
 import { createConversationBus } from "./chat/conversationBus";
 import { createDirectChatService } from "./chat/directChatService";
 import { readConduitProjects } from "./conduit/readProjects";
@@ -74,7 +75,10 @@ async function main(): Promise<void> {
     // A service sends your browser back here once you have signed in. It never leaves this Mac.
     redirectUrl: `http://127.0.0.1:${config.port}${routes.connectorSignedIn()}`,
     connectorOf: (connectorId) => getConnector(db, connectorId),
+    appName: hostWords(config.embedded).app,
   });
+  // What agents are told follows where they run (leads/prompts.ts).
+  setPromptsHost(config.embedded);
   const connectors = createConnectors({ db, ledger, secrets, signIns, readTools, openInBrowser, words: hostWords(config.embedded) });
   const accessOf = createAccessOf(db, connectors);
 

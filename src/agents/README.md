@@ -28,6 +28,12 @@ Use only what `index.ts` exports: `AgentsProvider`, `AgentsSection`, `AgentView`
 | The Hire dialog says what an agent can do HERE | Inside Conduit an agent has no leads to ask and reads no repo (see `sidecars/agents/README.md`) |
 | `Avatar` centres its letter with grid, not flex | Conduit's WebKit drew the letter bottom-left in a small flex box (measured) |
 | Four DOM tests name `happy-dom` themselves | Rooms' suite runs in happy-dom; Conduit's default is node |
+| `lib/useProseClicks.ts` is mounted once in `AgentsProvider`; a link opens through Conduit's `open_external` and is never followed by the window (`lib/proseLink.ts`); Copy goes through `lib/copyText.ts` (`clipboard_write_text`) | Rooms opens links in its in-app browser, which was cut. Conduit's routes live in the address hash, so a followed link would change the page or replace the app |
+| `lib/conduitWords.ts` rewords the engine's failure sentences and "its own room" where they are drawn (`MessageGroup`, `HireDialog`, `MemoryTab`) | The engine says "The lead could not start." for a hired agent. Reworded here so the engine stays Rooms' text; a test fails when a sentence is no longer in the engine's source |
+| On-screen sentences that named rooms, tags, leads to ask or "this Mac" say what is true in Conduit (`HireDialog`, `InstructionsTab`, `PersonaTab`, `MemoryTab`, `SchedulesPage`, `CadenceField`, `ConnectDialog`) | No rooms and no tagging here; the engine runs on three systems |
+| `features/conversation/ConnectionLine.tsx` (+ `connectionWords.ts`) above the composer of an agent's, a service's and a Lead's chat | A reply that stopped because the engine went away said nothing |
+| `api/awayReplies.ts`, called from `api/workspaceEvents.ts` when the stream comes back | The unread mark was set only from a live event, so a reply that settled while the stream was down was never marked |
+| `useConnectedServices` keeps a service whose check failed, and gives `signInService` / `checkService` | Settings → MCP servers is the only place a service can be signed in to again or disconnected, so it must list every one |
 
 ## A project's Lead
 

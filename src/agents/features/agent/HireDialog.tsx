@@ -3,10 +3,10 @@ import {
   AGENT_INSTRUCTIONS_MAX_LENGTH,
   AGENT_NAME_MAX_LENGTH,
   PERSONA_MAX_LENGTH,
-  slugifyHandle,
   type Project,
   type ScheduleDraft,
 } from "@rooms/shared";
+import { conduitWords } from "@agents/lib/conduitWords";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useDraftAgent, useHireAgent } from '@agents/api/mutations';
 import { Button, LongField, Modal, Notice, Switch, TextField } from '@agents/components/ui';
@@ -100,7 +100,7 @@ function HireFlow({ onClose, onHired }: Omit<HireDialogProps, "open">) {
             value={name}
             maxLength={AGENT_NAME_MAX_LENGTH}
             placeholder="CTO"
-            hint={hasName ? `You will tag it as @${slugifyHandle(name)}.` : "A role or a name. You tag it with this."}
+            hint="A role or a name. It is how the agent is listed in the sidebar."
             onChange={(event) => setName(event.target.value)}
           />
 
@@ -118,13 +118,13 @@ function HireFlow({ onClose, onHired }: Omit<HireDialogProps, "open">) {
               tone="warn"
               actions={<Button onClick={() => setDocuments(BLANK)}>Write it myself</Button>}
             >
-              {draft.error.message}
+              {conduitWords(draft.error.message)}
             </Notice>
           )}
 
           <p className="tw:text-note tw:leading-normal tw:text-dim">
             Claude reads this and drafts the agent for you to edit: its instructions, its persona, and a schedule if
-            the job is one done regularly. A hired agent belongs to no project. It keeps its own notes and memory, and can search the web.
+            the job is one done regularly. A hired agent belongs to no project. It keeps its own notes and can search the web. With Ollama running on this computer it also remembers what was said.
           </p>
         </div>
 
@@ -165,7 +165,7 @@ function HireFlow({ onClose, onHired }: Omit<HireDialogProps, "open">) {
 
         <LongField
           label="Persona"
-          hint='What decides whether a message with no tag reaches it. One sentence, then "Ask me about:" and "Not mine:".'
+          hint='What the agent is for, in a few lines. One sentence, then "Ask me about:" and "Not mine:".'
           value={documents.persona}
           rows={6}
           maxLength={PERSONA_MAX_LENGTH}
@@ -177,7 +177,7 @@ function HireFlow({ onClose, onHired }: Omit<HireDialogProps, "open">) {
             <div className="tw:min-w-0 tw:flex-1">
               <h3 className="tw:text-ui tw:font-medium tw:text-bright">Works on a schedule</h3>
               <p className="tw:pt-0.5 tw:text-note tw:leading-normal tw:text-mid">
-                It does a piece of work by itself, on a clock, and reports in its room. You can add more later.
+                It does a piece of work by itself, on a clock, and reports in its chat. You can add more later.
               </p>
             </div>
             <Switch
@@ -194,7 +194,7 @@ function HireFlow({ onClose, onHired }: Omit<HireDialogProps, "open">) {
           )}
         </section>
 
-        {hire.error && <Notice tone="error">{hire.error.message}</Notice>}
+        {hire.error && <Notice tone="error">{conduitWords(hire.error.message)}</Notice>}
       </div>
 
       <DialogFooter>

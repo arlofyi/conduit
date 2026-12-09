@@ -353,6 +353,19 @@ All notable changes to Conduit are documented here. This project uses
   search now goes to that line: the editor selects it in Live Preview and Source, and
   Reading mode scrolls to the paragraph that holds it (or the heading above it) and marks it
   for a moment. A note that is already open is shown in its own tab, not a second one.
+- **Fixed — a hired agent is told what it can do in Conduit.** A hired agent and a connected
+  service were still briefed as if they were in Conduit Rooms: told to start sessions, ask a
+  project's lead and make pages with tools they do not have here. They are now told what
+  they have: the web, their notes and memory, the task tracker, and your notes when Settings
+  → Docs lets hired agents in. The page-writing tool is no longer offered, because no screen
+  showed what it made.
+- **Fixed — wording left over from Conduit Rooms.** Sentences in the Agents screens that
+  spoke of rooms, tagging, asking a lead or "this Mac" now say what is true in Conduit, on
+  all three systems. A failed reply from a hired agent or a service no longer says "The lead
+  could not start", and a service's own sign-in page names Conduit.
+- **Fixed — what memory needs is said plainly.** The Hire dialog promised every agent a
+  memory. An agent's memory needs Ollama running on this computer; without it nothing new is
+  remembered. The dialog and the Memory tab now say so.
 
 ## 0.60.1 — 2026-12-08
 
