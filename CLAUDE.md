@@ -1417,6 +1417,20 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
   A dev build launched from a terminal inside the installed Conduit inherits that app's
   `CONDUIT_HOOK_*` env; `build_script` now exports `CONDUIT_HOOK_ENDPOINT` so its sessions'
   hooks still reach the dev build, not the installed one.
+- **A phone send answers whether it went out, and the screen must act on it.**
+  `BridgeClient.send` is false unless the socket is open; `prompt`, `interrupt`, `spawn` and
+  `wake` in `LiveProvider` pass that on. Never write a local result ("Interrupted by you"),
+  clear a draft or close a sheet for a frame that was not sent; a row that sends is off with
+  the reason while not connected (`logic/sessionSheet.ts controlRow`). Polls (`list`,
+  `ports`) and frames re-sent on every connect (`attach`, the root chat open) may ignore it.
+- **The session sheet's Start is `attach`**, which the desktop answers by starting a session
+  with no process; Restart is `sessionaction stop`, then `attach` once the list shows it
+  stopped (`lifecycleStep`). There is no phone `start` or `restart` frame. Delete is
+  `sessionaction delete`.
+- **A sudo request is on the phone's screen only while connected** (`logic/sudo.ts
+  sudoOnScreen`): the list is cleared when the socket leaves ready and the next
+  `sudoPending` snapshot restores it. Android back and "Not now" set a request aside;
+  neither may ever send Deny.
 - **The phone app runs on Android too.** Icons go through `androidSymbols.ts` (SF Symbol ->
   Material Symbol); its keys are the only type `Icon`/`GlassCircle`/`SheetRow` accept, so an
   icon with no Android equivalent fails `tsc` instead of rendering blank. The chat applies
