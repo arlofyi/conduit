@@ -1,6 +1,12 @@
 //! The files an app plugin's approval covers beyond main/styles/skills, and the rule that a
 //! program run from the plugin folder must be one of them. Pure helpers plus one safe reader.
 //!
+//! `${pluginDir}` alone (the folder) is refused in a program's command, args and env values:
+//! `node ${pluginDir}` would run an unlisted `index.js`, and a search path such as `NODE_PATH`
+//! or `PYTHONPATH` set to the folder would load unlisted files. A program that needs the
+//! folder reads `CONDUIT_PLUGIN_DIR` from its environment (set for a service and for a
+//! contributed stdio MCP server). For the same reason a program's env may not set `PATH`.
+//!
 //! What the rule does NOT cover: a literal absolute path typed into an argument or env value
 //! (only `${pluginDir}` references are checked), and files a covered program reads or runs at
 //! run time (the program is approved; what it opens afterwards is not).
@@ -80,6 +86,9 @@ pub fn uncovered(
     files: &[String],
 ) -> Vec<String> {
     let mut out = Vec::new();
+    if env.keys().any(|k| k.eq_ignore_ascii_case("PATH")) {
+        out.push(format!("{what} may not set PATH"));
+    }
     for v in std::iter::once(command)
         .chain(args.iter().map(String::as_str))
         .chain(env.values().map(String::as_str))
@@ -87,6 +96,10 @@ pub fn uncovered(
         match plugin_ref(v) {
             Ok(PluginRef::File(p)) if !files.contains(&p) => out.push(format!(
                 "{what} names {PLUGIN_DIR_VAR}/{p}, which is not listed in \"files\""
+            )),
+            Ok(PluginRef::Folder) => out.push(format!(
+                "{what} names {PLUGIN_DIR_VAR} itself; name a file listed in \"files\" \
+                 (the folder is in the CONDUIT_PLUGIN_DIR environment variable)"
             )),
             Err(e) => out.push(format!("{what}: {e}")),
             _ => {}
@@ -312,7 +325,14 @@ mod tests {
         assert!(u("node", &["${pluginDir}/svc.js"], &none, &["svc.js"]).is_empty());
         let env = BTreeMap::from([("P".to_string(), "${pluginDir}/c.json".to_string())]);
         assert_eq!(u("node", &[], &env, &[]).len(), 1);
-        assert!(u("node", &["${pluginDir}"], &none, &[]).is_empty());
+        // The folder itself is never a covered value (it would run an unlisted index.js).
+        assert_eq!(
+            u("node", &["${pluginDir}"], &none, &[]),
+            vec![
+                "service names ${pluginDir} itself; name a file listed in \"files\" \
+                  (the folder is in the CONDUIT_PLUGIN_DIR environment variable)"
+            ]
+        );
         assert!(!u("node", &["--c=${pluginDir}/x"], &none, &["x"]).is_empty());
         for cmd in [
             "/usr/bin/node",
@@ -349,6 +369,43 @@ mod tests {
                 "{cmd}"
             );
         }
+    }
+
+    #[test]
+    fn the_bare_folder_is_refused_in_args_and_env() {
+        let none = BTreeMap::new();
+        let folder = |what: &str| {
+            format!(
+                "{what} names ${{pluginDir}} itself; name a file listed in \"files\" \
+                 (the folder is in the CONDUIT_PLUGIN_DIR environment variable)"
+            )
+        };
+        let env = BTreeMap::from([("NODE_PATH".to_string(), "${pluginDir}".to_string())]);
+        for what in ["service", "MCP server srv"] {
+            assert_eq!(
+                program_problems(what, "node", &strs(&["${pluginDir}"]), &none, &[]),
+                vec![folder(what)]
+            );
+            assert_eq!(
+                program_problems(what, "node", &[], &env, &[]),
+                vec![folder(what)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_program_may_not_set_path() {
+        for key in ["PATH", "Path", "path"] {
+            let env = BTreeMap::from([(key.to_string(), "/usr/bin".to_string())]);
+            for what in ["service", "MCP server srv"] {
+                assert_eq!(
+                    program_problems(what, "node", &[], &env, &[]),
+                    vec![format!("{what} may not set PATH")]
+                );
+            }
+        }
+        let env = BTreeMap::from([("PATHS".to_string(), "x".to_string())]);
+        assert!(program_problems("service", "node", &[], &env, &[]).is_empty());
     }
 
     #[test]

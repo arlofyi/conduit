@@ -25,10 +25,23 @@
 //! process tree is ended with `taskkill /T /F` after `ctl` is released (`jobs::kill_tree`,
 //! as `plugin_proc` does), which leaves the same millisecond window `plugin_proc` accepts.
 //!
-//! Conduit's death: the service's stdin is a pipe whose write end only Conduit holds (std
-//! pipes are close-on-exec, and `close_inherited_fds` runs before every exec), so a
-//! well-behaved service exits on end of input. Nothing relies on that: every quit path calls
-//! `stop_all_now`, which SIGKILLs each group.
+//! Quit and update: every quit path and `prepare_for_update` call `stop_all_now`, which sets
+//! `closed` and SIGKILLs every group, including a service that is mid-stop (it stays in
+//! `Registry::stopping` until its stop returns). `closed` is checked by `start_service`
+//! under the `entries` lock, by the supervisor before every start, and again under `ctl`
+//! right after a spawn, so nothing can start once it is set.
+//!
+//! Conduit's death WITHOUT a quit path (a crash, SIGKILL, power loss): the service is in its
+//! own process group, and nothing ends it except its own reaction. Its stdin is a pipe whose
+//! write end only Conduit held (std pipes are close-on-exec, and `close_inherited_fds` runs
+//! before every exec), so it sees end of input: a service SHOULD exit on stdin EOF. It also
+//! gets `CONDUIT_PARENT_PID` to watch. On Linux the kernel is asked as well
+//! (`PR_SET_PDEATHSIG` = SIGKILL, which fires when the supervisor THREAD that spawned it
+//! ends; that thread lives until the child is reaped). There is no startup sweep, so a
+//! relaunch after a crash can run a second copy beside a survivor that ignores all three.
+//!
+//! The window between hashing the files (`wanted`/`still_wanted`) and the exec is inherent:
+//! a file replaced in those milliseconds runs unapproved once; the next check stops it.
 //!
 //! Nothing here logs a line, stderr, an argument or an environment value: `diag` lines carry
 //! the plugin id and a state.
@@ -61,6 +74,9 @@ pub const FAIL_EXITS: usize = 5;
 pub const FAIL_WINDOW_MS: u64 = 300_000;
 pub const STOP_GRACE_MS: u64 = 3_000;
 pub const RECHECK_SECS: u64 = 30;
+/// Line events one service may send per second; lines over it are counted in
+/// `dropped_lines` (they still reach `Recent`).
+pub const MAX_LINES_PER_SEC: u32 = 200;
 /// Lines `send` may have waiting for a service that has not read them yet. Over either
 /// bound `send` fails with `NOT_READING`, so a service that never reads its stdin cannot
 /// hang the caller or grow Conduit's memory (256 lines of at most 1 MiB would be 256 MiB;
@@ -228,8 +244,8 @@ impl LineSplitter {
     }
 }
 
-/// PURE. Keeps the newest lines within both limits (a contiguous suffix of the stream: a
-/// line larger than the byte limit leaves the ring empty rather than leaving a gap).
+/// PURE. Keeps the newest lines within both limits. A single line larger than the byte
+/// limit is skipped (not kept), and the lines already kept stay.
 pub struct Recent {
     max_lines: usize,
     max_bytes: usize,
@@ -249,8 +265,6 @@ impl Recent {
 
     pub fn push(&mut self, line: String) {
         if line.len() > self.max_bytes || self.max_lines == 0 {
-            self.lines.clear();
-            self.bytes = 0;
             return;
         }
         self.bytes += line.len();
@@ -304,6 +318,91 @@ impl Tail {
 
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+}
+
+/// PURE. At most `max` events per one-second window (by the caller's clock, in ms).
+pub struct RateLimit {
+    max: u32,
+    window_start: u64,
+    count: u32,
+}
+
+impl RateLimit {
+    pub fn new(max: u32) -> Self {
+        RateLimit {
+            max,
+            window_start: 0,
+            count: 0,
+        }
+    }
+
+    pub fn allow(&mut self, now_ms: u64) -> bool {
+        if self.count == 0 || now_ms.saturating_sub(self.window_start) >= 1000 {
+            self.window_start = now_ms;
+            self.count = 0;
+        }
+        if self.count < self.max {
+            self.count += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// PURE. Coalesces requests for one background job: `request` answers true when the caller
+/// must start a worker; while one runs, any number of requests leave exactly one more run
+/// pending, which `done` hands back to the worker.
+#[derive(Default)]
+pub struct Coalescer {
+    state: Mutex<(bool, bool)>, // (running, pending)
+}
+
+impl Coalescer {
+    pub fn request(&self) -> bool {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.0 {
+            s.1 = true;
+            false
+        } else {
+            s.0 = true;
+            true
+        }
+    }
+
+    /// Called by the worker after each run: true = run once more.
+    pub fn done(&self) -> bool {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.1 {
+            s.1 = false;
+            true
+        } else {
+            s.0 = false;
+            false
+        }
+    }
+}
+
+/// What the last full `wanted` pass saw.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LastPass {
+    pub enabled: std::collections::BTreeSet<String>,
+    pub any_service: bool,
+}
+
+/// PURE. Whether the periodic re-check must do a full (disk-reading) pass. It may skip only
+/// when nothing is registered, the enabled plugins are the ones the last pass saw, and none
+/// of them declared a service.
+pub fn recheck_needed(
+    registered: bool,
+    last: Option<&LastPass>,
+    enabled_now: &std::collections::BTreeSet<String>,
+) -> bool {
+    match last {
+        _ if registered => true,
+        None => true,
+        Some(l) => l.any_service || &l.enabled != enabled_now,
     }
 }
 
@@ -384,16 +483,38 @@ struct Service {
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
+#[derive(Default)]
+struct Registry {
+    live: HashMap<String, Arc<Service>>,
+    /// Taken out of `live` and being stopped: still reachable by `stop_all_now` until the
+    /// stop returns.
+    stopping: Vec<Arc<Service>>,
+}
+
 pub struct Services {
     emit: Emit,
     timings: Timings,
     still_wanted: StillWanted,
     path: PathFn,
-    entries: Mutex<HashMap<String, Arc<Service>>>,
+    queue_lines: usize,
+    entries: Mutex<Registry>,
     sync_lock: Mutex<()>,
     /// Set by `stop_all_now`: nothing starts again in this run.
-    closed: AtomicBool,
+    closed: Arc<AtomicBool>,
+    /// Ids whose `failed` entry the next sync drops (re-approval, enabling).
+    resets: Mutex<std::collections::BTreeSet<String>>,
+    /// One background sync at a time, at most one more pending (`sync_soon`).
+    pub(crate) coalescer: Coalescer,
+    last_pass: Mutex<Option<LastPass>>,
     base: Instant,
+}
+
+impl Drop for Services {
+    /// A registry that goes away takes its services with it (in tests, a failed assertion
+    /// must not leave a `sleep 300` behind).
+    fn drop(&mut self) {
+        self.stop_all_now();
+    }
 }
 
 fn default_path() -> PathFn {
@@ -418,11 +539,34 @@ impl Services {
             timings,
             still_wanted: Arc::new(|_, _| true),
             path: default_path(),
-            entries: Mutex::new(HashMap::new()),
+            queue_lines: MAX_QUEUED_LINES,
+            entries: Mutex::new(Registry::default()),
             sync_lock: Mutex::new(()),
-            closed: AtomicBool::new(false),
+            closed: Arc::new(AtomicBool::new(false)),
+            resets: Mutex::new(Default::default()),
+            coalescer: Coalescer::default(),
+            last_pass: Mutex::new(None),
             base: Instant::now(),
         }
+    }
+
+    /// At most `n` lines waiting for the service's stdin (default `MAX_QUEUED_LINES`).
+    pub fn with_queue_lines(mut self, n: usize) -> Self {
+        self.queue_lines = n;
+        self
+    }
+
+    /// The next sync drops a `failed` entry for `id`, so it starts afresh. Never blocks.
+    pub fn reset(&self, id: &str) {
+        self.resets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string());
+    }
+
+    /// Whether nothing can start again (after `stop_all_now`).
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// The re-check asked before every (re)start (in the app: `still_runnable`).
@@ -431,17 +575,31 @@ impl Services {
         self
     }
 
-    fn entries(&self) -> MutexGuard<'_, HashMap<String, Arc<Service>>> {
+    fn entries(&self) -> MutexGuard<'_, Registry> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn get(&self, id: &str) -> Option<Arc<Service>> {
-        self.entries().get(id).cloned()
+        self.entries().live.get(id).cloned()
     }
 
     /// Whether any service is registered (running, backing off or failed).
     pub fn has_any(&self) -> bool {
-        !self.entries().is_empty()
+        !self.entries().live.is_empty()
+    }
+
+    /// Takes `id` out of `live` into `stopping` (one critical section, so `stop_all_now`
+    /// always sees it), stops it, then forgets it.
+    fn remove_and_stop(&self, id: &str) -> Option<Wanted> {
+        let svc = {
+            let mut reg = self.entries();
+            let svc = reg.live.remove(id)?;
+            reg.stopping.push(svc.clone());
+            svc
+        };
+        self.stop_service(&svc);
+        self.entries().stopping.retain(|s| !Arc::ptr_eq(s, &svc));
+        Some(svc.wanted.clone())
     }
 
     pub fn sync(&self, wanted: Vec<Wanted>) {
@@ -456,17 +614,33 @@ impl Services {
             return;
         }
         let wanted = wanted();
+        // A `failed` entry asked to be reset, and a supervisor that ended because
+        // `still_wanted` said no (finished, not failed), do not count as running: the plan
+        // starts them afresh if they are wanted now.
+        let resets = std::mem::take(&mut *self.resets.lock().unwrap_or_else(|e| e.into_inner()));
+        let gone: Vec<String> = self
+            .entries()
+            .live
+            .iter()
+            .filter(|(id, s)| {
+                let c = s.shared.lock();
+                let failed = c.status.state == "failed";
+                (c.finished && !failed) || (failed && resets.contains(*id))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &gone {
+            self.remove_and_stop(id);
+        }
         let running: BTreeMap<String, String> = self
             .entries()
+            .live
             .iter()
             .map(|(id, s)| (id.clone(), s.wanted.hash.clone()))
             .collect();
         let p = plan(&running, &wanted);
         for id in p.stop.iter().chain(p.restart.iter()) {
-            let removed = self.entries().remove(id);
-            if let Some(svc) = removed {
-                self.stop_service(&svc);
-            }
+            self.remove_and_stop(id);
         }
         for id in p.start.iter().chain(p.restart.iter()) {
             if let Some(w) = wanted.iter().find(|w| &w.id == id) {
@@ -478,10 +652,7 @@ impl Services {
     /// Stops one plugin's service and forgets it (before its folder is removed).
     pub fn stop(&self, id: &str) {
         let _g = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let removed = self.entries().remove(id);
-        if let Some(svc) = removed {
-            self.stop_service(&svc);
-        }
+        self.remove_and_stop(id);
     }
 
     pub fn status(&self, id: &str) -> Status {
@@ -518,7 +689,7 @@ impl Services {
         if c.stop || c.child.is_none() {
             return Err(NOT_RUNNING.into());
         }
-        if c.queue.len() >= MAX_QUEUED_LINES || c.queued_bytes + line.len() > MAX_QUEUED_BYTES {
+        if c.queue.len() >= self.queue_lines || c.queued_bytes + line.len() > MAX_QUEUED_BYTES {
             return Err(NOT_READING.into());
         }
         c.queued_bytes += line.len();
@@ -535,10 +706,8 @@ impl Services {
         if self.closed.load(Ordering::SeqCst) {
             return Err(NOT_RUNNING.into());
         }
-        let removed = self.entries().remove(id);
-        let svc = removed.ok_or(NO_SERVICE)?;
-        self.stop_service(&svc);
-        self.start_service(svc.wanted.clone());
+        let wanted = self.remove_and_stop(id).ok_or(NO_SERVICE)?;
+        self.start_service(wanted);
         Ok(())
     }
 
@@ -546,7 +715,14 @@ impl Services {
     /// Returns without waiting; nothing is started again in this run.
     pub fn stop_all_now(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        let all: Vec<Arc<Service>> = self.entries().values().cloned().collect();
+        let all: Vec<Arc<Service>> = {
+            let reg = self.entries();
+            reg.live
+                .values()
+                .chain(reg.stopping.iter())
+                .cloned()
+                .collect()
+        };
         #[cfg(windows)]
         let mut pids = Vec::new();
         for svc in &all {
@@ -584,6 +760,21 @@ impl Services {
             }),
             cv: Condvar::new(),
         });
+        let svc = Arc::new(Service {
+            wanted: wanted.clone(),
+            shared: shared.clone(),
+            thread: Mutex::new(None),
+        });
+        // Registered BEFORE its thread exists, and only while not closed, both under the
+        // `entries` lock: `stop_all_now` either sees it or ran before (and then it is not
+        // started at all).
+        {
+            let mut reg = self.entries();
+            if self.closed.load(Ordering::SeqCst) {
+                return;
+            }
+            reg.live.insert(wanted.id.clone(), svc.clone());
+        }
         let sup = Supervisor {
             shared: shared.clone(),
             wanted: wanted.clone(),
@@ -591,30 +782,22 @@ impl Services {
             timings: self.timings,
             still_wanted: self.still_wanted.clone(),
             path: self.path.clone(),
+            closed: self.closed.clone(),
             base: self.base,
         };
         let handle = std::thread::Builder::new()
             .name(format!("plugin-service-{}", wanted.id))
             .spawn(move || sup.run());
-        let handle = match handle {
-            Ok(h) => Some(h),
+        match handle {
+            Ok(h) => *svc.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(h),
             Err(_) => {
                 crate::diag::warn(
                     "plugins",
                     format!("service {}: could not start its supervisor", wanted.id),
                 );
                 shared.lock().finished = true;
-                None
             }
-        };
-        self.entries().insert(
-            wanted.id.clone(),
-            Arc::new(Service {
-                wanted,
-                shared,
-                thread: Mutex::new(handle),
-            }),
-        );
+        }
     }
 
     /// TERM the group, KILL after the grace, then wait (bounded) for the supervisor.
@@ -731,10 +914,15 @@ struct Supervisor {
     timings: Timings,
     still_wanted: StillWanted,
     path: PathFn,
+    closed: Arc<AtomicBool>,
     base: Instant,
 }
 
 impl Supervisor {
+    fn closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
     fn now(&self) -> u64 {
         self.base.elapsed().as_millis() as u64
     }
@@ -758,7 +946,7 @@ impl Supervisor {
         let mut quick: u32 = 0;
         let mut first = true;
         loop {
-            if self.shared.lock().stop {
+            if self.shared.lock().stop || self.closed() {
                 break;
             }
             // Re-checked before EVERY start: a file edited while the service backed off is
@@ -857,8 +1045,9 @@ impl Supervisor {
         let pid = child.id();
         let run = {
             let mut c = self.shared.lock();
-            if c.stop {
-                // Stopped while it was being spawned: it never becomes visible.
+            if c.stop || self.closed() {
+                // Stopped (or Conduit quitting) while it was being spawned: it never
+                // becomes visible.
                 #[cfg(unix)]
                 kill_group(&child, libc::SIGKILL);
                 drop(c);
@@ -880,7 +1069,10 @@ impl Supervisor {
         let mut threads = Vec::new();
         if let Some(out) = stdout {
             let (shared, emit) = (self.shared.clone(), self.emit.clone());
-            threads.push(std::thread::spawn(move || read_lines(out, &shared, &emit)));
+            let base = self.base;
+            threads.push(std::thread::spawn(move || {
+                read_lines(out, &shared, &emit, base)
+            }));
         }
         if let Some(err) = stderr {
             let shared = self.shared.clone();
@@ -924,7 +1116,7 @@ impl Supervisor {
 
 /// The service's command: no shell, the user's home as working directory (so a plugin
 /// file can only be named as `${pluginDir}/<listed file>`, which validation checks), the
-/// manifest's env after expansion, then Conduit's three variables (which win).
+/// manifest's env after expansion, then Conduit's own variables (which win).
 fn build(w: &Wanted, path: &PathFn) -> Result<std::process::Command, String> {
     let expand = |s: &str| crate::plugin_agent::expand_plugin_dir(s, &w.dir);
     let mut env: HashMap<String, String> = w
@@ -943,6 +1135,7 @@ fn build(w: &Wanted, path: &PathFn) -> Result<std::process::Command, String> {
         "CONDUIT_PLUGIN_DIR".into(),
         w.dir.to_string_lossy().into_owned(),
     );
+    env.insert("CONDUIT_PARENT_PID".into(), std::process::id().to_string());
     env.insert(
         "CONDUIT_PLUGIN_DATA".into(),
         w.dir.join("data.json").to_string_lossy().into_owned(),
@@ -955,13 +1148,40 @@ fn build(w: &Wanted, path: &PathFn) -> Result<std::process::Command, String> {
     let cwd = dirs::home_dir()
         .filter(|h| h.is_dir())
         .unwrap_or_else(|| w.dir.clone());
-    crate::plugin_proc::build_command(&expand(&w.spec.command), &args, &opts, &cwd, child_path)
+    #[allow(unused_mut)] // only Linux adds to it
+    let mut cmd = crate::plugin_proc::build_command(
+        &expand(&w.spec.command),
+        &args,
+        &opts,
+        &cwd,
+        child_path,
+    )?;
+    // Linux: the kernel SIGKILLs the service when the thread that spawned it ends (the
+    // supervisor thread, which outlives the child), including when Conduit dies. Added as a
+    // SECOND pre_exec hook (std runs them in order), so stage 3's builder is unchanged.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent = std::process::id() as libc::pid_t;
+        // SAFETY: prctl and getppid are async-signal-safe.
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                if libc::getppid() != parent {
+                    return Err(std::io::Error::other("Conduit is gone"));
+                }
+                Ok(())
+            });
+        }
+    }
+    Ok(cmd)
 }
 
 /// stdout: one chunk at a time, each line to the ring and the sink before the next read,
 /// so a flood is held back by the pipe, not buffered here.
-fn read_lines(mut pipe: impl Read, shared: &Shared, emit: &Emit) {
+fn read_lines(mut pipe: impl Read, shared: &Shared, emit: &Emit, base: Instant) {
     let mut split = LineSplitter::new(MAX_LINE_BYTES);
+    let mut rate = RateLimit::new(MAX_LINES_PER_SEC);
     let mut buf = vec![0u8; CHUNK_BYTES];
     let mut seen_dropped = 0;
     loop {
@@ -976,8 +1196,17 @@ fn read_lines(mut pipe: impl Read, shared: &Shared, emit: &Emit) {
             shared.lock().status.dropped_lines += dropped;
         }
         for line in lines {
-            shared.lock().recent.push(line.clone());
-            emit(json!({ "id": shared.id, "kind": "line", "line": line }));
+            let allowed = rate.allow(base.elapsed().as_millis() as u64);
+            {
+                let mut c = shared.lock();
+                c.recent.push(line.clone());
+                if !allowed {
+                    c.status.dropped_lines += 1;
+                }
+            }
+            if allowed {
+                emit(json!({ "id": shared.id, "kind": "line", "line": line }));
+            }
         }
     }
 }
@@ -1020,6 +1249,14 @@ fn write_lines(mut pipe: ChildStdin, shared: &Shared, run: u64) {
 
 // ---- what should run ----
 
+/// Whether an enabled record's manifest declares a service (cheap: the manifest only).
+fn declares_service(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("manifest.json"))
+        .ok()
+        .and_then(|t| parse_manifest(&t).ok())
+        .is_some_and(|m| is_app_runtime(&m) && m.service.is_some())
+}
+
 /// One enabled record's service, read from the very bundle whose hash `may_run` checks.
 fn wanted_one(plugins_dir: &Path, rec: &PluginRecord) -> Option<Wanted> {
     if !rec.enabled || !is_valid_id(&rec.id) {
@@ -1027,8 +1264,7 @@ fn wanted_one(plugins_dir: &Path, rec: &PluginRecord) -> Option<Wanted> {
     }
     let dir = plugins_dir.join(&rec.id);
     // Cheap first look: only an app plugin that names a service is read further.
-    let quick = parse_manifest(&std::fs::read_to_string(dir.join("manifest.json")).ok()?).ok()?;
-    if !is_app_runtime(&quick) || quick.service.is_none() {
+    if !declares_service(&dir) {
         return None;
     }
     let bundle = read_bundle(&dir).ok()?;
@@ -1045,15 +1281,54 @@ fn wanted_one(plugins_dir: &Path, rec: &PluginRecord) -> Option<Wanted> {
 
 /// What should run now: empty in safe mode; reads the bundles of enabled plugins.
 pub fn wanted(store: &Store) -> Vec<Wanted> {
-    if crate::plugin_app::safe_mode() {
-        return Vec::new();
-    }
+    scan(store).0
+}
+
+fn enabled_ids(store: &Store) -> std::collections::BTreeSet<String> {
+    store
+        .list_plugins()
+        .into_iter()
+        .filter(|r| r.enabled)
+        .map(|r| r.id)
+        .collect()
+}
+
+/// `wanted`, plus what the pass saw (for the re-check's skip rule).
+fn scan(store: &Store) -> (Vec<Wanted>, LastPass) {
     let records = store.list_plugins();
-    if !records.iter().any(|r| r.enabled) {
-        return Vec::new();
+    let enabled: std::collections::BTreeSet<String> = records
+        .iter()
+        .filter(|r| r.enabled)
+        .map(|r| r.id.clone())
+        .collect();
+    if crate::plugin_app::safe_mode() || enabled.is_empty() {
+        return (
+            Vec::new(),
+            LastPass {
+                enabled,
+                any_service: false,
+            },
+        );
     }
     let dir = crate::plugins::plugins_dir();
-    records.iter().filter_map(|r| wanted_one(&dir, r)).collect()
+    let mut any_service = false;
+    let mut out = Vec::new();
+    for r in records.iter().filter(|r| r.enabled && is_valid_id(&r.id)) {
+        if !declares_service(&dir.join(&r.id)) {
+            continue;
+        }
+        any_service = true;
+        if let Some(w) = wanted_one(&dir, r) {
+            out.push(w);
+        }
+    }
+    (
+        out,
+        LastPass {
+            enabled,
+            any_service,
+        },
+    )
 }
 
 /// The production `still_wanted`: the plugin still passes `may_run` and its files still
@@ -1073,13 +1348,39 @@ pub fn sync_now(app: &AppHandle) {
         return;
     };
     let store = app.state::<Arc<Store>>().inner().clone();
-    services.sync_from(|| wanted(&store));
+    services.sync_from(|| {
+        let (w, pass) = scan(&store);
+        *services.last_pass.lock().unwrap_or_else(|e| e.into_inner()) = Some(pass);
+        w
+    });
 }
 
-/// `sync_now` on its own thread, for commands that must not wait on a stop.
+/// `sync_now` on its own thread, for commands that must not wait on a stop. Coalesced: a
+/// burst of calls while one runs costs at most one more sync after it.
 pub fn sync_soon(app: &AppHandle) {
+    let Some(services) = app.try_state::<Arc<Services>>() else {
+        return;
+    };
+    if !services.coalescer.request() {
+        return;
+    }
+    let services = services.inner().clone();
     let app = app.clone();
-    std::thread::spawn(move || sync_now(&app));
+    std::thread::spawn(move || loop {
+        sync_now(&app);
+        if !services.coalescer.done() {
+            break;
+        }
+    });
+}
+
+/// `sync_soon` after dropping a `failed` entry for `id` (re-approval, enabling): the plugin
+/// gets a fresh start.
+pub fn reset_and_sync_soon(app: &AppHandle, id: &str) {
+    if let Some(services) = app.try_state::<Arc<Services>>() {
+        services.reset(id);
+    }
+    sync_soon(app);
 }
 
 /// Stops one plugin's service and waits for it (before its folder is deleted).
@@ -1117,11 +1418,17 @@ pub fn start(app: &AppHandle) {
             sync_now(&app);
             loop {
                 std::thread::sleep(Duration::from_secs(RECHECK_SECS));
-                if services.closed.load(Ordering::SeqCst) {
+                if services.is_closed() {
                     return;
                 }
-                // No disk read at all while no plugin is on and nothing runs.
-                if services.has_any() || store.list_plugins().iter().any(|r| r.enabled) {
+                // No disk read at all while nothing runs and no enabled plugin declared a
+                // service at the last pass (a command-driven sync always reads).
+                let last = services
+                    .last_pass
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if recheck_needed(services.has_any(), last.as_ref(), &enabled_ids(&store)) {
                     sync_now(&app);
                 }
             }
@@ -1321,6 +1628,72 @@ mod tests {
         r.push("bbbb".into());
         r.push("cccc".into());
         assert_eq!(r.all(), vec!["bbbb", "cccc"]);
+    }
+
+    #[test]
+    fn recent_skips_a_line_over_the_byte_limit_and_keeps_the_rest() {
+        let mut r = Recent::new(10, 10);
+        r.push("aaaa".into());
+        r.push("x".repeat(11));
+        r.push("bbbb".into());
+        assert_eq!(r.all(), vec!["aaaa", "bbbb"]);
+    }
+
+    #[test]
+    fn rate_limit_allows_max_per_second() {
+        assert_eq!(MAX_LINES_PER_SEC, 200);
+        let mut l = RateLimit::new(3);
+        assert!(l.allow(1000) && l.allow(1100) && l.allow(1900));
+        assert!(!l.allow(1999));
+        // A new second.
+        assert!(l.allow(2000));
+        assert!(l.allow(2001) && l.allow(2002));
+        assert!(!l.allow(2003));
+    }
+
+    #[test]
+    fn coalescer_runs_at_most_one_more() {
+        let c = Coalescer::default();
+        assert!(c.request(), "the first request starts a worker");
+        for _ in 0..10 {
+            assert!(!c.request(), "a burst starts no second worker");
+        }
+        assert!(c.done(), "one more run is pending");
+        assert!(!c.done(), "and only one");
+        assert!(c.request(), "idle again: the next request starts a worker");
+    }
+
+    #[test]
+    fn recheck_reads_only_when_it_could_matter() {
+        use std::collections::BTreeSet;
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+        let quiet = LastPass {
+            enabled: ids(&["a"]),
+            any_service: false,
+        };
+        assert!(!recheck_needed(false, Some(&quiet), &ids(&["a"])));
+        assert!(
+            recheck_needed(true, Some(&quiet), &ids(&["a"])),
+            "something runs"
+        );
+        assert!(
+            recheck_needed(false, Some(&quiet), &ids(&["a", "b"])),
+            "set changed"
+        );
+        assert!(recheck_needed(false, None, &ids(&[])), "never scanned");
+        let with = LastPass {
+            enabled: ids(&["a"]),
+            any_service: true,
+        };
+        assert!(
+            recheck_needed(false, Some(&with), &ids(&["a"])),
+            "a service is declared"
+        );
+        let none = LastPass::default();
+        assert!(
+            !recheck_needed(false, Some(&none), &ids(&[])),
+            "nothing enabled"
+        );
     }
 
     #[test]

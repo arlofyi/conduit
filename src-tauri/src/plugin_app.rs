@@ -135,8 +135,9 @@ pub fn approve_app_plugin(
         r.enabled = true;
     });
     crate::plugin_agent::invalidate();
-    // A new approval may start, or (new hash) restart, the plugin's service.
-    crate::plugin_service::sync_soon(&app);
+    // A new approval may start, or (new hash) restart, the plugin's service; a `failed`
+    // one starts afresh.
+    crate::plugin_service::reset_and_sync_soon(&app, &id);
     Ok(())
 }
 

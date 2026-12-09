@@ -268,3 +268,133 @@ fn not_started_again_once_no_longer_wanted() {
     assert_eq!(s.status("svc").restarts, 0);
     s.sync(vec![]);
 }
+
+/// Ignores TERM (and so does its background child), prints the child's pid then its own.
+const DEAF: &str = "trap '' TERM; sleep 300 & echo $!; echo $$; while :; do sleep 1; done";
+
+fn deaf_pids(events: &Events) -> (u32, u32) {
+    assert!(eventually(5, || lines(events).len() >= 2));
+    let l = lines(events);
+    (l[0].parse().unwrap(), l[1].parse().unwrap())
+}
+
+#[test]
+fn a_service_that_ignores_term_is_killed_after_the_grace() {
+    let fx = fx();
+    let s = services(&fx, short()); // 500 ms grace
+    s.sync(vec![wanted(&fx, "h1", DEAF)]);
+    let (child, shell) = deaf_pids(&fx.events);
+    let t = Instant::now();
+    s.sync(vec![]);
+    let took = t.elapsed();
+    assert!(
+        took >= Duration::from_millis(400),
+        "returned before the grace: {took:?}"
+    );
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(eventually(5, || !alive(child) && !alive(shell)));
+}
+
+#[test]
+fn stop_all_now_during_a_restart_in_its_grace_leaves_nothing_alive() {
+    let fx = fx();
+    let s = Arc::new(services(
+        &fx,
+        Timings {
+            stop_grace_ms: 3_000,
+            ..short()
+        },
+    ));
+    s.sync(vec![wanted(&fx, "h1", DEAF)]);
+    let (child, shell) = deaf_pids(&fx.events);
+    let r = s.clone();
+    let restarting = std::thread::spawn(move || r.restart("svc"));
+    // Inside the restart's grace: TERM was ignored, the stop is waiting.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(alive(shell));
+    s.stop_all_now();
+    let _ = restarting.join().unwrap();
+    assert!(eventually(5, || !alive(child) && !alive(shell)));
+    // The restart started nothing after the quit.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(lines(&fx.events).len(), 2);
+    assert_eq!(s.status("svc").state, "off");
+}
+
+#[test]
+fn a_slow_sync_across_stop_all_now_starts_nothing() {
+    let fx = fx();
+    let s = Arc::new(services(&fx, short()));
+    let w = wanted(&fx, "h1", ECHO);
+    let r = s.clone();
+    let syncing = std::thread::spawn(move || {
+        r.sync_from(|| {
+            std::thread::sleep(Duration::from_millis(400));
+            vec![w]
+        })
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    s.stop_all_now();
+    syncing.join().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(lines(&fx.events).is_empty());
+    assert_eq!(s.status("svc").state, "off");
+    assert!(!s.has_any());
+}
+
+#[test]
+fn qualifying_again_starts_it_at_the_next_sync() {
+    let fx = fx();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counter = asked.clone();
+    // No for the first start, yes from then on.
+    let s = services(&fx, short()).with_still_wanted(Arc::new(move |_, _| {
+        counter.fetch_add(1, Ordering::SeqCst) > 0
+    }));
+    let w = wanted(&fx, "h1", ECHO);
+    s.sync(vec![w.clone()]);
+    assert!(eventually(5, || asked.load(Ordering::SeqCst) >= 1));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(s.status("svc").state, "off");
+    // Same hash: the ended supervisor does not count as running.
+    s.sync(vec![w]);
+    assert!(eventually(5, || s.status("svc").state == "running"));
+    s.sync(vec![]);
+}
+
+#[test]
+fn a_reset_failed_service_starts_afresh_at_the_next_sync() {
+    let fx = fx();
+    let s = services(&fx, short());
+    let w = wanted(&fx, "h1", "exit 3");
+    s.sync(vec![w.clone()]);
+    assert!(eventually(10, || s.status("svc").state == "failed"));
+    // Without a reset, the same hash leaves it alone.
+    s.sync(vec![w.clone()]);
+    assert_eq!(s.status("svc").state, "failed");
+    s.reset("svc");
+    s.sync(vec![w]);
+    assert_ne!(s.status("svc").state, "failed");
+    assert!(eventually(10, || s.status("svc").state == "failed"));
+    assert_eq!(s.status("svc").restarts, 4, "a fresh count");
+    s.sync(vec![]);
+}
+
+#[test]
+fn send_says_not_reading_once_the_queue_is_full() {
+    let fx = fx();
+    let s = services(&fx, short()).with_queue_lines(2);
+    // Never reads its stdin.
+    s.sync(vec![wanted(&fx, "h1", "echo ready; exec sleep 300")]);
+    assert!(eventually(5, || lines(&fx.events).contains(&"ready".to_string())));
+    let big = "x".repeat(200 * 1024);
+    let mut answer = Ok(());
+    for _ in 0..10 {
+        answer = s.send("svc", &big);
+        if answer.is_err() {
+            break;
+        }
+    }
+    assert_eq!(answer.unwrap_err(), "The service is not reading.");
+    s.sync(vec![]);
+}

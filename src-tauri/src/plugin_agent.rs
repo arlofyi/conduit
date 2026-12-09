@@ -205,6 +205,10 @@ pub fn expand_plugin_dir(s: &str, dir: &Path) -> String {
 
 /// PURE. The `{"mcpServers": {...}}` block for a session, or None when there is
 /// nothing to add. A private session and one with its own MCP allowlist get none.
+/// The environment variable holding a plugin's folder, for its stdio servers and its
+/// service alike.
+pub const PLUGIN_DIR_ENV: &str = "CONDUIT_PLUGIN_DIR";
+
 pub fn mcp_block(contributors: &[Contributor], private: bool, strict: bool) -> Option<String> {
     if private || strict {
         return None;
@@ -236,11 +240,14 @@ pub fn mcp_block(contributors: &[Contributor], private: bool, strict: bool) -> O
                     let args: Vec<String> = s.args.iter().map(|a| x(a)).collect();
                     o.insert("args".into(), serde_json::json!(args));
                 }
-                if !s.env.is_empty() {
-                    let env: BTreeMap<&String, String> =
-                        s.env.iter().map(|(k, v)| (k, x(v))).collect();
-                    o.insert("env".into(), serde_json::json!(env));
-                }
+                // The folder reaches a server through its environment (a value of
+                // `${pluginDir}` alone is refused by validation), unless the manifest
+                // set that name itself.
+                let mut env: BTreeMap<String, String> =
+                    s.env.iter().map(|(k, v)| (k.clone(), x(v))).collect();
+                env.entry(PLUGIN_DIR_ENV.to_string())
+                    .or_insert_with(|| c.dir.to_string_lossy().into_owned());
+                o.insert("env".into(), serde_json::json!(env));
                 serde_json::Value::Object(o)
             };
             let fresh = servers.insert(key, v).is_none();
@@ -790,9 +797,12 @@ mod tests {
                 "plugin-linear_api": {
                     "command": "node",
                     "args": ["srv.js", "--x"],
-                    "env": {"TOKEN": "t"}
+                    "env": {"TOKEN": "t", "CONDUIT_PLUGIN_DIR": "/plugins/linear"}
                 },
-                "plugin-linear_bare": {"command": "bin"},
+                "plugin-linear_bare": {
+                    "command": "bin",
+                    "env": {"CONDUIT_PLUGIN_DIR": "/plugins/linear"}
+                },
                 "plugin-web_remote": {"type": "http", "url": "https://e.com/mcp"}
             }
         });
@@ -804,6 +814,28 @@ mod tests {
         );
         let merged: serde_json::Value = serde_json::from_str(&merged).unwrap();
         assert_eq!(merged["mcpServers"].as_object().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_stdio_server_is_told_its_folder_unless_it_names_the_variable_itself() {
+        let cs = vec![contributor(
+            "acme",
+            false,
+            &[
+                ("a", stdio("node", &[], &[])),
+                ("b", stdio("node", &[], &[("CONDUIT_PLUGIN_DIR", "mine")])),
+            ],
+        )];
+        let v: serde_json::Value =
+            serde_json::from_str(&mcp_block(&cs, false, false).unwrap()).unwrap();
+        assert_eq!(
+            v["mcpServers"]["plugin-acme_a"]["env"]["CONDUIT_PLUGIN_DIR"],
+            "/plugins/acme"
+        );
+        assert_eq!(
+            v["mcpServers"]["plugin-acme_b"]["env"]["CONDUIT_PLUGIN_DIR"],
+            "mine"
+        );
     }
 
     #[test]

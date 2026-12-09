@@ -583,8 +583,13 @@ pub fn set_plugin_enabled(
     }
     store.update_plugin_record(&id, |r| r.enabled = enabled);
     crate::plugin_agent::invalidate();
-    // Also the all-plugins switch, which calls this once per plugin.
-    crate::plugin_service::sync_soon(&app);
+    // Also the all-plugins switch, which calls this once per plugin. Enabling gives a
+    // `failed` service a fresh start.
+    if enabled {
+        crate::plugin_service::reset_and_sync_soon(&app, &id);
+    } else {
+        crate::plugin_service::sync_soon(&app);
+    }
     Ok(())
 }
 
@@ -612,8 +617,12 @@ pub fn set_plugin_grants(
     Ok(())
 }
 
-#[tauri::command(async)]
-pub fn remove_plugin(
+/// On the blocking pool: it waits for the plugin's service to stop (up to its grace).
+/// Order: the record is switched off first (so no sync can start the service again), then
+/// the service is stopped and waited for, then the folder goes. A folder that cannot be
+/// deleted leaves the plugin listed, switched off.
+#[tauri::command]
+pub async fn remove_plugin(
     id: String,
     app: tauri::AppHandle,
     store: State<'_, Arc<crate::store::Store>>,
@@ -621,17 +630,23 @@ pub fn remove_plugin(
     if !is_valid_id(&id) {
         return Err("invalid plugin id".into());
     }
-    // Its service is stopped, and waited for, before its folder goes.
-    crate::plugin_service::stop_now(&app, &id);
-    let dir = plugins_dir().join(&id);
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    }
-    crate::plugin_agent::remove_snapshot(&id);
-    store.remove_plugin_record(&id);
-    crate::plugin_agent::invalidate();
-    crate::plugin_service::sync_soon(&app);
-    Ok(())
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.update_plugin_record(&id, |r| r.enabled = false);
+        crate::plugin_agent::invalidate();
+        crate::plugin_service::stop_now(&app, &id);
+        let dir = plugins_dir().join(&id);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+        }
+        crate::plugin_agent::remove_snapshot(&id);
+        store.remove_plugin_record(&id);
+        crate::plugin_agent::invalidate();
+        crate::plugin_service::sync_soon(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("remove task failed: {e}"))?
 }
 
 #[tauri::command(async)]
