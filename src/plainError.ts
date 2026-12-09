@@ -59,6 +59,28 @@ export function couldNot(what: string, e: unknown): string {
   return `Could not ${what}. Try again; the reason is in Settings, About, Diagnostics.`;
 }
 
+/** Text that was written by a program for a program: an error number, a parser's
+ *  position, a type path, an exit status. A person is not shown it. */
+export function looksTechnical(raw: string): boolean {
+  return /os error \d+|\bat line \d+|line \d+ column \d+|exit (status|code)|::|\b(Err|Some|None)\(|invalid type|missing field|trailing characters|EOF while|valid UTF-?8|[{}]|\\\\\?\\/i.test(
+    raw,
+  );
+}
+
+/**
+ * What to say when a command that sometimes answers with its own sentence failed. Rust
+ * writes some refusals for a person ("Mobile access is off", "There is already a file
+ * with that name.") and passes others straight from the system (`e.to_string()`). A cause
+ * `plainReason` knows is said in its words; a sentence that does not look technical is
+ * shown as Rust wrote it; anything else is "Could not <what>" with a pointer to the log.
+ */
+export function sayFailure(what: string, e: unknown): string {
+  const raw = rawText(e).replace(/\s+/g, " ").trim();
+  if (plainReason(raw)) return couldNot(what, raw);
+  if (raw && !looksTechnical(raw)) return /[.!?]$/.test(raw) ? raw : `${raw}.`;
+  return couldNot(what, raw);
+}
+
 /** The host of an address, for naming a link without printing all of it (a link may
  *  carry a sign-in code in its query). Empty when the address has no host. */
 export function hostOf(url: string): string {

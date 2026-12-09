@@ -1,3 +1,5 @@
+import { couldNot, looksTechnical, plainReason } from "../plainError";
+
 /**
  * Words for Settings, Plugins. Pure, so what the person is told before a plugin's files
  * are deleted is tested.
@@ -18,7 +20,10 @@ export function removeQuestion(plugin: { id: string; name?: string | null; dev?:
 /** What went wrong, for the notice on the page. `what` reads after "Could not". */
 export function failureLine(what: string, error: unknown): string {
   const reason = oneLine(error instanceof Error ? error.message : String(error ?? ""));
-  return reason ? `Could not ${what}: ${reason}` : `Could not ${what}.`;
+  if (!reason) return `Could not ${what}.`;
+  // The system's own text (an error number, a path) is said in words or not at all.
+  if (plainReason(reason) || looksTechnical(reason)) return couldNot(what, reason);
+  return `Could not ${what}: ${reason}`;
 }
 
 function sep(dir: string): string {

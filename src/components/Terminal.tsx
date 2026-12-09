@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { tellError } from "../tell";
+import { sayFailure } from "../plainError";
+import { reportError } from "../reportError";
 import { Terminal as Xterm, type ILink, type IDisposable } from "@xterm/xterm";
 import {
   cellFromPoint,
@@ -319,7 +321,10 @@ export function TerminalView({
         const latest = seq === channelSeqRef.current;
         if (latest) attachedRef.current = false;
         if (!disposedRef.current && latest) {
-          termRef.current?.write(`\r\n[spawn error: ${e}]\r\n`);
+          // In words, in the pane: the raw reason (which may name paths) goes to the log.
+          reportError("error", e, `spawn:${sessionId}`);
+          const what = shellOnly ? "start this shell" : "start this session";
+          termRef.current?.write(`\r\n[${sayFailure(what, e)}]\r\n`);
         }
       });
   };

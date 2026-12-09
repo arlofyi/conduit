@@ -32,7 +32,11 @@ describe("removeQuestion", () => {
 
 describe("failureLine", () => {
   it("gives the reason, or says so plainly when there is none", () => {
-    expect(failureLine("remove Hello", new Error("Permission denied"))).toBe("Could not remove Hello: Permission denied");
+    expect(failureLine("remove Hello", new Error("Permission denied (os error 13)"))).toBe(
+      "Could not remove Hello: Conduit is not allowed to change it. Check the folder's permissions.",
+    );
+    expect(failureLine("restart", "No such file or directory (os error 2)")).not.toMatch(/os error/);
+    expect(failureLine("turn on Hello", "invalid plugin id")).toBe("Could not turn on Hello: invalid plugin id");
     expect(failureLine("remove Hello", "busy")).toBe("Could not remove Hello: busy");
     expect(failureLine("open the plugins folder", "")).toBe("Could not open the plugins folder.");
   });

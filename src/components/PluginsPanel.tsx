@@ -121,7 +121,7 @@ export function PluginsPanel() {
       await invoke("plugin_safe_restart");
       await relaunch();
     } catch (e) {
-      setRestartError(e instanceof Error ? e.message : String(e));
+      setRestartError(failureLine("restart Conduit", e));
       setRestarting(false);
     }
   };

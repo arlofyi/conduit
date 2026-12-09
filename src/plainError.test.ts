@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { browserFailure, couldNot, hostOf, mailAddress, plainReason, rawText, startGaveUp } from "./plainError";
+import {
+  browserFailure,
+  couldNot,
+  hostOf,
+  looksTechnical,
+  mailAddress,
+  plainReason,
+  rawText,
+  sayFailure,
+  startGaveUp,
+} from "./plainError";
 
 describe("plainReason", () => {
   it("names the ordinary causes fsops.rs reports", () => {
@@ -105,5 +115,35 @@ describe("mailAddress", () => {
     expect(mailAddress("mailto:a@b.co,c@d.co")).toBe("a@b.co");
     expect(mailAddress("mailto:%E0%A4%A")).toBe("");
     expect(mailAddress("https://x.y")).toBe("");
+  });
+});
+
+describe("sayFailure", () => {
+  it("keeps a sentence Rust wrote for a person", () => {
+    expect(sayFailure("turn that on", "Mobile access is off")).toBe("Mobile access is off.");
+    expect(sayFailure("make the vault", "There is already a file with that name.")).toBe(
+      "There is already a file with that name.",
+    );
+  });
+
+  it("says a known cause in its own words", () => {
+    expect(sayFailure("save that setting", "Permission denied (os error 13)")).toBe(
+      "Could not save that setting: Conduit is not allowed to change it. Check the folder's permissions.",
+    );
+  });
+
+  it("never shows text written for a program", () => {
+    for (const raw of [
+      "Input/output error (os error 5000)",
+      "expected value at line 1 column 1",
+      "missing field `port` at line 3 column 1",
+      "opener exited with exit status: 1",
+      "tauri::Error(WebView)",
+      "",
+    ]) {
+      expect(looksTechnical(raw) || raw === "").toBe(true);
+      const said = sayFailure("do that", raw);
+      expect(said).toMatch(/^Could not do that\. Try again/);
+    }
   });
 });
