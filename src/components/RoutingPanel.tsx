@@ -5,7 +5,7 @@ import { AGENTS, agentMeta, type AgentId } from "../agents";
 import { AgentGlyph } from "./AgentGlyph";
 import { Dropdown } from "./Dropdown";
 import { Button, Badge } from "./ui";
-import { pickTarget, targetHealth, type Chain, type RouteTarget, type TaskKind } from "../routing";
+import { ordinal, pickTarget, targetHealth, type Chain, type RouteTarget, type TaskKind } from "../routing";
 import { useDecisionRouting } from "./PendingDecisions";
 import { useVisibleProjects } from "../hooks/useVisibleProjects";
 
@@ -60,7 +60,7 @@ function TargetRow({
   const models = modelsFor(target.agent, ccModels);
   return (
     <div className="route-target">
-      <span className="route-rank">{index === 0 ? "1st" : index === 1 ? "2nd" : `${index + 1}th`}</span>
+      <span className="route-rank">{ordinal(index + 1)}</span>
       <AgentGlyph id={target.agent} size={14} />
       <Dropdown
         className="dd-route"

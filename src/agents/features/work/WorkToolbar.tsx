@@ -24,7 +24,7 @@ const LAYOUTS: Array<{ value: WorkLayout; label: ReactNode }> = [
 ];
 
 const MENU_BUTTON =
-  "tw:flex tw:h-[26px] tw:items-center tw:gap-1.5 tw:rounded-control tw:border tw:border-line tw:px-2 tw:text-ui tw:text-mid tw:transition-colors tw:duration-[120ms] tw:hover:border-accent-edge tw:hover:text-bright tw:data-open:border-accent-edge tw:data-open:text-bright";
+  "tw:flex tw:h-[26px] tw:shrink-0 tw:items-center tw:gap-1.5 tw:whitespace-nowrap tw:rounded-control tw:border tw:border-line tw:px-2 tw:text-ui tw:text-mid tw:transition-colors tw:duration-[120ms] tw:hover:border-accent-edge tw:hover:text-bright tw:data-open:border-accent-edge tw:data-open:text-bright";
 
 interface WorkToolbarProps {
   searchRef: RefObject<HTMLInputElement | null>;

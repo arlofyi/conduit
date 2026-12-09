@@ -242,6 +242,8 @@ export function NowView() {
                     </div>
                   )}
 
+                  {/* All quiet already says nothing is waiting: a "Needs you 0" heading under it is noise. */}
+                  {(busy || board.needsYou.length + proposals.length > 0) && (
                   <Section id={SECTION_IDS.needs} title="Needs you" count={board.needsYou.length + proposals.length} warn>
                     {board.needsYou.length + proposals.length === 0 ? (
                       busy && <p className="tw:m-0 tw:text-note tw:text-dim">Nothing is waiting on you.</p>
@@ -270,6 +272,7 @@ export function NowView() {
                       </div>
                     )}
                   </Section>
+                  )}
 
                   {board.working.length > 0 && (
                     <Section id={SECTION_IDS.working} title="Working" count={board.working.length}>

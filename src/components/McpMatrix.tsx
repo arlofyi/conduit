@@ -194,7 +194,7 @@ export function McpMatrix() {
   };
 
   const rowStyle: CSSProperties = {
-    gridTemplateColumns: `1fr repeat(${cols.length}, 52px) 34px`,
+    gridTemplateColumns: `1fr repeat(${cols.length}, 68px) 34px`,
   };
 
   return (

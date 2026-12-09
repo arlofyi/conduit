@@ -61,7 +61,7 @@ export function AboutPanel() {
     <div className="about-panel">
       <div className="about-wordmark">Conduit</div>
       <p className="settings-intro">
-        Multiple real Claude Code terminals across your projects, in one window.
+        Real coding agents in real terminals, across all your projects, in one window.
       </p>
       <p className="about-credit">
         Built with love by Uzair Hayat, Fahed Yasin, and Usman Kaisser at{" "}

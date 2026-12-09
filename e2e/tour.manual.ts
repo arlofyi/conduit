@@ -166,9 +166,10 @@ describe("a tour of the app", () => {
     await press("p");
     await shot("now-peek");
     await press("Escape");
+    // The finished one: a session on a permission prompt takes no typed reply.
     await browser.execute((id: string) => {
       document.querySelector<HTMLElement>(`[data-now-card][data-session="${id}"]`)?.focus();
-    }, a.id);
+    }, c.id);
     await press("r");
     await shot("now-reply");
     await press("Escape");

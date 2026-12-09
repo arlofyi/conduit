@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickTarget, routedModelFor, routeOverridden, targetHealth, type AvailabilityMap, type Chain } from "./routing";
+import { ordinal, pickTarget, routedModelFor, routeOverridden, targetHealth, type AvailabilityMap, type Chain } from "./routing";
 
 /** The threshold the usage bar defaults to (10% left). */
 const T = 0.1;
@@ -155,5 +155,13 @@ describe("routedModelFor", () => {
     expect(routeOverridden("claude", null)).toBe(false);
     const bare = pickTarget([{ agent: "opencode" }], {}, T);
     expect(routedModelFor("opencode", bare)).toBeNull();
+  });
+});
+
+describe("ordinal", () => {
+  it("names a place in the chain", () => {
+    expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111].map(ordinal)).toEqual([
+      "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st", "111th",
+    ]);
   });
 });

@@ -195,3 +195,11 @@ export function routeOverridden(agent: AgentId, decision: RouteDecision | null):
   const t = decision?.target;
   return !!t && t.agent !== agent;
 }
+
+/** "1st", "2nd", "3rd", "4th", "11th", "21st": a position in a fallback chain, in words a person reads. */
+export function ordinal(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  const suffix = n % 10 === 1 ? "st" : n % 10 === 2 ? "nd" : n % 10 === 3 ? "rd" : "th";
+  return `${n}${suffix}`;
+}
