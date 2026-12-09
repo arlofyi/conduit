@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import { indicatorMeta } from "./ClaudeStatusPill";
 
@@ -53,7 +54,15 @@ export function ClaudePopover() {
               <div>{i.name}</div>
               <div className="claude-pop-muted">
                 {i.status}
-                {i.shortlink ? <> · <a href={i.shortlink} target="_blank" rel="noreferrer">details</a></> : null}
+                {i.shortlink ? <> · <a
+                    href={i.shortlink}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void invoke("open_external", { url: i.shortlink }).catch(() => {});
+                    }}
+                  >
+                    details
+                  </a></> : null}
               </div>
             </div>
           ))}

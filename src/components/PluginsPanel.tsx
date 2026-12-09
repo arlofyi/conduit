@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useStore } from "../store";
+import { confirmDialog } from "../confirmDialog";
 import { PluginConsentDialog } from "./PluginConsentDialog";
 import { AppPluginConsentDialog } from "./AppPluginConsentDialog";
 import { refreshAndSyncPlugins } from "../plugins";
@@ -39,6 +40,7 @@ export function PluginsPanel() {
   const [appConsentId, setAppConsentId] = useState<string | null>(null);
   const [restartError, setRestartError] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const [folderNote, setFolderNote] = useState<string | null>(null);
   const appConsent = appConsentId ? (plugins.find((p) => p.id === appConsentId) ?? null) : null;
   const appConsentLive = !!appConsent && runtimeOf(appConsent) === "app";
   // The plugin was removed or changed runtime while the dialog was open: close it.
@@ -68,6 +70,34 @@ export function PluginsPanel() {
     } catch (e) {
       setRestartError(e instanceof Error ? e.message : String(e));
       setRestarting(false);
+    }
+  };
+
+  // The button used to fetch the folder's path and print it to the console: nothing opened.
+  const openFolder = async () => {
+    setFolderNote(null);
+    try {
+      const path = await invoke<string>("open_plugins_dir");
+      try {
+        await invoke("reveal_path", { path });
+      } catch {
+        // The file manager could not be opened: the path is still what the person needs.
+        setFolderNote(`Could not open the folder. It is at ${path}`);
+      }
+    } catch (e) {
+      setFolderNote(`Could not find the plugins folder: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+  // Removing deletes the plugin's folder from disk, its saved data with it.
+  const remove = async (id: string, name: string) => {
+    const ok = await confirmDialog(
+      `Remove the plugin "${name}"?\n\nIts folder is deleted from this computer, with any data it saved there. This cannot be undone.`,
+    );
+    if (!ok) return;
+    try {
+      await removePlugin(id);
+    } catch (e) {
+      setFolderNote(`Could not remove ${name}: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -107,8 +137,9 @@ export function PluginsPanel() {
       {crashedName && (
         <Notice tone="warn">{crashedName} was turned off because Conduit closed while it was starting.</Notice>
       )}
+      {folderNote && <Notice tone="warn">{folderNote}</Notice>}
       <ButtonRow align="start">
-        <Button variant="secondary" onClick={() => void invoke<string>("open_plugins_dir").then((p) => console.log("plugins dir:", p))}>
+        <Button variant="secondary" onClick={() => void openFolder()}>
           Open plugins folder
         </Button>
         <Button variant="secondary" onClick={() => void refreshAndSyncPlugins()}>Rescan</Button>
@@ -176,7 +207,7 @@ export function PluginsPanel() {
                     </Button>
                   )
                 )}
-                <Button variant="danger" onClick={() => void removePlugin(d.id)}>Remove</Button>
+                <Button variant="danger" onClick={() => void remove(d.id, d.manifest?.name ?? d.id)}>Remove</Button>
               </div>
             </li>
           );

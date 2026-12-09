@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store";
+import { confirmDialog } from "../confirmDialog";
 import type { McpServer } from "../agents";
 import { Dropdown } from "./Dropdown";
 import { agentMeta, type AgentId } from "../agents";
@@ -123,6 +124,18 @@ export function McpMatrix() {
     if (err) { setFerr(err); return; }
     resetForm();
     setFormOpen(false);
+  };
+
+  // Removing a server takes it out of every agent it was switched on for, and its
+  // definition (command, address, environment) is not kept anywhere to put back.
+  const removeServer = async (name: string) => {
+    const on = (mcpEnabled[name] ?? []).length;
+    const ok = await confirmDialog(
+      `Remove the MCP server "${name}"?\n\n${
+        on > 0 ? `It is taken out of ${on === 1 ? "1 agent" : `${on} agents`}. ` : ""
+      }Its command or address is not kept: to use it again you add it again.`,
+    );
+    if (ok) await removeMcpServer(name);
   };
 
   // ---- Services: connected in the agents engine, listed here as servers (serviceSync.ts) ----
@@ -287,7 +300,7 @@ export function McpMatrix() {
                 onClick={() =>
                   void (server.serviceId
                     ? disconnectService(server.serviceId).catch((e) => pushToast(`Could not disconnect ${server.name}: ${String(e)}`))
-                    : removeMcpServer(server.name))
+                    : removeServer(server.name))
                 }
               >
                 ✕
