@@ -516,8 +516,8 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
 `docs_mcp.rs` (the `conduit-docs` MCP server) + `docs_access.rs` (who is let in, pure) +
 `src/docs/agentAccess.ts` and the Agents section of `DocsSettings.tsx`.
 
-- **A FIFTH server (`8444..=8454`, the last free range inside `CONDUIT_RESERVED`),
-  sharing no `authorize()` with the other four.** Three kinds of caller, each with its own
+- **A FIFTH server (`8444..=8454`, between the hook server's range and the mobile
+  bridge's, inside `CONDUIT_RESERVED`), sharing no `authorize()` with the other four.** Three kinds of caller, each with its own
   `url_key` scope so one's key is never another's: `docs` (`?session=`), `docs-chat`
   (`?chat=`), `docs-engine` (`?engine=`). `Origin` is refused first.
 - **The address delivers; `docs_access` decides, on every call.** A session must exist,
@@ -2436,31 +2436,52 @@ the constants by `skill.test.ts`.
 - **Manifest keys:** `contributes.skills` (folder names under `skills/`, each a `SKILL.md`;
   `MAX_SKILLS` 32, `MAX_SKILL_BYTES` 256 KiB) and `contributes.mcpServers`
   (`MAX_MCP_SERVERS` 8; stdio `command`/`args`/`env` or http `url`). App plugins only.
-- **Skills are in the approval hash (`content_hash_v2`); v1 is kept for a plugin with no
-  skills.** Approval pins what Rust hashes, and a skill is instructions an agent obeys, so
-  an edit must stop the plugin and ask again. Changing the hash of every existing plugin
-  would have re-asked everyone for nothing: a plugin with no skills still hashes as v1, and
-  v2 is not confusable with it (a test). A skill folder that is a symbolic link is refused
+- **Skills are in the approval hash (`content_hash_v2`), used whenever the manifest
+  declares skills OR `mcpServers`; a manifest with neither keeps v1 byte for byte.**
+  Approval pins what Rust hashes, and a skill is instructions an agent obeys, so an edit
+  must stop the plugin and ask again. Servers move a plugin to v2 too, so one approved
+  before it declared servers is asked again. Changing the hash of every existing plugin
+  would have re-asked everyone for nothing: a plugin that gives agents nothing still hashes
+  as v1, and v2 is not confusable with it (a test). A skill folder that is a symbolic link is refused
   (`read_skills`): a link would pull a file from outside the folder into the approval.
-- **Sessions read a snapshot, never the live folder.** Approval writes
-  `<dataDir>/plugin-agent/<id>/` (`.claude-plugin/plugin.json`, `skills/<name>/SKILL.md`),
-  built in a sibling directory and swapped in under one lock. The live folder is writable by
-  every agent, so reading it at session start would hand them an unapproved skill; the
-  snapshot is the approved bytes. The one exception is developer mode: `read_app_plugin`
-  rewrites the snapshot from the live files on every start, so it follows unapproved files
-  there, the same deliberate bypass developer mode is everywhere else. It is passed as an
-  extra `--plugin-dir`, but not once the plugin is off or unapproved (`contributors`
-  filters on enabled + `may_run`); it is deleted on uninstall or when a write has no skills.
+- **Sessions read a snapshot, never the live folder, and the snapshot is
+  content-addressed:** `<dataDir>/plugin-agent/<id>/<bundle hash>/`
+  (`.claude-plugin/plugin.json` named `conduit-plugin-<id with "." as "-">`,
+  `skills/<name>/SKILL.md`). The live folder is writable by every agent, so reading it at
+  session start would hand them an unapproved skill. Approval writes `<id>/<consented hash>`;
+  developer mode (`read_app_plugin`) writes `<id>/<live hash>`, the deliberate bypass
+  developer mode is everywhere else. `contributors` returns, per plugin with skills, the
+  folder for the hash `may_run` just accepted, and writes it from the bundle bytes in hand
+  if it is missing (a cleaned data dir heals). Why a hash folder and not one folder per
+  plugin: with one folder, a dev reload wrote an agent's edited skill into it, the agent put
+  the file back, developer mode went off, the hash matched again and every new session got
+  the UNAPPROVED skill. A folder is built in a `.new-<uuid>` sibling and renamed in only
+  while the target does not exist; an existing one is never renamed over or changed (one
+  hash, one set of bytes). Every write and removal holds one process-wide lock. Approval
+  then removes the plugin's other hash folders, best effort (Windows may hold one open);
+  uninstall removes the whole `<id>/`; an approval with no skills removes it too. The
+  snapshot protects against edits in the plugins folder, NOT against a process that writes
+  Conduit's own data directory: the same limit as `consentedHash` in `state.json`.
+- **Which plugins may run is memoized for 2 s** (`contributors_cached`, one memo shared by
+  `pty_spawn` and the tools server's `allowed`), because the answer reads every enabled app
+  plugin's bundle. `plugin_agent::invalidate()` drops it at once from `approve_app_plugin`,
+  `set_plugin_enabled`, `set_plugin_grants`, `remove_plugin`, `set_plugin_dev`,
+  `plugin_boot_state` and `plugin_safe_restart`, so turning a plugin off counts at once. A
+  new command that changes what may run must call it too.
 - **Delivery is at `pty_spawn`, BELOW the re-attach check** (`PtyManager::reattach` returns
   first for a live session): it is spawn setup and is not idempotent. Claude sessions, and Command Code only
   where its worktree `.mcp.json` is written (never the shared project root); a running session never gains or loses
   a contribution. Private sessions (`silo || local_only`) get skills but NO servers and not
   the tools server; a session with its own MCP list (strict) gets neither. The tools server is added only when
   some plugin contributes at spawn and the session is one `app_control::caller_for` admits.
+  The decision is `plugin_agent::spawn_plugins` (pure, tested); `pty_spawn` only gathers
+  its inputs.
 - **A delivered server is named `plugin-<id with every "." as "_">_<name>`.** A server name
   has no `_` (its grammar is `[a-z0-9-]`), so the last `_` splits id from name and two
-  plugins cannot share a key; the prefix keeps it off every Conduit server name. A plugin
-  whose id contains `..` offers none (two ids could otherwise collide). `${pluginDir}` in a
+  plugins cannot share a key; the prefix keeps it off every Conduit server name. It may be
+  at most `MAX_SERVER_KEY_CHARS` (40) characters: `validate_manifest` refuses a longer one,
+  naming it. A plugin whose id contains `..` offers none (two ids could otherwise collide;
+  a `diag::warn_once` names the plugin and server). `${pluginDir}` in a
   stdio server's `command`, `args` and `env` is the plugin's own folder, absolute; not in a
   `url`.
 - **A server script inside the plugin folder is NOT approved.** Only the manifest, main
@@ -2475,13 +2496,17 @@ the constants by `skill.test.ts`.
   session, plugin not approved, plugin stopped.
 - **Tools are served by the MAIN window.** The call goes out as the `plugin-tool-call` event
   to `main` and comes back through `plugin_tool_result`; with no main window, or the plugin
-  not running there, it answers `NOT_RUNNING`. The window mirrors its registrations with
+  not running there, it answers `NOT_RUNNING`. Registrations die with the page that made
+  them: the main window calls `plugin_tools_reset` (ungated, `Tools::clear_all`) once at
+  plugin boot before starting any plugin, and `WindowEvent::Destroyed` for `main` clears
+  them too; either fails every waiting call with `NO_SUCH_TOOL`. The window mirrors its registrations with
   `toolMirror` (`tools.ts`): ONE send at a time, and a close is sent BEFORE a clear, or a
   late set would resurrect the tools of a plugin that was just stopped.
 - **Never add it to `--allowedTools`.** The agent's own permission prompt for an MCP tool is
   the review, as for machines and app control.
-- **Caps:** 32 tools a plugin, arguments and result 256 KiB, 120 s to answer
-  (`CALL_SECS`), 8 waiting calls per session and 64 overall. The name agents see is
+- **Caps:** 32 tools a plugin, arguments and result 256 KiB, 110 s for a handler
+  (`TOOL_TIMEOUT_MS`, frontend) inside the 120 s an agent's call waits (`CALL_SECS`), 8
+  waiting calls per session and 64 overall. The name agents see is
   `mcp__conduit-plugins__<id with "." and "-" as "_">__<tool>` and must be at most 64
   characters (`MAX_FULL_TOOL_NAME`); a tool name may not contain `__` (it splits plugin from
   tool), and a description may not carry control characters other than newline and tab.

@@ -21,7 +21,10 @@ const RUST = {
   net: "src-tauri/src/plugin_net.rs",
   plugins: "src-tauri/src/plugins.rs",
   mcp: "src-tauri/src/plugin_mcp.rs",
+  agent: "src-tauri/src/plugin_agent.rs",
 } as const;
+/** Where the frontend's tool handler timeout lives (it imports the store, so it is read as text). */
+const INDEX_PATH = "src/plugins/index.ts";
 /** The heading of the manual's agents part; it runs to the next `## ` heading. */
 const AGENTS_HEADING = "## Giving agents skills, servers and tools";
 /** The heading of the manual's native part; it runs to the next `## ` heading. */
@@ -291,11 +294,12 @@ describe("the conduit-plugins manual, agents part", () => {
   });
 
   it("states each limit as the number the Rust source enforces", () => {
-    const src = { plugins: read(RUST.plugins), mcp: read(RUST.mcp) };
+    const src = { plugins: read(RUST.plugins), mcp: read(RUST.mcp), agent: read(RUST.agent) };
     const pinned: [label: string, file: keyof typeof src, constant: string][] = [
       ["Skills per plugin", "plugins", "MAX_SKILLS"],
       ["One SKILL.md", "plugins", "MAX_SKILL_BYTES"],
       ["MCP servers per plugin", "plugins", "MAX_MCP_SERVERS"],
+      ["Delivered server name", "agent", "MAX_SERVER_KEY_CHARS"],
       ["Tools per plugin", "mcp", "MAX_TOOLS_PER_PLUGIN"],
       ["Tool arguments", "mcp", "MAX_ARG_BYTES"],
       ["Tool result", "mcp", "MAX_RESULT_BYTES"],
@@ -319,7 +323,18 @@ describe("the conduit-plugins manual, agents part", () => {
     expect(src.plugins).toMatch(/is_mcp_server_name[\s\S]*?name_ok\(s, 32\)/);
     expect(agents).toContain("up to 64\n  characters");
     expect(agents).toContain("up to 32\n  characters");
-    const unpinned = lines.filter((l) => !pinned.some(([label]) => l.startsWith(`- **${label}:**`)));
+    // The handler's time is the frontend's `TOOL_TIMEOUT_MS`, under Rust's `CALL_SECS`.
+    const HANDLER = "Time for a tool's handler";
+    const handler = lines.find((l) => l.startsWith(`- **${HANDLER}:**`));
+    expect(handler, `no limits line "${HANDLER}"`).toBeDefined();
+    const ms = /export const TOOL_TIMEOUT_MS = ([\d_]+);/.exec(read(INDEX_PATH));
+    expect(ms, "no TOOL_TIMEOUT_MS in index.ts").not.toBeNull();
+    const timeoutMs = Number(ms![1].replace(/_/g, ""));
+    expect(lineValue(handler!.slice(`- **${HANDLER}:**`.length))).toBe(timeoutMs);
+    expect(timeoutMs).toBeLessThan(rustConst(src.mcp, "CALL_SECS") * 1000);
+    const unpinned = lines.filter(
+      (l) => !l.startsWith(`- **${HANDLER}:**`) && !pinned.some(([label]) => l.startsWith(`- **${label}:**`)),
+    );
     expect(unpinned).toEqual([]);
   });
 
