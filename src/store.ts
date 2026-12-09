@@ -128,10 +128,16 @@ import {
 
 // ---- Types (mirror the Rust serde structs, rename_all = "camelCase") ----
 export type ToastKind = "info" | "error";
+/** One thing a toast offers to do, e.g. "Open" the note it is about. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
 export interface Toast {
   id: string;
   body: string;
   kind: ToastKind;
+  action?: ToastAction;
 }
 export type SessionRole = "worker" | "conductor";
 
@@ -2190,7 +2196,7 @@ interface AppState {
   /** Transient in-app messages (bottom-center). The FIRST-CLASS editor feedback channel;
    *  notify_user (OS banner) stays for background events only. */
   toasts: Toast[];
-  pushToast: (body: string, kind?: ToastKind) => void;
+  pushToast: (body: string, kind?: ToastKind, action?: ToastAction) => void;
   dismissToast: (id: string) => void;
   /** Overwrite an open buffer with current disk content (undo-preserving), settle
    *  its dirty/conflict state. Used after an explicit discard-to-HEAD; no-op when
@@ -4526,11 +4532,11 @@ export const useStore = create<AppState>((set, get) => {
       })),
     clearPendingDiff: () => set((s) => (s.pendingDiff ? { pendingDiff: null } : {})),
 
-    pushToast: (body, kind = "info") =>
+    pushToast: (body, kind = "info", action) =>
       set((s) => ({
         toasts: [
           ...s.toasts,
-          { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, body, kind },
+          { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, body, kind, ...(action ? { action } : {}) },
         ].slice(-4), // cap the stack
       })),
     dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { desktopOs, revealLabel } from "../platform";
 import { useStore } from "../store";
@@ -90,6 +91,14 @@ function AgentWrites() {
   useEffect(() => {
     void load();
   }, [lastDiff]);
+  // `lastDiff` only moves while the Docs page is open (it is fed by that page's listener).
+  // This page is usually opened from somewhere else, so it hears the write itself.
+  useEffect(() => {
+    const un = listen("docs-agent-wrote", () => void load());
+    return () => {
+      void un.then((off) => off());
+    };
+  }, []);
 
   if (writes.length === 0) return null;
   const now = Date.now();

@@ -112,6 +112,8 @@ interface DocsState {
   openPath: string | null;
   /** Where to scroll once the open note is drawn. */
   openHeading: string | null;
+  /** A 0-based line of the open note to go to (a search hit). See lineTarget.ts. */
+  openLine: number | null;
   /** Moves on every `open`, so asking for the heading already shown still scrolls to it. */
   openTick: number;
   leftTab: LeftTab;
@@ -130,7 +132,14 @@ interface DocsState {
   attach(path: string): Promise<void>;
   create(path: string): Promise<void>;
   refreshIndex(diff?: VaultDiff): Promise<void>;
-  open(path: string, heading?: string | null, opts?: { newTab?: boolean }): void;
+  open(path: string, heading?: string | null, opts?: { newTab?: boolean; line?: number | null }): void;
+  /**
+   * Open a note asked for from outside the Docs page (a toast's "Open"). The vault is
+   * loaded first when it has not been this run: its saved tabs are put in place by the
+   * first load, and a note opened before that would be replaced by them. False when
+   * there is no vault to open it in.
+   */
+  openFromOutside(path: string): Promise<boolean>;
   focusTab(id: string): void;
   closeTab(id: string): void;
   back(): void;
@@ -194,6 +203,7 @@ export const useDocsStore = create<DocsState>((set, get) => {
         tabs: prefs.tabs,
         openPath: activePath(prefs.tabs),
         openHeading: null,
+        openLine: null,
         sideOpen: prefs.sideOpen,
         leftTab: prefs.leftTab,
         expanded: prefs.expanded,
@@ -217,6 +227,7 @@ export const useDocsStore = create<DocsState>((set, get) => {
     tabs: EMPTY_TABS,
     openPath: null,
     openHeading: null,
+    openLine: null,
     openTick: 0,
     sideOpen: true,
     leftTab: "files",
@@ -274,7 +285,7 @@ export const useDocsStore = create<DocsState>((set, get) => {
           const moving = protectedPath;
           const exists = (p: string) => known.has(p) || (moving !== null && (p === moving || p.startsWith(`${moving}/`)));
           const tabs = dropMissing(get().tabs, (p) => tabPathExists(p, exists));
-          if (tabs !== get().tabs) setTabs(tabs, { openHeading: null });
+          if (tabs !== get().tabs) setTabs(tabs, { openHeading: null, openLine: null });
         } while (refreshAgain);
       } catch (e) {
         set({ error: String(e) });
@@ -288,6 +299,7 @@ export const useDocsStore = create<DocsState>((set, get) => {
       const { recent, tabs } = get();
       setTabs(openInTab(tabs, path, { newTab: opts.newTab === true, id: newTabId }), {
         openHeading: heading,
+        openLine: typeof opts.line === "number" && opts.line >= 0 ? opts.line : null,
         openTick: get().openTick + 1,
         // The graph is not a note: it is neither a recent note nor a place in the tree.
         recent: graphOf(path) ? recent : [path, ...recent.filter((r) => r !== path)].slice(0, RECENT_MAX),
@@ -295,21 +307,28 @@ export const useDocsStore = create<DocsState>((set, get) => {
       if (!graphOf(path)) get().reveal(path);
     },
 
+    async openFromOutside(path) {
+      if (vaultPath(get().status) === null) await get().load();
+      if (vaultPath(get().status) === null) return false;
+      get().open(path);
+      return true;
+    },
+
     focusTab(id) {
       const { tabs } = get();
-      if (tabs.active !== id && tabs.tabs.some((t) => t.id === id)) setTabs({ ...tabs, active: id }, { openHeading: null });
+      if (tabs.active !== id && tabs.tabs.some((t) => t.id === id)) setTabs({ ...tabs, active: id }, { openHeading: null, openLine: null });
     },
 
     closeTab(id) {
-      setTabs(tabClose(get().tabs, id), { openHeading: null });
+      setTabs(tabClose(get().tabs, id), { openHeading: null, openLine: null });
     },
 
     back() {
-      setTabs(tabBack(get().tabs), { openHeading: null });
+      setTabs(tabBack(get().tabs), { openHeading: null, openLine: null });
     },
 
     forward() {
-      setTabs(tabForward(get().tabs), { openHeading: null });
+      setTabs(tabForward(get().tabs), { openHeading: null, openLine: null });
     },
 
     setMode(id, mode) {

@@ -5428,6 +5428,20 @@ input[type="number"]:focus {
 .toast.error {
   border-color: var(--red);
 }
+/* The one thing a toast offers ("Open"). */
+.toast-action {
+  margin-left: 10px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.toast-action:hover {
+  border-color: var(--accent);
+}
 
 /* Continuity panels — one-line rows; the prose lives in the detail modal. */
 .continuity-list { display: flex; flex-direction: column; }

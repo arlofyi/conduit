@@ -345,6 +345,14 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — a plugin command that fails says so.** A plugin's command that throws or fails
   after it was picked from the command palette or run by its hotkey now shows a line naming
   the command, instead of doing nothing.
+- **Fixed — you are told when an agent changes a note, wherever you are.** The line saying
+  an agent created or changed a note only appeared while the Docs page was open. It now
+  appears on any page, with an Open button that shows the note in Docs, and the list of
+  agent changes in Settings → Docs updates while that page is open.
+- **Fixed — a search result in Docs opens at its line.** Clicking a matched line in Docs
+  search now goes to that line: the editor selects it in Live Preview and Source, and
+  Reading mode scrolls to the paragraph that holds it (or the heading above it) and marks it
+  for a moment. A note that is already open is shown in its own tab, not a second one.
 
 ## 0.60.1 — 2026-12-08
 

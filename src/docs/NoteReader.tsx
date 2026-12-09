@@ -4,6 +4,7 @@ import { desktopOs, revealLabel } from "../platform";
 import { useStore } from "../store";
 import { useDocsStore } from "./docsStore";
 import { renderNote, type ReadingContext } from "./reading";
+import { drawnText, headingAbove, needleOf, pickBlock } from "./lineTarget";
 import { sectionOf } from "./section";
 import type { NoteRead, VaultAsset, VaultIndex } from "./types";
 import { displayName } from "./vaultTree";
@@ -12,6 +13,22 @@ import { displayName } from "./vaultTree";
 const EMBED_DEPTH = 3;
 const DOWNLOAD_POLL_MS = 1000;
 const DOWNLOAD_TRIES = 60;
+/** What a line of a note is drawn as. */
+const BLOCKS = "p,li,td,th,pre,blockquote,h1,h2,h3,h4,h5,h6";
+
+/** A block's own words, without those of the blocks inside it (a list item's nested items,
+ *  a quote's paragraphs), so a hit is found in the innermost block that holds it. */
+function ownText(el: Element): string {
+  let out = "";
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === 3) out += node.textContent ?? "";
+    else if (node.nodeType === 1 && !(node as Element).matches(NESTED)) out += ownText(node as Element);
+    else out += " ";
+  }
+  return out;
+}
+const NESTED = `${BLOCKS},ul,ol,table`;
+
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 
 function fail(e: unknown): void {
@@ -114,6 +131,7 @@ export async function followLink(target: string, heading: string | null, unresol
 export function NoteReader({ path, text }: { path: string; text?: string }) {
   const index = useDocsStore((s) => s.index);
   const heading = useDocsStore((s) => (s.openPath === path ? s.openHeading : null));
+  const hitLine = useDocsStore((s) => (s.openPath === path ? s.openLine : null));
   const openTick = useDocsStore((s) => s.openTick);
   const lastDiff = useDocsStore((s) => s.lastDiff);
   const search = useDocsStore((s) => s.search);
@@ -192,6 +210,33 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
     );
     target?.scrollIntoView({ block: "start" });
   }, [html, heading, openTick]);
+
+  // A matched line in search. The drawn page has no line numbers, so find the block that
+  // holds the line's words (lineTarget.ts), else the heading above it.
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root || html === null || hitLine === null || source === null) return;
+    const all = Array.from(root.querySelectorAll<HTMLElement>(BLOCKS));
+    const headings = index?.notes.find((n) => n.path === path)?.headings ?? [];
+    const above = headingAbove(headings, hitLine);
+    const want = above ? drawnText(above.text) : null;
+    const headingAt = want === null ? -1 : all.findIndex((el) => /^H[1-6]$/.test(el.tagName) && drawnText(el.textContent ?? "") === want);
+    const at = pickBlock(
+      all.map((el) => drawnText(ownText(el))),
+      needleOf(source.split("\n")[hitLine] ?? ""),
+      headingAt,
+    );
+    const target = at >= 0 ? all[at] : null;
+    if (!target) return;
+    target.scrollIntoView({ block: "center" });
+    target.classList.add("docs-hit-flash");
+    const timer = setTimeout(() => target.classList.remove("docs-hit-flash"), 1600);
+    return () => {
+      clearTimeout(timer);
+      target.classList.remove("docs-hit-flash");
+    };
+    // `source` and `index` are read as they are when the page is drawn; `html` follows both.
+  }, [html, hitLine, openTick]);
 
   const onClick = (e: MouseEvent) => {
     const el = (e.target as HTMLElement).closest("a");
