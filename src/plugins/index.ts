@@ -14,8 +14,29 @@ import { bootPlan, devWatchList, movedWhileRunning, reconcile, type BootState } 
 import { parseHotkey, matchesHotkey } from "./app/hotkeys";
 import type { AppEventName } from "./app/events";
 import type { ProcEvent } from "./app/native";
+import { toolOf } from "./app/plugin";
+import { answer } from "./app/tools";
 
 export { appEvents };
+
+/** Under Rust's 120 s wait for a tool's answer. */
+export const TOOL_TIMEOUT_MS = 110_000;
+
+interface ToolCall { callId: string; plugin: string; tool: string; args: unknown; session: string }
+
+/** Answers an agent's call of a plugin's tool. Main window only. Never logs arguments or results. */
+export async function serveToolCall(c: ToolCall): Promise<void> {
+  let result: { ok: boolean; text: string };
+  const plugin = appPluginHost.pluginOf(c.plugin);
+  const tool = plugin ? toolOf(plugin, c.tool) : undefined;
+  if (!tool) result = { ok: false, text: "No such tool." };
+  else result = await answer(tool.run.bind(tool), c.args, { sessionId: String(c.session ?? "") }, TOOL_TIMEOUT_MS);
+  try {
+    await invoke("plugin_tool_result", { callId: c.callId, ok: result.ok, text: result.text });
+  } catch (e) {
+    reportPluginError(c.plugin, "could not return a tool result", e);
+  }
+}
 
 /** How often a developer-mode plugin's files are checked for a change. */
 export const DEV_POLL_MS = 1500;
@@ -106,6 +127,13 @@ function wireOnce(): void {
   void listen<ProcEvent>("plugin-proc", ({ payload }) => {
     procRouter.dispatch(payload, (plugin, e) => reportPluginError(plugin, "process handler failed", e));
   }).catch((e) => reportError("rejection", e, "plugins:proc-listen"));
+
+  // An agent called a tool a plugin added. Rust sends this to the main window only; the
+  // check is belt and braces, since other windows never register tools.
+  void listen<ToolCall>("plugin-tool-call", ({ payload }) => {
+    if (!useStore.getState().windowProfile.isMain) return;
+    void serveToolCall(payload);
+  }).catch((e) => reportError("rejection", e, "plugins:tool-listen"));
 
   // Another window turned a plugin on, off, approved it or changed developer mode. Its own
   // emission is ignored: the acting window already started or stopped its plugins.

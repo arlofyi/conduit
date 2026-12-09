@@ -14,6 +14,7 @@ import { formatRoute, parseRoute, type Route } from "../../router/routes";
 import { AppEvents } from "./events";
 import { reportPluginError } from "./host";
 import { Plugin, type PluginApp } from "./plugin";
+import type { ToolSpec } from "./tools";
 import { HOST_MODULES, makeRequire } from "./requireShim";
 import {
   ProcRouter, ProcSink, argsOf, bytesArg, fromBase64, httpRequest, nonEmpty, quietKill, removeRecursive, runOpts, spawnOpts, text, toBase64,
@@ -121,6 +122,8 @@ function ownId(own: string, asked: string): string {
 export interface PluginLife { stopped: boolean }
 
 export function buildApp(id: string, life: PluginLife = { stopped: false }): ConduitApp {
+  // Tool lists reach Rust one at a time, in order: a later list must never be overtaken.
+  let toolsChain: Promise<void> = Promise.resolve();
   // Every native call passes this plugin's OWN id; the API has no way to name another.
   return {
     paths: () => invoke("plugin_paths", { id }),
@@ -198,6 +201,13 @@ export function buildApp(id: string, life: PluginLife = { stopped: false }): Con
       delete: async (key) => {
         await invoke("plugin_secret_delete", { id, key: nonEmpty("secrets.delete", "key", key) });
       },
+    },
+    // Only the main window serves tools; the others run the plugin but never register any.
+    setTools: (tools: ToolSpec[]) => {
+      if (!useStore.getState().windowProfile.isMain || life.stopped) return;
+      toolsChain = toolsChain
+        .then(() => invoke("plugin_tools_set", { id, tools }))
+        .then(() => undefined, (e) => reportPluginError(id, "tools were refused", e));
     },
     store: useStore,
     invoke,

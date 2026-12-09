@@ -5,9 +5,11 @@ import { Button } from "./ui";
  *  is not contained, and a list would imply it is. Rejection (files changed during review)
  *  is shown here, not swallowed. */
 export function AppPluginConsentDialog({
-  name, onApprove, onCancel,
+  name, gifts = [], onApprove, onCancel,
 }: {
   name: string;
+  /** What the plugin gives the coding agents (`agentGifts`). */
+  gifts?: string[];
   onApprove: () => Promise<void>;
   onCancel: () => void;
 }) {
@@ -31,6 +33,13 @@ export function AppPluginConsentDialog({
           This plugin runs with full access to Conduit and to this computer as you. It can read every
           session, including private ones, and any file you can. Only turn on code you trust.
         </p>
+        {gifts.length > 0 && (
+          <div className="settings-intro">
+            <p>It also gives the coding agents in your sessions:</p>
+            <ul>{gifts.map((g) => <li key={g}>{g}</li>)}</ul>
+          </div>
+        )}
+        <p className="settings-intro">It can add tools for them while it runs.</p>
         {error && <p className="tw:mt-2 tw:text-note tw:text-bright" role="alert">{error}</p>}
         <div className="modal-actions">
           <Button variant="secondary" onClick={onCancel}>Cancel</Button>

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { list, resetForTests } from "../../extensions/registry";
 import { AppEvents } from "./events";
-import { Plugin, disposeAll, runOnload, runOnunload, type PluginApp } from "./plugin";
+import { Plugin, disposeAll, toolOf, runOnload, runOnunload, type PluginApp } from "./plugin";
 
 const m = { id: "hello", name: "Hello", version: "1.0.0" };
 function fakeApp(): PluginApp {
@@ -11,6 +11,7 @@ function fakeApp(): PluginApp {
     loadData: async (id) => data.get(id),
     saveData: async (id, v) => { data.set(id, v); },
     navigate: vi.fn(),
+    setTools: vi.fn(),
   };
 }
 
@@ -213,5 +214,31 @@ describe("runOnunload", () => {
     } finally {
       proc.off("unhandledRejection", on);
     }
+  });
+
+  it("addTool sends the list and removes the tool on dispose", () => {
+    const app = fakeApp();
+    const p = new Plugin(app, m);
+    p.addTool({ name: "count", description: "Counts.", run: () => "1" });
+    expect(app.setTools).toHaveBeenLastCalledWith([{ name: "count", description: "Counts.", inputSchema: { type: "object" } }]);
+    disposeAll(p);
+    expect(app.setTools).toHaveBeenLastCalledWith([]);
+  });
+
+  it("a duplicate tool name throws and leaves the first", () => {
+    const app = fakeApp();
+    const p = new Plugin(app, m);
+    p.addTool({ name: "count", description: "Counts.", run: () => "1" });
+    expect(() => p.addTool({ name: "count", description: "Again.", run: () => "2" })).toThrow(/already/);
+    expect(app.setTools).toHaveBeenLastCalledWith([expect.objectContaining({ name: "count" })]);
+    expect(toolOf(p, "count")).toBeDefined();
+    disposeAll(p);
+  });
+
+  it("a bad tool is a TypeError naming addTool and sends nothing", () => {
+    const app = fakeApp();
+    const p = new Plugin(app, m);
+    expect(() => p.addTool({ name: "Bad", description: "x", run: () => "" })).toThrow(/addTool: name/);
+    expect(app.setTools).not.toHaveBeenCalled();
   });
 });

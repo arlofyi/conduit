@@ -4,6 +4,7 @@ import type { MenuTarget, RightTabProps } from "../../extensions/points";
 import type { AppEvents } from "./events";
 import { usableHotkey } from "./hotkeys";
 import { PLUGIN_ID } from "../../router/routes";
+import { checkTool, toSpec, type ToolDef, type ToolSpec } from "./tools";
 
 export interface PluginApp {
   events: AppEvents;
@@ -11,6 +12,8 @@ export interface PluginApp {
   saveData(id: string, value: unknown): Promise<void>;
   /** Takes a router route; typed `unknown` so this module stays free of the store. */
   navigate(route: unknown): void;
+  /** Replaces the tools this plugin gives the coding agents. Main window only; elsewhere a no-op. */
+  setTools(tools: ToolSpec[]): void;
 }
 
 export interface PluginCommand { id: string; label: string; section?: string; hotkey?: string; run: () => void }
@@ -19,6 +22,12 @@ interface Manifest { id: string; name: string; version: string }
 
 const disposers = new WeakMap<Plugin, (() => void)[]>();
 const disposed = new WeakSet<Plugin>();
+const toolsOf = new WeakMap<Plugin, Map<string, ToolDef>>();
+
+/** The tool a running plugin registered under `name`, for answering an agent's call. */
+export function toolOf(p: Plugin, name: string): ToolDef | undefined {
+  return toolsOf.get(p)?.get(name);
+}
 
 // ---- Argument checks -------------------------------------------------------------------
 // Plugins are untyped JavaScript. A value of the wrong shape registered here would throw
@@ -210,6 +219,22 @@ export class Plugin {
       base: t.base ?? (t.appearance === "dark" ? "warm-near-black" : "warm-light"),
       cssVars,
     }));
+  }
+
+  addTool(t: ToolDef): void {
+    const def = checkTool(t);
+    let tools = toolsOf.get(this);
+    if (!tools) { tools = new Map(); toolsOf.set(this, tools); }
+    if (tools.has(def.name)) throw new Error(`addTool: a tool named "${def.name}" is already added`);
+    const map = tools;
+    map.set(def.name, def);
+    const send = () => this.app.setTools([...map.values()].map(toSpec));
+    send();
+    this.register(() => {
+      if (map.get(def.name) !== def) return;
+      map.delete(def.name);
+      send();
+    });
   }
 
   openPage(id: string): void {

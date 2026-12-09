@@ -5,6 +5,7 @@
 // `document.head`. Nothing is mounted near `.term-stack` or `RightColumn`.
 import { invoke } from "@tauri-apps/api/core";
 import { reportError } from "../../reportError";
+import { useStore } from "../../store";
 import { clearSlotReports } from "../../extensions/select";
 import { runtimeOf, type PluginDescriptor } from "../types";
 import { buildApp, pluginRequire, procRouter, type PluginLife } from "./api";
@@ -165,6 +166,7 @@ class AppPluginHostImpl {
       }
       // A failed plugin kept no entry, but its window may still track programs it started.
       await this.killOwnProcesses(id);
+      await this.clearTools(id);
       const hadError = this.errors.delete(id);
       this.attempted.delete(id);
       if (hadError) this.notify();
@@ -180,8 +182,24 @@ class AppPluginHostImpl {
     else if (typeof unloaded === "object") reportPluginError(id, "onunload failed", unloaded.error);
     disposeAll(e.plugin);
     await this.killOwnProcesses(id);
+    await this.clearTools(id);
     e.style?.remove();
     this.notify();
+  }
+
+  /** Withdraws the plugin's tools from the agents. Only the main window serves tools. */
+  private async clearTools(id: string): Promise<void> {
+    if (!useStore.getState().windowProfile.isMain) return;
+    try {
+      await invoke("plugin_tools_clear", { id });
+    } catch (err) {
+      reportPluginError(id, "could not withdraw its tools", err);
+    }
+  }
+
+  /** The running plugin's instance, for answering a tool call. */
+  pluginOf(id: string): Plugin | null {
+    return this.running.get(id)?.plugin ?? null;
   }
 
   /** Kills the processes THIS window started for the plugin: Rust records which window
@@ -242,6 +260,7 @@ class AppPluginHostImpl {
     e.life.stopped = true;
     e.style?.remove();
     void this.killOwnProcesses(e.id);
+    void this.clearTools(e.id);
     if (this.running.get(e.id) === e) this.running.delete(e.id);
     this.errors.set(e.id, messageOf(err));
     reportPluginError(e.id, "onload failed", err);

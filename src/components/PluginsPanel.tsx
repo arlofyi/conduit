@@ -7,6 +7,7 @@ import { AppPluginConsentDialog } from "./AppPluginConsentDialog";
 import { refreshAndSyncPlugins } from "../plugins";
 import { appPluginHost } from "../plugins/app/host";
 import { canApprove, rowState } from "../plugins/app/boot";
+import { agentGifts } from "../plugins/app/tools";
 import { runtimeOf } from "../plugins/types";
 import type { PluginDescriptor, PluginManifest, PluginPermission } from "../plugins/types";
 import { Badge, Button, ButtonRow, Notice, Switch } from "./ui";
@@ -131,6 +132,9 @@ export function PluginsPanel() {
                 <div className="plugin-sub">
                   {d.manifest ? `v${d.manifest.version} — ${statusOf(d)}` : d.problems[0]}
                 </div>
+                {isApp && d.manifest && agentGifts(d.manifest).map((g) => (
+                  <div key={g} className="tw:mt-0.5 tw:text-note tw:text-mid">Gives agents: {g}</div>
+                ))}
                 {state === "needs-approval" && (
                   <div className="tw:mt-1 tw:flex tw:items-center tw:gap-2 tw:text-note tw:text-mid">
                     <span>This plugin's files changed since you approved it. It is not running.</span>
@@ -186,6 +190,7 @@ export function PluginsPanel() {
       {appConsent && appConsentLive && (
         <AppPluginConsentDialog
           name={appConsent.manifest?.name ?? appConsent.id}
+          gifts={appConsent.manifest ? agentGifts(appConsent.manifest) : []}
           onApprove={approve}
           onCancel={() => setAppConsentId(null)}
         />

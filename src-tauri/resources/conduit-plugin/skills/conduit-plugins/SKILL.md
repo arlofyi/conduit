@@ -182,6 +182,20 @@ this.addTheme({ id: "paper", label: "Paper", appearance: "light", base: "warm-li
 If the plugin stops while its theme is chosen, Conduit shows its default theme and
 returns to this one when the plugin runs again.
 
+## Tools for agents
+
+`addTool` gives the coding agents in the user's sessions a tool that runs inside your
+plugin while it is running. `run` gets the arguments and `{ sessionId }`; return a string,
+or any value to have it sent as JSON:
+
+```js
+this.addTool({
+  name: "word_count", description: "Count the words in a text.",
+  inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+  run: (args) => String(String(args.text).split(/\s+/).filter(Boolean).length),
+});
+```
+
 ## Events
 
 `this.app.events.on(name, fn)` returns the function that removes the listener. Pass it to

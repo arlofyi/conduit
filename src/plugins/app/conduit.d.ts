@@ -178,6 +178,15 @@ declare module "conduit" {
       id: string; label: string; appearance: "dark" | "light"; base?: string;
       cssVars: Record<string, string>;
     }): void;
+    /** A tool the coding agents in the user's sessions can call while the plugin runs. `run`
+     *  receives the arguments the agent sent and the calling session; a string result is
+     *  returned as is, anything else as JSON; a throw is reported to the agent as an error.
+     *  Give up after 110 s. `name`: lowercase letters, digits and `_`, up to 48, starting
+     *  with a letter; at most 32 tools per plugin. */
+    addTool(tool: {
+      name: string; description: string; inputSchema?: { type: "object"; [key: string]: unknown };
+      run: (args: unknown, ctx: { sessionId: string }) => unknown | Promise<unknown>;
+    }): void;
     /** Open one of this plugin's pages. */
     openPage(id: string): void;
     /** This plugin's data.json, or null before the first save. */
