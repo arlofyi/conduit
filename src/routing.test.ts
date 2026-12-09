@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickTarget, targetHealth, type AvailabilityMap, type Chain } from "./routing";
+import { pickTarget, routedModelFor, routeOverridden, targetHealth, type AvailabilityMap, type Chain } from "./routing";
 
 /** The threshold the usage bar defaults to (10% left). */
 const T = 0.1;
@@ -136,5 +136,24 @@ describe("targetHealth", () => {
   it("reads an agent with no meter, or never probed, as usable", () => {
     expect(targetHealth({ agent: "claude" }, { claude: ok(null) }, T)).toBe("ok");
     expect(targetHealth({ agent: "claude" }, {}, T)).toBe("ok");
+  });
+});
+
+describe("routedModelFor", () => {
+  const avail: AvailabilityMap = { claude: missing, commandcode: ok(0.9) };
+  const decision = pickTarget(CHAIN, avail, T); // lands on commandcode / claude-haiku-4-5
+  it("gives the routed model to the routed agent only", () => {
+    expect(decision.target?.agent).toBe("commandcode");
+    expect(routedModelFor("commandcode", decision)).toBe("claude-haiku-4-5");
+    // Agent Teams or Conductor force Claude: another agent's model id never reaches it.
+    expect(routedModelFor("claude", decision)).toBeNull();
+    expect(routeOverridden("claude", decision)).toBe(true);
+    expect(routeOverridden("commandcode", decision)).toBe(false);
+  });
+  it("is null with no route, and for a routed target that names no model", () => {
+    expect(routedModelFor("claude", null)).toBeNull();
+    expect(routeOverridden("claude", null)).toBe(false);
+    const bare = pickTarget([{ agent: "opencode" }], {}, T);
+    expect(routedModelFor("opencode", bare)).toBeNull();
   });
 });

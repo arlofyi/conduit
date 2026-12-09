@@ -174,3 +174,24 @@ export function pickTarget(
     exhausted: true,
   };
 }
+
+/**
+ * The model a route contributes to a session being created as `agent`: the routed
+ * target's model, and only while `agent` IS the routed target's agent.
+ *
+ * Derived, never kept as state. It used to be a state value cleared by hand on each way
+ * the agent could change, and two ways were missed: ticking Agent Teams (or Conductor)
+ * forced the agent to Claude and still sent the routed agent's model id to it, and going
+ * back to the routed agent after picking another left the note naming a model that was no
+ * longer sent.
+ */
+export function routedModelFor(agent: AgentId, decision: RouteDecision | null): string | null {
+  const t = decision?.target;
+  return t && t.agent === agent ? (t.model ?? null) : null;
+}
+
+/** True when a route picked an agent and the session is being created as another one. */
+export function routeOverridden(agent: AgentId, decision: RouteDecision | null): boolean {
+  const t = decision?.target;
+  return !!t && t.agent !== agent;
+}

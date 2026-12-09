@@ -5,6 +5,9 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — ticking Agent Teams or Conductor after a route picked another agent sent that agent's model to Claude.**
+  The model a route picks is now used only while the session is that route's agent. The
+  note under "What is this session for?" says when you have chosen a different agent.
 - **Fixed — a "Start it" card showed only the first 220 characters of the work it would start.**
   "Show all" opens the whole brief. The card also says which room asked (click it to open
   that room) and how long ago, and the session it starts is named from the brief instead
