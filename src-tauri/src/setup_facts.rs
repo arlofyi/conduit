@@ -242,6 +242,7 @@ fn on_path(bin: &str) -> bool {
 /// tools, `/usr/bin/git` is a stub that raises the system's "install the command line
 /// developer tools" dialog. A check that looks and changes nothing must not raise it,
 /// least of all again every time that dialog is dismissed and the window regains focus.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn apple_git_stub(git: Option<&std::path::Path>, developer_tools: bool) -> bool {
     git == Some(std::path::Path::new("/usr/bin/git")) && !developer_tools
 }

@@ -3064,6 +3064,7 @@ mod tests {
         assert!(!script.contains("--disallowedTools"), "{script}");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn build_script_appends_strict_mcp_config_when_set() {
         let script = build_script(
@@ -3188,6 +3189,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(
             inner.contains('"'),
@@ -3649,6 +3651,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert_eq!(script, format!("claude --session-id {ID} || claude"));
         assert!(!script.contains("cd "));
@@ -3674,6 +3677,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(
             script.contains("--settings \"C:\\cfg dir\\hooks.json\""),
@@ -3738,6 +3742,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(script.len() < 8000, "len={}: {script}", script.len());
         // Sanity: inlining the real persona twice (the OLD behavior) WOULD have overflowed
@@ -3831,6 +3836,7 @@ mod tests {
             Some("high"),
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(script.contains("--model claude-opus-4-8"), "{script}");
         assert!(script.contains("--effort high"), "{script}");
@@ -3855,6 +3861,7 @@ mod tests {
             Some("high"),
             None,
             false,
+            &[], // denied_mcp
         );
         // The per-launch hook overrides lead; the pin follows them. The retry after `||`
         // keeps the hooks (structural) and drops only the model pin.
@@ -3945,6 +3952,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(
             with_plugin.contains("--plugin-dir C:\\continuity-plugin"),
@@ -3968,6 +3976,7 @@ mod tests {
             None,
             None,
             false,
+            &[], // denied_mcp
         );
         assert!(!without_plugin.contains("--plugin-dir"), "{without_plugin}");
     }

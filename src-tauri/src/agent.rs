@@ -2124,7 +2124,6 @@ pub fn fallback_bin_dirs(
 /// or "" when there are none. Prefixed to every POSIX shell command that has to find an
 /// agent -- detection, install, MCP and the session spawn itself -- so a binary detection
 /// finds is also one a session can start.
-#[cfg(not(windows))]
 /// The same folders as a list: where a program installed for the user usually is. Used to
 /// find a language server and to give it a PATH that has `node` on it.
 pub fn fallback_dirs() -> Vec<PathBuf> {
