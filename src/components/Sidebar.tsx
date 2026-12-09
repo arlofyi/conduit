@@ -1631,6 +1631,17 @@ function SessionContextMenu() {
             closeMenu();
           }}
         />
+        {/* The way to the project's own page. Where a Lead is available the name opens
+            the Lead, and a project with no session row had no click that showed its panes. */}
+        <button
+          onClick={() => {
+            useStore.getState().selectProject(menu.projectId);
+            closeMenu();
+          }}
+          title="Show this project's panes"
+        >
+          Open project
+        </button>
         <button onClick={() => startProjectRename(menu.projectId)}>Rename</button>
         {boardEnabled && (
           <button

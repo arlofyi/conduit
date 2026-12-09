@@ -24,6 +24,8 @@ interface LeadViewProps {
   sessions: readonly LeadSession[];
   /** Shows a session's terminal. Conduit closes this view as it does. */
   onOpenSession: (sessionId: string) => void;
+  /** Shows the project's own workspace (its panes). Conduit closes this view as it does. */
+  onOpenWorkspace: () => void;
 }
 
 /**
@@ -41,6 +43,7 @@ export function LeadView({
   onRemoveConductor,
   sessions,
   onOpenSession,
+  onOpenWorkspace,
 }: LeadViewProps) {
   const { phase, retry } = useLead(projectId, projectName !== null);
   const cards = useMemo(() => ({ sessions, open: onOpenSession }), [sessions, onOpenSession]);
@@ -55,6 +58,7 @@ export function LeadView({
           projectName={projectName ?? ""}
           conductorName={conductorName}
           onRemoveConductor={onRemoveConductor}
+          onOpenWorkspace={onOpenWorkspace}
         />
       ) : phase.kind === "loading" ? (
         <div role="status" className="tw:m-auto tw:flex tw:items-center tw:gap-2 tw:text-mid">
@@ -65,7 +69,18 @@ export function LeadView({
         <p className="tw:m-auto tw:select-text tw:text-dim">This project is no longer here.</p>
       ) : (
         <div className="tw:m-auto tw:w-full tw:max-w-[440px] tw:px-6">
-          <Notice tone="error" actions={<Button onClick={retry}>Try again</Button>}>
+          {/* A Lead that will not open must not be a dead end: the project is still there. */}
+          <Notice
+            tone="error"
+            actions={
+              <>
+                <Button onClick={retry}>Try again</Button>
+                <Button variant="ghost" onClick={onOpenWorkspace}>
+                  Open workspace
+                </Button>
+              </>
+            }
+          >
             {phase.reason}
           </Notice>
         </div>
@@ -81,9 +96,10 @@ interface LeadChatProps {
   projectName: string;
   conductorName: string | null;
   onRemoveConductor: () => Promise<void>;
+  onOpenWorkspace: () => void;
 }
 
-function LeadChat({ conversationId, projectId, projectName, conductorName, onRemoveConductor }: LeadChatProps) {
+function LeadChat({ conversationId, projectId, projectName, conductorName, onRemoveConductor, onOpenWorkspace }: LeadChatProps) {
   // The engine's own record of the project and its chat: who the replies are from, and
   // whether the Lead is speaking. Read from the lists every agent screen already keeps.
   const projects = useProjects();
@@ -100,7 +116,14 @@ function LeadChat({ conversationId, projectId, projectName, conductorName, onRem
         title={projectName}
         // Before the list arrives the Lead is simply there, waiting to be spoken to.
         status={chat?.leadStatus ?? "listening"}
-        actions={<Badge tone="accent">Lead</Badge>}
+        actions={
+          <>
+            <Badge tone="accent">Lead</Badge>
+            <Button variant="secondary" onClick={onOpenWorkspace} title="Show this project's panes">
+              Open workspace
+            </Button>
+          </>
+        }
       />
 
       <ErrorBoundary name="this conversation" resetKey={conversationId}>
