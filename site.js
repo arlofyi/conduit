@@ -266,4 +266,21 @@
     { threshold: 0.15 }
   );
   io.observe(app);
+  /* ---------- docs: copy a code block ---------- */
+
+  $$(".code .copy").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const code = $("code", btn.parentElement);
+      if (!code || !navigator.clipboard) return;
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        btn.textContent = "Copied";
+        btn.classList.add("done");
+        setTimeout(() => {
+          btn.textContent = "Copy";
+          btn.classList.remove("done");
+        }, 1600);
+      } catch {}
+    });
+  });
 })();

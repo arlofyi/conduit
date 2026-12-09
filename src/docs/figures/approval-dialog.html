@@ -1,0 +1,18 @@
+<!-- text: The approval dialog. Its heading is "Turn on" followed by the plugin's name. It says: "This plugin runs with full access to Conduit and to this computer as you. It can read every session, including private ones, and any file you can. Only turn on code you trust." If the plugin gives agents anything it lists that, for example "1 skill: deploy". If it has a background program it shows the command line, for example sh ${pluginDir}/service.sh, and its environment. The two buttons are Cancel and Turn on. -->
+<div class="fig-dialog" role="img" aria-label="The approval dialog for a plugin, with its warning text, what the plugin gives agents, the background program it runs, and the buttons Cancel and Turn on.">
+  <div class="fd-box">
+    <b class="fd-title">Turn on Deploy watch?</b>
+    <p>This plugin runs with full access to Conduit and to this computer as you. It can read every session, including private ones, and any file you can. Only turn on code you trust.</p>
+    <p>It also gives the coding agents in your sessions:</p>
+    <ul><li>1 skill: deploy</li></ul>
+    <p>It runs a program in the background for as long as it is on and Conduit is open:</p>
+    <pre>sh ${pluginDir}/service.sh</pre>
+    <p class="fd-env">Environment: MODE=plain</p>
+    <div class="fd-actions"><span class="fd-btn">Cancel</span><span class="fd-btn fd-primary">Turn on</span></div>
+  </div>
+  <ul class="fd-notes">
+    <li><i>a</i><span>Always shown. Full access means what it says.</span></li>
+    <li><i>b</i><span>Shown when the manifest declares skills or MCP servers.</span></li>
+    <li><i>c</i><span>Shown when the manifest has a <code>service</code>. The command line appears as written, environment values included.</span></li>
+  </ul>
+</div>

@@ -1,0 +1,12 @@
+<!-- text: The five states of a plugin's background program. Off: the plugin is off, unapproved or changed. Starting: Conduit has checked the plugin again and is launching the program. Running: the program is up. When it exits, with any exit code, the state is backoff: Conduit waits 1 second, then 2, 4, 8 and so on up to 60 seconds, and starts it again. A run of 60 seconds or more resets the wait to 1 second. Five exits within 300 seconds make it failed, where it stays until the person turns the plugin off and on, approves it again, or presses Restart (or the plugin calls restart). -->
+<div class="fig-states" role="img" aria-label="Service states: off, starting, running, backoff and failed, with the events that move between them.">
+  <div class="fs-node"><b>off</b><span>Plugin off, unapproved or changed</span></div>
+  <span class="fs-edge">turned on and approved</span>
+  <div class="fs-node"><b>starting</b><span>Plugin checked again, program launched</span></div>
+  <span class="fs-edge">up</span>
+  <div class="fs-node fs-ok"><b>running</b><span>A run of 60 s resets the wait</span></div>
+  <span class="fs-edge">exits, any code</span>
+  <div class="fs-node fs-warn"><b>backoff</b><span>Wait 1 s, 2, 4, 8 … 60 s, then <i>starting</i> again</span></div>
+  <span class="fs-edge">5 exits within 300 s</span>
+  <div class="fs-node fs-bad"><b>failed</b><span>Left alone until Restart, off and on, or a new approval</span></div>
+</div>

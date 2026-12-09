@@ -1,0 +1,29 @@
+<!-- text: Three rows of the Plugins page in Settings, showing the three states you meet while developing. First, a running plugin: its name with the badges "Full access" and "Developer", the line "v1.0.0 — enabled", what it gives agents, the service line "Service: running" with Restart and Show log buttons, the Developer mode switch with the text "Reloads when its files change and skips the changed-files check.", and on the right the on/off switch and Remove. Second, a plugin whose files changed: "This plugin's files changed since you approved it. It is not running." with a Review and approve button. Third, a plugin that failed to start: "Could not start:" followed by the error. -->
+<div class="fig-rows" role="img" aria-label="Three rows of the Plugins page: a running plugin in Developer mode, a plugin whose files changed and needs approval again, and a plugin that could not start.">
+  <div class="fr-row">
+    <div>
+      <b>Hello service <em class="fr-warn">Full access</em><em class="fr-accent">Developer</em></b>
+      <small>v1.0.0 — enabled</small>
+      <span>Runs: <code>sh ${pluginDir}/service.sh</code></span>
+      <span>Service: running <u>Restart</u><u>Show log</u></span>
+      <span><s class="fr-sw on"></s><strong>Developer mode</strong> Reloads when its files change and skips the changed-files check.</span>
+    </div>
+    <div class="fr-ctl"><s class="fr-sw on"></s><u class="fr-danger">Remove</u></div>
+  </div>
+  <div class="fr-row">
+    <div>
+      <b>My notes <em class="fr-warn">Full access</em></b>
+      <small>v1.0.0 — enabled</small>
+      <span class="fr-note">This plugin's files changed since you approved it. It is not running. <u>Review and approve</u></span>
+    </div>
+    <div class="fr-ctl"><s class="fr-sw on"></s><u class="fr-danger">Remove</u></div>
+  </div>
+  <div class="fr-row">
+    <div>
+      <b>Git tab <em class="fr-warn">Full access</em></b>
+      <small>v0.1.0 — enabled</small>
+      <span class="fr-note">Could not start: addPage: component must be a function</span>
+    </div>
+    <div class="fr-ctl"><s class="fr-sw on"></s><u class="fr-danger">Remove</u></div>
+  </div>
+</div>

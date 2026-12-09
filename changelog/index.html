@@ -61,7 +61,7 @@ FORM: Ruled developer-tool canon, pinned by the brief.
 <section class="band hero">
   <div class="wrap">
     <div class="page-hero">
-      <h1>Changelog. <span>85 releases so far.</span></h1>
+      <h1>Changelog. <span>86 releases so far.</span></h1>
       <p class="hero-sub">Generated from the <a class="link" href="https://github.com/arlofyi/conduit/blob/main/CHANGELOG.md">CHANGELOG</a> in the repository, newest first. A version marks an installer someone can run.</p>
       <div class="log-filter" role="group" aria-label="Show">
         <button type="button" class="chip-btn" data-filter="" aria-pressed="true">Everything</button>
@@ -75,6 +75,14 @@ FORM: Ruled developer-tool canon, pinned by the brief.
 
 <section class="band">
   <div class="wrap log" id="log">
+<article class="log-rel" id="v0.60.2">
+<header><a href="#v0.60.2" class="v">0.60.2</a><time datetime="2026-12-09">9 Dec 2026</time></header>
+<ul>
+<li data-kind="fixed"><span class="kind">Fixed</span><p><b>The Android app still closed when a Markdown file was opened.</b> 0.60.1 fixed one iPhone-only setting in the formatted preview; a second one stopped the app the same way. Both are now iPhone-only, and a test checks every setting the preview passes against what Android accepts, so this class of crash fails the build instead of reaching a phone.</p></li>
+<li data-kind="changed"><span class="kind">Changed</span><p><b>Tapping a file outside the session's folder says so.</b> The phone opens only files inside the folder a session works in. A path outside it, such as one in your home folder, used to answer "This can't be opened from the phone"; it now names the path and the reason.</p></li>
+<li data-kind="changed"><span class="kind">Changed</span><p><b>Phone crashes show up in Settings → Diagnostics.</b> A crash in Android's native code was written to the log, but "Last error" kept saying "Never" and the crash sat in the middle of the shared file. The next start now counts it, it appears under recent errors, and a shared log opens with the app version and a list of recent errors. The log also notes when a document preview opens and when a file link is refused, so a crash shows what led to it.</p></li>
+</ul>
+</article>
 <article class="log-rel" id="v0.60.1">
 <header><a href="#v0.60.1" class="v">0.60.1</a><time datetime="2026-12-08">8 Dec 2026</time></header>
 <ul>

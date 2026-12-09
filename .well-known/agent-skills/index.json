@@ -4,9 +4,9 @@
     {
       "name": "conduit-plugins",
       "type": "skill-md",
-      "description": "How to write a Conduit plugin: folder layout, manifest.json, the plugin module, permissions, events, the API, and the sandbox it runs in.",
+      "description": "Write a plugin for Conduit, the desktop app that runs coding agents side by side. Covers the folder and manifest, adding pages, tabs, commands and themes, files, programs, the network and secrets, giving agents skills, MCP servers and tools, background programs, approval, and installing from Git.",
       "url": "https://conduitproject.com/.well-known/agent-skills/conduit-plugins/SKILL.md",
-      "digest": "sha256:69c3d8193238abfb14e2f594395407757152d291aa6a046a90b9a8027bda91f0"
+      "digest": "sha256:5f01118661d1ef08ea978ccf2737737deeb2fb75e5287e56a59096b68a24b1a7"
     }
   ]
 }

@@ -1,0 +1,19 @@
+<!-- text: The life of a plugin, left to right. You write the folder. Conduit lists it in Settings, Plugins, switched off. The person switches it on. Conduit shows the approval dialog. The person presses Turn on and the plugin runs. From then on, an edit to manifest.json, main.js, styles.css, a declared skill or a listed file stops the plugin and sends it back to the approval dialog. With Developer mode on for that plugin, the edit reloads it instead. -->
+<div class="fig-flow" role="img" aria-label="The life of a plugin: written, listed switched off, switched on, approved, running. Editing a covered file stops it and asks for approval again, or reloads it in Developer mode.">
+  <div class="ff-row">
+    <div class="ff-node"><small>You or an agent</small><b>Write the folder</b></div>
+    <span class="ff-arrow"></span>
+    <div class="ff-node"><small>Conduit</small><b>Listed, switched off</b></div>
+    <span class="ff-arrow"></span>
+    <div class="ff-node ff-person"><small>The person</small><b>Switches it on</b></div>
+    <span class="ff-arrow"></span>
+    <div class="ff-node ff-person"><small>The person</small><b>Reads and approves</b></div>
+    <span class="ff-arrow"></span>
+    <div class="ff-node ff-on"><small>Conduit</small><b>Running</b></div>
+  </div>
+  <div class="ff-loop">
+    <b>A covered file changes</b>
+    <span>The plugin stops and its row asks for approval again. Nothing of the edit runs first.</span>
+    <span class="ff-alt">With Developer mode on for that plugin, it reloads instead.</span>
+  </div>
+</div>

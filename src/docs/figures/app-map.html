@@ -1,0 +1,36 @@
+<!-- text: A sketch of the Conduit window with eight numbered places a plugin can add to. 1, a sidebar row under Now, Work and Docs (addSidebarItem). 2, a full page in the centre (addPage). 3, a tab in the right column, in the top strip beside Files, Changes and History or the bottom strip beside Terminals, Session and Activity (addRightTab). 4, a page in Settings, listed after Plugins (addSettingsPage). 5, a small item above the sidebar's footer (addStatusItem). 6, an entry in the right-click menu of a session, a project or a file (addContextMenuItem). 7, a command in the palette (addCommand). 8, a theme in the theme switcher at the bottom of the sidebar (addTheme). -->
+<div class="fig-app" role="img" aria-label="The Conduit window with the eight places a plugin can add to, numbered 1 to 8. The list below names each one.">
+  <div class="fa-side">
+    <span class="fa-row">Now</span>
+    <span class="fa-row">Work</span>
+    <span class="fa-row">Docs</span>
+    <span class="fa-row fa-plug"><i>1</i>My notes</span>
+    <span class="fa-rule"></span>
+    <span class="fa-row fa-dim">website</span>
+    <span class="fa-row fa-sub">fix-login<span class="fa-menu"><em>Rename</em><em>Stop</em><em class="fa-plug"><i>6</i>Say hi</em></span></span>
+    <span class="fa-row fa-sub">write-tests</span>
+    <span class="fa-grow"></span>
+    <span class="fa-row fa-plug"><i>5</i>3 notes</span>
+    <span class="fa-foot"><span class="fa-plug"><i>8</i>Theme</span><span class="fa-plug"><i>4</i>Settings</span></span>
+  </div>
+  <div class="fa-main">
+    <div class="fa-palette"><span>&gt; my notes</span><b class="fa-plug"><i>7</i>My notes: new note</b></div>
+    <div class="fa-page fa-plug"><i>2</i><b>Your page</b><span>A React component of yours fills the centre.</span></div>
+  </div>
+  <div class="fa-right">
+    <div class="fa-tabs"><span>Files</span><span>Changes</span><span>History</span><b class="fa-plug"><i>3</i>Notes</b></div>
+    <div class="fa-pane"><span>zone: "top"</span></div>
+    <div class="fa-tabs"><span>Terminals</span><span>Session</span><span>Activity</span><b class="fa-plug"><i>3</i>Log</b></div>
+    <div class="fa-pane"><span>zone: "bottom"</span></div>
+  </div>
+</div>
+<ol class="fig-legend">
+  <li><code>addSidebarItem</code><span>A row under Now, Work and Docs.</span></li>
+  <li><code>addPage</code><span>A full page in the centre.</span></li>
+  <li><code>addRightTab</code><span>A tab in the right column, top or bottom.</span></li>
+  <li><code>addSettingsPage</code><span>A page in Settings, after Plugins.</span></li>
+  <li><code>addStatusItem</code><span>A word or number above the sidebar's footer.</span></li>
+  <li><code>addContextMenuItem</code><span>A right-click entry on a session, project or file.</span></li>
+  <li><code>addCommand</code><span>A command palette entry, with an optional hotkey.</span></li>
+  <li><code>addTheme</code><span>A theme in the theme switcher.</span></li>
+</ol>

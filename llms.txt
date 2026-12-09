@@ -4,7 +4,18 @@
 
 ## Developer docs
 
-- [Build a plugin](https://conduitproject.com/docs/plugins.md): folder layout, manifest.json, the plugin module, permissions, events, API reference, sandbox limits, and a checklist for agents writing a plugin.
+- [The whole plugins guide in one file](https://conduitproject.com/docs/plugins-all.md)
+- [Build a Conduit plugin](https://conduitproject.com/docs/plugins.md): What a plugin can do, the two kinds of plugin, and a first plugin in three files.
+- [Anatomy of a plugin](https://conduitproject.com/docs/plugins/anatomy.md): The folder, every manifest field, the `Plugin` class and lifecycle, events and saved data.
+- [Extend the app](https://conduitproject.com/docs/plugins/ui.md): Pages, sidebar rows, right-column tabs, Settings pages, status items, menus, commands and themes.
+- [Use the computer](https://conduitproject.com/docs/plugins/computer.md): Files, programs, HTTP requests and secrets, with every limit and refusal.
+- [Equip agents](https://conduitproject.com/docs/plugins/agents.md): Skills, MCP servers and tools for the coding agents in your sessions.
+- [Background programs](https://conduitproject.com/docs/plugins/services.md): Listing shipped files, keeping one service running, and talking to it line by line.
+- [Approval and testing](https://conduitproject.com/docs/plugins/approval.md): The trust model, the development loop with Developer mode, safe mode and debugging.
+- [Distribute a plugin](https://conduitproject.com/docs/plugins/distribute.md): Lay out a repository so others can install your plugin from Git, and what install and update do.
+- [Recipes](https://conduitproject.com/docs/plugins/recipes.md): Five complete plugins to copy: notifier, saved page, Git tab, agent tools, API status item.
+- [API reference](https://conduitproject.com/docs/plugins/reference.md): Every method, event, manifest key and limit, plus the full type declarations.
+- [Sandboxed plugins](https://conduitproject.com/docs/plugins/sandboxed.md): The restricted kind: a Web Worker that gets only the permissions the person grants.
 
 ## Sign-in
 

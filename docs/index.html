@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Docs · Conduit</title>
-<meta name="description" content="Developer documentation for Conduit: how to build plugins, with Markdown copies for agents.">
+<meta name="description" content="Developer documentation for Conduit: the plugin guide, API reference and recipes, with Markdown copies for agents.">
 <meta name="theme-color" content="#100d0c">
 <link rel="canonical" href="https://conduitproject.com/docs/">
 <meta property="og:title" content="Docs · Conduit">
-<meta property="og:description" content="Developer documentation for Conduit: how to build plugins, with Markdown copies for agents.">
+<meta property="og:description" content="Developer documentation for Conduit: the plugin guide, API reference and recipes, with Markdown copies for agents.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://conduitproject.com/docs/">
 <link rel="icon" href="../assets/favicon.png">
@@ -70,8 +70,30 @@ FORM: Ruled developer-tool canon, pinned by the brief.
 <section class="band">
   <div class="wrap">
     <div class="exp-list big">
-      <a href="../docs/plugins/"><strong>Build a plugin</strong><span>Folder layout, <code>manifest.json</code>, the plugin module, permissions, events, the API and the sandbox. Includes a checklist an agent can follow to write one.</span><em>Guide and reference</em><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="../docs/plugins/"><strong>Build a plugin</strong><span>Add pages, tabs, commands and themes to Conduit, use the computer, and equip your coding agents. Plain JavaScript, no build step, and nothing runs until you approve it.</span><em>11 pages, with recipes</em><svg aria-hidden="true"><use href="#arrow"/></svg></a>
     </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="split-copy">
+      <h2 class="h2">The plugin guide</h2>
+      <p class="lede">Start with the overview, or jump to what you are building.</p>
+    </div>
+    <ul class="rows">
+      <li><b><a class="link" href="../docs/plugins/">Overview</a></b><span>What a plugin can do, the two kinds of plugin, and a first plugin in three files.</span></li>
+      <li><b><a class="link" href="../docs/plugins/anatomy/">Anatomy</a></b><span>The folder, every manifest field, the <code>Plugin</code> class and lifecycle, events and saved data.</span></li>
+      <li><b><a class="link" href="../docs/plugins/ui/">Extend the app</a></b><span>Pages, sidebar rows, right-column tabs, Settings pages, status items, menus, commands and themes.</span></li>
+      <li><b><a class="link" href="../docs/plugins/computer/">Use the computer</a></b><span>Files, programs, HTTP requests and secrets, with every limit and refusal.</span></li>
+      <li><b><a class="link" href="../docs/plugins/agents/">Equip agents</a></b><span>Skills, MCP servers and tools for the coding agents in your sessions.</span></li>
+      <li><b><a class="link" href="../docs/plugins/services/">Background programs</a></b><span>Listing shipped files, keeping one service running, and talking to it line by line.</span></li>
+      <li><b><a class="link" href="../docs/plugins/approval/">Approval and testing</a></b><span>The trust model, the development loop with Developer mode, safe mode and debugging.</span></li>
+      <li><b><a class="link" href="../docs/plugins/distribute/">Distribute</a></b><span>Lay out a repository so others can install your plugin from Git, and what install and update do.</span></li>
+      <li><b><a class="link" href="../docs/plugins/recipes/">Recipes</a></b><span>Five complete plugins to copy: notifier, saved page, Git tab, agent tools, API status item.</span></li>
+      <li><b><a class="link" href="../docs/plugins/reference/">API reference</a></b><span>Every method, event, manifest key and limit, plus the full type declarations.</span></li>
+      <li><b><a class="link" href="../docs/plugins/sandboxed/">Sandboxed plugins</a></b><span>The restricted kind: a Web Worker that gets only the permissions the person grants.</span></li>
+    </ul>
   </div>
 </section>
 
@@ -83,7 +105,7 @@ FORM: Ruled developer-tool canon, pinned by the brief.
     </div>
     <ul class="rows">
       <li><b><a class="link" href="../llms.txt">llms.txt</a></b><span>An index of the documentation in the plain format agents look for at a site's root.</span></li>
-      <li><b><a class="link" href="../docs/plugins.md">docs/plugins.md</a></b><span>The plugin guide as raw Markdown, generated from the same source as the page.</span></li>
+      <li><b><a class="link" href="../docs/plugins-all.md">docs/plugins-all.md</a></b><span>The whole plugin guide as one Markdown file, generated from the same source as the pages. Every page also has its own copy: add <code>.md</code> to its address.</span></li>
       <li><b><code>conduit --skill</code></b><span>Run inside a Conduit session. Prints the manual for the <code>conduit</code> command: jobs, status reports, opening projects and starting sessions.</span></li>
     </ul>
   </div>
@@ -98,7 +120,7 @@ FORM: Ruled developer-tool canon, pinned by the brief.
     <ul class="rows">
       <li><b><a class="link" href="https://github.com/arlofyi/conduit/blob/main/README.md">README</a></b><span>How the app is put together, with a map from each feature to the file that implements it.</span></li>
       <li><b><a class="link" href="https://github.com/arlofyi/conduit/blob/main/CONTRIBUTING.md">CONTRIBUTING</a></b><span>Setup, the checks to run before a pull request, and the architecture rules that must not be broken.</span></li>
-      <li><b><a class="link" href="https://github.com/arlofyi/conduit/tree/main/examples/plugins">Example plugins</a></b><span>A working plugin to copy from.</span></li>
+      <li><b><a class="link" href="https://github.com/arlofyi/conduit/tree/main/examples/plugins">Example plugins</a></b><span>Six working plugins to copy from, driven by Conduit's own tests.</span></li>
       <li><b><a class="link" href="https://github.com/arlofyi/conduit/tree/main/docs/superpowers/specs">Design documents</a></b><span>The reasoning behind each feature, including the plugin system's design and what is planned next.</span></li>
     </ul>
   </div>

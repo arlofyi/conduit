@@ -1,234 +1,146 @@
 
 # Build a Conduit plugin
 
-> **Status: first increment.** The loader, the sandbox, permissions, consent, events and notifications work in current Conduit releases. `commands`, `clipboard` and `net` are declared in the API but are not wired up yet. A wider plugin system is being designed, so treat this API as early: it will grow, and names may change before 1.0. Each section says what works today.
+## What a plugin can do
 
-## What a plugin is
+A plugin adds to Conduit without changing Conduit. It lives in one folder, is written in plain JavaScript, and is loaded when you turn it on in Settings, Plugins.
 
-A plugin is a folder inside Conduit's plugins directory. The folder holds a `manifest.json` that describes the plugin and a JavaScript module that Conduit loads into a Web Worker.
+> Figure: The eight places a plugin can add to. Everything it adds goes away when it is turned off. A sketch of the Conduit window with eight numbered places a plugin can add to. 1, a sidebar row under Now, Work and Docs (addSidebarItem). 2, a full page in the centre (addPage). 3, a tab in the right column, in the top strip beside Files, Changes and History or the bottom strip beside Terminals, Session and Activity (addRightTab). 4, a page in Settings, listed after Plugins (addSettingsPage). 5, a small item above the sidebar's footer (addStatusItem). 6, an entry in the right-click menu of a session, a project or a file (addContextMenuItem). 7, a command in the palette (addCommand). 8, a theme in the theme switcher at the bottom of the sidebar (addTheme).
 
-The module receives one object, `conduit`, and everything a plugin can do goes through it. A plugin has no access to the window, the DOM, the file system, or the network.
+Beyond the window, a plugin can also:
 
-Plugins are off until the user enables them in Settings, Plugins, and enabling shows a consent dialog listing every permission the manifest asks for.
+| It can | With | Page |
+| --- | --- | --- |
+| React to sessions starting, stopping and changing status | `this.app.events` | [Anatomy](https://conduitproject.com/docs/plugins/anatomy/) |
+| Keep its own data between launches | `loadData`, `saveData` | [Anatomy](https://conduitproject.com/docs/plugins/anatomy/) |
+| Read and write files, run programs, call web services, keep secrets | `this.app.fs`, `exec`, `spawn`, `http`, `secrets` | [Use the computer](https://conduitproject.com/docs/plugins/computer/) |
+| Give your coding agents skills, MCP servers and tools | `contributes`, `addTool` | [Equip agents](https://conduitproject.com/docs/plugins/agents/) |
+| Keep one program running in the background | `service` | [Background programs](https://conduitproject.com/docs/plugins/services/) |
 
-## Quick start
+## Two kinds of plugin
 
-1. Open the plugins directory. It is a folder named `plugins` inside Conduit's data folder:
+The manifest's `runtime` decides which kind a folder is.
 
-| Platform | Path |
+| | Full access | Sandboxed |
+| --- | --- | --- |
+| Manifest | `"runtime": "app"` | no `runtime` key |
+| Runs in | Conduit's own window, as part of the app | A Web Worker with no DOM, files or network |
+| Can add | Pages, tabs, menus, commands, themes, tools for agents | Palette commands |
+| Reaches | The app, and the computer with your rights | Session events and notifications you granted |
+| Consent | One approval of the whole plugin, pinned to its files | One permission at a time |
+| Module format | CommonJS, `module.exports` a class | ES module, `export default` |
+| Badge in Settings | Full access | none |
+
+These pages are about full-access plugins. The last page, [Sandboxed plugins](https://conduitproject.com/docs/plugins/sandboxed/), covers the other kind.
+
+> [!WARNING]
+> A full-access plugin is trusted code. It runs as you, can read every session including private ones, and can read any file you can. Conduit asks before it runs one and asks again whenever its files change. Read `main.js` before you approve a plugin you did not write.
+
+## Your first plugin
+
+Three steps: make a folder, add two files, turn it on.
+
+1. Open Conduit's plugins folder. Settings, Plugins has an **Open plugins folder** button, or go there yourself:
+
+| Platform | Folder |
 | --- | --- |
-| macOS | `~/Library/Application Support/ConduitTauri/plugins` |
-| Linux | `~/.local/share/ConduitTauri/plugins` |
-| Windows | `%APPDATA%\ConduitTauri\plugins` |
+| macOS | `~/Library/Application Support/ConduitTauri/plugins/` |
+| Linux | `~/.local/share/ConduitTauri/plugins/` |
+| Windows | `%APPDATA%\ConduitTauri\plugins\` |
 
-2. Create a folder named after your plugin's id, for example `turn-bell`.
-3. Add `manifest.json`:
+2. Make a folder named `hello` and put `manifest.json` in it:
 
-```json
+```json title="hello/manifest.json"
 {
-  "id": "turn-bell",
-  "name": "Turn Bell",
+  "id": "hello",
+  "name": "Hello",
   "version": "1.0.0",
-  "description": "Notifies when an agent finishes a turn.",
-  "minAppVersion": "0.13.0",
+  "description": "Adds a page, a sidebar row and a command.",
+  "minAppVersion": "0.60.1",
   "main": "main.js",
-  "permissions": ["hooks:lifecycle", "notifications"],
-  "contributes": { "hooks": ["lifecycle.stop"] }
+  "runtime": "app",
+  "apiVersion": 1
 }
 ```
 
-4. Add `main.js`:
+3. Add `main.js` beside it:
 
-```js
-export default class TurnBell {
-  async onload(conduit) {
-    conduit.hooks.on("lifecycle.stop", async ({ session }) => {
-      await conduit.notify("Turn finished", `Session ${session} is waiting.`);
+```js title="hello/main.js"
+const { Plugin } = require("conduit");
+const React = require("react");
+const h = React.createElement;
+
+function HelloPage() {
+  const [count, setCount] = React.useState(0);
+  return h("div", { className: "hello-page" },
+    h("h1", null, "Hello from a plugin"),
+    h("button", { onClick: () => setCount(count + 1) }, "Clicked " + count + " times"));
+}
+
+module.exports = class Hello extends Plugin {
+  onload() {
+    this.addPage({ id: "home", title: "Hello", component: HelloPage });
+    this.addSidebarItem({ id: "home", label: "Hello", page: "home" });
+    this.addCommand({
+      id: "greet",
+      label: "Hello: greet",
+      hotkey: "Mod+Shift+H",
+      run: () => this.app.toast("Hello from a plugin"),
     });
   }
-
-  async onunload() {}
-}
+};
 ```
 
-5. In Conduit open Settings, Plugins, press Rescan, enable the plugin and accept the consent dialog.
+4. In Conduit open Settings, Plugins and press **Rescan**. The plugin is listed with a **Full access** badge, switched off.
+5. Switch it on. Read the dialog and press **Turn on**.
 
-Finish a turn in any session and the notification appears.
+A **Hello** row appears in the sidebar under Docs, and **Hello: greet** is in the command palette.
 
-## Folder layout
+> [!TIP]
+> While you write a plugin, turn on **Developer mode** on its row. It then reloads by itself each time you save, instead of stopping and asking for approval again. [Approval and testing](https://conduitproject.com/docs/plugins/approval/) has the whole loop.
+
+## Ask an agent to write one
+
+Claude sessions started by Conduit carry a manual for writing plugins, so you can ask for one in plain words:
 
 ```text
-plugins/
-  turn-bell/            the folder name must equal the manifest id
-    manifest.json       required
-    main.js             the module named by "main"
+Write me a Conduit plugin that adds a right-column tab showing `git status` for the open project.
 ```
 
-Conduit reads one file, the one `main` names. There is no bundler step and no `node_modules` resolution: a plugin that needs a library must ship it inside that single file.
+The agent writes the folder and tells you where it is. It cannot turn the plugin on: approval is yours.
 
-## manifest.json
+An agent outside Conduit can work from these pages instead. Every page has a Markdown copy, and the whole guide is one file at [/docs/plugins-all.md](https://conduitproject.com/docs/plugins-all.md).
 
-| Field | Required | Rule |
-| --- | --- | --- |
-| `id` | yes | Lowercase letters, digits, `.` and `-`. Must start and end with a letter or digit. Must equal the folder name. |
-| `name` | yes | Shown in Settings and in the consent dialog. |
-| `version` | yes | Semantic version, `major.minor.patch`. |
-| `minAppVersion` | yes | Semantic version. The plugin is marked incompatible on an older Conduit. |
-| `main` | no | Path to the module, relative to the plugin folder. Defaults to `main.js`. May not contain `..` or start with `/`. |
-| `author` | no | Free text. |
-| `description` | no | Free text, shown in Settings. |
-| `permissions` | no | A list of permission ids from the table below. An unknown id is a validation error. |
-| `contributes.hooks` | no | The event ids this plugin wants delivered. Each needs its matching permission. |
-| `contributes.commands` | no | A list of `{ "id", "title", "hotkey" }`. Accepted by the manifest; the command registry is not wired yet. |
+## How approval works
 
-A manifest with any validation problem cannot be enabled. Settings shows the problems next to the plugin, in the words Conduit uses internally, for example `plugin id 'Turn-Bell' must equal its folder name 'turn-bell'` or `hook 'lifecycle.stop' requires permission 'hooks:lifecycle'`.
+> Figure: Nothing a plugin ships runs before the person approves it, and nothing edited afterwards runs before they approve again. The life of a plugin, left to right. You write the folder. Conduit lists it in Settings, Plugins, switched off. The person switches it on. Conduit shows the approval dialog. The person presses Turn on and the plugin runs. From then on, an edit to manifest.json, main.js, styles.css, a declared skill or a listed file stops the plugin and sends it back to the approval dialog. With Developer mode on for that plugin, the edit reloads it instead.
 
-## The plugin module
+Approval is pinned to the plugin's files. Conduit hashes `manifest.json`, `main.js`, `styles.css`, every declared skill and every file listed under `files`, and remembers the hash you approved. If any of them changes, the plugin stops.
 
-The module must be an ES module with a default export. The export is either a class, which Conduit instantiates with no arguments, or a plain object.
+## The guide
 
-```js
-export default class MyPlugin {
-  // Called once, after the user enabled the plugin and granted its permissions.
-  async onload(conduit) {}
+| Page | Read it when |
+| --- | --- |
+| [Anatomy](https://conduitproject.com/docs/plugins/anatomy/) | You want the folder, the manifest, the `Plugin` class, events and saved data. |
+| [Extend the app](https://conduitproject.com/docs/plugins/ui/) | You are adding a page, tab, menu entry, command or theme. |
+| [Use the computer](https://conduitproject.com/docs/plugins/computer/) | You need files, programs, the network or secrets. |
+| [Equip agents](https://conduitproject.com/docs/plugins/agents/) | You want your coding agents to gain a skill, a server or a tool. |
+| [Background programs](https://conduitproject.com/docs/plugins/services/) | Your plugin needs a program that keeps running. |
+| [Approval and testing](https://conduitproject.com/docs/plugins/approval/) | You are iterating, debugging, or want the trust model. |
+| [Distribute](https://conduitproject.com/docs/plugins/distribute/) | You want others to install your plugin from Git. |
+| [Recipes](https://conduitproject.com/docs/plugins/recipes/) | You want a complete plugin to start from. |
+| [API reference](https://conduitproject.com/docs/plugins/reference/) | You need a signature, a limit or the type declarations. |
+| [Sandboxed plugins](https://conduitproject.com/docs/plugins/sandboxed/) | You want the restricted kind, which gets only the permissions you grant. |
 
-  // Optional. Called when the plugin is disabled, removed, or Conduit quits.
-  async onunload() {}
-}
-```
+## Examples in the repository
 
-`onload` is the only place you receive `conduit`. Keep a reference if you need it later.
+Six working plugins live in [`examples/plugins`](https://github.com/arlofyi/conduit/tree/main/examples/plugins). Copy one into your plugins folder to try it.
 
-State lives in memory for as long as the worker lives. There is no storage API yet, so a plugin starts fresh each time it is loaded.
-
-Plugins run in Conduit's main window only. A profile opened in its own window does not load them a second time.
-
-## Permissions
-
-A permission does two jobs: it is what the user consents to, and it is what the host checks on every call and every event. An ungranted call rejects with `permission denied: <method>`. An ungranted event is never delivered.
-
-| Permission | Unlocks | Works today |
-| --- | --- | --- |
-| `hooks:lifecycle` | `lifecycle.*` events | yes |
-| `hooks:session` | `session.*` events | yes |
-| `hooks:fleet` | `fleet.*` events | yes |
-| `notifications` | `conduit.notify` | yes |
-| `commands` | `conduit.commands.register`, `unregister` | accepted, has no effect yet |
-| `clipboard:write` | `conduit.clipboard.write` | not yet: rejects with `method not available` |
-| `net` | `conduit.net.fetch` | not yet: rejects with `method not available` |
-
-Ask for the smallest set. The consent dialog shows a plain-language risk line for each one.
-
-## Events
-
-To receive an event a plugin must do three things: hold the permission, list the event id in `contributes.hooks`, and call `conduit.hooks.on` for it. Missing any one means silence, not an error.
-
-| Event | Permission | Payload | Fires when |
-| --- | --- | --- | --- |
-| `lifecycle.stop` | `hooks:lifecycle` | `{ session }` | An agent's turn ends. |
-| `lifecycle.notification` | `hooks:lifecycle` | `{ session }` | An agent raises a notification, such as waiting for input. |
-| `lifecycle.sessionstart` | `hooks:lifecycle` | `{ session }` | An agent process starts or resumes a conversation. |
-| `lifecycle.sessionend` | `hooks:lifecycle` | `{ session }` | An agent process ends. |
-| `session.start` | `hooks:session` | `{ id, title }` | A session is created or started in Conduit. |
-| `session.stop` | `hooks:session` | `{ id, title }` | A session is stopped. |
-| `session.rename` | `hooks:session` | `{ id, title }` | A session is renamed. |
-| `fleet.spawn` | `hooks:fleet` | `{ session }` | An orchestrator starts a worker session. |
-
-`session` and `id` are Conduit's session id, a string. `title` may be empty.
-
-Payloads are deliberately small. A plugin never receives prompt text, transcript contents, file paths or tool input. Lifecycle events come from the agents' own hooks, so an agent that reports fewer hooks produces fewer events.
-
-Handlers may be async. An error thrown in a handler is logged and does not stop other handlers.
-
-## API reference
-
-Everything below is a property of the `conduit` object passed to `onload`.
-
-### conduit.hooks.on(event, handler)
-
-Registers `handler` for an event id. Returns nothing. Call it once per event, normally inside `onload`. There is no `off`; handlers go away when the plugin unloads.
-
-### conduit.notify(title, body?)
-
-Shows a desktop notification. Returns a promise that resolves when Conduit has handed it to the system. Needs `notifications`.
-
-### conduit.commands.register(id, handler)
-
-Reserved for adding a command to the palette. The call resolves, but nothing appears in the palette yet. Needs `commands`.
-
-### conduit.commands.unregister(id)
-
-Reserved. Same status as `register`.
-
-### conduit.clipboard.write(text)
-
-Reserved. Rejects with `method not available: clipboard.write` today.
-
-### conduit.net.fetch(url, init?)
-
-Reserved. Rejects with `method not available: net.fetch` today. It is meant to return `{ status, body }` and to be limited to hosts the manifest declares.
-
-### Types
-
-```ts
-interface ConduitPluginApi {
-  hooks: { on(event: string, fn: (payload: unknown) => void | Promise<void>): void };
-  commands: {
-    register(id: string, fn: () => void | Promise<void>): Promise<void>;
-    unregister(id: string): Promise<void>;
-  };
-  notify(title: string, body?: string): Promise<void>;
-  clipboard: { write(text: string): Promise<void> };
-  net: { fetch(url: string, init?: RequestInit): Promise<{ status: number; body: string }> };
-}
-
-interface ConduitPlugin {
-  onload(conduit: ConduitPluginApi): void | Promise<void>;
-  onunload?(): void | Promise<void>;
-}
-```
-
-## The sandbox
-
-Each plugin runs in its own module Web Worker. The worker has no DOM and no access to Conduit's internals. Its only channel is message passing to the host, which checks the plugin's granted permissions on every request.
-
-These globals are removed before your module loads, so code that relies on them fails:
-
-`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `importScripts`, `Worker`, `SharedWorker`, `indexedDB`, `caches`, `BroadcastChannel`, `navigator.sendBeacon`.
-
-What remains is the JavaScript language and timers. `import` of another file does not work, because the module is loaded from memory and has no folder to resolve against.
-
-## Debugging
-
-- A manifest problem is listed in Settings, Plugins beside the plugin. Fix the file and press Rescan.
-- A runtime error in the module or a handler is written to Conduit's developer console as `[plugin <id>] <message>`.
-- A permission mistake rejects the call with `permission denied: <method>`.
-- If an event never arrives, check all three: the permission, `contributes.hooks`, and the `conduit.hooks.on` call.
-- After editing `main.js`, disable and enable the plugin to load the new code.
-
-A working example ships in the repository at `examples/plugins/session-logger`.
-
-## Checklist for agents
-
-If you are an agent asked to write a Conduit plugin, these rules are sufficient:
-
-1. Create `<plugins dir>/<id>/manifest.json` and `<plugins dir>/<id>/main.js`. The folder name equals `id`.
-2. `id` matches `^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`.
-3. `version` and `minAppVersion` are `major.minor.patch`. Use `0.13.0` for `minAppVersion` unless told otherwise.
-4. Every event you subscribe to appears in `contributes.hooks`, and its group has a `hooks:<group>` permission.
-5. `main.js` is one self-contained ES module with `export default` a class that has `onload(conduit)`.
-6. Use only `conduit.hooks.on` and `conduit.notify` for behaviour that must work today.
-7. Do not use `fetch`, `import`, timers that assume a DOM, or any storage API.
-8. Do not edit files outside the plugin's own folder. Tell the person to enable the plugin in Settings, Plugins; an agent cannot grant consent.
-
-A plain Markdown copy of this page is at [/docs/plugins.md](https://conduitproject.com/docs/plugins.md).
-
-## What is coming
-
-The first increment is the substrate: loading, isolation, consent and events. Planned next, in the design documents in the repository under `docs/superpowers/specs/`:
-
-- The command registry, so `contributes.commands` adds palette entries and hotkeys.
-- `clipboard.write` and `net.fetch`, with network access limited to declared hosts.
-- A privileged tier for plugins that need more than the sandbox allows, with a stronger consent step.
-
-Until those land, a plugin that needs them should say so in its description rather than fail quietly.
+| Example | Shows |
+| --- | --- |
+| `hello-app` | The smallest full-access plugin: one command and saved data. |
+| `hello-views` | One of every kind of UI, plus a component that throws on purpose. |
+| `hello-native` | Files and a program, and the one folder a plugin may not write. |
+| `hello-agents` | A skill and a tool for coding agents. |
+| `hello-service` | A background program and the line protocol to talk to it. |
+| `session-logger` | A sandboxed plugin: session events and a notification. |
