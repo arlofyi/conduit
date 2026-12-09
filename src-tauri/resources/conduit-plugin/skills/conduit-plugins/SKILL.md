@@ -531,3 +531,19 @@ await this.app.secrets.delete("api-token");
 - **HTTP timeout, longest:** 300 s.
 - **Redirects followed:** 5.
 - **Secret value:** about 1.9 KiB (macOS Keychain only for now; an error on other platforms).
+
+## A background program
+
+A plugin whose manifest has a `service` (`command`, optional `args` and `env`) gets one program
+that Conduit keeps running for as long as the plugin is on. Use `this.app.service`:
+
+```js
+const off = this.app.service.onMessage((line) => this.app.log(line));
+this.registerEvent(this.app.service.onStatus((s) => { if (s.state === "failed") this.app.toast("The service failed"); }));
+await this.app.service.send("ping");
+const status = await this.app.service.status();
+```
+
+- `status()`, `recent()`, `send(line)`, `restart()`, `onMessage(cb)` and `onStatus(cb)`.
+- `send` writes one line: no newline in it, at most 1 MiB.
+- Without a `service` in the manifest, `status()` says `off` and `send` and `restart` reject.

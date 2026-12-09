@@ -8,12 +8,13 @@ import { reportError } from "../reportError";
 import { pluginHost } from "./host";
 import { sanitizeHookPayload, sanitizeSession, type HookPayload } from "./events";
 import { runtimeOf } from "./types";
-import { appEvents, procRouter } from "./app/api";
+import { appEvents, procRouter, serviceEvents } from "./app/api";
 import { appPluginHost, reportPluginError } from "./app/host";
 import { bootPlan, devWatchList, movedWhileRunning, reconcile, type BootState } from "./app/boot";
 import { parseHotkey, matchesHotkey } from "./app/hotkeys";
 import type { AppEventName } from "./app/events";
 import type { ProcEvent } from "./app/native";
+import type { ServiceEvent } from "./app/service";
 import { toolOf } from "./app/plugin";
 import { serveCall, type ToolCall } from "./app/tools";
 
@@ -137,6 +138,12 @@ function wireOnce(): void {
   void listen<ProcEvent>("plugin-proc", ({ payload }) => {
     procRouter.dispatch(payload, (plugin, e) => reportPluginError(plugin, "process handler failed", e));
   }).catch((e) => reportError("rejection", e, "plugins:proc-listen"));
+
+  // The program a plugin keeps running: its lines and status changes. Every window gets
+  // them; only plugins running in this window have listeners. Lines are never logged.
+  void listen<ServiceEvent>("plugin-service", ({ payload }) => {
+    serviceEvents.deliver(payload);
+  }).catch((e) => reportError("rejection", e, "plugins:service-listen"));
 
   // An agent called a tool a plugin added. Rust sends this to the main window only; the
   // check is belt and braces, since other windows never register tools.

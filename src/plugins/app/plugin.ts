@@ -4,6 +4,7 @@ import type { MenuTarget, RightTabProps } from "../../extensions/points";
 import type { AppEvents } from "./events";
 import { usableHotkey } from "./hotkeys";
 import { PLUGIN_ID } from "../../router/routes";
+import type { ServiceApi } from "./service";
 import { FULL_NAME_MAX, MAX_TOOLS, checkTool, fullToolName, toSpec, type ToolDef, type ToolSpec } from "./tools";
 
 export interface PluginApp {
@@ -14,6 +15,8 @@ export interface PluginApp {
   navigate(route: unknown): void;
   /** Replaces the tools this plugin gives the coding agents. Main window only; elsewhere a no-op. */
   setTools(tools: ToolSpec[]): void;
+  /** This plugin's background program. */
+  service: ServiceApi;
 }
 
 export interface PluginCommand { id: string; label: string; section?: string; hotkey?: string; run: () => void }
@@ -93,9 +96,27 @@ export class Plugin {
   readonly manifest: Manifest;
 
   constructor(app: PluginApp, manifest: Manifest) {
-    this.app = app;
-    this.manifest = manifest;
     disposers.set(this, []);
+    // The listeners `app.service` hands out are registered with this instance, so stopping
+    // the plugin removes them. The rest of `app` is untouched (same object underneath).
+    const raw = app.service;
+    const own: PluginApp = raw
+      ? Object.create(app, {
+        service: {
+          enumerable: true,
+          value: {
+            status: () => raw.status(),
+            recent: () => raw.recent(),
+            send: (line: string) => raw.send(line),
+            restart: () => raw.restart(),
+            onMessage: (cb: (line: string) => void) => { const off = raw.onMessage(cb); this.register(off); return off; },
+            onStatus: (cb: Parameters<ServiceApi["onStatus"]>[0]) => { const off = raw.onStatus(cb); this.register(off); return off; },
+          } satisfies ServiceApi,
+        },
+      })
+      : app;
+    this.app = own;
+    this.manifest = manifest;
   }
 
   onload(): void | Promise<void> {}

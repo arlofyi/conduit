@@ -12,6 +12,11 @@ function fakeApp(): PluginApp {
     saveData: async (id, v) => { data.set(id, v); },
     navigate: vi.fn(),
     setTools: vi.fn(),
+    service: {
+      status: async () => ({ state: "off", pid: null, restarts: 0, sinceMs: 0, lastExit: null, droppedLines: 0 }),
+      recent: async () => [], send: async () => {}, restart: async () => {},
+      onMessage: () => () => {}, onStatus: () => () => {},
+    },
   };
 }
 
@@ -61,6 +66,17 @@ describe("Plugin", () => {
     const app = fakeApp(); const p = new Plugin(app, m); const fn = vi.fn();
     p.registerEvent(app.events.on("hook", fn)); disposeAll(p);
     app.events.emit("hook", 1); expect(fn).not.toHaveBeenCalled();
+  });
+  it("stopping the plugin disposes its service listeners", () => {
+    const offs = { msg: vi.fn(), st: vi.fn() };
+    const app = fakeApp();
+    app.service.onMessage = () => offs.msg;
+    app.service.onStatus = () => offs.st;
+    const p = new Plugin(app, m);
+    p.app.service.onMessage(() => {}); p.app.service.onStatus(() => {});
+    expect(offs.msg).not.toHaveBeenCalled();
+    disposeAll(p);
+    expect(offs.msg).toHaveBeenCalled(); expect(offs.st).toHaveBeenCalled();
   });
   it("registering after dispose undoes it at once", () => {
     const p = new Plugin(fakeApp(), m);

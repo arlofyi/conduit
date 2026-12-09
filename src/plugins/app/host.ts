@@ -8,7 +8,7 @@ import { reportError } from "../../reportError";
 import { useStore } from "../../store";
 import { clearSlotReports } from "../../extensions/select";
 import { runtimeOf, type PluginDescriptor } from "../types";
-import { buildApp, pluginRequire, procRouter, type PluginLife } from "./api";
+import { buildApp, pluginRequire, procRouter, serviceEvents, type PluginLife } from "./api";
 import { Plugin, disposeAll, runOnload, runOnunload } from "./plugin";
 import { serialQueue } from "./boot";
 import { pickExport, wrapSource } from "./requireShim";
@@ -121,7 +121,7 @@ class AppPluginHostImpl {
 
       const Ctor = exp as typeof Plugin;
       const m = desc.manifest;
-      const app = buildApp(id, life);
+      const app = buildApp(id, life, !!m.service);
       const plugin = new Ctor(app, { id: m.id, name: m.name, version: m.version });
       const e: Entry = { id, plugin, style, dead: false, life, closeTools: () => app.closeTools() };
       entry = e;
@@ -215,6 +215,7 @@ class AppPluginHostImpl {
       reportPluginError(id, "could not kill its processes", err);
     }
     procRouter.dropPlugin(id);
+    serviceEvents.dropPlugin(id);
   }
 
   /** Stops every running plugin, last started first. */

@@ -90,7 +90,32 @@ declare module "conduit" {
     responseType?: "text" | "base64";
   }
 
+  export interface ServiceStatus {
+    state: "off" | "starting" | "running" | "backoff" | "failed";
+    pid: number | null;
+    restarts: number;
+    /** Milliseconds since the state last changed. */
+    sinceMs: number;
+    lastExit: string | null;
+    /** Lines dropped because nobody read them fast enough. */
+    droppedLines: number;
+  }
+
+  export interface Service {
+    status(): Promise<ServiceStatus>;
+    /** The most recent output lines held. */
+    recent(): Promise<string[]>;
+    /** Write one line (no newline in it, at most 1 MiB) to the program's input. */
+    send(line: string): Promise<void>;
+    restart(): Promise<void>;
+    /** One call per output line. Returns the function that removes the listener; stopping the plugin removes it too. */
+    onMessage(cb: (line: string) => void): () => void;
+    onStatus(cb: (status: ServiceStatus) => void): () => void;
+  }
+
   export interface App {
+    /** The background program named by the manifest's `service`. Without one, `status` says "off" and `send` and `restart` reject. */
+    service: Service;
     /** UNSTABLE: the app's Zustand store. Its shape changes between releases. */
     store: unknown;
     /** UNSTABLE: Tauri's `invoke`. Command names and arguments change between releases. */

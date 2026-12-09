@@ -1,5 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useStore } from "../store";
 import { PluginConsentDialog } from "./PluginConsentDialog";
@@ -8,6 +9,7 @@ import { refreshAndSyncPlugins } from "../plugins";
 import { appPluginHost } from "../plugins/app/host";
 import { canApprove, rowState } from "../plugins/app/boot";
 import { agentGifts } from "../plugins/app/tools";
+import { OFF_STATUS, serviceLabel, type ServiceEvent, type ServiceStatus } from "../plugins/app/service";
 import { runtimeOf } from "../plugins/types";
 import type { PluginDescriptor, PluginManifest, PluginPermission } from "../plugins/types";
 import { Badge, Button, ButtonRow, Notice, Switch } from "./ui";
@@ -24,6 +26,69 @@ function needsConsent(d: PluginDescriptor): boolean {
   const req = (d.manifest?.permissions ?? []) as PluginPermission[];
   const granted = d.record?.grantedPermissions ?? [];
   return req.some((p) => !granted.includes(p)) || d.record?.consentedVersion !== d.manifest?.version;
+}
+
+/** The state of a plugin's background program, its Restart button and its log. It reads the
+ *  status once and then follows the `plugin-service` events: it does not poll. The log is
+ *  fetched when opened and on Refresh, and shown as text only. */
+function ServiceRow({ id }: { id: string }) {
+  const [status, setStatus] = useState<ServiceStatus>(OFF_STATUS);
+  const [error, setError] = useState<string | null>(null);
+  const [showLog, setShowLog] = useState(false);
+  const [log, setLog] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    let unlisten: (() => void) | null = null;
+    void listen<ServiceEvent>("plugin-service", ({ payload }) => {
+      if (live && payload.id === id && payload.kind === "status" && payload.status) setStatus(payload.status);
+    }).then((u) => { if (live) unlisten = u; else u(); }).catch(() => {});
+    void invoke<ServiceStatus>("plugin_service_status", { id })
+      .then((s) => { if (live) setStatus(s); })
+      .catch(() => {});
+    return () => { live = false; unlisten?.(); };
+  }, [id]);
+  const loadLog = useCallback(async () => {
+    try {
+      setLog(await invoke<string>("plugin_service_log", { id }));
+    } catch (e) {
+      setLog(null);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [id]);
+  const restart = async () => {
+    setError(null);
+    try {
+      await invoke("plugin_service_restart", { id });
+      setStatus(await invoke<ServiceStatus>("plugin_service_status", { id }));
+    } catch (e) {
+      setError(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+    }
+  };
+  const label = serviceLabel(status);
+  return (
+    <div className="tw:mt-1 tw:text-note tw:text-mid">
+      <div className="tw:flex tw:items-center tw:gap-2">
+        <span>{label.text}</span>
+        {label.detail && <span className="tw:text-dim">{label.detail}</span>}
+        <Button variant="secondary" onClick={() => void restart()}>Restart</Button>
+        <Button
+          variant="secondary"
+          onClick={() => { const next = !showLog; setShowLog(next); if (next) void loadLog(); }}
+        >
+          {showLog ? "Hide log" : "Show log"}
+        </Button>
+      </div>
+      {error && <div role="alert" className="tw:mt-1 tw:text-bright">{error}</div>}
+      {showLog && (
+        <div className="tw:mt-1">
+          <Button variant="secondary" onClick={() => void loadLog()}>Refresh</Button>
+          <pre className="tw:mt-1 tw:max-h-48 tw:overflow-auto tw:whitespace-pre-wrap tw:rounded-control tw:border tw:border-line tw:p-2 tw:font-mono tw:text-note tw:text-mid">
+            {log === null || log === "" ? "No output yet." : log}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function PluginsPanel() {
@@ -112,7 +177,12 @@ export function PluginsPanel() {
         <Button variant="secondary" onClick={() => void invoke<string>("open_plugins_dir").then((p) => console.log("plugins dir:", p))}>
           Open plugins folder
         </Button>
-        <Button variant="secondary" onClick={() => void refreshAndSyncPlugins()}>Rescan</Button>
+        <Button
+          variant="secondary"
+          onClick={() => { void refreshAndSyncPlugins(); void invoke("plugin_service_sync").catch(() => {}); }}
+        >
+          Rescan
+        </Button>
         <Button variant="danger" onClick={() => void setAll(false)}>Disable all</Button>
         <Button variant="secondary" disabled={restarting} onClick={() => void restartSafe()}>Restart without plugins</Button>
       </ButtonRow>
@@ -135,6 +205,7 @@ export function PluginsPanel() {
                 {isApp && d.manifest && agentGifts(d.manifest).map((g) => (
                   <div key={g} className="tw:mt-0.5 tw:text-note tw:text-mid">Gives agents: {g}</div>
                 ))}
+                {isApp && d.manifest?.service && d.record?.enabled && <ServiceRow id={d.id} />}
                 {state === "needs-approval" && (
                   <div className="tw:mt-1 tw:flex tw:items-center tw:gap-2 tw:text-note tw:text-mid">
                     <span>This plugin's files changed since you approved it. It is not running.</span>
@@ -191,6 +262,7 @@ export function PluginsPanel() {
         <AppPluginConsentDialog
           name={appConsent.manifest?.name ?? appConsent.id}
           gifts={appConsent.manifest ? agentGifts(appConsent.manifest) : []}
+          service={appConsent.manifest?.service}
           onApprove={approve}
           onCancel={() => setAppConsentId(null)}
         />
