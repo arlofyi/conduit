@@ -5,6 +5,9 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — tapping "needs you" in the phone's "Since ..." line could show nothing.** The
+  line counts every profile and the list shows one. When the session that needs you is in
+  another profile, the tap now shows all profiles.
 - **Fixed — a general chat's settings sheet on the phone dropped edits made while not connected.**
   Closing the sheet asked "Discard your changes?" only when Save could work, so with the
   link down it closed without asking. It now asks whenever there are unsaved changes, and

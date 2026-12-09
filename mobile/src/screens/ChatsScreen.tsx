@@ -14,7 +14,7 @@ import { mix, readableInk } from "../logic/color";
 import { buildRows, chipsFor, resolveFilter, sameRow, type Chip, type Row, selectedProfile } from "../logic/chatList";
 import { connStatus } from "../logic/connCopy";
 import { CatchUpLine, OfflineStrip, useOfflineLine } from "../components/OfflineStrip";
-import { awayText } from "../logic/catchUp";
+import { awayTapProfile, awayText } from "../logic/catchUp";
 import { openBySession } from "../logic/pending";
 import type { ChatsProps } from "../navigation";
 import { useTheme } from "../theme/ThemeContext";
@@ -49,7 +49,7 @@ export function ChatsScreen({ navigation }: ChatsProps) {
   }, [view, usage]);
   // Pushed questions/permissions lead their rows at once, ahead of the 10 s poll.
   const openPending = useMemo(() => openBySession(pending), [pending]);
-  const { profileSel, filter, setFilter } = useListSelection();
+  const { profileSel, setProfileSel, filter, setFilter } = useListSelection();
   const macName = currentMac?.macName ?? "your computer";
 
   const [now, setNow] = useState(() => Date.now());
@@ -224,6 +224,10 @@ export function ChatsScreen({ navigation }: ChatsProps) {
           onPress={
             catchUp.needs > 0
               ? () => {
+                  // The line counts every profile; the list shows one. Widen it when the
+                  // session that needs you is in another, or the tap would show nothing.
+                  const target = awayTapProfile(view, profileId);
+                  if (target !== profileId) setProfileSel(target);
                   setFilter("needs");
                   dismissCatchUp();
                 }
