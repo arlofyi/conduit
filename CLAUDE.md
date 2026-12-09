@@ -1804,6 +1804,31 @@ A toast with one stays 9 s, not 4 (`src/toastLife.ts`). `run` is called after th
 dismissed and is not caught: keep it to a navigation or a store call. One action only; a
 toast is not a dialog.
 
+## Where failure wording lives
+
+`src/plainError.ts` (pure, tested) words a failure; `src/tell.ts` performs it (toast +
+local log). A failed click is told IN THE WINDOW.
+
+- **Never `notify_user` for an error.** It is an operating-system notification posted
+  outside the window (`osascript` on macOS), dropped unseen when notifications are off or a
+  Focus mode is on. It is for "an agent finished" (`App.tsx`) and for plugins. A failure is
+  `tellError` / `tellCouldNot` (a toast), or an inline line built with `explain`.
+- **The system's text is never shown.** `plainReason` knows the ordinary causes (name
+  taken, not allowed, gone, disk full, in use) and says each in words; `sayFailure` keeps a
+  sentence Rust wrote for a person and replaces anything that `looksTechnical` (an error
+  number, a parser position, a type path) with "Could not <what>. Try again; the reason is
+  in Settings, About, Diagnostics." That last sentence is only true if the raw reason was
+  logged: `tell.ts`'s helpers call `reportError`; a caller using `plainError.ts` directly
+  (the store, which `tell.ts` imports and so cannot import back) must call it too.
+- **Two places keep the raw text on purpose**: importing an orchestration policy and a
+  search's regular expression, where the parser's position is the answer the person needs.
+- **A link's address is never printed whole** (`hostOf`): it can carry a sign-in code.
+- **Clipboard writes go through Rust** (`copyText` -> `clipboard_write_text`). WebKit
+  refuses `navigator.clipboard` once the click's gesture is over, which a menu item that
+  closes its menu first, or anything after an `await`, already is.
+- **An inline name row closes only on success** (`FileTree.tsx` `InlineRow`: `onCommit`
+  resolves false on a refusal and the row keeps the typed name).
+
 ## Where file links and viewers live
 
 Clicking/tapping a file an agent names, formatted Markdown, and the image/diagram viewers,
