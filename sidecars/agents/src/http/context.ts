@@ -36,6 +36,8 @@ export interface AppContext {
   connectors: Connectors;
   /** What the pass-through's keys are derived from (connectors/passThrough.ts). */
   passThroughSecret: string;
+  /** What the keys of agents' pages are derived from (http/routes/artifactPages.ts). */
+  pageSecret: string;
   work: Work;
   docs: Docs;
   scheduler: Scheduler;

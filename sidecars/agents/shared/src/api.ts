@@ -399,6 +399,8 @@ export interface ArtifactsResponse {
 
 export interface ArtifactResponse {
   artifact: Artifact;
+  /** Where the page is served for a frame: a loopback address carrying the page's own key. Never shown. */
+  pageUrl: string;
 }
 
 // ---- Products ----

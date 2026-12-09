@@ -8,7 +8,9 @@ import type { AppContext } from "./context";
 import { HttpError } from "./errors";
 import { agentRoutes } from "./routes/agents";
 import { leadRoutes } from "./routes/leads";
+import { artifactPageRoutes } from "./routes/artifactPages";
 import { artifactRoutes } from "./routes/artifacts";
+import { getArtifact } from "../store/artifacts";
 import { connectorRoutes } from "./routes/connectors";
 import { docRoutes } from "./routes/docs";
 import { appRoutes } from "./routes/app";
@@ -62,6 +64,10 @@ export function createApp(ctx: AppContext): Hono {
   // token check on purpose: an agent cannot send the sidecar's token, so this route has
   // its own door (a key in the address, any Origin refused; see passThrough.ts).
   app.route("/", passThroughRoutes({ secret: ctx.passThroughSecret, target: (id) => ctx.connectors.target(id) }));
+
+  // An agent's page, for the frame Conduit shows it in. Before the token check for the
+  // same reason: a frame cannot send the token. Its door is in routes/artifactPages.ts.
+  app.route("/", artifactPageRoutes({ secret: ctx.pageSecret, find: (id) => getArtifact(ctx.db, id) }));
 
   app.use(async (c, next) => {
     const origin = c.req.header("origin");

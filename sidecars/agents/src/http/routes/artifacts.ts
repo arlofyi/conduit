@@ -4,6 +4,7 @@ import { getArtifact, listArtifacts } from "../../store/artifacts";
 import type { AppContext } from "../context";
 import { requireConversation } from "../conversation";
 import { notFound } from "../errors";
+import { pagePath } from "./artifactPages";
 
 /**
  * Artifacts: the pages agents write for you. They are made by an agent's
@@ -21,7 +22,10 @@ export function artifactRoutes(ctx: AppContext): Hono {
   app.get(`${API_PREFIX}/artifacts/:artifactId`, (c) => {
     const artifact = getArtifact(ctx.db, c.req.param("artifactId"));
     if (!artifact) throw notFound("That artifact");
-    return c.json<ArtifactResponse>({ artifact });
+    // Where the window's frame loads the page from. On this machine, at the port this
+    // request came in on, with the page's own key (artifactPages.ts).
+    const pageUrl = `http://127.0.0.1:${new URL(c.req.url).port}${pagePath(ctx.pageSecret, artifact.id)}`;
+    return c.json<ArtifactResponse>({ artifact, pageUrl });
   });
 
   return app;
