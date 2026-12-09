@@ -5,6 +5,18 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — small things that looked wrong on screen.** The empty canvas's two hint lines
+  ran into each other and under the "Needs you" rail; they now sit one under the other,
+  centred in the visible board. On Work, the Sort button no longer wraps onto two lines in a
+  narrow window. Settings, Routing called the third choice "3th". Settings, MCP servers drew
+  each agent's name under the next agent's mark; a heading is now the mark over the name. In
+  a narrow pane the agent pill no longer draws over the first view button. Now no longer
+  shows a "Needs you 0" heading under "All quiet". About describes Conduit as it is today.
+- **Fixed — running the end-to-end tests could change the installed app's own settings.** The
+  test build had the same app identifier as the real one, and the web view keeps per-window
+  settings (the last project, the canvas, the Work layout) by identifier, so a test run wrote
+  into the installed app's. The test build now has its own identifier. Two checkouts running
+  the tests at the same time also no longer share a data folder or drive each other's window.
 - **Fixed — a file that could not be created, renamed, moved or deleted said nothing in the window.**
   The reason went out as a system notification, which is not shown when notifications are
   off or a Focus mode is on. It is now a message in the window, in plain words ("something
