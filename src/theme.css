@@ -7711,6 +7711,12 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
   width: 360px;
   max-width: calc(100vw - 48px);
 }
+/* Room options (RootChatOptions.tsx): the same dialog, but long enough to need to scroll
+   in a short window. */
+.room-options {
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+}
 .product-dialog-list-label {
   margin-top: 14px;
 }

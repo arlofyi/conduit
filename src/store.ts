@@ -87,6 +87,7 @@ import {
 } from "./layout";
 import { cleanupEdits } from "./trim";
 import { appendItem, type ChatItem, type RootChat } from "./rootChat";
+import type { ChatScope } from "./rootChatOptions";
 import {
   addDecision,
   approvalFocus,
@@ -1731,7 +1732,16 @@ interface AppState {
   /** Persisted. Spawn cwd for root chats; empty = home directory. */
   workspaceRoot: string;
   loadRootChats: () => Promise<void>;
-  addRootChat: () => Promise<void>;
+  /** A new room. `agent` ("claude" | "antigravity") is fixed for the room's life. */
+  addRootChat: (agent?: string) => Promise<void>;
+  /** Model / effort / deep research / MCP servers, checked by Rust as a phone's are.
+   *  Resolves to the refusal's words, or null when it was stored. */
+  setRootChatSettings: (
+    id: string,
+    patch: { model?: string; effort?: string; research?: boolean; mcps?: string[] },
+  ) => Promise<string | null>;
+  /** Which projects the room is about; null = every project. */
+  setRootChatScope: (id: string, scope: ChatScope | null) => Promise<boolean>;
   renameRootChat: (id: string, name: string) => Promise<void>;
   removeRootChat: (id: string) => Promise<void>;
   openRootChat: (id: string) => Promise<void>;
@@ -3892,9 +3902,10 @@ export const useStore = create<AppState>((set, get) => {
       set({ rootChats: chats });
     },
 
-    addRootChat: async () => {
+    addRootChat: async (agent) => {
       const chat = await invoke<RootChat>("add_root_chat", {
         profileId: stampProfileId(),
+        agent: agent ?? null,
       }).catch(() => null);
       if (!chat) return;
       set((st) => ({
@@ -3902,6 +3913,35 @@ export const useStore = create<AppState>((set, get) => {
         rootChatItems: { ...st.rootChatItems, [chat.id]: [] },
       }));
       go({ name: "room", chatId: chat.id });
+    },
+
+    setRootChatSettings: async (id, patch) => {
+      try {
+        // Rust answers with the stored chat, so what shows is what the next turn runs on.
+        const chat = await invoke<RootChat>("set_root_chat_settings", {
+          chatId: id,
+          model: patch.model ?? null,
+          effort: patch.effort ?? null,
+          research: patch.research ?? null,
+          mcps: patch.mcps ?? null,
+        });
+        set((st) => ({ rootChats: st.rootChats.map((c) => (c.id === id ? chat : c)) }));
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    },
+
+    setRootChatScope: async (id, scope) => {
+      const ok = await invoke<boolean>("set_root_chat_scope", { chatId: id, scope }).catch(
+        () => false,
+      );
+      if (ok) {
+        set((st) => ({
+          rootChats: st.rootChats.map((c) => (c.id === id ? { ...c, scope } : c)),
+        }));
+      }
+      return ok;
     },
 
     renameRootChat: async (id, name) => {

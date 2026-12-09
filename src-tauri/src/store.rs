@@ -1547,6 +1547,32 @@ impl Store {
         profile
     }
 
+    /// Rename a profile. False for an unknown id or a name that is empty once trimmed;
+    /// nothing is written then. The id is what projects and chats hold, so nothing else
+    /// changes.
+    pub fn rename_profile(&self, id: &str, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let renamed = {
+            let mut profiles = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+            match profiles.iter_mut().find(|p| p.id == id) {
+                Some(p) => {
+                    p.name = name.to_string();
+                    true
+                }
+                None => false,
+            }
+        };
+        // Same lock order as the other profile writes: `profiles` dropped, then `projects`.
+        if renamed {
+            let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+            self.save(&projects);
+        }
+        renamed
+    }
+
     /// Set (Some) or clear (None = Default) the active profile. An unknown id is refused so
     /// a stale frontend can't filter the sidebar to a profile that no longer exists.
     pub fn set_active_profile(&self, id: Option<String>) -> bool {
