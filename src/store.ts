@@ -67,7 +67,7 @@ import { accountKey, type UsageMetric } from "./usageRows";
 import type { Chain, RoutesView, TaskKind, TaskKindInfo } from "./routing";
 import { AGENTS, type AgentId, type AgentInfo, DEFAULT_AGENT, agentForNewSession, type McpServer } from "./agents";
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { updateErrorText } from "./updateMessages";
+import { updateErrorText, type LastUpdateCheck } from "./updateMessages";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
@@ -1873,6 +1873,8 @@ interface AppState {
   updatePhase: UpdatePhase;
   updateProgress: number; // 0..1 while downloading
   updateError: string | null;
+  /** What the last check in this run found (About says it; see `aboutUpdateStatus`). */
+  lastUpdateCheck: LastUpdateCheck;
   /** Check for updates. `manual` = user-initiated (surface "up to date" and ignore skip). */
   checkForUpdates: (opts?: { manual?: boolean }) => Promise<void>;
   /** Download + install the pending update, then relaunch. */
@@ -2584,6 +2586,7 @@ export const useStore = create<AppState>((set, get) => {
     updatePhase: "idle",
     updateProgress: 0,
     updateError: null,
+    lastUpdateCheck: { kind: "never" },
     agyUsageByAccount: {},
     agyUsageTracking: false,
     usagePrefs: readUsagePrefs(),
@@ -5191,7 +5194,11 @@ export const useStore = create<AppState>((set, get) => {
         if (!update) {
           void pendingUpdate?.close();
           pendingUpdate = null;
-          set({ updateInfo: null, updatePhase: "idle" });
+          set({
+            updateInfo: null,
+            updatePhase: "idle",
+            lastUpdateCheck: { kind: "current", at: Date.now() },
+          });
           return;
         }
         // Respect a prior "Later" unless this is a manual check.
@@ -5207,7 +5214,14 @@ export const useStore = create<AppState>((set, get) => {
         pendingUpdate = null;
         if (!shouldNotify) {
           void update.close();
-          set({ updateInfo: null, updatePhase: "idle" });
+          // A newer version exists and stays quiet because of an earlier "Later" (or
+          // because it is not newer than the skipped one): About must not call that
+          // "up to date".
+          set({
+            updateInfo: null,
+            updatePhase: "idle",
+            lastUpdateCheck: { kind: "postponed", version: update.version, at: Date.now() },
+          });
           return;
         }
         pendingUpdate = update;
@@ -5223,10 +5237,23 @@ export const useStore = create<AppState>((set, get) => {
       } catch (e) {
         // Fail open. A background check that errors leaves any existing pending
         // update untouched and stays quiet; only a manual check surfaces the error.
+        // Either way the failure is recorded, so About can say the check failed instead
+        // of resting on "up to date".
+        const reason = updateErrorText(e, navigator.userAgent);
+        const lastUpdateCheck: LastUpdateCheck = { kind: "failed", reason, at: Date.now() };
         if (manual) {
-          set({ updatePhase: "error", updateError: updateErrorText(e, navigator.userAgent) });
+          // The `error` phase is for a failed INSTALL (the notice offers Retry). A failed
+          // check goes back to where it was: an update still in hand stays installable,
+          // and with none About words the failure from `lastUpdateCheck`.
+          set({
+            updatePhase: get().updateInfo && pendingUpdate ? "available" : "idle",
+            updateError: null,
+            lastUpdateCheck,
+          });
         } else if (get().updatePhase === "checking") {
-          set({ updatePhase: "idle" });
+          set({ updatePhase: "idle", lastUpdateCheck });
+        } else {
+          set({ lastUpdateCheck });
         }
       }
     },
@@ -5262,7 +5289,8 @@ export const useStore = create<AppState>((set, get) => {
         // already closed the app by now). The notice copy warns before the user clicks.
         await relaunch();
       } catch (e) {
-        set({ updatePhase: "error", updateError: String(e) });
+        // The same wording as a failed check (`updateErrorText`), not the raw error.
+        set({ updatePhase: "error", updateError: updateErrorText(e, navigator.userAgent) });
       }
     },
 
@@ -5271,7 +5299,12 @@ export const useStore = create<AppState>((set, get) => {
       if (v) localStorage.setItem(SKIPPED_VERSION_KEY, v);
       void pendingUpdate?.close();
       pendingUpdate = null;
-      set({ updateInfo: null, updatePhase: "idle" });
+      set({
+        updateInfo: null,
+        updatePhase: "idle",
+        // "Later" is not "up to date": About keeps saying the version is there.
+        ...(v ? { lastUpdateCheck: { kind: "postponed" as const, version: v, at: Date.now() } } : {}),
+      });
     },
 
     connectPlanUsage: async (accountId) => {

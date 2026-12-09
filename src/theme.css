@@ -5032,12 +5032,16 @@ input[type="number"]:focus {
 .about-updates {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
 }
 
+/* The line can be a sentence now (a failed check says why), so it may take its own row. */
 .about-update-status {
   font-size: 12px;
   color: var(--text-mid);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* ---- Tier 3: palettes (Quick Open / Find in Files) ---- */
 
