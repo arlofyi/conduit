@@ -207,16 +207,17 @@ class AppPluginHostImpl {
     return this.running.get(id)?.plugin ?? null;
   }
 
-  /** Kills the processes THIS window started for the plugin: Rust records which window
-   *  started each one. Other windows run their own copy of the plugin and keep theirs; the
-   *  app-wide kill (turned off or removed) is the store's `plugin_kill_all`. */
-  /** Synchronous, and called BEFORE any await: a quick restart's new listeners must not be
-   *  removed by this (old) instance's late drop. */
+  /** Drops the plugin's process and service listeners in this window. Synchronous, and
+   *  called BEFORE any await: a quick restart's new listeners must not be removed by this
+   *  (old) instance's late drop. */
   private dropRouters(id: string): void {
     procRouter.dropPlugin(id);
     serviceEvents.dropPlugin(id);
   }
 
+  /** Kills the processes THIS window started for the plugin: Rust records which window
+   *  started each one. Other windows run their own copy of the plugin and keep theirs; the
+   *  app-wide kill (turned off or removed) is the store's `plugin_kill_all`. */
   private async killOwnProcesses(id: string): Promise<void> {
     try {
       await invoke("plugin_kill_window", { id });

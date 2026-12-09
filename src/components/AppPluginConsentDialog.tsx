@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button } from "./ui";
-import { serviceEnvNames, serviceLine } from "../plugins/app/service";
+import { envPairs, serviceLine } from "../plugins/app/service";
 
 /** Approval for a full-access plugin. There is no permission list on purpose: an app plugin
  *  is not contained, and a list would imply it is. Rejection (files changed during review)
@@ -29,7 +29,7 @@ export function AppPluginConsentDialog({
     }
   };
   const line = serviceLine(service);
-  const envNames = serviceEnvNames(service);
+  const env = envPairs(service?.env);
   return (
     <div className="modal-backdrop" onClick={onCancel}>
       <div className="modal plugin-consent" onClick={(e) => e.stopPropagation()}>
@@ -46,9 +46,9 @@ export function AppPluginConsentDialog({
         )}
         {line !== null && (
           <div className="settings-intro">
-            <p>It runs a program in the background for as long as it is on, even with every window closed:</p>
+            <p>It runs a program in the background for as long as it is on and Conduit is open:</p>
             <pre className="tw:mt-1 tw:overflow-x-auto tw:rounded-control tw:border tw:border-line tw:p-2 tw:font-mono tw:text-note tw:text-bright">{line}</pre>
-            {envNames !== null && <p className="tw:mt-1 tw:text-note tw:text-mid">Environment: {envNames}</p>}
+            {env !== null && <p className="tw:mt-1 tw:text-note tw:text-mid">Environment: {env}</p>}
           </div>
         )}
         <p className="settings-intro">It can add tools for them while it runs.</p>

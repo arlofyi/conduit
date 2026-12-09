@@ -68,15 +68,28 @@ const row = async (): Promise<string | undefined> =>
 
 const pluginDir = () => join(e2eDataDir(), "plugins", PLUGIN);
 
-/** This example's service processes (`sh <dir>/service.sh`), as { pid, command }. */
+/** Where Conduit keeps the approved copies of this example's files, one folder per hash. */
+const approvedCopies = () => join(e2eDataDir(), "plugin-agent", PLUGIN);
+
+/** This example's service processes, as { pid, command }. A service runs the APPROVED copy
+ *  (`sh <data dir>/plugin-agent/hello-service/<hash>/files/service.sh`), never the live
+ *  plugin folder, so both spellings are looked for and `liveFolderRuns` must stay empty. */
 function serviceProcesses(): { pid: number; command: string }[] {
   const out = execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" });
   return out
     .split("\n")
     .map((l) => /^\s*(\d+)\s+(.*)$/.exec(l))
-    .filter((m): m is RegExpExecArray => !!m && m[2].includes(`${pluginDir()}/service.sh`))
+    .filter(
+      (m): m is RegExpExecArray =>
+        !!m &&
+        ((m[2].includes(`${approvedCopies()}/`) && m[2].includes("/files/service.sh")) ||
+          m[2].includes(`${pluginDir()}/service.sh`)),
+    )
     .map((m) => ({ pid: Number(m[1]), command: m[2] }));
 }
+
+/** Service processes started from the live plugin folder: there must be none. */
+const liveFolderRuns = () => serviceProcesses().filter((p) => p.command.includes(`${pluginDir()}/service.sh`));
 
 /** The pids that were running when the plugin was approved: these exact ones must be gone. */
 let runPids: number[] = [];
@@ -144,7 +157,7 @@ async function paletteLabels(query: string): Promise<string[]> {
     expect(await click(SWITCH)).toBe(true);
     await waitFor(async () => (await text(".plugin-consent")).length === 1, "the approval dialog did not open");
     const dialog = (await text(".plugin-consent"))[0];
-    expect(dialog).toContain("It runs a program in the background for as long as it is on, even with every window closed:");
+    expect(dialog).toContain("It runs a program in the background for as long as it is on and Conduit is open:");
     expect(dialog).toContain("sh ${pluginDir}/service.sh");
   });
 
@@ -160,6 +173,8 @@ async function paletteLabels(query: string): Promise<string[]> {
     );
     runPids = serviceProcesses().map((p) => p.pid);
     expect(runPids.length).toBeGreaterThan(0);
+    // It runs the approved copy, not the live folder.
+    expect(liveFolderRuns()).toEqual([]);
   });
 
   it("answers a line sent from a palette command", async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error node builtins are deliberately untyped here (see store.seam.test.ts).
 import { readFileSync } from "node:fs";
 import { MAX_TOOLS, FULL_NAME_MAX } from "./tools";
+import { NO_SERVICE, SEND_MAX_BYTES } from "./service";
 
 /**
  * The plugin-writing manual (`conduit-plugins` skill) is read by an agent that follows it
@@ -433,14 +434,27 @@ describe("the conduit-plugins manual, stage 5", () => {
 
   it("names the environment variables Rust gives a service, and the source file it writes", () => {
     const svc = read(RUST.service);
-    for (const v of ["CONDUIT_PLUGIN_ID", "CONDUIT_PLUGIN_DIR", "CONDUIT_PLUGIN_DATA", "CONDUIT_PARENT_PID"]) {
+    for (const v of ["CONDUIT_PLUGIN_ID", "CONDUIT_PLUGIN_DATA", "CONDUIT_PARENT_PID"]) {
       expect(svc, v).toContain(`"${v}"`);
+      expect(servicePart, v).toContain(v);
+    }
+    // The two folder variables are constants in plugin_agent.rs, used by the service too.
+    const agent = read(RUST.agent);
+    for (const [name, v] of [["PLUGIN_DIR_ENV", "CONDUIT_PLUGIN_DIR"], ["PLUGIN_FILES_ENV", "CONDUIT_PLUGIN_FILES"]]) {
+      expect(agent, v).toContain(`pub const ${name}: &str = "${v}";`);
+      expect(svc, name).toContain(name);
       expect(servicePart, v).toContain(v);
     }
     expect(skill).toContain("`CONDUIT_PLUGIN_DIR`");
     expect(gitPart).toContain(".conduit-source.json");
     expect(read(RUST.git)).toContain('".conduit-source.json"');
     expect(read(RUST.files)).toContain('".conduit-source.json"');
+  });
+
+  it("keeps the frontend's service limit and message equal to Rust's", () => {
+    const svc = read(RUST.service);
+    expect(SEND_MAX_BYTES).toBe(rustConst(svc, "MAX_LINE_BYTES"));
+    expect(svc).toContain(`pub const NO_SERVICE: &str = "${NO_SERVICE}";`);
   });
 
   it("teaches every member of Service and of ServiceStatus that conduit.d.ts declares", () => {

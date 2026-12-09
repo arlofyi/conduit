@@ -83,10 +83,22 @@ export function serviceLine(svc: { command: string; args?: string[] } | undefine
   return [svc.command, ...args].join(" ");
 }
 
-/** The names (never the values) of the service's environment variables, sorted; null if none. */
-export function serviceEnvNames(svc: { env?: Record<string, string> } | undefined): string | null {
-  const names = Object.keys(svc?.env ?? {}).sort();
-  return names.length ? names.join(", ") : null;
+/** The longest value `envPairs` shows, in characters; a longer one is cut and ends in "…". */
+export const ENV_VALUE_MAX = 80;
+
+/** A program's environment as the approval dialog and the Plugins row show it: `NAME=value`,
+ *  sorted by name, joined by ", ", each value cut at `ENV_VALUE_MAX` characters (`${pluginDir}`
+ *  left as written); null if there is none. Rendered as React text, never as markup. */
+export function envPairs(env: unknown): string | null {
+  if (typeof env !== "object" || env === null || Array.isArray(env)) return null;
+  const pairs = Object.entries(env as Record<string, unknown>)
+    .filter((e): e is [string, string] => typeof e[1] === "string")
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => {
+      const chars = Array.from(v);
+      return `${k}=${chars.length > ENV_VALUE_MAX ? chars.slice(0, ENV_VALUE_MAX).join("") + "…" : v}`;
+    });
+  return pairs.length ? pairs.join(", ") : null;
 }
 
 /** The Plugins row's state text; a failed service shows its last exit after it. */

@@ -11,7 +11,7 @@ import { refreshAndSyncPlugins } from "../plugins";
 import { appPluginHost } from "../plugins/app/host";
 import { canApprove, rowState } from "../plugins/app/boot";
 import { agentGifts } from "../plugins/app/tools";
-import { OFF_STATUS, serviceLabel, type ServiceEvent, type ServiceStatus } from "../plugins/app/service";
+import { envPairs, OFF_STATUS, serviceLabel, serviceLine, type ServiceEvent, type ServiceStatus } from "../plugins/app/service";
 import { runtimeOf } from "../plugins/types";
 import type { PluginDescriptor, PluginManifest, PluginPermission } from "../plugins/types";
 import { Badge, Button, ButtonRow, Notice, Switch } from "./ui";
@@ -33,7 +33,12 @@ function needsConsent(d: PluginDescriptor): boolean {
 /** The state of a plugin's background program, its Restart button and its log. It reads the
  *  status once and then follows the `plugin-service` events: it does not poll. The log is
  *  fetched when opened and on Refresh, and shown as text only. */
-function ServiceRow({ id, enabled }: { id: string; enabled: boolean }) {
+function ServiceRow({ id, enabled, spec }: {
+  id: string;
+  enabled: boolean;
+  /** The manifest's `service`, shown as the approval dialog shows it. */
+  spec?: { command: string; args?: string[]; env?: Record<string, string> };
+}) {
   const [status, setStatus] = useState<ServiceStatus>(OFF_STATUS);
   const [error, setError] = useState<string | null>(null);
   const [showLog, setShowLog] = useState(false);
@@ -81,8 +86,12 @@ function ServiceRow({ id, enabled }: { id: string; enabled: boolean }) {
     }
   };
   const label = serviceLabel(status);
+  const line = serviceLine(spec);
+  const env = envPairs(spec?.env);
   return (
     <div className="tw:mt-1 tw:text-note tw:text-mid">
+      {line !== null && <div>Runs: <span className="tw:font-mono">{line}</span></div>}
+      {env !== null && <div>Environment: {env}</div>}
       <div className="tw:flex tw:items-center tw:gap-2">
         {enabled && <span>{label.text}</span>}
         {enabled && label.detail && <span className="tw:text-dim">{label.detail}</span>}
@@ -251,7 +260,7 @@ export function PluginsPanel() {
                 {isApp && d.manifest && agentGifts(d.manifest).map((g) => (
                   <div key={g} className="tw:mt-0.5 tw:text-note tw:text-mid">Gives agents: {g}</div>
                 ))}
-                {isApp && d.manifest?.service && <ServiceRow id={d.id} enabled={!!d.record?.enabled} />}
+                {isApp && d.manifest?.service && <ServiceRow id={d.id} enabled={!!d.record?.enabled} spec={d.manifest.service} />}
                 {state === "needs-approval" && (
                   <div className="tw:mt-1 tw:flex tw:items-center tw:gap-2 tw:text-note tw:text-mid">
                     <span>This plugin's files changed since you approved it. It is not running.</span>

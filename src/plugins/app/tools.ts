@@ -1,6 +1,8 @@
 // Tools an app plugin gives the coding agents. Pure: no store, no Tauri. The `invoke`
 // calls that send a list to Rust and answer a call live in api.ts, host.ts and index.ts.
 
+import { envPairs } from "./service";
+
 export interface ToolDef {
   name: string;
   description: string;
@@ -96,12 +98,14 @@ export async function answer(
 const plural = (n: number, one: string, many: string): string => (n === 1 ? one : many);
 
 /** What a contributed MCP server runs, as the manifest writes it: a stdio server's command
- *  and arguments joined by spaces, an http server's url. */
+ *  and arguments joined by spaces, then its environment (`envPairs`) in parentheses; an
+ *  http server's url. */
 function serverRuns(s: unknown): string {
-  const o = (typeof s === "object" && s !== null ? s : {}) as { command?: unknown; args?: unknown; url?: unknown };
+  const o = (typeof s === "object" && s !== null ? s : {}) as { command?: unknown; args?: unknown; env?: unknown; url?: unknown };
   if (typeof o.command === "string" && o.command !== "") {
     const args = Array.isArray(o.args) ? o.args.filter((a): a is string => typeof a === "string") : [];
-    return [o.command, ...args].join(" ");
+    const env = envPairs(o.env);
+    return [o.command, ...args].join(" ") + (env ? ` (environment: ${env})` : "");
   }
   return typeof o.url === "string" ? o.url : "";
 }

@@ -13,9 +13,12 @@ A full-access ("app runtime") plugin that equips the coding agents in your sessi
 - **No MCP server** (`mcpServers` is empty): a real one needs a program this example cannot
   assume. A server is `{ "command", "args", "env" }` or `{ "url" }`, and reaches agents as
   `plugin-hello-agents_<name>`. A stdio server's `command` is a program name on PATH or
-  `${pluginDir}/<a file listed in "files">`, so its script is part of what you approve;
-  `${pluginDir}` may appear only at the start of a value, and the plugin folder itself
-  reaches the program as `CONDUIT_PLUGIN_DIR`.
+  `${pluginDir}/<a file listed in "files">`, so its script is part of what you approve.
+  `${pluginDir}/<listed file>` names the approved copy of that file that Conduit keeps
+  (`<data dir>/plugin-agent/hello-agents/<hash>/files/`), never the live folder, so the
+  agent's CLI always launches the approved bytes. `${pluginDir}` may appear only at the
+  start of a value; the copy's folder reaches the program as `CONDUIT_PLUGIN_FILES`, and the
+  live plugin folder (unlisted data, not covered by the approval) as `CONDUIT_PLUGIN_DIR`.
 
 Install: copy this folder into `<data dir>/plugins/hello-agents`, open Settings -> Plugins,
 switch it on and approve it. It runs as part of Conduit with full access, so read `main.js`

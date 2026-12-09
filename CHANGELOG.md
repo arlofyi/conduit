@@ -6,9 +6,11 @@ All notable changes to Conduit are documented here. This project uses
 ## Unreleased
 
 - **Added — plugins can run in the background.** A full-access plugin can keep one program
-  of its own running for as long as it is on, even with every window closed. The approval
-  dialog shows the program, the files it runs are part of what you approve, and the Plugins
-  page shows its state and log.
+  of its own running for as long as it is on and Conduit is open. It belongs to no single
+  window, so closing a window does not stop it. The approval dialog shows the program and
+  its environment, the files it runs are part of what you approve (and it runs the approved
+  copy of them), and the Plugins page shows its state and log. A copy left running by a
+  crash of Conduit is ended the next time Conduit starts.
 - **Added — install a plugin from Git.** Settings → Plugins → Install from Git takes an
   https address. Nothing of the plugin runs until you turn it on and approve it; an update
   turns the plugin off and asks for approval again.

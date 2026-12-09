@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  makeService, checkLine, serviceEnvNames, serviceLabel, serviceLine, serviceRouter, OFF_STATUS, type ServiceStatus,
+  makeService, checkLine, envPairs, ENV_VALUE_MAX, serviceLabel, serviceLine, serviceRouter, OFF_STATUS, type ServiceStatus,
 } from "./service";
 
 const st = (o: Partial<ServiceStatus> = {}): ServiceStatus => ({ ...OFF_STATUS, ...o });
@@ -67,14 +67,24 @@ describe("serviceLine", () => {
   });
 });
 
-describe("serviceEnvNames", () => {
-  it("sorts the names and never shows values", () => {
-    expect(serviceEnvNames({ env: { B: "secret", A: "x" } })).toBe("A, B");
+describe("envPairs", () => {
+  it("shows NAME=value sorted by name, ${pluginDir} as written", () => {
+    expect(envPairs({ B: "two", A: "${pluginDir}/c.json" })).toBe("A=${pluginDir}/c.json, B=two");
   });
-  it("is null when empty or absent", () => {
-    expect(serviceEnvNames({ env: {} })).toBeNull();
-    expect(serviceEnvNames({})).toBeNull();
-    expect(serviceEnvNames(undefined)).toBeNull();
+  it("cuts a value at 80 characters", () => {
+    expect(ENV_VALUE_MAX).toBe(80);
+    const v = "x".repeat(81);
+    expect(envPairs({ K: v })).toBe(`K=${"x".repeat(80)}…`);
+    expect(envPairs({ K: "y".repeat(80) })).toBe(`K=${"y".repeat(80)}`);
+    // Characters, not UTF-16 units: an emoji is not split.
+    expect(envPairs({ K: "é".repeat(81) })).toBe(`K=${"é".repeat(80)}…`);
+  });
+  it("is null when empty, absent or not an object, and skips non-string values", () => {
+    expect(envPairs({})).toBeNull();
+    expect(envPairs(undefined)).toBeNull();
+    expect(envPairs(null)).toBeNull();
+    expect(envPairs(["a"])).toBeNull();
+    expect(envPairs({ A: 3, B: "b" })).toBe("B=b");
   });
 });
 

@@ -112,8 +112,12 @@ declare module "conduit" {
     /** Write one line (no newline in it, at most 1 MiB) to the program's input. */
     send(line: string): Promise<void>;
     restart(): Promise<void>;
-    /** One call per output line. Returns the function that removes the listener; stopping the plugin removes it too. */
+    /** One call per output line, in every window where the plugin runs (open in N windows, a
+     *  line arrives N times: do side effects in the main window, `app.window.isMain`). Returns
+     *  the function that removes the listener; stopping the plugin removes it too. Called after
+     *  the plugin stopped, it adds nothing and returns a function that does nothing. */
     onMessage(cb: (line: string) => void): () => void;
+    /** As `onMessage`, for status changes. */
     onStatus(cb: (status: ServiceStatus) => void): () => void;
   }
 

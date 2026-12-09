@@ -72,7 +72,7 @@ describe("agentGifts", () => {
     expect(agentGifts({ contributes: { mcpServers: {
       api: { command: "bin", args: [], env: { TOKEN: "t" } },
       docs: { url: "https://example.com/mcp" },
-    } } })).toEqual(["2 MCP servers: api — bin; docs — https://example.com/mcp"]);
+    } } })).toEqual(["2 MCP servers: api — bin (environment: TOKEN=t); docs — https://example.com/mcp"]);
     // Odd values never throw and never print as code.
     expect(agentGifts({ contributes: { mcpServers: { x: null, y: { command: 3 }, z: { command: "c", args: "nope" } } } }))
       .toEqual(["3 MCP servers: x; y; z — c"]);
