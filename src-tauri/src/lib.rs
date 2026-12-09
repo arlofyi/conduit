@@ -2648,6 +2648,17 @@ fn reorder_session(
     store.reorder_session(&project_id, &session_id, to_index);
 }
 
+/// The limits the fleet server enforces, for Settings → Orchestration. The numbers are
+/// the constants themselves, so the page cannot show a limit other than the one in force.
+#[tauri::command]
+fn fleet_limits() -> serde_json::Value {
+    serde_json::json!({
+        "maxWorkers": crate::fleet::MAX_WORKERS,
+        "spawnsPerMinute": crate::fleet::MAX_SPAWNS_PER_MINUTE_PER_CONDUCTOR,
+        "stopConfirmSecs": crate::fleet::STOP_CONFIRM_SECS,
+    })
+}
+
 /// The frontend's reply to a Conductor `fleet_stop` confirmation prompt.
 #[tauri::command]
 fn conductor_confirm_response(
@@ -4790,6 +4801,7 @@ pub fn run() {
             reorder_project,
             reorder_session,
             conductor_confirm_response,
+            fleet_limits,
             set_project_layout,
             list_accounts,
             accounts_missing,

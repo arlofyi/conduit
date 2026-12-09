@@ -5,6 +5,11 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — the limit on how many sessions an orchestrator may start was shown nowhere.**
+  Settings → Orchestration has a "Limits in force" section: sessions per project, new
+  sessions per minute, the time to answer a stop request, and how many of the limit each
+  project is using. It says plainly that the Planned settings do not change these. The
+  page's scope can be set to any project, not only the one open behind Settings.
 - **Fixed — removing an account, or choosing another default account, made its Claude sessions start over.**
   The conversation of every Claude session that moves is now copied to the account it
   moves to, as it already was when you moved one session by hand, and a message says how
