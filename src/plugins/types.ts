@@ -11,7 +11,11 @@ export type PluginPermission =
 export type PluginRuntime = "worker" | "app";
 
 export interface CommandContribution { id: string; title: string; hotkey?: string; }
-export interface Contributes { commands?: CommandContribution[]; hooks?: string[]; }
+export interface McpServerContribution { command?: string; args?: string[]; env?: Record<string, string>; url?: string; }
+export interface Contributes {
+  commands?: CommandContribution[]; hooks?: string[];
+  skills?: string[]; mcpServers?: Record<string, McpServerContribution>;
+}
 
 export interface PluginManifest {
   id: string; name: string; version: string;

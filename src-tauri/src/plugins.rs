@@ -58,6 +58,50 @@ pub struct Contributes {
     pub commands: Vec<CommandContribution>,
     #[serde(default)]
     pub hooks: Vec<String>,
+    /// Folder names under `skills/`, each holding a `SKILL.md` (app plugins only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    /// MCP servers the plugin offers coding agents (app plugins only).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mcp_servers: std::collections::BTreeMap<String, McpServerContribution>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerContribution {
+    /// A stdio server: the program.
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// An http server: its url (then `command` is empty).
+    #[serde(default)]
+    pub url: String,
+}
+
+pub const MAX_SKILLS: usize = 32;
+pub const MAX_SKILL_BYTES: u64 = 256 * 1024;
+pub const MAX_MCP_SERVERS: usize = 8;
+
+/// `^[a-z0-9][a-z0-9-]{0,63}$`
+pub fn is_skill_name(s: &str) -> bool {
+    name_ok(s, 64)
+}
+
+/// `^[a-z0-9][a-z0-9-]{0,31}$`
+pub fn is_mcp_server_name(s: &str) -> bool {
+    name_ok(s, 32)
+}
+
+fn name_ok(s: &str, max: usize) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= max
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -191,7 +235,13 @@ pub fn validate_manifest(m: &PluginManifest, folder_name: &str, app_version: &st
         },
         other => problems.push(format!("unknown runtime '{other}'")),
     }
+    if !is_app_runtime(m)
+        && (!m.contributes.skills.is_empty() || !m.contributes.mcp_servers.is_empty())
+    {
+        problems.push("only a full-access plugin can contribute skills or MCP servers".to_string());
+    }
     if is_app_runtime(m) {
+        validate_agent_contributions(m, &mut problems);
         // App plugins are trusted as a whole: no per-permission or hook grants.
         return problems;
     }
@@ -208,6 +258,46 @@ pub fn validate_manifest(m: &PluginManifest, folder_name: &str, app_version: &st
         }
     }
     problems
+}
+
+fn validate_agent_contributions(m: &PluginManifest, problems: &mut Vec<String>) {
+    let c = &m.contributes;
+    if c.skills.len() > MAX_SKILLS {
+        problems.push(format!("at most {MAX_SKILLS} skills"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for name in &c.skills {
+        if !is_skill_name(name) {
+            problems.push(format!("invalid skill name '{name}'"));
+        } else if !seen.insert(name.as_str()) {
+            problems.push(format!("duplicate skill '{name}'"));
+        }
+    }
+    if c.mcp_servers.len() > MAX_MCP_SERVERS {
+        problems.push(format!("at most {MAX_MCP_SERVERS} MCP servers"));
+    }
+    for (name, srv) in &c.mcp_servers {
+        if !is_mcp_server_name(name) {
+            problems.push(format!("invalid MCP server name '{name}'"));
+        }
+        let has_cmd = !srv.command.is_empty();
+        let has_url = !srv.url.is_empty();
+        if has_cmd == has_url {
+            problems.push(format!(
+                "MCP server '{name}' needs exactly one of command or url"
+            ));
+        }
+        if has_url && !(srv.url.starts_with("http://") || srv.url.starts_with("https://")) {
+            problems.push(format!("MCP server '{name}' url must be http or https"));
+        }
+        if srv
+            .env
+            .keys()
+            .any(|k| k.is_empty() || k.contains('=') || k.contains('\0'))
+        {
+            problems.push(format!("MCP server '{name}' has an invalid env name"));
+        }
+    }
 }
 
 /// Persisted per-plugin state. No secrets here.
@@ -242,8 +332,58 @@ pub fn content_hash(manifest: &[u8], main: &[u8], styles: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Like `content_hash`, plus the skills: the three v1 parts, the bytes `skills-v2`,
+/// then each skill's name and bytes, length-prefixed (8 bytes LE).
+pub fn content_hash_v2(
+    manifest: &[u8],
+    main: &[u8],
+    styles: &[u8],
+    skills: &[(String, Vec<u8>)],
+) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [manifest, main, styles] {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    h.update(b"skills-v2");
+    for (name, bytes) in skills {
+        for part in [name.as_bytes(), bytes.as_slice()] {
+            h.update((part.len() as u64).to_le_bytes());
+            h.update(part);
+        }
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The skill files the manifest declares, in manifest order.
+pub fn read_skills(dir: &Path, m: &PluginManifest) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut out = Vec::new();
+    for name in &m.contributes.skills {
+        if !is_skill_name(name) {
+            return Err(format!("invalid skill name '{name}'"));
+        }
+        let path = dir.join("skills").join(name).join("SKILL.md");
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|_| format!("skill '{name}': skills/{name}/SKILL.md is missing"))?;
+        if !meta.file_type().is_file() {
+            return Err(format!("skill '{name}': SKILL.md is not a regular file"));
+        }
+        if meta.len() > MAX_SKILL_BYTES {
+            return Err(format!(
+                "skill '{name}': SKILL.md is over {MAX_SKILL_BYTES} bytes"
+            ));
+        }
+        let bytes =
+            std::fs::read(&path).map_err(|_| format!("skill '{name}': cannot read SKILL.md"))?;
+        out.push((name.clone(), bytes));
+    }
+    Ok(out)
+}
+
 /// The files of one plugin folder, as read, plus their hash.
 pub struct Bundle {
+    pub skills: Vec<(String, Vec<u8>)>,
     pub manifest_raw: Vec<u8>,
     pub source: String,
     pub styles: String,
@@ -265,8 +405,14 @@ pub fn read_bundle(dir: &Path) -> Result<Bundle, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.to_string()),
     };
-    let hash = content_hash(&manifest_raw, source.as_bytes(), styles.as_bytes());
+    let skills = read_skills(dir, &m)?;
+    let hash = if skills.is_empty() {
+        content_hash(&manifest_raw, source.as_bytes(), styles.as_bytes())
+    } else {
+        content_hash_v2(&manifest_raw, source.as_bytes(), styles.as_bytes(), &skills)
+    };
     Ok(Bundle {
+        skills,
         manifest_raw,
         source,
         styles,
@@ -281,7 +427,12 @@ fn read_descriptor(dir: &Path, records: &[PluginRecord]) -> Option<PluginDescrip
     let path = dir.to_string_lossy().to_string();
     match parse_manifest(&raw) {
         Ok(m) => {
-            let problems = validate_manifest(&m, &folder, env!("CARGO_PKG_VERSION"));
+            let mut problems = validate_manifest(&m, &folder, env!("CARGO_PKG_VERSION"));
+            if is_app_runtime(&m) && problems.is_empty() {
+                if let Err(e) = read_skills(dir, &m) {
+                    problems.push(e);
+                }
+            }
             let record = records.iter().find(|r| r.id == m.id).cloned();
             let content_hash = read_bundle(dir).map(|b| b.hash).unwrap_or_default();
             Some(PluginDescriptor {
@@ -385,6 +536,7 @@ pub fn remove_plugin(id: String, store: State<'_, Arc<crate::store::Store>>) -> 
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     }
+    crate::plugin_agent::remove_snapshot(&id);
     store.remove_plugin_record(&id);
     Ok(())
 }
@@ -502,6 +654,149 @@ mod tests {
             b.hash,
             content_hash(&b.manifest_raw, b.source.as_bytes(), b"")
         );
+    }
+
+    fn skill_dir(skills: &[(&str, &str)]) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("conduit-plugin-skills-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let names: Vec<String> = skills.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+        std::fs::write(
+            dir.join("manifest.json"),
+            format!(
+                r#"{{"id":"hello","name":"H","version":"1.0.0","minAppVersion":"0.1.0","runtime":"app","apiVersion":1,"contributes":{{"skills":[{}]}}}}"#,
+                names.join(",")
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("main.js"), "module.exports = {}").unwrap();
+        for (n, body) in skills {
+            std::fs::create_dir_all(dir.join("skills").join(n)).unwrap();
+            std::fs::write(dir.join("skills").join(n).join("SKILL.md"), body).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn no_skills_keeps_the_v1_hash() {
+        let dir = skill_dir(&[]);
+        let b = read_bundle(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let b = b.unwrap();
+        assert!(b.skills.is_empty());
+        assert_eq!(
+            b.hash,
+            content_hash(&b.manifest_raw, b.source.as_bytes(), b"")
+        );
+    }
+
+    #[test]
+    fn skills_change_the_hash_and_an_edit_moves_it() {
+        let dir = skill_dir(&[("notes", "one")]);
+        let a = read_bundle(&dir).unwrap();
+        assert_ne!(
+            a.hash,
+            content_hash(&a.manifest_raw, a.source.as_bytes(), b"")
+        );
+        std::fs::write(dir.join("skills/notes/SKILL.md"), "two").unwrap();
+        let b = read_bundle(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!(a.hash, b.hash);
+    }
+
+    #[test]
+    fn v2_is_not_confusable_with_v1() {
+        assert_ne!(
+            content_hash_v2(b"m", b"a", b"s", &[]),
+            content_hash(b"m", b"a", b"s")
+        );
+    }
+
+    #[test]
+    fn skill_order_and_names_matter() {
+        let x = b"x".to_vec();
+        let y = b"y".to_vec();
+        let h = |v: Vec<(String, Vec<u8>)>| content_hash_v2(b"m", b"a", b"s", &v);
+        let ab = h(vec![("a".into(), x.clone()), ("b".into(), y.clone())]);
+        let ba = h(vec![("b".into(), y.clone()), ("a".into(), x.clone())]);
+        let swapped = h(vec![("a".into(), y), ("b".into(), x)]);
+        assert_ne!(ab, ba);
+        assert_ne!(ab, swapped);
+        assert_ne!(ba, swapped);
+    }
+
+    fn manifest_json(runtime: &str, contributes: &str) -> PluginManifest {
+        let api = if runtime == "app" {
+            r#","apiVersion":1"#
+        } else {
+            ""
+        };
+        parse_manifest(&format!(
+            r#"{{"id":"hello","name":"H","version":"1.0.0","minAppVersion":"0.1.0","runtime":"{runtime}"{api},"contributes":{contributes}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn problems_of(m: &PluginManifest) -> Vec<String> {
+        validate_manifest(m, "hello", "0.50.0")
+    }
+
+    #[test]
+    fn validation_cases() {
+        let many: Vec<String> = (0..33).map(|i| format!("\"s{i}\"")).collect();
+        let bad = [
+            format!(r#"{{"skills":[{}]}}"#, many.join(",")),
+            r#"{"skills":["Notes"]}"#.to_string(),
+            r#"{"skills":["a","a"]}"#.to_string(),
+            r#"{"mcpServers":{"a":{"command":"x"},"b":{"command":"x"},"c":{"command":"x"},"d":{"command":"x"},"e":{"command":"x"},"f":{"command":"x"},"g":{"command":"x"},"h":{"command":"x"},"i":{"command":"x"}}}"#.to_string(),
+            r#"{"mcpServers":{"a":{"command":"x","url":"https://e.com"}}}"#.to_string(),
+            r#"{"mcpServers":{"a":{}}}"#.to_string(),
+            r#"{"mcpServers":{"a":{"url":"file:///x"}}}"#.to_string(),
+            r#"{"mcpServers":{"a":{"command":"x","env":{"A=B":"1"}}}}"#.to_string(),
+        ];
+        for c in &bad {
+            assert!(!problems_of(&manifest_json("app", c)).is_empty(), "{c}");
+        }
+        let w = problems_of(&manifest_json("worker", r#"{"skills":["a"]}"#));
+        assert!(w.iter().any(|p| p.contains("only a full-access plugin")));
+        let w = problems_of(&manifest_json(
+            "worker",
+            r#"{"mcpServers":{"a":{"command":"x"}}}"#,
+        ));
+        assert!(w.iter().any(|p| p.contains("only a full-access plugin")));
+        let ok = manifest_json(
+            "app",
+            r#"{"skills":["notes"],"mcpServers":{"srv":{"command":"x","args":["1"],"env":{"A":"b"}}}}"#,
+        );
+        assert!(problems_of(&ok).is_empty(), "{:?}", problems_of(&ok));
+    }
+
+    #[test]
+    fn a_missing_oversized_or_symlinked_skill_is_refused() {
+        // missing
+        let dir = skill_dir(&[("notes", "x")]);
+        std::fs::remove_file(dir.join("skills/notes/SKILL.md")).unwrap();
+        let e = read_bundle(&dir).err().unwrap();
+        assert!(e.contains("notes"), "{e}");
+        // oversized
+        std::fs::write(
+            dir.join("skills/notes/SKILL.md"),
+            vec![b'a'; MAX_SKILL_BYTES as usize + 1],
+        )
+        .unwrap();
+        let e = read_bundle(&dir).err().unwrap();
+        assert!(e.contains("notes"), "{e}");
+        // symlink
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(dir.join("skills/notes/SKILL.md")).unwrap();
+            std::fs::write(dir.join("real.md"), "x").unwrap();
+            std::os::unix::fs::symlink(dir.join("real.md"), dir.join("skills/notes/SKILL.md"))
+                .unwrap();
+            let e = read_bundle(&dir).err().unwrap();
+            assert!(e.contains("notes"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

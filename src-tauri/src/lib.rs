@@ -75,6 +75,7 @@ mod pairing;
 mod phone_accounts;
 mod phone_fs;
 mod phone_usage;
+mod plugin_agent;
 mod plugin_app;
 mod plugin_native;
 mod plugin_net;
