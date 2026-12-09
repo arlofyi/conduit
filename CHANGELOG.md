@@ -319,6 +319,11 @@ All notable changes to Conduit are documented here. This project uses
   before this version cannot be recovered. Antigravity rooms are unchanged.
 - **Fixed — Find in Files opens.** The Search tab in the right column, and Edit → Find in
   Files (⇧⌘F), went straight back to Files. They now show the search panel.
+- **Fixed — a chat message to a stopped session is no longer lost.** In the rich session
+  view, sending a message to a session that is stopped or still waiting from the last run
+  used to clear the text and do nothing. Sending now starts the session and delivers the
+  message; if it cannot be delivered, the text stays in the box with the reason under it.
+  The box also says when the session is stopped.
 
 ## 0.60.1 — 2026-12-08
 
