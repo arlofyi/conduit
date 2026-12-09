@@ -30,6 +30,8 @@ export interface InAppBrowser {
   input(tabId: string, input: BrowserInput): Promise<void>;
   /** Sets how big pages are drawn, and whether anyone is looking. */
   view(width: number, height: number, watching: boolean, dark: boolean): Promise<void>;
+  /** True while a window is showing a page of it: the person can see what an agent does there. */
+  watched(): boolean;
   /** What an agent does with it. Each call is one agent's, named so the app can say who is driving. */
   as(agentId: string): AgentBrowser;
   stop(): Promise<void>;
@@ -324,6 +326,8 @@ export function createInAppBrowser({ dataDir, notice }: Deps): InAppBrowser {
           return page.keyboard.insertText(input.text);
       }
     },
+
+    watched: () => watching,
 
     async view(width, height, nowWatching, nowDark) {
       size = {

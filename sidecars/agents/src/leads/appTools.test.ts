@@ -23,7 +23,7 @@ import { allowingAppTools, createWebGuard } from "./repoGuard";
 import type { AppTool, LeadRuntime, WakeRequest } from "./runtime";
 import { createWork } from "../work/work";
 
-function setup(embedded = false, browserAvailable?: boolean) {
+function setup(embedded = false, browserAvailable?: boolean, browserWatched = false) {
   const db = openMemoryDb();
   const ledger = createSqliteLedger(db);
   const requests: WakeRequest[] = [];
@@ -122,7 +122,7 @@ function setup(embedded = false, browserAvailable?: boolean) {
     docs: createDocs({ db, bus }),
     embedded,
     // A browser that is only ever asked who is driving. Offered or not is what is under test.
-    ...(browserAvailable === undefined ? {} : { browser: { as: () => ({}) as never }, browserAvailable: () => browserAvailable }),
+    ...(browserAvailable === undefined ? {} : { browser: { as: () => ({}) as never, watched: () => browserWatched }, browserAvailable: () => browserAvailable }),
   });
   const { agent } = hireAgent(db, "Strategist", "Think ahead.");
 
@@ -180,6 +180,18 @@ describe("inside Conduit", () => {
 
     const without = setup(true, false);
     expect(names(without.appTools.for(without.agent)).filter((name) => name.startsWith("browser_"))).toEqual([]);
+  });
+
+  it("tells the agent to use the browser, not WebFetch, while the person has a page of it on show", () => {
+    const describe = (watched: boolean) => {
+      const { appTools, agent } = setup(true, true, watched);
+      return appTools.for(agent).find((tool) => tool.name === "browser_open")!.description;
+    };
+
+    expect(describe(true)).toMatch(/^The person has the browser open beside this chat right now\. To read or look at a web page, use this and not WebFetch/);
+    expect(describe(false)).not.toMatch(/WebFetch/);
+    // Looking something up is still the search's job either way.
+    expect(describe(true)).toMatch(/web search/);
   });
 
   it("gives the browser to nobody but a hired agent", () => {

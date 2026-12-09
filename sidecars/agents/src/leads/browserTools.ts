@@ -14,7 +14,10 @@ import type { AppTool } from "./runtime";
  * sign-ins and none of yours: an agent is signed in only where you signed
  * that browser in yourself.
  */
-export function browserTools(browser: Pick<InAppBrowser, "as">, speaker: Project): AppTool[] {
+export function browserTools(browser: Pick<InAppBrowser, "as"> & Partial<Pick<InAppBrowser, "watched">>, speaker: Project): AppTool[] {
+  // Asked as the turn begins. With a page of the browser on show beside the chat, the
+  // person expects to see where the agent goes: a page fetched out of sight is not that.
+  const onShow = browser.watched?.() ?? false;
   const mine = browser.as(speaker.id);
   const element = z.number().int().min(1).describe("The number the page's last reading gave the element.");
 
@@ -22,6 +25,9 @@ export function browserTools(browser: Pick<InAppBrowser, "as">, speaker: Project
     {
       name: "browser_open",
       description:
+        (onShow
+          ? "The person has the browser open beside this chat right now. To read or look at a web page, use this and not WebFetch, so they see what you see. "
+          : "") +
         "Open a web page in the app's browser and read it. Use it when a page has to be seen as a person sees it, or worked: clicked, filled in, signed into. " +
         "For looking something up, the web search you already have is quicker. The person can see this browser and may be watching.",
       input: { url: z.string().min(1).describe("The address to open: example.com/pricing.") },

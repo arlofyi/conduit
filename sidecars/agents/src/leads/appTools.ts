@@ -102,7 +102,7 @@ interface Deps {
   /** What hired agents remember (memory/agentMemory.ts). */
   memory: Pick<AgentMemory, "heard" | "recall" | "history">;
   /** The browser inside the app (browser/browser.ts). Left out, nobody is offered it. */
-  browser?: Pick<InAppBrowser, "as">;
+  browser?: Pick<InAppBrowser, "as"> & Partial<Pick<InAppBrowser, "watched">>;
   /** Whether that browser can be used right now. Asked as each turn begins. Left out, it always can. */
   browserAvailable?: () => boolean;
   /**
