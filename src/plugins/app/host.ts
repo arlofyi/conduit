@@ -9,6 +9,7 @@ import { clearSlotReports } from "../../extensions/select";
 import { runtimeOf, type PluginDescriptor } from "../types";
 import { buildApp, pluginRequire, procRouter, type PluginLife } from "./api";
 import { Plugin, disposeAll, runOnload } from "./plugin";
+import { serialQueue } from "./boot";
 import { pickExport, wrapSource } from "./requireShim";
 
 /** How long `onload` may take before the plugin is counted as running anyway. */
@@ -53,6 +54,20 @@ class AppPluginHostImpl {
    *  developer poll compares against it), cleared when the user stops the plugin. */
   private attempted = new Map<string, string>();
   private listeners = new Set<() => void>();
+  private queue = serialQueue();
+
+  /**
+   * Runs `fn` alone among every change to which app plugins run in this window: the
+   * Plugins page's sync, turning one off, removing, approving, turning all off, a developer
+   * reload, the boot start. Each such change reads the stored records and then acts across
+   * several awaits; two interleaved, one acts on a list the other has already made stale.
+   * (The sync read "on", the switch-off stopped the plugin, and the sync, seeing it not
+   * running, started it again before the record said "off".) `start` and `stop` themselves
+   * are not queued; never call `exclusive` from inside an exclusive call.
+   */
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    return this.queue(fn);
+  }
 
   async start(desc: PluginDescriptor, opts: { marker: boolean }): Promise<void> {
     const id = desc.id;

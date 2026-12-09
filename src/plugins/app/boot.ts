@@ -103,3 +103,18 @@ export function rowState(
 export function canApprove(boot: BootState | null): boolean {
   return boot !== null && !boot.safeMode;
 }
+
+/** A queue that runs async calls one at a time, in the order they were made. Each call gets
+ *  its own result or error back; an error does not hold up the calls behind it. Never call
+ *  the same queue from inside a queued call and wait for it: that waits on itself. */
+export function serialQueue(): <T>(fn: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = tail.then(fn);
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+}

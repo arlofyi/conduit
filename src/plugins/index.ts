@@ -39,10 +39,12 @@ export async function initPlugins(isMainWindow: boolean): Promise<BootState> {
     const d = byId.get(id);
     if (d && runtimeOf(d) === "worker") await pluginHost.start(d);
   }
-  for (const id of plan.app) {
-    const d = byId.get(id);
-    if (d) await appPluginHost.start(d, { marker: isMainWindow });
-  }
+  await appPluginHost.exclusive(async () => {
+    for (const id of plan.app) {
+      const d = byId.get(id);
+      if (d) await appPluginHost.start(d, { marker: isMainWindow });
+    }
+  });
   syncDevPoll();
   return boot;
 }
@@ -114,15 +116,13 @@ function wireOnce(): void {
   }).catch((e) => reportError("rejection", e, "plugins:listen"));
 }
 
-let syncChain: Promise<void> = Promise.resolve();
-
 /** Bring this window's running app plugins in step with the stored records: stop what
  *  is no longer in the boot plan, start what newly is, restart what was re-approved with
  *  other files. Worker plugins are left alone. Calls run one after another, never
- *  interleaved. Does nothing before this window's boot verdict is known. */
+ *  interleaved with each other or with any other start/stop decision (`exclusive`). Does
+ *  nothing before this window's boot verdict is known. Never awaited inside `exclusive`. */
 export function syncAppPlugins(): Promise<void> {
-  syncChain = syncChain.then(syncOnce, syncOnce);
-  return syncChain;
+  return appPluginHost.exclusive(syncOnce);
 }
 
 /** What the Plugins page does on mount and on Rescan: re-list, stop what no longer matches
@@ -217,12 +217,14 @@ async function devTick(): Promise<void> {
       try {
         const hash = await invoke<string>("app_plugin_hash", { id });
         if (hash === appPluginHost.loadedHash(id)) continue;
-        await appPluginHost.stop(id); // an errored plugin is not running: only its error clears
-        await useStore.getState().refreshPlugins();
-        const desc = useStore.getState().plugins.find((p) => p.id === id);
-        if (desc && runtimeOf(desc) === "app" && desc.record?.enabled) {
-          await appPluginHost.start(desc, { marker: useStore.getState().windowProfile.isMain });
-        }
+        await appPluginHost.exclusive(async () => {
+          await appPluginHost.stop(id); // an errored plugin is not running: only its error clears
+          await useStore.getState().refreshPlugins();
+          const desc = useStore.getState().plugins.find((p) => p.id === id);
+          if (desc && runtimeOf(desc) === "app" && desc.record?.enabled) {
+            await appPluginHost.start(desc, { marker: useStore.getState().windowProfile.isMain });
+          }
+        });
       } catch (e) {
         reportPluginError(id, "developer reload failed", e);
       }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalState, bootPlan, canApprove, rowState, devWatchList, movedWhileRunning, reconcile } from "./boot";
+import { approvalState, bootPlan, canApprove, rowState, devWatchList, movedWhileRunning, reconcile, serialQueue } from "./boot";
 import type { PluginDescriptor, PluginRecord } from "../types";
 
 const ok = { safeMode: false, crashed: null };
@@ -138,5 +138,66 @@ describe("canApprove", () => {
     expect(canApprove(null)).toBe(false);
     expect(canApprove({ safeMode: true, crashed: null })).toBe(false);
     expect(canApprove({ safeMode: false, crashed: null })).toBe(true);
+  });
+});
+
+describe("serialQueue", () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it("runs each call only after the one before it has finished", async () => {
+    const q = serialQueue();
+    const log: string[] = [];
+    let release!: () => void;
+    const first = q(async () => {
+      log.push("first start");
+      await new Promise<void>((r) => (release = r));
+      log.push("first end");
+    });
+    const second = q(async () => {
+      log.push("second");
+    });
+    await tick();
+    await tick();
+    expect(log).toEqual(["first start"]);
+    release();
+    await Promise.all([first, second]);
+    expect(log).toEqual(["first start", "first end", "second"]);
+  });
+
+  it("hands back each call's own result or error, and an error does not stop the next call", async () => {
+    const q = serialQueue();
+    const failed = q(async () => {
+      throw new Error("boom");
+    });
+    const after = q(async () => 42);
+    await expect(failed).rejects.toThrow("boom");
+    await expect(after).resolves.toBe(42);
+  });
+
+  // The race the Plugins page hit: its mount-time sync read the list (plugin enabled), the
+  // switch-off then stopped the plugin, and the sync, seeing it not running, started it
+  // again before the record said "off". Queued, the sync decides on what it reads AFTER the
+  // switch-off has finished.
+  it("a sync queued behind a switch-off sees the plugin off and does not start it again", async () => {
+    const q = serialQueue();
+    let enabled = true;
+    const running = new Set(["p"]);
+    const started: string[] = [];
+    const descs = () => [d("p", "app", enabled ? { enabled: true, consentedHash: "h" } : { enabled: false })];
+    const turnOff = q(async () => {
+      running.delete("p");
+      await tick(); // the stop's own awaits (onunload, process kills)
+      enabled = false;
+    });
+    const sync = q(async () => {
+      const { start } = reconcile([...running], bootPlan(descs(), ok, true));
+      for (const id of start) {
+        running.add(id);
+        started.push(id);
+      }
+    });
+    await Promise.all([turnOff, sync]);
+    expect(started).toEqual([]);
+    expect([...running]).toEqual([]);
   });
 });

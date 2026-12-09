@@ -3444,31 +3444,39 @@ export const useStore = create<AppState>((set, get) => {
       if (desc && runtimeOf(desc) === "worker") await pluginHost.start(desc);
       announcePluginsChanged(get().windowProfile.label);
     },
+    // Queued with every other app-plugin start/stop (`exclusive`): a sync in flight must
+    // not see the plugin stopped while its record still says on, and start it again.
     disablePlugin: async (id) => {
-      await stopPluginById(get().plugins, id);
-      await invoke("set_plugin_enabled", { id, enabled: false });
-      await get().refreshPlugins();
+      await appPluginHost.exclusive(async () => {
+        await stopPluginById(get().plugins, id);
+        await invoke("set_plugin_enabled", { id, enabled: false });
+        await get().refreshPlugins();
+      });
       announcePluginsChanged(get().windowProfile.label);
     },
     removePlugin: async (id) => {
-      await stopPluginById(get().plugins, id);
-      await invoke("remove_plugin", { id });
-      await get().refreshPlugins();
+      await appPluginHost.exclusive(async () => {
+        await stopPluginById(get().plugins, id);
+        await invoke("remove_plugin", { id });
+        await get().refreshPlugins();
+      });
       announcePluginsChanged(get().windowProfile.label);
     },
     setPluginBoot: (boot) => set({ pluginBoot: boot }),
     approveAppPlugin: async (id) => {
       const before = get().plugins.find((p) => p.id === id);
       if (!before || runtimeOf(before) !== "app") throw new Error(`${id} is not an app plugin`);
-      await invoke("approve_app_plugin", { id, expectedHash: before.contentHash });
-      await get().refreshPlugins();
-      const desc = get().plugins.find((p) => p.id === id);
-      if (desc) {
-        // A plugin already running (re-approved after an edit, or running in developer mode)
-        // would keep its OLD code under the new approval: stop it, then load the new files.
-        await appPluginHost.stop(id);
-        await appPluginHost.start(desc, { marker: get().windowProfile.isMain });
-      }
+      await appPluginHost.exclusive(async () => {
+        await invoke("approve_app_plugin", { id, expectedHash: before.contentHash });
+        await get().refreshPlugins();
+        const desc = get().plugins.find((p) => p.id === id);
+        if (desc) {
+          // A plugin already running (re-approved after an edit, or running in developer mode)
+          // would keep its OLD code under the new approval: stop it, then load the new files.
+          await appPluginHost.stop(id);
+          await appPluginHost.start(desc, { marker: get().windowProfile.isMain });
+        }
+      });
       announcePluginsChanged(get().windowProfile.label);
     },
     setPluginDev: async (id, dev) => {
@@ -3480,19 +3488,21 @@ export const useStore = create<AppState>((set, get) => {
       announcePluginsChanged(get().windowProfile.label);
     },
     setAllPluginsEnabled: async (enabled) => {
-      if (!enabled) {
-        pluginHost.stopAll();
-        await appPluginHost.stopAll();
+      await appPluginHost.exclusive(async () => {
+        if (!enabled) {
+          pluginHost.stopAll();
+          await appPluginHost.stopAll();
+          for (const p of get().plugins) {
+            if (p.manifest && runtimeOf(p) === "app") await killPluginProcesses(p.id);
+          }
+        }
         for (const p of get().plugins) {
-          if (p.manifest && runtimeOf(p) === "app") await killPluginProcesses(p.id);
+          if (p.manifest && p.problems.length === 0) {
+            await invoke("set_plugin_enabled", { id: p.id, enabled });
+          }
         }
-      }
-      for (const p of get().plugins) {
-        if (p.manifest && p.problems.length === 0) {
-          await invoke("set_plugin_enabled", { id: p.id, enabled });
-        }
-      }
-      await get().refreshPlugins();
+        await get().refreshPlugins();
+      });
       // Turning everything on enables approved app plugins: start them here too.
       if (enabled) await syncAppPlugins();
       announcePluginsChanged(get().windowProfile.label);
