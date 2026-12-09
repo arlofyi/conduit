@@ -3227,6 +3227,9 @@ The agent never holds a key or a password.
   a prompt containing `assword`, so it cannot answer "continue connecting?". macOS only:
   a `password` machine is refused elsewhere. The frontend gets `hasPassword`, nothing more.
   No command text, output, password or key goes to `diag`.
+- **"Forget password" answers with what the Keychain says afterwards** (`forget_password`
+  re-reads `keychain::has`), never an assumed `false`: the form shows "removed" only from
+  that answer, and the list follows Rust's change event.
 - **Access is by project, checked at CALL time** (`caller_for` + `usable_by`). A private
   session (`silo || local_only`) is no caller. A machine the project was not given answers
   exactly as one that does not exist; a test compares the two messages. `allProjects`
@@ -3428,6 +3431,19 @@ when a MACHINE may type; design in
   call `notify_changed`: `record`, `set_running`, the stale sweep, and the `fleet_result`
   arm do. A worker with a terminal that has never reported counts as `starting` for 30 s,
   or a wait right after `fleet_spawn` would return at once.
+
+## Where stored-setting reads live
+
+`src/storedShape.ts` (pure, tested, importable without `store.ts`): `readJson(raw, guard,
+fallback)`, `likeDefaults`, `mcpStateFrom`; `canvas.ts canvasFromStored`.
+
+- **A `localStorage` value is someone else's text.** Valid JSON of the wrong shape (`null`,
+  a number, an array, a field of the wrong type) once threw inside the store's initializer
+  and blanked the window. A reader that runs at module scope or in an initializer must
+  check the SHAPE, not only catch a parse error: `JSON.parse("null")` does not throw.
+- `conduit.mcp` that cannot be read is copied once to `conduit.mcp.bak` before defaults load.
+- `likeDefaults` keeps a stored field only when its type matches the default's, so a field
+  added later reads as its default (the same rule `visibleWindows` follows).
 
 ## Where the task board lives
 
