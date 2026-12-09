@@ -2168,6 +2168,12 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   segment is kept while the tab stays open and resets when the tab is left (the component
   unmounts). Do not give a segment back its own tab to "make it findable": an
   always-empty tab is the noise this regroup removed.
+- **The Fleet segment is the person's view of the fleet board** (`fleet_board` command over
+  `BoardState::recent`, `src/fleetBoard.ts`, `FleetPanel.tsx`, polled by `useFleetBoard`):
+  briefs, `fleet_result`s and `fleet_note`s. It exists only once a record exists. Payloads
+  are agent-written, so `fleetRow` reads every field defensively. It is not trust-filtered
+  because the reader is the person at the desktop; do not reuse the command for a phone or
+  an agent.
 - **No tab is called "Agents".** That word belongs to the sidebar's hired agents.
 - **Several shells per session** (`TerminalsTab.tsx`, `hooks/useShells.ts`, pure model in
   `src/shells.ts`). The first shell keeps `<session>::term`, so app control and sudo
@@ -3159,6 +3165,15 @@ agent tags, per-agent + per-project defaults), the new-session dialog picker, an
 right-click "Account" submenu in `Sidebar.tsx`. Design:
 `docs/superpowers/specs/2026-07-12-multi-account-orchestration-design.md`.
 
+- **Any change that moves sessions between accounts goes through
+  `phone_accounts::carrying_conversations`** (remove an account, change a global or
+  project default): it copies each moved Claude session's transcript to where the session
+  now resolves, as the explicit move always did. Without it the next start finds nothing
+  to `--resume`.
+- **A registered account whose folder is gone gets no redirect**, so its sessions run on
+  the normal login. `accounts_missing` reports them; `src/accountHealth.ts` words it, the
+  pickers refuse to newly choose one, and the store warns once per account in use.
+
 ## Where the shell's shared rules live
 
 Small pure modules the app shell reads, each with a colocated test. Added by the 2026-12-09
@@ -3737,6 +3752,14 @@ when a MACHINE may type; design in
   tells the Conductor it is data from Conduit, never its user. Session names are the
   user's text: `clean` strips control bytes and `<`/`>` so a name cannot close the tag.
 - **`fleet_send` refuses a target at `needsInput`** unless `force: true` (`send_guard`).
+- **`fleet_send` to a stopped or process-less session starts it and sends NOTHING**
+  (`needs_wake`, `wake_answer`): it emits `mobile-session-action {action: "start"}`, waits
+  `WAKE_WAIT` for a process and answers `worker-was-stopped`. Never type into a session
+  that is still starting: the text is lost or answers a start-up prompt. The orchestrator
+  sends again once it is up.
+- **An approved `fleet_stop` is `retire_session`, never `pty.kill`**, followed by the same
+  `mobile-session-action {action: "stop"}` the phone's stop uses, so the window's `live`
+  map and the stored `stopped` flag agree with a stop made by hand.
 - **`fleet_wait` sleeps on `FleetState`'s change counter** (`fleet_wait.rs`). Read
   `change_count` BEFORE the state you wait on. Anything a waiter could be waiting for must
   call `notify_changed`: `record`, `set_running`, the stale sweep, and the `fleet_result`
