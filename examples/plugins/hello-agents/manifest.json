@@ -1,0 +1,15 @@
+{
+  "id": "hello-agents",
+  "name": "Hello agents",
+  "version": "1.0.0",
+  "author": "Conduit",
+  "description": "Gives the coding agents in your sessions a skill and a greeting tool.",
+  "minAppVersion": "0.60.1",
+  "main": "main.js",
+  "runtime": "app",
+  "apiVersion": 1,
+  "contributes": {
+    "skills": ["hello"],
+    "mcpServers": {}
+  }
+}

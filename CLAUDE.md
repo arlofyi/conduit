@@ -1761,7 +1761,7 @@ protocol is UNDOCUMENTED and was pinned empirically against claude 2.1.267 — t
 Root chat (HQ) reaches Conduit through a SECOND in-app MCP server, `root_mcp.rs`, on
 `/mcp?rootchat=<chat-id>` (`start` binds the first free port in 8496..=8516, clear of the
 hook server's 8423..=8443, the mobile bridge's 8455..=8474, and fleet's own 8475..=8495;
-the machines server takes 8517..=8537, app control 8538..=8558).
+the machines server takes 8517..=8537, app control 8538..=8558, the agents engine 8559..=8579, plugin tools 8580..=8600).
 It is deliberately not part of `fleet_mcp.rs`: every fleet tool is project-scoped by
 construction, root chat is global, and teaching one authorizer both shapes is what
 produced the earlier cross-project leak. The two surfaces share no `authorize()` — only
@@ -2423,6 +2423,71 @@ computer") is tied to `conduit.d.ts` and to the Rust constants by `skill.test.ts
   matrix is the first thing that compiles and lints them.
 - Design: `docs/superpowers/specs/2026-12-09-app-plugins-design.md`; the stage's plan is
   `docs/superpowers/plans/2026-12-09-app-plugins-stage-3.md`.
+
+## Where plugin agent contributions live
+
+An approved `app` plugin can give the coding agents in sessions skills, MCP servers and
+tools. Rust: `plugins.rs` (manifest, hash), `plugin_agent.rs` (snapshot, delivery rules),
+`plugin_mcp.rs` (the tools server); frontend: `src/plugins/app/tools.ts` (`checkTool`,
+`fullToolName`, `agentGifts`, `toolMirror`). Example: `examples/plugins/hello-agents`;
+manual: the "Giving agents skills, servers and tools" section of the plugin skill, tied to
+the constants by `skill.test.ts`.
+
+- **Manifest keys:** `contributes.skills` (folder names under `skills/`, each a `SKILL.md`;
+  `MAX_SKILLS` 32, `MAX_SKILL_BYTES` 256 KiB) and `contributes.mcpServers`
+  (`MAX_MCP_SERVERS` 8; stdio `command`/`args`/`env` or http `url`). App plugins only.
+- **Skills are in the approval hash (`content_hash_v2`); v1 is kept for a plugin with no
+  skills.** Approval pins what Rust hashes, and a skill is instructions an agent obeys, so
+  an edit must stop the plugin and ask again. Changing the hash of every existing plugin
+  would have re-asked everyone for nothing: a plugin with no skills still hashes as v1, and
+  v2 is not confusable with it (a test). A skill folder that is a symbolic link is refused
+  (`read_skills`): a link would pull a file from outside the folder into the approval.
+- **Sessions read a snapshot, never the live folder.** Approval writes
+  `<dataDir>/plugin-agent/<id>/` (`.claude-plugin/plugin.json`, `skills/<name>/SKILL.md`),
+  built in a sibling directory and swapped in under one lock. The live folder is writable by
+  every agent, so reading it at session start would hand them an unapproved skill; the
+  snapshot is exactly the approved bytes. It is passed as an extra `--plugin-dir`, and
+  removed with no skills or when the plugin is off.
+- **Delivery is at `pty_spawn`, BELOW the re-attach check** (`PtyManager::reattach` returns
+  first for a live session): it is spawn setup and is not idempotent. Claude sessions, and Command Code only
+  where its worktree `.mcp.json` is written (never the shared project root); a running session never gains or loses
+  a contribution. Private sessions (`silo || local_only`) get skills but NO servers and not
+  the tools server; a session with its own MCP list (strict) gets neither.
+- **A delivered server is named `plugin-<id with every "." as "_">_<name>`.** A server name
+  has no `_` (its grammar is `[a-z0-9-]`), so the last `_` splits id from name and two
+  plugins cannot share a key; the prefix keeps it off every Conduit server name. A plugin
+  whose id contains `..` offers none (two ids could otherwise collide). `${pluginDir}` in a
+  stdio server's `command`, `args` and `env` is the plugin's own folder, absolute; not in a
+  `url`.
+- **A server script inside the plugin folder is NOT approved.** Only the manifest, main
+  file, styles and declared skills are hashed, so a process that can write the folder can
+  change what an approved server runs. Known limit, stated in the manual; do not claim the
+  approval covers a server's code.
+- **The `conduit-plugins` server (`plugin_mcp.rs`) is the SIXTH.** Ports `8580..=8600`
+  (the end of `CONDUIT_RESERVED`), key scope `plugins` (`url_key`), `Origin` refused first
+  and then the key, before any body byte. It takes a sink, not an `AppHandle`, so
+  `tests/plugin_tools.rs` runs it over a real socket. A tool the caller may not use answers
+  exactly as one that does not exist (`NO_SUCH_TOOL`; a test compares them): private
+  session, plugin not approved, plugin stopped.
+- **Tools are served by the MAIN window.** The call goes out as the `plugin-tool-call` event
+  to `main` and comes back through `plugin_tool_result`; with no main window, or the plugin
+  not running there, it answers `NOT_RUNNING`. The window mirrors its registrations with
+  `toolMirror` (`tools.ts`): ONE send at a time, and a close is sent BEFORE a clear, or a
+  late set would resurrect the tools of a plugin that was just stopped.
+- **Never add it to `--allowedTools`.** The agent's own permission prompt for an MCP tool is
+  the review, as for machines and app control.
+- **Caps:** 32 tools a plugin, arguments and result 256 KiB, 120 s to answer
+  (`CALL_SECS`), 8 waiting calls per session and 64 overall. The name agents see is
+  `mcp__conduit-plugins__<id with "." and "-" as "_">__<tool>` and must be at most 64
+  characters (`MAX_FULL_TOOL_NAME`); a tool name may not contain `__` (it splits plugin from
+  tool), and a description may not carry control characters other than newline and tab.
+  `addTool` refuses what Rust would, so a bad definition fails in `onload`.
+- **A change to the tool list reaches a RUNNING agent only when it next lists its tools**;
+  nothing is pushed to it.
+- **Unverified:** a live `claude` accepting these server and tool names and loading the
+  snapshot's skills (the spawn text and the protocol are tested, no agent was run); Windows
+  and Linux compile the new Rust under CI only.
+- Design: `docs/superpowers/specs/2026-12-09-app-plugins-design.md` (stage 4).
 
 ## Where the continuity panels live
 

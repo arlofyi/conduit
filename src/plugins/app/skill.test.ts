@@ -18,7 +18,11 @@ const RUST = {
   native: "src-tauri/src/plugin_native.rs",
   proc: "src-tauri/src/plugin_proc.rs",
   net: "src-tauri/src/plugin_net.rs",
+  plugins: "src-tauri/src/plugins.rs",
+  mcp: "src-tauri/src/plugin_mcp.rs",
 } as const;
+/** The heading of the manual's agents part; it runs to the next `## ` heading. */
+const AGENTS_HEADING = "## Giving agents skills, servers and tools";
 /** The heading of the manual's native part; it runs to the next `## ` heading. */
 const NATIVE_HEADING = "## Your computer: files, programs, the network and secrets";
 
@@ -247,5 +251,65 @@ describe("the conduit-plugins manual, native part", () => {
   it("never promises a 64 KiB secret", () => {
     // MAX_SECRET_BYTES is only an upper bound; one `security -i` line holds about 1.9 KiB.
     expect(skill).not.toContain("64 KiB");
+  });
+});
+
+// ---- The agents part: skills, MCP servers and tools ----
+
+describe("the conduit-plugins manual, agents part", () => {
+  const skill = read(SKILL_PATH);
+  const dts = read(DTS_PATH);
+  const at = skill.indexOf(AGENTS_HEADING);
+  const rest = at < 0 ? "" : skill.slice(at + AGENTS_HEADING.length);
+  const next = rest.search(/^## /m);
+  const agents = next < 0 ? rest : rest.slice(0, next);
+
+  it("has one agents part and no second tools section", () => {
+    expect(at).toBeGreaterThan(0);
+    expect(agents.length).toBeGreaterThan(1500);
+    expect(skill.match(/^## .*(?:agents|Tools for agents)/gim)).toHaveLength(1);
+  });
+
+  it("names addTool, which conduit.d.ts declares, and the manifest keys it teaches", () => {
+    expect(declaredNames(dts).has("addTool")).toBe(true);
+    expect(agents).toContain("`addTool`");
+    const codeSpans = inlineSpans(splitFences(agents).prose).join(" ");
+    for (const k of ["contributes", "skills", "mcpServers", "command", "args", "env", "url", "${pluginDir}"]) {
+      expect(codeSpans, k).toContain(k);
+    }
+    // The manifest type in Rust accepts exactly these keys.
+    const rs = read(RUST.plugins);
+    for (const f of ["skills: Vec<String>", "mcp_servers:", "command: String", "args: Vec<String>", "env:", "url: String"]) {
+      expect(rs, f).toContain(f);
+    }
+  });
+
+  it("teaches the names agents see", () => {
+    expect(agents).toContain("mcp__conduit-plugins__");
+    expect(agents).toContain("plugin-<id with every `.` as `_`>_<name>");
+  });
+
+  it("states each limit as the number the Rust source enforces", () => {
+    const src = { plugins: read(RUST.plugins), mcp: read(RUST.mcp) };
+    const pinned: [label: string, file: keyof typeof src, constant: string][] = [
+      ["Skills per plugin", "plugins", "MAX_SKILLS"],
+      ["One SKILL.md", "plugins", "MAX_SKILL_BYTES"],
+      ["MCP servers per plugin", "plugins", "MAX_MCP_SERVERS"],
+      ["Tools per plugin", "mcp", "MAX_TOOLS_PER_PLUGIN"],
+      ["Tool arguments", "mcp", "MAX_ARG_BYTES"],
+      ["Tool result", "mcp", "MAX_RESULT_BYTES"],
+      ["Time for a tool to answer", "mcp", "CALL_SECS"],
+      ["Full tool name", "mcp", "MAX_FULL_TOOL_NAME"],
+      ["Waiting calls per session", "mcp", "MAX_CALLS_PER_SESSION"],
+    ];
+    const lines = agents.split("\n").filter((l) => l.startsWith("- **") && /:\*\*/.test(l));
+    for (const [label, file, constant] of pinned) {
+      const line = lines.find((l) => l.startsWith(`- **${label}:**`));
+      expect(line, `no limits line "${label}"`).toBeDefined();
+      const want = rustConst(src[file], constant);
+      expect(lineValue(line!.slice(`- **${label}:**`.length)), label).toBe(constant === "CALL_SECS" ? want * 1000 : want);
+    }
+    const unpinned = lines.filter((l) => !pinned.some(([label]) => l.startsWith(`- **${label}:**`)));
+    expect(unpinned).toEqual([]);
   });
 });

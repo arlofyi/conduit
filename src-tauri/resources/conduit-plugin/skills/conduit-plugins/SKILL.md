@@ -182,19 +182,88 @@ this.addTheme({ id: "paper", label: "Paper", appearance: "light", base: "warm-li
 If the plugin stops while its theme is chosen, Conduit shows its default theme and
 returns to this one when the plugin runs again.
 
-## Tools for agents
+## Giving agents skills, servers and tools
 
-`addTool` gives the coding agents in the user's sessions a tool that runs inside your
-plugin while it is running. `run` gets the arguments and `{ sessionId }`; return a string,
-or any value to have it sent as JSON:
+A full-access plugin can equip the coding agents in the person's sessions in three ways:
+skills (instructions), MCP servers (programs agents call) and tools (functions in your
+plugin). The approval dialog lists what you give them.
+
+### Skills and servers: the manifest
+
+```json
+{
+  "contributes": {
+    "skills": ["hello"],
+    "mcpServers": {
+      "api": { "command": "node", "args": ["${pluginDir}/server.js"], "env": { "MODE": "plain" } },
+      "docs": { "url": "https://example.com/mcp" }
+    }
+  }
+}
+```
+
+- `contributes.skills` lists folder names under `skills/` in your plugin folder. Each holds a
+  `SKILL.md` (frontmatter `name` and `description`, then the instructions), for example
+  `skills/hello/SKILL.md`. A skill name is lowercase letters, digits and `-`, up to 64
+  characters. A skill folder that is a symbolic link is refused.
+- **Skills are part of what the person approves.** Conduit pins approval to your manifest,
+  `main.js`, styles and every declared `SKILL.md`: change one and the plugin stops and asks
+  again. A copy of the approved skills is what sessions read, never your live folder, so an
+  edit you make afterwards reaches no session until the person approves it. Skills reach
+  sessions started after the approval, not ones already running. Only Claude sessions get
+  them.
+- `contributes.mcpServers` maps a name (lowercase letters, digits and `-`, up to 32
+  characters) to either a stdio server (`command`, `args`, `env`) or an http server
+  (`url`, with `command` empty). In a stdio server `${pluginDir}` in `command`, `args` and
+  `env` values is replaced by your plugin's own folder (absolute). It is not replaced in a
+  `url`.
+- Agents see a server as `plugin-<id with every `.` as `_`>_<name>`: `plugin-hello-agents_api`
+  for plugin `hello-agents`, server `api`. A plugin whose id contains `..` offers no servers.
+- **A server script inside your folder is not part of what the person approved.** Only the
+  manifest, `main.js`, styles and declared skills are pinned, so anything that can edit that
+  script can change what the server does. Keep servers small and say what they do in the
+  plugin's description.
+- Private sessions get no plugin servers and no plugin tools (they still get skills), and
+  neither does a session that has its own MCP server list.
+
+### Tools: `addTool`
+
+`addTool` gives agents a function that runs inside your plugin while it runs. Call it in
+`onload`. `run` gets the arguments and `{ sessionId }`; return a string, or any value to
+have it sent as JSON. A thrown error becomes the tool's error text.
 
 ```js
 this.addTool({
-  name: "word_count", description: "Count the words in a text.",
+  name: "word_count",
+  description: "Count the words in a text.",
   inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
   run: (args) => String(String(args.text).split(/\s+/).filter(Boolean).length),
 });
 ```
+
+- A tool name is a lowercase letter, then lowercase letters, digits or `_`, and no `__`.
+- Agents see the tool as `mcp__conduit-plugins__<id with . and - as _>__<tool>`, for
+  example `mcp__conduit-plugins__hello_agents__greet`. That whole name must fit the
+  limit below, so a long plugin id leaves little room for the tool's name.
+- A description may not contain control characters other than newline and tab.
+- Tools are served by the main window: they work only while the main window is open and
+  your plugin is running there.
+- A tool must not assume the person is watching: no dialogs, no waiting on a click. It can
+  run at any time, from any session, while the person is elsewhere.
+- A tool list that changes reaches an agent that is already running only when it next
+  lists its tools.
+
+### Limits
+
+- **Skills per plugin:** 32.
+- **One SKILL.md:** 256 KiB.
+- **MCP servers per plugin:** 8.
+- **Tools per plugin:** 32.
+- **Tool arguments:** 256 KiB.
+- **Tool result:** 256 KiB (a longer one is cut).
+- **Time for a tool to answer:** 120 s.
+- **Full tool name:** 64 characters.
+- **Waiting calls per session:** 8 (64 across all sessions; more are refused).
 
 ## Events
 

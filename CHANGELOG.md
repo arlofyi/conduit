@@ -5,6 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — plugins can equip your agents.** A full-access plugin can now give the coding
+  agents in your sessions skills, MCP servers and tools of its own. The approval dialog
+  lists what it gives them. Skills are part of what you approve: if they change, the plugin
+  stops and asks again. Private sessions get no plugin servers or tools.
 - **Added — plugins can use your computer.** A full-access plugin can now read and write
   files, run programs, call web services and keep secrets in the macOS Keychain. Programs
   it starts stop when the plugin is turned off or Conduit quits. Conduit's own settings
