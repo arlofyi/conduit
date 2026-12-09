@@ -5,6 +5,9 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — a task could only be dragged into a column that already held one.** On the Work
+  board an empty column never took the drop: the card went to the nearest card in the column
+  beside it. The column under the pointer now decides.
 - **Fixed — small things that looked wrong on screen.** The empty canvas's two hint lines
   ran into each other and under the "Needs you" rail; they now sit one under the other,
   centred in the visible board. On Work, the Sort button no longer wraps onto two lines in a

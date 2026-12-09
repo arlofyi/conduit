@@ -1,5 +1,4 @@
 import {
-  closestCorners,
   DndContext,
   DragOverlay,
   KeyboardSensor,
@@ -27,6 +26,7 @@ import { cn } from "@agents/lib/cn";
 import { RevealMore, useReveal } from "@agents/lib/useReveal";
 import { useStoredFlag } from "@agents/lib/useStoredFlag";
 import { patchForGroup, rankAt, type GroupBy, type TaskGroup } from "./arrange";
+import { boardCollision, COLUMN_PREFIX } from "./boardCollision";
 import { fieldValue } from "./fields";
 import { InlineAdd } from "./InlineAdd";
 import { TaskCard } from "./TaskCard";
@@ -39,9 +39,6 @@ type Columns = Record<string, string[]>;
 
 const columnsOf = (groups: readonly TaskGroup[]): Columns =>
   Object.fromEntries(groups.map((group) => [group.key, group.tasks.map((task) => task.id)]));
-
-/** A column is a drop target too, so a card can land in an empty one. TaskRef ids never start like this. */
-const COLUMN_PREFIX = "column:";
 
 function columnHolding(columns: Columns, id: string): string | undefined {
   if (id.startsWith(COLUMN_PREFIX)) return id.slice(COLUMN_PREFIX.length);
@@ -133,7 +130,7 @@ export function Board({ groups }: { groups: TaskGroup[] }) {
   return (
     <DndContext
       sensors={sensors}
-      collisionDetection={closestCorners}
+      collisionDetection={boardCollision((column) => columns[column] ?? [])}
       onDragStart={onDragStart}
       onDragOver={onDragOver}
       onDragEnd={onDragEnd}
