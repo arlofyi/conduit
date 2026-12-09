@@ -1299,7 +1299,7 @@ function CanvasMenu({
                 takes the card off the board, the danger item below ends the session. */}
             <button
               onClick={onRemoveFromBoard}
-              title="Takes the card off the board. The session keeps running."
+              title="Takes the card off the canvas. The session keeps running."
             >
               Remove from board
             </button>
@@ -1338,7 +1338,7 @@ function CanvasMenu({
             <button
               className="danger"
               onClick={onDeleteSection}
-              title="Removes the container. Everything inside stays on the board."
+              title="Removes the container. Everything inside stays on the canvas."
             >
               Delete section
             </button>
