@@ -352,6 +352,8 @@ All notable changes to Conduit are documented here. This project uses
 - **Fixed — The canvas leaves the tab row and the Needs you list alone.** Scrolling over either panned the board instead, and dropping a session on the tab row also put a card on the board, half out of sight.
 - **Fixed — Escape and Delete on the canvas stay out of dialogs.** With Settings or another dialog open over the canvas, Escape also left the canvas and Delete could take the selected cards off the board.
 - **Fixed — A canvas card from another profile shows its summary.** In a profile window, a card whose session belongs to another profile had an empty body; it now shows status and activity like a zoomed-out card.
+- **Fixed — Saving agent memory or a skill no longer overwrites what the agent just wrote.** The file is read again before a save; if it changed since you opened it, you are told and can still save yours. A stray click outside the editor, or a text selection dragged past its edge, no longer closes it and discards unsaved text, and switching session closes it rather than saving into the other session.
+- **Fixed — The Agent profile never shows a connected service's address.** That address carries the service's key; the row now reads "connected service".
 
 ## 0.60.1 — 2026-12-08
 
