@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type * as Monaco from "monaco-editor";
@@ -233,7 +234,7 @@ export function SearchPanel({ projectId, dir }: Props) {
       if (results.some((r) => r.skipped)) pushToast(said, "error");
     } catch (e) {
       setNote(`Replace failed: ${String(e)}`);
-      pushToast(`Replace failed: ${String(e)}`, "error");
+      pushToast(explain("replace in those files", e, "replace"), "error");
     } finally {
       setWorking(false);
       setRerun((n) => n + 1);

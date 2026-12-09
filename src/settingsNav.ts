@@ -45,19 +45,21 @@ export const SECTIONS: readonly SettingsSection[] = [
     label: "General",
     group: null,
     keywords:
-      "startup launch reopen last project ide diagnostics typescript cargo language server completion hover definition rust tmux persist rich session view chat continuity canvas board project colors profile windows workspace folder cli command conduit shim hired agents services engine schedules switch off",
+      "startup launch reopen last project welcome show again first steps now ide diagnostics typescript cargo language server completion hover definition rust tmux persist keep running quit markdown preview rich session view chat continuity canvas task board project colors profile windows workspace root folder cli command conduit shim hired agents services engine schedules switch off",
   },
   {
     id: "sessions",
     label: "Sessions",
     group: null,
-    keywords: "start stop resume idle auto-stop hibernate keep running restore park",
+    keywords:
+      "start launch stop resume idle auto-stop minutes waiting hibernate keep running restore park project folder worktree nul files sudo password root linux",
   },
   {
     id: "terminal",
     label: "Terminal",
     group: null,
-    keywords: "renderer webgl canvas gpu font draw",
+    // No "font": there is no font control here (text size is View -> Zoom).
+    keywords: "renderer webgl canvas gpu draw short prompt shell shells zsh bash",
   },
   {
     id: "agents",
@@ -70,7 +72,7 @@ export const SECTIONS: readonly SettingsSection[] = [
     id: "localmodels",
     label: "Local models",
     group: "Coding agents",
-    keywords: "ollama lm studio vllm llama.cpp openwebui gpu opencode detect",
+    keywords: "ollama lm studio vllm llama.cpp openwebui gpu opencode detect scan openrouter custom base url model id tool calling test context tokens max output api key use only this endpoint",
   },
   {
     id: "endpoints",
@@ -82,7 +84,7 @@ export const SECTIONS: readonly SettingsSection[] = [
     id: "commandcode",
     label: "Command Code",
     group: "Coding agents",
-    keywords: "cmd cmdc config feature models",
+    keywords: "cmd cmdc config feature models session defaults built-in task models provider reasoning account",
   },
   {
     id: "routing",
@@ -94,19 +96,19 @@ export const SECTIONS: readonly SettingsSection[] = [
     id: "orchestration",
     label: "Orchestration",
     group: "Coding agents",
-    keywords: "conductor fleet workers cap limits",
+    keywords: "conductor fleet workers cap limits policy context readings ring global project override import export json review portability writers readers critics quota",
   },
   {
     id: "mcp",
     label: "MCP servers",
     group: "Coding agents",
-    keywords: "model context protocol tools servers matrix",
+    keywords: "model context protocol tools servers matrix services connect disconnect sentry linear stdio http command url env add remove",
   },
   {
     id: "accounts",
     label: "Agent accounts",
     group: "Accounts",
-    keywords: "login profile config dir default account subscription",
+    keywords: "login profile config dir default account subscription detect add by path remove claude antigravity command code hermes per-project",
   },
   {
     id: "usage",
@@ -118,13 +120,13 @@ export const SECTIONS: readonly SettingsSection[] = [
     id: "formatting",
     label: "Formatting",
     group: "Editor",
-    keywords: "format on save prettier editor indent autosave auto save automatically",
+    keywords: "format on save prettier editor indent autosave auto save automatically trim trailing whitespace print width tab width use tabs semicolons single quotes bracket spacing trailing commas end of line",
   },
   {
     id: "docs",
     label: "Docs",
     group: "Editor",
-    keywords: "obsidian vault notes markdown folder wikilinks graph agents access tools",
+    keywords: "obsidian vault notes markdown folder wikilinks graph agents access tools read write hired agents rooms restore recent writes change vault",
   },
   {
     id: "security",
@@ -138,18 +140,18 @@ export const SECTIONS: readonly SettingsSection[] = [
     group: "Privacy & security",
     keywords: "telemetry anonymous usage statistics opt out do not track",
   },
-  { id: "plugins", label: "Plugins", group: "Extensions", keywords: "community extensions install safe mode developer trusted" },
+  { id: "plugins", label: "Plugins", group: "Extensions", keywords: "community extensions install safe mode developer trusted rescan remove approve open folder disable all restart without plugins" },
   {
     id: "mobile",
     label: "Mobile",
     group: "Devices",
-    keywords: "phone tailscale pair qr android iphone port mirroring devices",
+    keywords: "phone tailscale pair qr android iphone port mirroring devices revoke local web apps localhost mobile access",
   },
   {
     id: "machines",
     label: "Machines",
     group: "Devices",
-    keywords: "ssh remote computers hosts password key ask first",
+    keywords: "ssh remote computers hosts password key ask first tailnet user port check run log projects",
   },
   {
     id: "about",
@@ -176,6 +178,18 @@ export function withPluginSections(
   }
   return out;
 }
+
+/**
+ * The command palette's "Settings: ..." rows: one per section, from the same list the nav
+ * draws, so a new Settings page cannot be left out of the palette. (It used to be a second,
+ * hand-kept list of 11 of the 20.)
+ */
+export function paletteSettingsRows(): { tab: SettingsTab; label: string }[] {
+  return SECTIONS.map((s) => ({ tab: s.id, label: `Settings: ${s.label}` }));
+}
+
+/** The page Settings opens on the first time: the first one in the nav. */
+export const FIRST_SETTINGS_TAB: SettingsTab = "general";
 
 export const sectionLabel = (id: SettingsTab): string =>
   SECTIONS.find((s) => s.id === id)?.label ?? "Settings";

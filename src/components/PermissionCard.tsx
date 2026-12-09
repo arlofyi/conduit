@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useStore, findSession } from "../store";
 import { permissionsToShow, waitingClock } from "../asks";
 import { handOffView } from "../askHandoff";
+import { useNowListed } from "../now/useNowListed";
 import {
   cardResolution,
   permissionOutcomeCopy,
@@ -26,7 +27,12 @@ export function PermissionDock() {
   const map = useStore((s) => s.permissions);
   const projects = useStore((s) => s.projects);
   const view = useStore(useShallow(handOffView));
-  const list = useMemo(() => permissionsToShow(sortPermissions(Object.values(map)), view), [map, view]);
+  // On the Now page a permission is drawn on its session's own card (`heldOwner`).
+  const onNow = useNowListed();
+  const list = useMemo(
+    () => permissionsToShow(sortPermissions(Object.values(map)), view).filter((p) => !onNow.session(p.session)),
+    [map, view, onNow],
+  );
   if (list.length === 0) return null;
   const first = list[0];
   const name = findSession(projects, first.session)?.session.name ?? "A session";
@@ -41,7 +47,19 @@ export function PermissionDock() {
 /** One PermissionRequest: the tool, Rust's one-line summary, Deny / Allow. Claude's own
  *  dialog is still up in the terminal; whichever answers first wins. Buttons only: an
  *  Allow is irreversible, so no window-wide keys and the card never takes focus itself. */
-export function PermissionCard({ perm, sessionName }: { perm: PendingPermission; sessionName: string }) {
+export function PermissionCard({
+  perm,
+  sessionName,
+  embedded = false,
+  className = "",
+}: {
+  perm: PendingPermission;
+  sessionName: string;
+  /** Drawn inside a card that already names the session and how long it has waited (the
+   *  Now page): no name, no clock of its own, and so no per-card timer. */
+  embedded?: boolean;
+  className?: string;
+}) {
   const [state, setState] = useState<"idle" | "sending" | "allowed" | "denied" | "gone" | "error">("idle");
   const [now, setNow] = useState(() => Date.now());
   const inFlight = useRef(false);
@@ -65,10 +83,10 @@ export function PermissionCard({ perm, sessionName }: { perm: PendingPermission;
   }, [state, ownDone, perm.id]);
 
   useEffect(() => {
-    if (settled) return;
+    if (settled || embedded) return;
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
-  }, [settled]);
+  }, [settled, embedded]);
 
   const respond = async (allow: boolean) => {
     if (inFlight.current || settled) return;
@@ -89,7 +107,7 @@ export function PermissionCard({ perm, sessionName }: { perm: PendingPermission;
 
   return (
     <div
-      className={`ask-card perm-card ${settled ? "done" : ""}`}
+      className={`ask-card perm-card ${className} ${settled ? "done" : ""}`}
       role="group"
       aria-label={`${sessionName} wants to use ${perm.toolName}`}
     >
@@ -117,12 +135,14 @@ export function PermissionCard({ perm, sessionName }: { perm: PendingPermission;
             <span>Allow</span>
             <span className="perm-card-tool">{perm.toolName}</span>
           </p>
-          <div className="ask-card-who">
-            <span className="ask-card-dot" aria-hidden />
-            <span className="ask-card-name">{sessionName}</span>
-            <span className="ask-card-sep" aria-hidden>·</span>
-            <span className="ask-card-t">waiting {waitingClock(perm.createdMs, now)}</span>
-          </div>
+          {!embedded && (
+            <div className="ask-card-who">
+              <span className="ask-card-dot" aria-hidden />
+              <span className="ask-card-name">{sessionName}</span>
+              <span className="ask-card-sep" aria-hidden>·</span>
+              <span className="ask-card-t">waiting {waitingClock(perm.createdMs, now)}</span>
+            </div>
+          )}
           {perm.summary.trim() && <pre className="perm-card-cmd">{perm.summary}</pre>}
           {resolution?.view === "gone" ? (
             <div className="ask-card-note">{resolution.copy}</div>
@@ -149,7 +169,7 @@ export function PermissionCard({ perm, sessionName }: { perm: PendingPermission;
                 </button>
               </div>
               {state === "error" && (
-                <div className="ask-card-note">Couldn't send — try again or answer in the terminal.</div>
+                <div className="ask-card-note">Couldn't send. Try again, or answer in the terminal.</div>
               )}
             </>
           )}

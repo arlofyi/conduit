@@ -75,6 +75,7 @@ export const ANDROID_SYMBOLS = {
   magnifyingglass: "search",
   pin: "push_pin",
   power: "power_settings_new",
+  "play.circle": "play_circle",
   "server.rack": "dns",
   terminal: "terminal",
   "textformat.size.smaller": "text_decrease",

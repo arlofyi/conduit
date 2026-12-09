@@ -4,8 +4,10 @@ import { useStore } from "../store";
 import { AGENTS, agentMeta, type AgentId } from "../agents";
 import { AgentGlyph } from "./AgentGlyph";
 import { Dropdown } from "./Dropdown";
-import { Button, Segmented, Badge } from "./ui";
-import type { Chain, RouteTarget, TaskKind } from "../routing";
+import { Button, Badge } from "./ui";
+import { ordinal, pickTarget, targetHealth, type Chain, type RouteTarget, type TaskKind } from "../routing";
+import { useDecisionRouting } from "./PendingDecisions";
+import { useVisibleProjects } from "../hooks/useVisibleProjects";
 
 /**
  * Settings → Routing: which agent and model takes which kind of work.
@@ -39,6 +41,7 @@ function TargetRow({
   index,
   count,
   ccModels,
+  health,
   onChange,
   onMove,
   onRemove,
@@ -47,6 +50,8 @@ function TargetRow({
   index: number;
   count: number;
   ccModels: CcModel[];
+  /** This link as session creation sees it right now (`targetHealth`). */
+  health: "ok" | "missing" | "low";
   onChange: (t: RouteTarget) => void;
   onMove: (delta: number) => void;
   onRemove: () => void;
@@ -55,7 +60,7 @@ function TargetRow({
   const models = modelsFor(target.agent, ccModels);
   return (
     <div className="route-target">
-      <span className="route-rank">{index === 0 ? "1st" : index === 1 ? "2nd" : `${index + 1}th`}</span>
+      <span className="route-rank">{ordinal(index + 1)}</span>
       <AgentGlyph id={target.agent} size={14} />
       <Dropdown
         className="dd-route"
@@ -85,6 +90,17 @@ function TargetRow({
         <span className="route-nomodel" title={`${meta.label} has no per-run --model flag`}>
           agent’s own model
         </span>
+      )}
+
+      {health === "missing" && (
+        <Badge tone="bad" title={`${meta.label} was not found on this computer, so this link is skipped`}>
+          not installed
+        </Badge>
+      )}
+      {health === "low" && (
+        <Badge tone="warn" title={`${meta.label} is at or under your low-usage mark, so this link is skipped while another one is usable`}>
+          low on quota
+        </Badge>
       )}
 
       <Button
@@ -125,8 +141,12 @@ export function RoutingPanel() {
   const taskKinds = useStore((s) => s.taskKinds);
   const loadRouting = useStore((s) => s.loadRouting);
   const setAgentRoute = useStore((s) => s.setAgentRoute);
-  const projects = useStore((s) => s.projects);
-  const selectedProjectId = useStore((s) => s.selectedProjectId);
+  // The projects this window lists, the same filter as the sidebar: a project another
+  // profile owns is not offered here.
+  const projects = useVisibleProjects();
+  // The installed/quota reading the New Session dialog and a decision card route by, so
+  // this page cannot show a healthy row that creation will skip.
+  const { availability, threshold } = useDecisionRouting();
 
   /** null = the global scope. */
   const [scopeId, setScopeId] = useState<string | null>(null);
@@ -144,9 +164,17 @@ export function RoutingPanel() {
       .catch(() => setCcModels([]));
   }, []);
 
-  const openProject = useMemo(
-    () => projects.find((p) => p.id === selectedProjectId) ?? projects[0],
-    [projects, selectedProjectId],
+  // A project removed (or hidden by a profile switch) while it was the scope: back to Global.
+  useEffect(() => {
+    if (scopeId && !projects.some((p) => p.id === scopeId)) setScopeId(null);
+  }, [scopeId, projects]);
+
+  const scopeOptions = useMemo(
+    () => [
+      { value: "", label: "Global (every project)" },
+      ...projects.map((p) => ({ value: p.id, label: p.name, group: "Only in one project" })),
+    ],
+    [projects],
   );
 
   if (!routes) return <p className="settings-intro">Loading routing…</p>;
@@ -171,25 +199,27 @@ export function RoutingPanel() {
         quota, so the same list covers your preference, a missing CLI, and a spent limit.
       </p>
 
-      <Segmented
-        value={scopeId ?? "global"}
-        onChange={(val) => setScopeId(val === "global" ? null : val)}
-        label="Choose scope"
-        options={[
-          { value: "global", label: "Global" },
-          {
-            value: openProject?.id ?? "project",
-            label: openProject ? openProject.name : "This project",
-            disabled: !openProject,
-            title: openProject ? undefined : "Open a project first",
-          },
-        ]}
-      />
+      <div className="route-scope">
+        <span className="route-scope-label">Applies to</span>
+        <Dropdown
+          className="dd-route"
+          title="Choose where these lists apply"
+          value={scopeId ?? ""}
+          options={scopeOptions}
+          onChange={(v) => setScopeId(v || null)}
+        />
+        {projects.length === 0 && (
+          <span className="route-hint">Add a project to give it its own lists.</span>
+        )}
+      </div>
 
       {taskKinds.map((t) => {
         const chain = chainOf(t.id);
         const origin = originOf(t.id);
         const overridden = (scopeId ? origin === "project" : origin === "global");
+        // What creating a session of this kind would pick at this moment, in the same
+        // words the New Session dialog prints.
+        const now = pickTarget(chain, availability, threshold);
         return (
           <div className="route-task" key={t.id}>
             <div className="route-task-head">
@@ -223,6 +253,11 @@ export function RoutingPanel() {
               )}
             </div>
             <p className="route-hint">{t.hint}</p>
+            {chain.length > 0 && (
+              <p className={`route-now${now.target && !now.fellBack && !now.exhausted ? "" : " warn"}`}>
+                Right now: {now.reason}
+              </p>
+            )}
 
             {chain.map((target, i) => (
               <TargetRow
@@ -231,6 +266,7 @@ export function RoutingPanel() {
                 index={i}
                 count={chain.length}
                 ccModels={ccModels}
+                health={targetHealth(target, availability, threshold)}
                 onChange={(next) => write(t.id, chain.map((x, j) => (j === i ? next : x)))}
                 onMove={(delta) => {
                   const next = [...chain];

@@ -13,8 +13,15 @@ export interface StartProgress {
   rooms: number;
   /** Sessions whose role is Conductor. */
   conductors: number;
-  /** Hired agents. Null when this build has no hired agents: the step is then left out. */
+  /** Hired agents. Null when there is no engine to hire one on (not built in, switched
+   *  off, not answering): the step is then left out. */
   agents: number | null;
+  /**
+   * The project's orchestrator is offered some other way here, so the New Session dialog
+   * does not offer a Conductor (`offersConductor`). The Conductor step is then left out,
+   * unless one already exists: a step that was done stays ticked. Absent means false.
+   */
+  conductorNotOffered?: boolean;
 }
 
 export type FirstStepId = "project" | "session" | "room" | "conductor" | "agent";
@@ -59,15 +66,19 @@ export function firstSteps(progress: StartProgress): FirstStep[] {
       done: progress.rooms > 0,
       waiting: false,
     },
-    {
+  ];
+
+  // Sending someone to a dialog for an option it no longer shows would be a dead end.
+  if (!progress.conductorNotOffered || progress.conductors > 0) {
+    steps.push({
       id: "conductor",
       title: "Put a Conductor over a project",
       why: "It starts sessions and checks their work.",
       action: "Start one",
       done: progress.conductors > 0,
       waiting: noProject,
-    },
-  ];
+    });
+  }
 
   if (progress.agents !== null) {
     steps.push({

@@ -78,6 +78,24 @@ This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app c
   a git checkout, or it will. The fixture needs the `sqlite3` CLI; without it `onPrepare`
   warns and the Continuity-view spec skips itself. See "Where the `conduit` CLI lives" and
   "Where the Continuity view lives".
+- **The e2e app is its own app, per checkout, and three things keep it that way**
+  (`wdio.conf.ts`, `src-tauri/tauri.wdio.conf.json`, `e2e/sidebar.ts`). (1) Its bundle
+  identifier is `com.conduit.tauri.e2e`. WebKit keeps `localStorage` by identifier, not by
+  data directory, so with the app's own identifier every run wrote the INSTALLED app's
+  `conduit.lastRoute`, `conduit.canvas` and the rest (found 2026-12-09, after a run had
+  already pruned a live board). `CONDUIT_DATA_DIR_NAME` does not cover `localStorage`.
+  (2) The data directory, temp directories and WebDriver port carry a tag made from the
+  checkout's path, because two checkouts with an agent each ran the suite at once on one
+  shared name: each wiped the other's data, and a run could drive the other's window. A
+  `before` hook refuses a window whose data directory is not this run's. (3) A locked
+  screen or sleeping display leaves the page `hidden`: no animation frame fires, a shell
+  shown for the first time does not start and a dialog never finishes closing. Tests that
+  need a painting window call `skipUnlessPainting`; run the suite with the screen awake
+  (`caffeinate -d -u` is not enough when it is locked) before reading a skip as a pass.
+  The sidebar folds a project with nothing running into Quiet, so a spec reaches a stopped
+  session's row through `showSessionRow`, and a hook post that must set a session's
+  conversation carries `hookKey`. `e2e/*.manual.ts` (the screenshot tour) is not in the
+  suite.
 - **`src/store.seam.test.ts` guards the session-directory seam** — it fails if anything
   outside the sanctioned consumers references `workingDirOf`. If you add a consumer that
   genuinely needs intent rather than reality, add it to that test's allowlist with a
@@ -394,6 +412,23 @@ dragged in from the sidebar.
   parse failure, and takes a one-time `.bak` snapshot of the unreadable value on the next
   write rather than silently overwriting it).
 - Design: `docs/superpowers/specs/2026-09-08-canvas-orchestration-board-design.md`.
+- **Nothing is pruned before the store has loaded** (`boardFor` in `canvas.ts`): with no
+  projects yet every card's session reads as gone, and the prune then wrote an empty board
+  over the saved one. Only the main window persists a prune; other windows may not have a
+  session yet.
+- **`readCanvas` repairs the shape** (`parseCanvas`): a blob that parses but has a
+  non-finite pan or zoom, or a node with no `projectId`, must not reach placement.
+- **Another window's board is adopted through the `storage` event** (`adoptBoard`: their
+  nodes and sections, this window's pan and zoom). Each window used to write its whole
+  copy, so the last writer erased the other's cards.
+- **Board input is gated on `overBoard`** (CanvasView): plain-wheel pan, dragover and drop
+  act only when the pointer is over the board, because the handlers are bound at the
+  common ancestor, which also holds the tab row and the rail. Board keys (undo, redo,
+  delete, Escape) do nothing while a dialog is open (`modalOpen`, `keyboardGuards.ts`).
+- **Fit and 100% land on the zoom ladder** (`fitSnapped`, `resetZoom` in
+  `terminalZoom.ts`). A zoom off the ladder is a fractional font size.
+- **A card whose terminal is not mounted in this window draws a summary body**
+  (`mountedInWindow`), never an empty frame.
 
 ## Where Docs lives
 
@@ -475,6 +510,10 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   (`findInline`), the index's own scanner, never from the markdown parser, so screen and
   index cannot disagree. Block widgets (images) must come from a `StateField`, which has no
   viewport; it recomputes only when an edit touches a line containing `![`.
+- **A search hit opens at its line** (`open(path, null, { line })`, `openLine`, 0-based as
+  `vault_search` gives it; `src/docs/lineTarget.ts`, pure). The editor selects the line;
+  Reading mode has no line numbers, so it finds the drawn block holding the line's words,
+  else the heading above. Every place that clears `openHeading` clears `openLine` too.
 - **One editor per TAB, kept mounted and hidden by CSS** (`NotePane.tsx`), and one tab per
   note (`tabs.ts openInTab` focuses a tab already showing it). Two editors on one file
   would each read the other's save as an outside change.
@@ -555,6 +594,11 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   a file.
 - After a write the server refreshes the index and emits `vault-changed` (the open note
   follows as for any outside change) and `docs-agent-wrote` (the toast).
+- **`docs-agent-wrote` is heard in `App.tsx`, main window only, never on the Docs page.**
+  An agent mostly writes while the person is elsewhere. The toast's Open goes through
+  `docsStore.openFromOutside`, which loads the vault first: the first `load` puts the saved
+  tabs in place and would replace a note opened before it. Settings → Docs listens for the
+  same event to refresh its list (`lastDiff` only moves while Docs is open).
 - **Hired agents reach it from the sidecar, by file.** The server writes
   `<dataDir>/docs-endpoint.json` (0600: the engine's address with its key, and the
   `hiredAgents` level) when it binds and whenever the switches change
@@ -584,15 +628,22 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   differs: a missing row is `undefined` in Node and `null` in Bun. Two test runs must both
   be green: `pnpm test` (Node, real module) and
   `bunx --bun vitest run --config vitest.bun.config.ts` (Bun, the stand-in).
-- **Embedded, nothing reaches a session, a terminal, a repo or the browser**: the tools
+- **Embedded, nothing reaches a session, a terminal or the browser**: the tools
   (`appTools.ts` `embedded`), the routes (`isBlockedWhenEmbedded`) and their timers. Rooms'
-  agents drive tmux on Conduit's own socket and have leads read repos; neither passes the
-  input gate or the private-session rules. To give an agent one of these back, route it
-  through Conduit's own doors (`write_machine`, `session_is_private`), not around them.
-  The one thing given back so far is a project's Lead, and it came back that way: it
-  reaches sessions only through Conduit's fleet server and reads a repo behind a guard fed
-  by Conduit's private rule (see "Where the project Lead lives"). Rooms' own session tools
-  stay off for it too.
+  agents drive tmux on Conduit's own socket; that does not pass the input gate or the
+  private-session rules. To give an agent one of these back, route it through Conduit's own
+  doors (`write_machine`, `session_is_private`), not around them. A project's Lead came back
+  that way: it reaches sessions only through Conduit's fleet server (see "Where the project
+  Lead lives"). Rooms' own session tools stay off for everyone.
+- **Every repo read by the engine leaves private worktrees out, in ONE place**
+  (`leads/access.ts` `guardedAccess`, fed by `DeniedIn` from `main.ts`, which reads
+  Conduit's state afresh each time). A reply, an answer to another agent (`ask_lead`), a
+  brief and a persona all go through it; when Conduit's state cannot be read the repo is
+  not read at all. That guard is what let `ask_lead`, `read_brief` and `write_briefs` be
+  offered to a hired agent inside Conduit: without them it knew project names and nothing
+  else. A new wake that reads a repo must take its access from `guardedAccess` or
+  `createAccessOf`, never build `{ kind: "repo" }` by hand. A private session with no
+  worktree runs in the project root and cannot be kept out (same limit as root chat).
 - **The engine writes only under `<dataDir>/agents/`.** It reads `state.json` and must
   never write there or beside it (the orphan-sweep rule).
 - **Started by the window, not by Rust at launch**: the Agents section's first read calls
@@ -668,6 +719,21 @@ stops it; the window talks to it over loopback HTTP. Chosen over porting onto
   `copy-code`, `is-*` are plain CSS from `src/agents/agents.css` and are NOT.** And
   `src/agents/tokens.css` is imported LAST in `src/tailwind.css`: the `initial` resets
   there clear any token defined before them, which then silently makes no CSS.
+- **What a hired agent is told follows the tools it is offered.** `prompts.ts` has an
+  embedded text (`setPromptsHost`, called once in `main.ts`) and `EMBEDDED_HIRED_TOOLS`;
+  `embeddedPrompts.test.ts` and one test in `appTools.test.ts` hold the two together in
+  both directions. Giving an embedded agent a tool, or taking one away, means changing
+  that list and the text in the same commit. `write_artifact` is not offered embedded:
+  no screen shows a page.
+- **The engine's own sentences are reworded where they are drawn** (`src/agents/lib/
+  conduitWords.ts`: "The lead could not start." reads "The agent could not start."), so
+  the engine stays Rooms' text. Its test reads the engine's source and fails when a
+  sentence on the left is gone. Words the engine itself puts on a screen or a browser
+  page come from `sidecars/agents/src/conduit/hostWords.ts`.
+- **A link in a reply never navigates the window.** `useProseClicks` (mounted once in
+  `AgentsProvider`) prevents every anchor click under `.agents-root` and opens http(s)
+  through `open_external` (`lib/proseLink.ts`). Conduit's routes are in the address
+  hash, so a followed `#heading` link would change the page.
 - Design: `docs/superpowers/specs/2026-12-08-hired-agents-design.md`.
 
 ## Where services live
@@ -705,6 +771,15 @@ Conduit adds is making a connected service usable by the coding agents.
   a hired agent; `AgentsProvider` lists both kinds and each section takes its own). A
   service row has no menu and its chat has no Schedules/Persona buttons: those ask the
   engine for a hired agent's, and disconnecting lives in ONE place, the MCP page.
+- **The sync is `useServiceSync` (`src/hooks/useServiceSync.ts`), mounted in `App.tsx`
+  beside `AgentsProvider`, not on the Settings page.** It used to run only while
+  Settings → MCP servers was open, so a service connected from the sidebar reached no
+  coding agent until that page was visited. It does nothing while the engine is off.
+- **A service that cannot work keeps its row and gets no NEW one** (`ConnectedService.usable`
+  in `serviceSync`; the row's words and button are `src/serviceRows.ts`, pure, tested). A
+  failed check or an expired sign-in must stay listed: that page holds the only Sign in,
+  Check again and Disconnect. A service with no row at all is drawn from the engine's list
+  (`unlistedServices`), without switches. Disconnect asks first (`disconnectQuestion`).
 - NOT done yet: the live check of streaming against a real service; the private rule for
   agents other than Claude; the service-details tab in the pane.
 - Design: `docs/superpowers/specs/2026-12-08-services-design.md`.
@@ -734,12 +809,87 @@ only draws it. Products are stored in Rust (`Store.products`, `Project.product_i
 - **Now / Work / Docs are routes** (`/now`, `/work`, `/docs`), each its own page
   (`NowPage`, `WorkPage`, `DocsPage`) that replaces the workspace instead of covering it.
   `globalView` is only the store's mirror of the route. Leaving one is a navigation, via
-  `coverExit` (see "Where routing lives"). Work is a stub; Docs is the vault view
-  (see "Where Docs lives").
+  `coverExit` (see "Where routing lives"). Work is the task tracker (see "Where Work
+  lives"); Docs is the vault view (see "Where Docs lives").
 - `useVisibleProjects` is the one profile filter for the sidebar, the Now view and the
   number beside Now. Products are not sent to the phone and have no agent tools.
 - Design: `docs/superpowers/specs/2026-12-08-sidebar-attention-design.md`,
   `2026-12-08-sidebar-products-design.md`.
+
+## Where Work lives
+
+The `/work` page is Conduit Rooms' task tracker. The screens are `src/agents/features/work/`
+(copied; `src/agents/README.md` lists what differs), the engine side is
+`sidecars/agents/src/work` with its routes under `/api/tasks`, and Conduit's half is
+`src/components/WorkPanel.tsx`, `WorkSessionBridge.tsx` and `src/workSessions.ts`.
+
+- **Everything Conduit tells the tracker goes through ONE context** (`WorkHostContext`,
+  `features/work/host.ts`), built by `WorkPanel`: the projects this window shows, what a
+  session is doing, the open task, starting a session, every navigation. Nothing under
+  `src/agents` reads the store. A new Conduit fact the tracker needs is a field there.
+- **The open task is the route** (`/work/t/<taskId>`, `Route` `work.taskId`). Opening a task
+  pushes; J and K replace (`openTask(id, { step: true })`), so Back leaves the task instead
+  of walking back through every one stepped over. The mirror ignores `taskId`. `WorkPage`
+  is not keyed by it: a key would remount the board on every step. A task id that is not
+  in the list draws the board with a notice; `resolveRoute` cannot check it, the list
+  arrives from the engine.
+- **`/work` is never resolved away with agents off**, unlike `agent` and `lead` routes. The
+  sidebar entry stays and the page says why it is empty (`conduitWork.ts workGate`: off >
+  tasks in hand > failed > loading). Off is named before a failed read on purpose: with the
+  switch off every read fails at once, and "could not be loaded" is the wrong sentence for
+  a choice the person made.
+- **Work has its own people list; `contacts` is not widened** (`conduitWork.ts peopleFrom`).
+  `AgentsProvider`'s contacts list only hired agents and services because the sidebar's two
+  sections are drawn from it. Work reads the engine's whole project list and shows a
+  Conduit project under CONDUIT's name and colour from the host, so a rename or recolour
+  shows at once. A project the profile hides is not offered, its tasks are not listed or
+  counted (`tasksInProfile`), and its Lead reads "A Lead in another profile".
+- **The engine mirrors Conduit's projects only when `GET /api/projects` is read.** A project
+  added since is unknown to it and it refuses that id, so `usePeople` reads the list again
+  when the host shows a project the engine lacks (once per set of projects, never a loop).
+- **The window starts a task's session, not the engine** (`WorkProvider` `act.startSession`):
+  `GET /api/tasks/:id/brief`, then the store's own `addSession` with the brief as the
+  prompt, then `POST /api/tasks/:id/attach-session` with the new id (read back by diffing
+  the project's sessions, `newSessionId`, because `addSession` answers nothing). Rooms'
+  `POST /tasks/:id/session` goes through the CLI door and learns no id, so the task was
+  never tied to its session. `addSession` navigates to the session, so the page unmounts
+  mid-action; the attach still runs because it holds nothing of the page.
+- **A session on a card is `known`, `private` or `gone`** (`workSessions.ts workSessionOf`).
+  Private (`silo || localOnly`), or in a project the profile hides: no name, no state, no
+  link. Gone is an ordinary answer, not an error: removing a session must not break the
+  task that points at it. The status words are the sidebar's.
+- **`WorkSessionBridge` reports a finished turn, and is mounted in `App.tsx`, never in a
+  page.** Rooms' watcher that calls `work.sessionFinished` is off when embedded. The bridge
+  compares two snapshots of `live` and posts `POST /api/tasks/session-finished` for a
+  running-to-done change of a session an open task points at (`finishedToReport`): a
+  re-render reports nothing, a session already done at launch is not a finish, never a
+  private session, never with agents off, main window only. A turn that flips done,
+  running, done reports twice; the engine acts only on a task still In progress.
+- **A hand-off to a project goes to its Lead, and needs the Lead's link.** The engine
+  refuses it in words until Conduit has posted that project's addresses (`work.ts`
+  `conduitLead.linked`), so the window calls `openLeadLink` first (`useLead.ts`). The
+  Lead's turn has the fleet server and NO tracker tools (`conduitLeadTaskPrompt` says so
+  to the Lead, `TaskActions` says so to the person). Do not word either as if the Lead
+  moves the task.
+- **The three embedded-only routes are in `tasks.ts` behind `ctx.config.embedded`** and are
+  rows in `sidecars/agents/README.md`'s table. `session-finished` is registered after
+  `/tasks/:taskId`; Hono matches it because the methods and segment counts differ, and a
+  test covers both the embedded and the plain case.
+- **Work's keys take no modifier and Conduit's all do**, so the two sets cannot meet. The
+  view's handler also stands down under Conduit's covers, which are plain divs:
+  `useWorkKeys.ts OVERLAYS` names them by class (`.dialog-overlay`, `.modal-backdrop`,
+  `.diff-review-overlay`, `.welcome`, and Settings by `.settings-nav-item`), and
+  `overlays.test.ts` pins the list against the markup. A new Conduit overlay needs a
+  selector there, or typing C behind it opens quick add.
+- **`useMyOpenTasks(hiddenProjectIds)`** (`features/work/outside.ts`, exported from
+  `src/agents/index.ts`) is the one answer to "what is with me": overdue, then due, then by
+  priority. The sidebar's number and the Now page read it. It answers an empty list while
+  a read is failing (agents off, no engine), never a stale one and never a throw.
+- "Work: new task" in the palette sends the `new-task` app command and navigates; the Work
+  page consumes it, and drops it when there is no tracker to add to.
+- Not copied: task threads and @mentions in comments (later than the pinned Rooms commit).
+- E2E: `e2e/work.e2e.ts` runs the real flow when the app has an engine binary and asserts
+  the "no engine" page when it has none.
 
 ## Where the usage meter's semantics live
 
@@ -995,6 +1145,22 @@ themselves; prefs are Settings → Sessions (`SessionSettings.tsx`, stored as
 - **Updates:** `installUpdate` is `download()` → `prepare_for_update` (kill_all) →
   `install()`, because on Windows `install()` exits the process with no quit path.
 - Design: `docs/superpowers/specs/2026-10-16-session-lifecycle-and-hygiene-design.md`.
+- **"The person sends text to this session" is `sendToSession(sessionId, text)`**
+  (`src/sessionSend.ts`; the decision is `planSend` in `sessionSendRule.ts`, pure, tested).
+  It never throws and answers `{ ok: true }` or `{ ok: false, reason, message }`; on a
+  failure the caller keeps the text and shows `message`. A stopped, parked or not-started
+  session is started through the store's `startSession`/`unparkSession` and
+  `ensureSpawned`; the message then rides the start's first prompt, or is typed once the
+  process exists. `pty_kept_alive` (Rust) says whether a process survives in tmux from an
+  earlier run, in which case the start is an attach and the text is typed. A new surface
+  with a composer and no terminal must call this, never `pty_write` by itself: a write to a
+  session with no process was dropped in silence.
+- **Idle auto-stop spares only what is on screen** (`sessionsOnScreen` in `inFront.ts`,
+  fed the current route): a pane's active tab on its project's panes page, or a card on
+  the canvas page. It used to spare every layout's active tab on any page.
+- **`restartSession` is stop plus start with focus left alone.** `stopSession` moves focus
+  off the stopped tab (`refocusAwayFromStopped`), which a restart must not do. Anything
+  that restarts (the Session tab's Apply, the phone's restart) uses `restartSession`.
 
 ## Where the terminal renderer choice lives
 
@@ -1417,6 +1583,20 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
   A dev build launched from a terminal inside the installed Conduit inherits that app's
   `CONDUIT_HOOK_*` env; `build_script` now exports `CONDUIT_HOOK_ENDPOINT` so its sessions'
   hooks still reach the dev build, not the installed one.
+- **A phone send answers whether it went out, and the screen must act on it.**
+  `BridgeClient.send` is false unless the socket is open; `prompt`, `interrupt`, `spawn` and
+  `wake` in `LiveProvider` pass that on. Never write a local result ("Interrupted by you"),
+  clear a draft or close a sheet for a frame that was not sent; a row that sends is off with
+  the reason while not connected (`logic/sessionSheet.ts controlRow`). Polls (`list`,
+  `ports`) and frames re-sent on every connect (`attach`, the root chat open) may ignore it.
+- **The session sheet's Start is `attach`**, which the desktop answers by starting a session
+  with no process; Restart is `sessionaction stop`, then `attach` once the list shows it
+  stopped (`lifecycleStep`). There is no phone `start` or `restart` frame. Delete is
+  `sessionaction delete`.
+- **A sudo request is on the phone's screen only while connected** (`logic/sudo.ts
+  sudoOnScreen`): the list is cleared when the socket leaves ready and the next
+  `sudoPending` snapshot restores it. Android back and "Not now" set a request aside;
+  neither may ever send Deny.
 - **The phone app runs on Android too.** Icons go through `androidSymbols.ts` (SF Symbol ->
   Material Symbol); its keys are the only type `Icon`/`GlassCircle`/`SheetRow` accept, so an
   icon with no Android equivalent fails `tsc` instead of rendering blank. The chat applies
@@ -1641,6 +1821,38 @@ wraps every page except the two that hold terminals (workspace and canvas) for t
 reason. UI: Settings -> About -> Diagnostics (`diagnostics` command; its `report` is
 pre-redacted). The phone keeps its own local log (see `mobile/README.md`); the two never
 exchange logs.
+
+## Where toasts with a button live
+
+`Toast.action` (`{ label, run }`, third argument of `pushToast`), drawn by `Toasts.tsx`.
+A toast with one stays 9 s, not 4 (`src/toastLife.ts`). `run` is called after the toast is
+dismissed and is not caught: keep it to a navigation or a store call. One action only; a
+toast is not a dialog.
+
+## Where failure wording lives
+
+`src/plainError.ts` (pure, tested) words a failure; `src/tell.ts` performs it (toast +
+local log). A failed click is told IN THE WINDOW.
+
+- **Never `notify_user` for an error.** It is an operating-system notification posted
+  outside the window (`osascript` on macOS), dropped unseen when notifications are off or a
+  Focus mode is on. It is for "an agent finished" (`App.tsx`) and for plugins. A failure is
+  `tellError` / `tellCouldNot` (a toast), or an inline line built with `explain`.
+- **The system's text is never shown.** `plainReason` knows the ordinary causes (name
+  taken, not allowed, gone, disk full, in use) and says each in words; `sayFailure` keeps a
+  sentence Rust wrote for a person and replaces anything that `looksTechnical` (an error
+  number, a parser position, a type path) with "Could not <what>. Try again; the reason is
+  in Settings, About, Diagnostics." That last sentence is only true if the raw reason was
+  logged: `tell.ts`'s helpers call `reportError`; a caller using `plainError.ts` directly
+  (the store, which `tell.ts` imports and so cannot import back) must call it too.
+- **Two places keep the raw text on purpose**: importing an orchestration policy and a
+  search's regular expression, where the parser's position is the answer the person needs.
+- **A link's address is never printed whole** (`hostOf`): it can carry a sign-in code.
+- **Clipboard writes go through Rust** (`copyText` -> `clipboard_write_text`). WebKit
+  refuses `navigator.clipboard` once the click's gesture is over, which a menu item that
+  closes its menu first, or anything after an `await`, already is.
+- **An inline name row closes only on success** (`FileTree.tsx` `InlineRow`: `onCommit`
+  resolves false on a refusal and the row keeps the typed name).
 
 ## Where file links and viewers live
 
@@ -1871,7 +2083,7 @@ the store**; the store tells it what exists through `Exists` and `router.setAliv
 
 - **The table.** `/` home; `/project/:pid` panes; `/project/:pid/s/:sid`;
   `/project/:pid/board`; `/project/:pid/continuity`; `/canvas`; `/rooms/:chatId`; `/now`;
-  `/work`; `/docs`; `/agents/:agentId` (a hired agent's or a service's chat);
+  `/work` and `/work/t/:taskId` (the tracker, with one task open); `/docs`; `/agents/:agentId` (a hired agent's or a service's chat);
   `/lead/:projectId` (a project's Lead); `/plugin/:pluginId/:viewId` (a running plugin's
   page). Strict: an unknown path or a trailing slash is
   home. `resolveRoute` degrades a route whose project, room or session is gone, or whose
@@ -2006,6 +2218,12 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   segment is kept while the tab stays open and resets when the tab is left (the component
   unmounts). Do not give a segment back its own tab to "make it findable": an
   always-empty tab is the noise this regroup removed.
+- **The Fleet segment is the person's view of the fleet board** (`fleet_board` command over
+  `BoardState::recent`, `src/fleetBoard.ts`, `FleetPanel.tsx`, polled by `useFleetBoard`):
+  briefs, `fleet_result`s and `fleet_note`s. It exists only once a record exists. Payloads
+  are agent-written, so `fleetRow` reads every field defensively. It is not trust-filtered
+  because the reader is the person at the desktop; do not reuse the command for a phone or
+  an agent.
 - **No tab is called "Agents".** That word belongs to the sidebar's hired agents.
 - **Several shells per session** (`TerminalsTab.tsx`, `hooks/useShells.ts`, pure model in
   `src/shells.ts`). The first shell keeps `<session>::term`, so app control and sudo
@@ -2070,6 +2288,29 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   override back withholds Claude's own task tools from everyone. The `todos` hook verb and
   fleet's todo counters stay (other agents emit them; `fleet_list` reports them).
 - Design: `docs/superpowers/specs/2026-12-08-right-column-design.md`.
+- **The tab lists are `TOP_TABS` and `BOTTOM_TABS` in `rightTabs.ts`, and nothing else
+  lists a tab.** The types, the strip, the stored-tab check (`activeTabOr`) and the tests
+  all read them. Search was once in the strip and the type but not in the list the stored
+  tab was checked against, so the tab and Find in Files fell back to Files every time. A
+  test fails if a tab the strip draws is not accepted as a stored tab.
+- **The Activity segment on screen is kept** (`ActivityTab`'s `showing`): `pickSegment`
+  runs only when the shown segment has gone. A first job appearing must not move a person
+  off Decisions.
+- **Changes is kept with the folder it was read in** (`changeRead` in `RightColumn.tsx`).
+  Rows from the last session's folder must never be clickable in the new one: a click or
+  Discard acts on a relative path. Until a read for the folder on screen lands the view
+  says "Reading changes…", never "No changes".
+- **`gitChanges.ts` turns git's spellings into paths** (`realChanges`): a quoted name and
+  `old -> new` are not file paths. Rust still sends the raw porcelain line.
+- **The file tree relists from the Changes read** (`dirsToRelist` -> `bumpDir`): a path
+  that entered or left the list relists the folders above it, so files an agent makes show
+  without Refresh and open folders stay open. Do not bump `refreshKey` for this: that
+  remounts the tree and folds it shut. Files git ignores still need Refresh.
+- **File-tree paths go through `src/paths.ts`** (`joinPath`, `isUnder`, `canMoveInto`,
+  `atOrUnder`, `movedPath`), never a hand-written "/". Windows lists backslashes, and a
+  "/"-joined twin keys a second tab for one file.
+- **Renaming or deleting a FOLDER asks about every unsaved file under it**
+  (`renamePath`/`deletePath` in the store), and open tabs under a renamed folder follow it.
 
 ## Where the pane header lives
 
@@ -2101,6 +2342,10 @@ types and the Activity rules; `RightColumn.tsx` is the frame and the git poll.
   is one unlayered file with no scoping.
 - The pill beside the status is the session's agent. Rooms shows "in Conduit" there, which
   says nothing inside Conduit.
+- **The tab keys walk the tabs the row draws** (`shownTabs`, `cycleShownRef`, `shownTabAt`
+  in `sessionHeader.ts`, with the same `offTabs` test as the row). Ctrl+Tab and the digit
+  keys once counted hidden stopped tabs, so the third tab on screen was not key 3 and
+  Ctrl+Tab landed on, and started, a session the row did not show.
 
 ## Where editor saving lives
 
@@ -2134,6 +2379,10 @@ the buffers themselves are `src/monaco/registry.ts`.
   add one: `editor-backups` was written beside it by mistake and removed.
 - **Large-file options are set on every model attach, both ways** (`isLargeFile`): one
   editor instance swaps models, so reduced options would stick to the next small file.
+- **A remembered first read is reused only while its buffer exists** (`fileReadCache.ts`).
+  A read that made no buffer (an error, a binary file) is never reused, and closing a
+  file's last tab means the next open reads it again. The cache once kept an error for the
+  whole run.
 
 ## Where search and replace live
 
@@ -2232,6 +2481,16 @@ draws them; `git.rs` supplies hunks and blame.
 - NOT built: rename, find references, code actions, formatting through the server,
   workspace symbols. Windows and Linux compile the host; nothing there has run a server.
   rust-analyzer has not been run here (the rustup component is not installed).
+- **A stop is matched to its files by identity, never by path** (`stoppedOwns` in
+  `lspModel.ts`): the `kind`, `root` and `pid` that `Status` carries against the
+  `lsp-stopped` payload. Roots nest, so "the file is under the stopped root" also forgot
+  the files of a server still running. The root is the string Rust made both times, so the
+  separator does not matter. The pid keeps a late stop from an old server off its
+  replacement's files.
+- **The chip follows `lsp-stopped`** (state `stopped`, with Restart), and a missing server's
+  install line is drawn as text with a Copy button (`.lsp-install-line`), not a hover title.
+- **`completionItem/resolve` goes to the server that made the item** (kept on the item),
+  never the first running one.
 
 ## Where the pane grid lives
 
@@ -3144,6 +3403,9 @@ burned". OpenRouter is prepaid credit, and that difference is structural, not co
   `/model --provider` can only reach providers ALREADY in the config, so one endpoint per
   agent left the provider half of a live switch unreachable. See "Where the endpoint pool
   lives" below.
+- **What Apply does is `applyPlan`** (`modelApply.ts`, pure, tested): a stopped or parked
+  session only stores the choice for its next start (Apply once started it), a busy agent
+  waits, an idle one restarts through `restartSession`.
 
 ## Where the endpoint pool lives
 
@@ -3268,6 +3530,13 @@ running on"; this answers "what does it know and what can it reach".
   `ESSENTIAL_SKILLS` is kept for whatever surface eventually does offer the switch:
   `save_disabled_skills` drops those SILENTLY, so a control offered for one would flip, save,
   and come back on with no error anywhere.
+- **A save re-reads the file first** (`saveVerdict` in `agentDoc.ts`): if it changed since
+  the reader opened (the agent writes its own memory), nothing is written and the person
+  is offered "Save mine anyway". Rust's writers have no stat check, so this narrows the
+  window and does not close it. The backdrop closes the reader only when the press began
+  there and nothing is unsaved.
+- **A service row's address is never drawn here either** (`mcpRowDetail`): it carries the
+  key. The row reads "connected service".
 
 ## Where agent routing lives
 
@@ -3356,6 +3625,60 @@ agent tags, per-agent + per-project defaults), the new-session dialog picker, an
 right-click "Account" submenu in `Sidebar.tsx`. Design:
 `docs/superpowers/specs/2026-07-12-multi-account-orchestration-design.md`.
 
+- **Any change that moves sessions between accounts goes through
+  `phone_accounts::carrying_conversations`** (remove an account, change a global or
+  project default): it copies each moved Claude session's transcript to where the session
+  now resolves, as the explicit move always did. Without it the next start finds nothing
+  to `--resume`.
+- **A registered account whose folder is gone gets no redirect**, so its sessions run on
+  the normal login. `accounts_missing` reports them; `src/accountHealth.ts` words it, the
+  pickers refuse to newly choose one, and the store warns once per account in use.
+
+## Where the shell's shared rules live
+
+Small pure modules the app shell reads, each with a colocated test. Added by the 2026-12-09
+shell sweep; every one exists because the same decision was being made in two places.
+
+- **`src/shortcutScope.ts` decides what a key or menu item does on each page**
+  (`pageKindOf`, `shortcutAction`). The menu listener and the keyboard handler in `App.tsx`
+  and the store's `cycleTab` / `activateTabAt` all ask it. A key that acts on "the tab in
+  front" does nothing unless a project's panes page shows; Cmd+W on a cover leaves it
+  (`leavePage`, through `coverExit`). `menuAllowedUnderWelcome` is what lets a menu item
+  through while the welcome covers the app. A new menu id that acts on a session must be
+  added there, or it acts on the hidden last project.
+- **The View menu's page items are `view-now`, `view-work`, `view-docs`, `view-canvas`,
+  `view-board`, `view-continuity`** (`menu.rs` `ViewPageItems`, no accelerators). The window
+  calls `set_view_menu` whenever canvas, board or Continuity is switched or the project
+  changes, which enables or disables the last three.
+- **`agentForNewSession` (`src/agents.ts`)** is the one place "which agent does a new
+  session get" is answered. Do not write `agent ?? "claude"` at a creation site.
+- **A room's options have ONE validator, `root_chat_options::apply_settings`**, behind both
+  the phone's `rootchatset` and the desktop's `set_root_chat_settings` command. The lists
+  the desktop offers come from `root_chat_options_list` (Rust's own lists; MCP server NAMES
+  only). `src/rootChatOptions.ts` words the chip and the lists. A room's agent can only be
+  chosen while it has no messages: the dialog replaces the empty room with a new one.
+- **A session move has ONE body, `app_mcp::move_with_conversation`**, behind the agent
+  tool `session_move` and the sidebar's `move_session_to_project`. `src/sessionMove.ts`
+  repeats Rust's refusals (stopped, no worktree, not a Conductor) only to word the disabled
+  menu item; Rust decides.
+- **Profiles:** `rename_profile` and `remove_profile`; `src/profiles.ts`
+  (`profileRemovalPrompt`, `profileNameProblem`) words the confirm. The Default profile is
+  never offered for deletion.
+- **`paletteSettingsRows()` (`src/settingsNav.ts`) is the palette's list of Settings
+  pages**, built from the same sections the Settings nav draws; a test fails if a page is
+  missing. A control added to a page needs its words in that page's `keywords`.
+- **`src/newSessionOptions.ts`** decides which of model, effort and endpoint the New
+  Session dialog offers for an agent. Effort and "sensitive" are written by `addSession`
+  BEFORE the session is listed, because its terminal spawns once it is and reads both once.
+  A session that could not be marked sensitive is removed, never started unmarked.
+- **`sessionsOnScreen` (`src/inFront.ts`)** is "the session on screen" for idle
+  auto-stop, taken from the route. The store's last project is not the page showing.
+- **`aboutUpdateStatus` (`src/updateMessages.ts`)** words About's update line from
+  `lastUpdateCheck`; never print "up to date" without a check that said so.
+- All Rust added by this sweep (`rename_profile`, `set_root_chat_settings`,
+  `set_root_chat_scope`, `root_chat_options_list`, `move_session_to_project`,
+  `set_view_menu`, the `add_root_chat` agent argument) was written without compiling.
+
 ## Where the launch selection lives
 
 Which project a cold start lands on. `store.load()` used to take `projects[0]`, so the
@@ -3378,6 +3701,59 @@ which project launched.
   once as a migration (`savedRoutePath`). A memory every action had to remember to update
   is worse than none.
 - User-facing switch: `openBehavior` (`"last"` default | `"none"`), Settings → General.
+
+## Where the Now page lives
+
+`/now` is the page for acting on every session without opening it. Rules: `src/nowList.ts`
+(pure, tested, imports no store). Views: `src/now/`. Rust: `transcript_tail.rs`.
+
+- **Every decision is in `nowList.ts`**: which section a session is in and in what order
+  (`nowBoard`), the sidebar number (`needsYouCount`), the words for durations, the summary
+  and tally, who draws a held item (`heldOwner`), what a reply does (`replyPlan`), what a
+  key means (`nowKeyAction`). The views only draw.
+- **A session holding a question or permission is "Needs you" whatever its status.** A
+  held question leaves its session at `running` for about a minute (until `idle_prompt`).
+  `heldSessions` feeds both `nowBoard` and the sidebar's `needsYouCount`, so the number
+  beside Now equals the SESSION cards in that section. Proposals are cards there too and
+  are NOT in the number.
+- **One surface owns a held item** (`heldOwner`, asked through `now/useNowListed.ts`): on
+  the `now` route, a question, permission or proposal whose session or project Now lists
+  is drawn on its card and left out of `AskDock`, `PermissionDock` and `PendingDecisions`;
+  on every other route the docks are unchanged. Sudo, machine asks and pairing stay in
+  their docks on every route. The ask gate is untouched: `askGateOpen` already counts a
+  focused window.
+- **The cards embed `AskCard` / `PermissionCard` (`embedded`) and `DecisionCard`**, so the
+  answer model and its honest wording exist once. `embedded` drops the card's own name,
+  clock and 1 s timer; `.now-held` drops its frame.
+- **`LiveState.since` is when the status was ENTERED; `updatedAt` is re-stamped by every
+  tool call.** "Waiting 4 min" and "running 12 min" read `since`. `failed` (from
+  `stopfailure`, `failureKind`) and `ended` (from `sessionend`) are window-only and are
+  cleared by the next status.
+- **A reply goes through `now/nowActions.ts sendToSession`, the one place that types into
+  a session from this page.** Running: `pty_write` + `pasteAndSubmit`. No process and
+  Claude: the text becomes the session's first prompt (`restorePendingPrompt` +
+  `requestSessionStart`). Anything else is refused with the reason and the box keeps the
+  text. Never sent: to a session whose agent exited (`ended`: its tmux pane is a bare
+  shell and the text would run as a command), or to one showing a menu Conduit does not
+  hold (`needsWhat(...).canReply` false: text plus Enter answers a menu).
+- **`session_tail` reads the last 512 KB of a transcript, never the whole file**
+  (`session_transcript` reads all of it and SessionChat polls that). Last words are read
+  once per (session, status stamp) and cached (`useLastWords`); the peek panel reads on
+  open and on that session's hook events, never on a timer. Claude only, resolved through
+  `claude_conversation_id`.
+- **Peek mounts no terminal.** It draws `ChatRows`, the rich session view's own rows.
+- **Being on Now is not "in front" of any session**, so `done` stays until Open or
+  "Mark seen". Mark seen waits out `DONE_HOLDOFF_MS` (`markSeenAfterHoldoff`) so a late
+  tool hook cannot turn a seen session into a working one.
+- **Nothing on the page starts a session by itself.** Start, "Start and send" and Open are
+  clicks. One clock (`useClock`, 20 s) drives every duration; cards are memoized on their
+  own row's fields because the page re-renders on every hook event.
+- **"Up next" reads `/api/schedules` only** (`useAgentSchedules`), after the engine has
+  answered. Never `/api/now` or `/api/timeline`: those read every session's transcript.
+- **"Your tasks" is `NowTasksContext` (`now/tasks.ts`)**; with nothing provided the panel
+  and its tally cell are not drawn. `NowPage.tsx` is where a provider goes.
+- **The keys press the card's own buttons** (`data-now-action`), so a key cannot do what a
+  button cannot. Bare keys only, on the window in the bubble phase, never while typing.
 
 ## Where the welcome lives
 
@@ -3637,6 +4013,9 @@ The agent never holds a key or a password.
   a prompt containing `assword`, so it cannot answer "continue connecting?". macOS only:
   a `password` machine is refused elsewhere. The frontend gets `hasPassword`, nothing more.
   No command text, output, password or key goes to `diag`.
+- **"Forget password" answers with what the Keychain says afterwards** (`forget_password`
+  re-reads `keychain::has`), never an assumed `false`: the form shows "removed" only from
+  that answer, and the list follows Rust's change event.
 - **Access is by project, checked at CALL time** (`caller_for` + `usable_by`). A private
   session (`silo || local_only`) is no caller. A machine the project was not given answers
   exactly as one that does not exist; a test compares the two messages. `allProjects`
@@ -3833,11 +4212,69 @@ when a MACHINE may type; design in
   tells the Conductor it is data from Conduit, never its user. Session names are the
   user's text: `clean` strips control bytes and `<`/`>` so a name cannot close the tag.
 - **`fleet_send` refuses a target at `needsInput`** unless `force: true` (`send_guard`).
+- **`fleet_send` to a stopped or process-less session starts it and sends NOTHING**
+  (`needs_wake`, `wake_answer`): it emits `mobile-session-action {action: "start"}`, waits
+  `WAKE_WAIT` for a process and answers `worker-was-stopped`. Never type into a session
+  that is still starting: the text is lost or answers a start-up prompt. The orchestrator
+  sends again once it is up.
+- **An approved `fleet_stop` is `retire_session`, never `pty.kill`**, followed by the same
+  `mobile-session-action {action: "stop"}` the phone's stop uses, so the window's `live`
+  map and the stored `stopped` flag agree with a stop made by hand.
 - **`fleet_wait` sleeps on `FleetState`'s change counter** (`fleet_wait.rs`). Read
   `change_count` BEFORE the state you wait on. Anything a waiter could be waiting for must
   call `notify_changed`: `record`, `set_running`, the stale sweep, and the `fleet_result`
   arm do. A worker with a terminal that has never reported counts as `starting` for 30 s,
   or a wait right after `fleet_spawn` would return at once.
+
+## Where stored-setting reads live
+
+`src/storedShape.ts` (pure, tested, importable without `store.ts`): `readJson(raw, guard,
+fallback)`, `likeDefaults`, `mcpStateFrom`; `canvas.ts canvasFromStored`.
+
+- **A `localStorage` value is someone else's text.** Valid JSON of the wrong shape (`null`,
+  a number, an array, a field of the wrong type) once threw inside the store's initializer
+  and blanked the window. A reader that runs at module scope or in an initializer must
+  check the SHAPE, not only catch a parse error: `JSON.parse("null")` does not throw.
+- `conduit.mcp` that cannot be read is copied once to `conduit.mcp.bak` before defaults load.
+- `likeDefaults` keeps a stored field only when its type matches the default's, so a field
+  added later reads as its default (the same rule `visibleWindows` follows).
+
+## Where the task board lives
+
+A per-project Kanban in `.conduit/board/` (one YAML per card, `columns.yaml`, claims in a
+gitignored `.claims/` sidecar). Rust: `tasks/mod.rs` (`TaskBoard`), the `board_*` commands
+in `lib.rs`, the fleet `task_*` tools in `fleet_mcp.rs`. Window: `src/board.ts` (every rule,
+pure, tested), `BoardView.tsx`, `BoardCardDetail.tsx`, `BoardColumnsPanel.tsx`.
+
+- **Nothing is optimistic.** Every action awaits its command, then `reload`, and draws the
+  snapshot Rust returned. `board_delete_card` and `board_release_card` answer ok even when
+  the file could not be removed, so the window checks the reloaded board before saying so.
+- **Rust validates almost nothing; the rules are `board.ts`'s.** `board_set_columns` writes
+  any list and `move_card` takes any column string. So: at least one column, names present
+  and different, a removed column's cards are moved FIRST (one `board_move_card` each, to
+  the end of the chosen column) and the list is saved only if every move worked.
+- **A column's id never changes on rename**, and a new one is made from its name
+  (`newColumnId`). Agents address columns by id, and `task_add` defaults to `backlog`.
+- **A card whose column is not on the board is drawn under "No column"** (`NO_COLUMN`,
+  never written). Without it a typo in an agent's `task_move` made a card vanish.
+- **An edit sends only the fields the person changed** (`editPatch`), and
+  `editConflicts` names a field that changed on the board since the edit began:
+  `board_edit_card` has no check of its own and the board is polled every 1.5 s.
+- **The add-card input reads its "closed" and "sending" flags from a ref** (`addIntent`).
+  WebKit fires `blur` on an input as it is removed, which added a card twice after Enter.
+- **Gate buttons exist only for the two stages `board_resolve_gate` takes**
+  (`canResolveGate`). `blocked` waits on the person too but has no answer in Rust.
+- **Two switches, two meanings.** `conduit.boardEnabled` (Settings, per computer) is
+  whether the VIEW is offered. `Project.board_enabled` (Rust, per project) is set by
+  `list_board` the first time a board is opened and decides whether sessions started in
+  that project get the fleet server (`task_*`) and, for Claude, the Continuity plugin. Only
+  `set_board_enabled(false)` clears it, from the board's toolbar or Settings -> General
+  (`BoardSessionAccess.tsx`). `useBoard` must be paused BEFORE that call: its poll is
+  `list_board`, which would switch the flag straight back on.
+- **A person cannot comment.** `comment_card` is reachable only through `task_comment`;
+  there is no Tauri command, so the panel shows comments read-only.
+- A person's actions are human overrides: `board_move_card` and `board_release_card` do
+  not check the claim, where `task_move` and `task_release` do.
 
 ## Where the fleet/Conductor orchestration lives
 
@@ -3927,9 +4364,12 @@ the agents engine (the Claude Agent SDK) and is shown as a chat, not a terminal.
   exactly those tools and a test compares the two lists on the engine side; nothing ties
   that list to `fleet_caller.rs` across the two languages. Changing `LEAD_REFUSED` or
   adding a fleet tool means reading `LEAD_FLEET_TOOLS` again by hand.
-- **A Lead turn gets no Rooms app tools** (`appTools: []`): no notes, tracker, docs, and
-  none of Rooms' tmux session tools. File reads and the fleet server are the whole
-  surface. That is why the chat has no Notes tab.
+- **A Lead turn gets the tracker's tools and no other app tool** (`appTools.forConduitLead`,
+  budget `LEAD_REPLY.trackerCalls`): `list_tasks`, `read_task`, `create_task`,
+  `update_task`, `comment_on_task`, the Work page's tasks. No notes, no docs, none of Rooms'
+  tmux session tools; that is why the chat has no Notes tab. Its prompt tells it the tracker
+  is not the project's task board (`task_list`/`task_get` on the fleet server): the names
+  are close and the two are different stores.
 - **The fleet server is in the Lead's allowed tools**, unlike machines and app control.
   The engine runs `permissionMode: "dontAsk"` with no terminal to ask in, so a tool not
   allowed is a tool refused. What bounds it instead is the server's own rules: the worker

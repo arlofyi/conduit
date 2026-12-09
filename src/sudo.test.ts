@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addRequest, cardTitle, mergeSnapshot, removeRequest, type SudoRequest } from "./sudo";
+import { addRequest, cardTitle, mergeSnapshot, passwordMayTakeFocus, removeRequest, type SudoRequest } from "./sudo";
 
 const req = (id: string, createdMs: number, needsPassword = true): SudoRequest => ({
   id,
@@ -36,5 +36,19 @@ describe("sudo request list", () => {
   it("asks for the password only when nothing is unlocked", () => {
     expect(cardTitle(req("a", 1, true))).toBe("Arlo needs sudo");
     expect(cardTitle(req("a", 1, false))).toBe("Allow sudo for Arlo?");
+  });
+});
+
+describe("passwordMayTakeFocus", () => {
+  it("takes the keyboard when nothing has it, or only a button does", () => {
+    expect(passwordMayTakeFocus(null)).toBe(true);
+    expect(passwordMayTakeFocus({ tag: "BUTTON", editable: false })).toBe(true);
+    expect(passwordMayTakeFocus({ tag: "DIV", editable: false })).toBe(true);
+  });
+  it("never takes it from a terminal (a textarea) or a field being typed in", () => {
+    expect(passwordMayTakeFocus({ tag: "TEXTAREA", editable: false })).toBe(false);
+    expect(passwordMayTakeFocus({ tag: "input", editable: false })).toBe(false);
+    expect(passwordMayTakeFocus({ tag: "SELECT", editable: false })).toBe(false);
+    expect(passwordMayTakeFocus({ tag: "DIV", editable: true })).toBe(false);
   });
 });

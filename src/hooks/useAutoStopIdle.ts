@@ -2,6 +2,8 @@ import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import { idleStopTargets, keepRunningIds } from "../sessionLifecycle";
+import { sessionsOnScreen } from "../inFront";
+import { router } from "../router/history";
 
 /** How often finished sessions are checked. A minute of slack on a 5-minute rule. */
 const CHECK_EVERY_MS = 30_000;
@@ -33,7 +35,12 @@ export function useAutoStopIdle() {
           p.sessions.map((s) => ({ ...s, projectId: p.id })),
         ),
         live: st.live,
-        visible: visibleSessions(st),
+        // What is drawn now, from the route (`sessionsOnScreen`).
+        visible: sessionsOnScreen(
+          router.current(),
+          st.layouts,
+          st.canvas.nodes.map((n) => n.ref),
+        ),
         pinned: keepRunningIds(st.projects.flatMap((p) => p.sessions)),
         prefs,
       });
@@ -65,21 +72,4 @@ export function useAutoStopIdle() {
     const id = window.setInterval(() => void tick(), CHECK_EVERY_MS);
     return () => window.clearInterval(id);
   }, []);
-}
-
-/** The sessions currently on screen: the active tab of every pane in the selected
- *  project's layout, or every card on the board while it is open. None while the root
- *  chat covers the workspace. */
-function visibleSessions(st: ReturnType<typeof useStore.getState>): Set<string> {
-  const out = new Set<string>();
-  if (st.selectedRootChatId) return out;
-  if (st.canvasOpen) {
-    for (const n of st.canvas.nodes) out.add(n.ref);
-    return out;
-  }
-  const layout = st.selectedProjectId ? st.layouts[st.selectedProjectId] : undefined;
-  for (const g of layout?.groups ?? []) {
-    if (g.activeRef) out.add(g.activeRef);
-  }
-  return out;
 }

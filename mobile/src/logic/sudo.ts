@@ -25,15 +25,24 @@ export interface SudoState {
   sending: Record<string, true>;
   /** the computer refused our answer (a wrong password), and the request still waits */
   errors: Record<string, string>;
+  /** set aside with "Not now": still waiting on the computer, no longer over the screen */
+  later: Record<string, true>;
 }
 
-export const emptySudo: SudoState = { items: [], sending: {}, errors: {} };
+export const emptySudo: SudoState = { items: [], sending: {}, errors: {}, later: {} };
 
 export type SudoEvent =
   | { t: "snapshot"; items: unknown }
   | { t: "added"; item: unknown }
   | { t: "resolved"; id: string }
   | { t: "sent"; id: string }
+  /** the link to the computer is gone: nothing here can be answered, and what is still
+   * waiting comes back in the next connection's `sudoPending` snapshot */
+  | { t: "offline" }
+  /** "Not now" (and Android's back): take the request off the screen without answering it */
+  | { t: "later"; id: string }
+  /** bring back the requests set aside */
+  | { t: "review" }
   | { t: "result"; id: string; ok: boolean; error?: string };
 
 /** One wire item, or null when it is not one. A private session's request is never pushed. */
@@ -63,7 +72,10 @@ export function sudoReduce(s: SudoState, ev: SudoEvent): SudoState {
     case "snapshot": {
       const items = (Array.isArray(ev.items) ? ev.items : []).map(sudoItemOf).filter((i): i is SudoItem => i !== null);
       items.sort((a, b) => a.createdMs - b.createdMs);
-      return { items, sending: {}, errors: {} };
+      // "Not now" lasts across a reconnect only for requests that are still the same ones.
+      const later: Record<string, true> = {};
+      for (const i of items) if (s.later[i.id]) later[i.id] = true;
+      return { items, sending: {}, errors: {}, later };
     }
     case "added": {
       const item = sudoItemOf(ev.item);
@@ -71,7 +83,19 @@ export function sudoReduce(s: SudoState, ev: SudoEvent): SudoState {
       return { ...s, items: [...s.items, item].sort((a, b) => a.createdMs - b.createdMs) };
     }
     case "resolved":
-      return { items: s.items.filter((i) => i.id !== ev.id), sending: without(s.sending, ev.id), errors: without(s.errors, ev.id) };
+      return {
+        items: s.items.filter((i) => i.id !== ev.id),
+        sending: without(s.sending, ev.id),
+        errors: without(s.errors, ev.id),
+        later: without(s.later, ev.id),
+      };
+    case "offline":
+      // `later` is kept: the snapshot after the reconnect decides which of them still exist.
+      return s.items.length === 0 && Object.keys(s.sending).length === 0 ? s : { items: [], sending: {}, errors: {}, later: s.later };
+    case "later":
+      return s.items.some((i) => i.id === ev.id) && !s.later[ev.id] ? { ...s, later: { ...s.later, [ev.id]: true } } : s;
+    case "review":
+      return Object.keys(s.later).length === 0 ? s : { ...s, later: {} };
     case "sent":
       return { ...s, sending: { ...s.sending, [ev.id]: true }, errors: without(s.errors, ev.id) };
     case "result":
@@ -92,4 +116,17 @@ export function sudoHint(i: SudoItem): string {
   return i.needsPassword
     ? "Your password goes once to sudo on your computer and is not kept. sudo stays unlocked for this project until Conduit quits."
     : "sudo is already unlocked on your computer. This lets this project use it too, until Conduit quits.";
+}
+
+/** The request to put over the screen: the oldest one not set aside; none while not connected
+ * (neither button could work, and the modal would cover Settings and Switch computer). */
+export function sudoOnScreen(s: SudoState, ready: boolean): SudoItem | null {
+  if (!ready) return null;
+  return s.items.find((i) => !s.later[i.id]) ?? null;
+}
+
+/** How many requests wait behind "Not now" (the chip that brings them back); 0 while not connected. */
+export function sudoSetAside(s: SudoState, ready: boolean): number {
+  if (!ready) return 0;
+  return s.items.filter((i) => s.later[i.id]).length;
 }

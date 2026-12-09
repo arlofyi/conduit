@@ -6,6 +6,7 @@ import { useDirectChats, useProjects } from "@agents/api/queries";
 import { conversationOpened } from "@agents/api/unread";
 import { useWorkspaceEvents } from "@agents/api/workspaceEvents";
 import { HireDialog } from "@agents/features/agent/HireDialog";
+import { useProseClicks } from "@agents/lib/useProseClicks";
 import { WorkspaceContext, type Contact, type Workspace } from "./useWorkspace";
 import type { View } from "./view";
 
@@ -55,6 +56,37 @@ export function useLeadsAvailable(): boolean {
   return status !== null && !status.loading && status.error === null;
 }
 
+/**
+ * The hired agents as the host's first-steps list needs them: how many there are and the
+ * function that opens the Hire dialog. Null while there is no engine to ask (not built in,
+ * not this system, switched off, the first read still out, or failed), so the host can
+ * leave the step out instead of offering a button that cannot work. Never throws: it may
+ * be called where no provider is mounted.
+ */
+export function useHiredAgents(): { count: number; hire: () => void } | null {
+  const status = use(StatusContext);
+  const workspace = use(WorkspaceContext);
+  const count = useMemo(
+    () => workspace?.contacts.filter((contact) => contact.project.kind === "hired").length ?? 0,
+    [workspace],
+  );
+  const hire = status?.hire;
+  return useMemo(() => {
+    if (!status || !workspace || !hire || status.loading || status.error !== null) return null;
+    return { count, hire };
+  }, [status, workspace, hire, count]);
+}
+
+/**
+ * Why nothing can be hired or connected right now, in the engine's own words ("This build
+ * of Conduit does not include the agents engine."), or null when the engine answered or
+ * has not been asked yet. For the host's "+" buttons: a dialog opened without an engine
+ * takes a name and a brief and only then says it cannot work. Never throws.
+ */
+export function useAgentsProblem(): string | null {
+  return use(StatusContext)?.error ?? null;
+}
+
 /** A function that opens the Hire dialog, for a "+" drawn by the host. */
 export function useHireAgent(): () => void {
   return useAgentsStatus().hire;
@@ -71,6 +103,8 @@ interface AgentsProviderProps {
    * terminal workspace, and taking it out would remount every terminal under it.
    */
   enabled: boolean;
+  /** A link in an agent's text could not be opened in the browser. The host says so. */
+  onLinkFailed?: (url: string) => void;
   children: ReactNode;
 }
 
@@ -86,10 +120,12 @@ export function AgentsProvider(props: AgentsProviderProps) {
   );
 }
 
-function Loaded({ selectedAgentId, onOpenAgent, enabled, children }: AgentsProviderProps) {
+function Loaded({ selectedAgentId, onOpenAgent, enabled, onLinkFailed, children }: AgentsProviderProps) {
   const projects = useProjects();
   const directChats = useDirectChats();
   const connection = useWorkspaceEvents(enabled);
+  // Links and "Copy" buttons inside text an agent wrote. Once, for the whole window.
+  useProseClicks(onLinkFailed);
 
   // Switched on (or off) while running: everything read so far is for the other state.
   const { mutate: refetch } = useSWRConfig();

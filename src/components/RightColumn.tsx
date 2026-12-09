@@ -15,16 +15,29 @@ import { FileTree } from "./FileTree";
 import { ChangesView, type Change } from "./ChangesView";
 import { SessionTab } from "./SessionTab";
 import { ActivityTab } from "./ActivityTab";
+import { useFleetBoard } from "../hooks/useFleetBoard";
 import { TerminalsTab, type TerminalsTabHandle } from "./TerminalsTab";
 import { ContinuityDetail, type ContinuityRow } from "./ContinuityPanels";
 import { supersededMap } from "../continuityFeed";
 import { useJobs } from "../hooks/useJobs";
 import { jobsForProject, runningJobCount } from "../jobs";
-import { activitySegments, shouldFocusShell, type TopTab, type BottomTab, type PluginTabId } from "../rightTabs";
+import {
+  BOTTOM_TABS,
+  TOP_TABS,
+  TOP_TAB_IDS,
+  activitySegments,
+  bottomTabIds,
+  shouldFocusShell,
+  type TopTab,
+  type BottomTab,
+  type PluginTabId,
+} from "../rightTabs";
 import { branchBarLabel } from "../sessionDirRule";
 import { projectSubOf } from "../hooks/useSessionDirs";
 import { useContinuityFeed } from "../hooks/useContinuityFeed";
 import { usePoint } from "../extensions/usePoint";
+import { dirsToRelist, realChanges } from "../gitChanges";
+import { joinPath } from "../paths";
 import { activeTabOr } from "../extensions/select";
 import { PluginSlot } from "../plugins/app/PluginSlot";
 import { PlusIcon, RefreshIcon } from "./Icons";
@@ -48,7 +61,7 @@ export function RightColumn({
   const pluginTabs = usePoint("rightTabs");
   const topPluginTabs = useMemo(() => pluginTabs.filter((t) => t.zone === "top"), [pluginTabs]);
   const bottomPluginTabs = useMemo(() => pluginTabs.filter((t) => t.zone === "bottom"), [pluginTabs]);
-  const topTab = activeTabOr(storedTopTab, ["files", "changes", "history"], topPluginTabs, "files");
+  const topTab = activeTabOr(storedTopTab, TOP_TAB_IDS, topPluginTabs, "files");
   useEffect(() => {
     if (topTab !== storedTopTab) setTopTab(topTab as TopTab);
   }, [topTab, storedTopTab, setTopTab]);
@@ -78,10 +91,12 @@ export function RightColumn({
   );
   // The Activity tab exists only while it has a segment (jobs, or an available feed). If it
   // vanishes while selected, fall back to Terminals rather than rendering a headless panel.
-  const hasActivity = activitySegments(jobs.length, feedAvailable).length > 0;
+  // What this project's sessions reported to each other (briefs, results, notes).
+  const fleet = useFleetBoard(projectId);
+  const hasActivity = activitySegments(jobs.length, feedAvailable, fleet.length).length > 0;
   const bottomTab = activeTabOr(
     storedBottomTab,
-    hasActivity ? ["terminals", "session", "activity"] : ["terminals", "session"],
+    bottomTabIds(hasActivity),
     bottomPluginTabs,
     "terminals",
   );
@@ -133,7 +148,19 @@ export function RightColumn({
     ? effectiveDirOf(selected.project, selected.session, sessionDirs)
     : project?.path ?? "";
 
-  const [changes, setChanges] = useState<Change[]>([]);
+  // The list is kept WITH the folder it was read in. After a switch to another session the
+  // last folder's rows used to stay up until the new read landed (seconds in a slow
+  // repository), and a click or a Discard on one then acted on the same relative path in
+  // the NEW folder.
+  const [changeRead, setChangeRead] = useState<{ dir: string; list: Change[] } | null>(null);
+  const changesKnown = changeRead !== null && changeRead.dir === workingDirectory;
+  const changes = useMemo(
+    () => (changeRead !== null && changeRead.dir === workingDirectory ? changeRead.list : []),
+    [changeRead, workingDirectory],
+  );
+  const bumpDir = useStore((s) => s.bumpDir);
+  // The changed paths of the last read, per folder: what `dirsToRelist` compares against.
+  const lastPaths = useRef<{ dir: string; paths: string[] } | null>(null);
   const [graph, setGraph] = useState<GraphCommit[]>([]);
   const [branch, setBranch] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -153,7 +180,7 @@ export function RightColumn({
   // actually changes (see below), since that's when the file set can differ.
   const refreshGit = useCallback(() => {
     if (!workingDirectory) {
-      setChanges([]);
+      setChangeRead(null);
       setGraph([]);
       setBranch(null);
       lastBranch.current = undefined;
@@ -166,8 +193,21 @@ export function RightColumn({
     const stillCurrent = () => currentDir.current === dir;
     const reads = [
       invoke<Change[]>("git_changes", { dir })
-        .then((c) => stillCurrent() && setChanges(c))
-        .catch(() => stillCurrent() && setChanges([])),
+        .then((c) => {
+          if (!stillCurrent()) return;
+          // Quoted names and `old -> new` become real paths (gitChanges.ts).
+          const list = realChanges(c);
+          setChangeRead({ dir, list });
+          // A path that entered or left the list is a file an agent made, removed or
+          // renamed: list those folders of the tree again. Folded-open folders stay open.
+          const paths = list.map((x) => x.path);
+          const prev = lastPaths.current?.dir === dir ? lastPaths.current.paths : null;
+          lastPaths.current = { dir, paths };
+          const dirs = dirsToRelist(prev, paths);
+          if (dirs === "remount") setRefreshKey((k) => k + 1);
+          else for (const d of dirs) bumpDir(d === "" ? dir : joinPath(dir, d));
+        })
+        .catch(() => stillCurrent() && setChangeRead({ dir, list: [] })),
       invoke<GraphCommit[]>("git_graph", { dir })
         .then((g) => stillCurrent() && setGraph(g))
         .catch(() => stillCurrent() && setGraph([])),
@@ -187,7 +227,7 @@ export function RightColumn({
     void Promise.allSettled(reads).then(() => {
       if (gitInFlight.current === dir) gitInFlight.current = null;
     });
-  }, [workingDirectory]);
+  }, [workingDirectory, bumpDir]);
 
   // Manual refresh button: full reload, including a file-tree remount.
   const refresh = useCallback(() => {
@@ -200,6 +240,7 @@ export function RightColumn({
   // never fires — we poll while the window is visible (mirrors useClaudeAmbient).
   useEffect(() => {
     lastBranch.current = undefined; // new working dir: don't treat first read as a switch
+    setGraph([]); // the last folder's history is not this one's
     refreshGit();
     if (!workingDirectory) return;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -287,22 +328,14 @@ export function RightColumn({
       {/* TOP PANEL */}
       <div className="panel top-panel" ref={topRef} style={{ height: topH }}>
         <div className="panel-tabs">
-          <PanelTab label="Files" active={topTab === "files"} onClick={() => setTopTab("files")} />
-          <PanelTab
-            label={`Changes${changes.length ? ` ${changes.length}` : ""}`}
-            active={topTab === "changes"}
-            onClick={() => setTopTab("changes")}
-          />
-          <PanelTab
-            label="History"
-            active={topTab === "history"}
-            onClick={() => setTopTab("history")}
-          />
-          <PanelTab
-            label="Search"
-            active={topTab === "search"}
-            onClick={() => setTopTab("search")}
-          />
+          {TOP_TABS.map((t) => (
+            <PanelTab
+              key={t.id}
+              label={t.id === "changes" && changes.length ? `${t.label} ${changes.length}` : t.label}
+              active={topTab === t.id}
+              onClick={() => setTopTab(t.id)}
+            />
+          ))}
           {topPluginTabs.map((t) => (
             <PanelTab
               key={t.id}
@@ -331,6 +364,7 @@ export function RightColumn({
           ) : topTab === "changes" ? (
             <ChangesView
               changes={changes}
+              loading={!changesKnown}
               projectId={projectId}
               dir={workingDirectory}
               onDiscarded={refreshGit}
@@ -361,15 +395,14 @@ export function RightColumn({
       {/* BOTTOM PANEL */}
       <div className="panel bottom-panel">
         <div className="panel-tabs">
-          <PanelTab label="Terminals" active={bottomTab === "terminals"} onClick={() => pickBottomTab("terminals")} />
-          <PanelTab label="Session" active={bottomTab === "session"} onClick={() => pickBottomTab("session")} />
-          {hasActivity && (
+          {BOTTOM_TABS.filter((t) => t.id !== "activity" || hasActivity).map((t) => (
             <PanelTab
-              label={runningJobs > 0 ? `Activity ${runningJobs}` : "Activity"}
-              active={bottomTab === "activity"}
-              onClick={() => pickBottomTab("activity")}
+              key={t.id}
+              label={t.id === "activity" && runningJobs > 0 ? `${t.label} ${runningJobs}` : t.label}
+              active={bottomTab === t.id}
+              onClick={() => pickBottomTab(t.id)}
             />
-          )}
+          ))}
           {bottomPluginTabs.map((t) => (
             <PanelTab
               key={t.id}
@@ -409,6 +442,7 @@ export function RightColumn({
             <ActivityTab
               projectId={projectId}
               jobs={jobs}
+              fleet={fleet}
               sessionNames={sessionNames}
               feedAvailable={feedAvailable}
               onOpenRow={setDetail}

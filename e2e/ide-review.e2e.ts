@@ -1,3 +1,4 @@
+import { showSessionRow } from "./sidebar";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -150,10 +151,8 @@ describe("IDE review surfaces", () => {
     );
     // Pick the new project and session up from the Rust store.
     await browser.execute(() => location.reload());
-    await browser.waitUntil(async () => (await count(".session-row")) > 0, {
-      timeout: 20_000,
-      timeoutMsg: "the session row never appeared",
-    });
+    await browser.pause(1500);
+    await showSessionRow(sessionName);
   });
 
   it("reviews the last turn from the session's menu", async () => {

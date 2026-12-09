@@ -26,6 +26,11 @@ export function LeadPanel({ projectId }: { projectId: string }) {
   // Selecting a session shows the workspace, which is what closes this view.
   const openSession = useCallback((sessionId: string) => selectSession(projectId, sessionId), [projectId, selectSession]);
 
+  // The project's own page (its panes, or the board it was left on). The name in the
+  // sidebar opens this Lead, so the Lead is where the way to the workspace has to be.
+  const selectProject = useStore((s) => s.selectProject);
+  const openWorkspace = useCallback(() => selectProject(projectId), [projectId, selectProject]);
+
   const conductorId = conductor?.id ?? null;
   const removeConductor = useCallback(async () => {
     if (conductorId !== null) await removeSession(projectId, conductorId);
@@ -39,6 +44,7 @@ export function LeadPanel({ projectId }: { projectId: string }) {
       onRemoveConductor={removeConductor}
       sessions={sessions}
       onOpenSession={openSession}
+      onOpenWorkspace={openWorkspace}
     />
   );
 }

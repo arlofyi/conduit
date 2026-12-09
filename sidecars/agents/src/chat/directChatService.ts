@@ -95,7 +95,7 @@ export function createDirectChatService({ db, bus, turns, leadOf }: Deps): Direc
           systemPrompt: conduitLeadSystemPrompt(project, knowledge, { orchestrating: lead.orchestrating }),
           prompt: news.length > 0 ? workerNewsPrompt(project, reports, history) : directChatPrompt(project, history),
         }),
-        budget: { limits: LEAD_REPLY.limits, lookups: LEAD_REPLY.lookups, appToolCalls: 0 },
+        budget: { limits: LEAD_REPLY.limits, lookups: LEAD_REPLY.lookups, appToolCalls: LEAD_REPLY.trackerCalls },
         conduit: {
           outside: { name: FLEET_SERVER, url: lead.fleetUrl, maxCalls: LEAD_REPLY.fleetCalls },
           denied: lead.denied,

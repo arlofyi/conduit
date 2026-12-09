@@ -20,6 +20,52 @@ export function tabShown(tab: WsTab, activeRef: string | null | undefined, isOff
   return tab.ref === activeRef || !isOff(tab);
 }
 
+/** `IsOff` from "is this session stopped": the one spelling the tab row, the tab keys and
+ *  the store's refocus all use. */
+export function offTabs(isStopped: (sessionId: string) => boolean): IsOff {
+  return (t) => t.kind === "session" && isStopped(t.ref);
+}
+
+/** The tabs the row draws, in row order. */
+export function shownTabs(tabs: WsTab[], activeRef: string | null | undefined, isOff: IsOff): WsTab[] {
+  return tabs.filter((t) => tabShown(t, activeRef, isOff));
+}
+
+/**
+ * The tab Ctrl+Tab / Ctrl+Shift+Tab goes to: `delta` steps from the active tab along the
+ * tabs the row DRAWS, wrapping. A tab the row hides (a stopped session) is never a stop:
+ * the key used to land on it, which showed a stopped pane nobody had asked for. Null when
+ * fewer than two tabs are drawn.
+ */
+export function cycleShownRef(
+  tabs: WsTab[],
+  activeRef: string | null | undefined,
+  delta: number,
+  isOff: IsOff,
+): string | null {
+  const shown = shownTabs(tabs, activeRef, isOff);
+  const n = shown.length;
+  if (n < 2) return null;
+  const at = Math.max(0, shown.findIndex((t) => t.ref === activeRef));
+  return shown[(((at + delta) % n) + n) % n].ref;
+}
+
+/**
+ * The tab a digit key goes to: 1 to 8 are the first to eighth tab ON THE ROW, 9 is the
+ * last one. Null when the row has no such tab.
+ */
+export function shownTabAt(
+  tabs: WsTab[],
+  activeRef: string | null | undefined,
+  digit: number,
+  isOff: IsOff,
+): string | null {
+  const shown = shownTabs(tabs, activeRef, isOff);
+  if (!Number.isInteger(digit) || digit < 1 || shown.length === 0) return null;
+  const tab = digit >= 9 ? shown[shown.length - 1] : shown[digit - 1];
+  return tab?.ref ?? null;
+}
+
 /**
  * Where a group's focus goes when its active tab's session is turned off: the nearest tab
  * that is still on, the right-hand neighbour winning a tie (as closing a tab does in a

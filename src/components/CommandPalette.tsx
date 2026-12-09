@@ -2,8 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { type Command, rankCommands } from "../commands";
 import { activeGroup, findSession, liveState, useStore } from "../store";
-import type { SettingsTab } from "./Settings";
+import { paletteSettingsRows } from "../settingsNav";
 import { list as listExtensions } from "../extensions/registry";
+import { commandFailedLine, runCommand } from "../plugins/app/runCommand";
+import { reportError } from "../reportError";
+import { router } from "../router/history";
+import { pageKindOf } from "../shortcutScope";
 
 const RESULT_LIMIT = 60;
 /** Past conversations are a slower, wider search — fewer rows, and only once typing settles. */
@@ -23,21 +27,6 @@ interface TranscriptHit {
   updatedAt: number;
 }
 
-/** Settings pages worth a direct row — the ones people go to on purpose. */
-const SETTINGS_PAGES: Array<[SettingsTab, string]> = [
-  ["general", "General"],
-  ["terminal", "Terminal"],
-  ["accounts", "Accounts"],
-  ["agents", "Agents"],
-  ["usage", "Usage display"],
-  ["orchestration", "Orchestration"],
-  ["formatting", "Formatting"],
-  ["mcp", "MCP"],
-  ["localmodels", "Local models"],
-  ["endpoints", "Model endpoints"],
-  ["security", "Security"],
-];
-
 /**
  * Every action the palette offers, in the order it shows them when nothing is typed.
  *
@@ -52,6 +41,13 @@ function buildCommands(close: () => void): Command[] {
     out.push({ id, label, run: () => { close(); run(); }, ...rest });
 
   const project = st.projects.find((p) => p.id === st.selectedProjectId) ?? null;
+  // Under a room, Now, Docs, an agent's chat or the canvas, `project` is the LAST project,
+  // not one on screen (src/shortcutScope.ts). Its rows stay, because a palette is how you
+  // get back to it, but each one that changes it says which project it means, and the rows
+  // that act on the pane in front are offered only while panes are in front.
+  const page = pageKindOf(router.current());
+  const onProjectPage = page === "panes" || page === "projectView";
+  const inProject = project && !onProjectPage ? ` in ${project.name}` : "";
 
   // --- Sessions in the open project. First, because switching is the common errand.
   if (project) {
@@ -70,7 +66,7 @@ function buildCommands(close: () => void): Command[] {
         s.name,
         () => st.selectSession(project.id, s.id),
         {
-          section: "Go to session",
+          section: onProjectPage ? "Go to session" : `Go to session in ${project.name}`,
           // The branch is searchable because "which session was on the auth branch" is a
           // real way people look for one; the status is a note because nobody hunts for a
           // session by typing "running".
@@ -101,6 +97,20 @@ function buildCommands(close: () => void): Command[] {
     });
   }
 
+  // --- Work, the task tracker. Offered whatever page shows: both go to the Work page, which
+  // says so itself when agents are switched off.
+  act("go-work", "Go to Work", () => st.openGlobalView("work"), { section: "View", hint: "tasks" });
+  act(
+    "work-new-task",
+    "Work: new task",
+    () => {
+      // The Work page opens its quick-add box when it sees this (components/WorkPanel.tsx).
+      st.sendCommand({ kind: "new-task" });
+      st.openGlobalView("work");
+    },
+    { section: "View", hint: "task" },
+  );
+
   // --- Project lifecycle.
   act("new-project", "New project…", () => st.setNewProjectDialog("create"), {
     section: "Project",
@@ -112,12 +122,12 @@ function buildCommands(close: () => void): Command[] {
 
   // --- Session lifecycle.
   if (project) {
-    act("new-session", "New session", () => void st.addSession(project.id), {
+    act("new-session", `New session${inProject}`, () => void st.addSession(project.id), {
       section: "Session",
     });
     act(
       "new-session-worktree",
-      "New session in a worktree",
+      `New session in a worktree${inProject}`,
       () => void st.addSession(project.id, { useWorktree: true }),
       { section: "Session" },
     );
@@ -129,19 +139,29 @@ function buildCommands(close: () => void): Command[] {
     if (st.boardEnabled) {
       act(
         "view-board",
-        mode === "board" ? "Hide board" : "Show board",
-        () => st.setCenterMode(project.id, mode === "board" ? "terminals" : "board"),
+        onProjectPage && mode === "board" ? "Hide board" : `Show board${inProject}`,
+        () =>
+          st.setCenterMode(project.id, onProjectPage && mode === "board" ? "terminals" : "board"),
         { section: "View" },
       );
     }
     if (st.continuityViewEnabled) {
       act(
         "view-continuity",
-        mode === "continuity" ? "Hide Continuity view" : "Show Continuity view",
-        () => st.toggleCenterMode(project.id, "continuity"),
+        onProjectPage && mode === "continuity"
+          ? "Hide Continuity view"
+          : `Show Continuity view${inProject}`,
+        () =>
+          st.setCenterMode(
+            project.id,
+            onProjectPage && mode === "continuity" ? "terminals" : "continuity",
+          ),
         { section: "View" },
       );
     }
+  }
+  // Pane rows act on the panes in front, so they exist only on a panes page.
+  if (project && page === "panes") {
     act("view-maximize", "Toggle maximized pane", () => st.toggleMaximizeGroup(project.id), {
       section: "View",
     });
@@ -183,10 +203,10 @@ function buildCommands(close: () => void): Command[] {
   act("view-zoom-reset", "Reset zoom", () => st.setFontZoom(0), { section: "View" });
 
   // --- Settings pages.
-  for (const [tab, label] of SETTINGS_PAGES) {
+  for (const { tab, label } of paletteSettingsRows()) {
     act(
       `settings:${tab}`,
-      `Settings: ${label}`,
+      label,
       () => {
         st.setSettingsTab(tab);
         st.setShowSettings(true);
@@ -211,7 +231,12 @@ function buildCommands(close: () => void): Command[] {
   // --- Contributions from the extension registry, after the built-ins.
   for (const e of listExtensions("commands")) {
     const { run, order: _order, hotkey: _hotkey, ...rest } = e;
-    out.push({ ...rest, section: e.section ?? "Plugins", run: () => { close(); run(); } });
+    // A plugin's command may throw or reject: say so, instead of a palette that closed on nothing.
+    const failed = (err: unknown) => {
+      reportError("error", err, `plugin-command:${e.id}`);
+      useStore.getState().pushToast(commandFailedLine(e.label, err), "error");
+    };
+    out.push({ ...rest, section: e.section ?? "Plugins", run: () => { close(); runCommand(run, failed); } });
   }
 
   return out;

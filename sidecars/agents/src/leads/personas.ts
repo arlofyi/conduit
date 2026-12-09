@@ -1,7 +1,7 @@
 import { PERSONA_MAX_LENGTH, type Persona, type Project } from "@rooms/shared";
 import type { Ledger } from "../ledger/ledger";
 import type { Db } from "../store/db";
-import { accessFor } from "./access";
+import { guardedAccess, type DeniedIn } from "./access";
 import type { Briefs } from "./briefs";
 import { hiredPersonaPrompt, personaPrompt, personaSystemPrompt } from "./prompts";
 import { collectText, NO_ACCESS, type LeadRuntime } from "./runtime";
@@ -32,9 +32,11 @@ interface Deps {
   briefs: Briefs;
   /** The instructions you gave a hired agent, which is what its persona is written from. */
   instructionsOf: (projectId: string) => string | null;
+  /** Inside Conduit: what in a repo is private and is not read (access.ts). */
+  deniedIn?: DeniedIn;
 }
 
-export function createPersonas({ db, ledger, runtime, briefs, instructionsOf }: Deps): Personas {
+export function createPersonas({ db, ledger, runtime, briefs, instructionsOf, deniedIn }: Deps): Personas {
   /** One in-flight write per project, so two callers never start two. */
   const writing = new Map<string, Promise<Persona>>();
 
@@ -58,7 +60,7 @@ export function createPersonas({ db, ledger, runtime, briefs, instructionsOf }: 
       reason: "refresh_brief",
       systemPrompt: personaSystemPrompt(project),
       prompt: personaPrompt(project, brief),
-      access: accessFor(db, project, PERSONA_READS),
+      access: await guardedAccess(db, project, PERSONA_READS, deniedIn),
       limits: PERSONA_LIMITS,
     });
   }

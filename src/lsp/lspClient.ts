@@ -19,9 +19,12 @@ import {
   diagnosticsOf,
   markupText,
   severityName,
+  stoppedOwns,
+  stoppedStatus,
   toEditorRange,
   toLspPosition,
   type LspStatus,
+  type LspStopped,
   type WireCompletion,
   type WireDiagnostic,
 } from "./lspModel";
@@ -44,6 +47,19 @@ const byModel = new WeakMap<monaco.editor.ITextModel, Doc>();
 /** A start in flight, so two panes showing one file ask once. */
 const opening = new Map<string, Promise<LspStatus>>();
 let wired = false;
+const stopListeners = new Set<(path: string, status: LspStatus) => void>();
+
+/**
+ * Hear about a file whose language server stopped while the file was open (a crash or a
+ * kill; closing the file is not that). `status` is what the file's chip should now say.
+ * Returns the unsubscribe.
+ */
+export function onLspStopped(fn: (path: string, status: LspStatus) => void): () => void {
+  stopListeners.add(fn);
+  return () => {
+    stopListeners.delete(fn);
+  };
+}
 
 /** A server is supplying this file's errors: the checker cache's are not drawn over it. */
 export function lspOwns(path: string): boolean {
@@ -111,12 +127,14 @@ function wire(): void {
     const doc = docs.get(payload.path);
     if (doc) draw(doc, diagnosticsOf(payload.diagnostics));
   });
-  // The server went away (it crashed, or its last file closed): forget what it knew.
-  void listen<{ root: string; server: string }>("lsp-stopped", ({ payload }) => {
-    const rust = payload.server === "rust-analyzer";
-    const under = payload.root.endsWith("/") ? payload.root : `${payload.root}/`;
+  // The server went away (it crashed, or its last file closed): forget what it knew, for
+  // the files THAT server held (`stoppedOwns`), and tell whoever shows one of them.
+  void listen<LspStopped>("lsp-stopped", ({ payload }) => {
     for (const doc of [...docs.values()]) {
-      if (doc.path.startsWith(under) && (doc.model.getLanguageId() === "rust") === rust) forget(doc);
+      if (!stoppedOwns(doc.status, payload)) continue;
+      forget(doc);
+      const status = stoppedStatus(doc.status);
+      for (const fn of [...stopListeners]) fn(doc.path, status);
     }
   });
   monaco.editor.onWillDisposeModel((model) => {
@@ -180,16 +198,21 @@ function wire(): void {
               range: toEditorRange(e.range),
               text: e.newText,
             })),
-            // Kept for `resolve`: the server wants its own item back.
+            // Kept for `resolve`: the server wants its own item back, and it must go to
+            // the server that made it (a Rust and a TypeScript server can both be running).
             wire: item,
-          } as monaco.languages.CompletionItem & { wire: WireCompletion };
+            wirePath: doc.path,
+          } as monaco.languages.CompletionItem & { wire: WireCompletion; wirePath: string };
         }),
       };
     },
     async resolveCompletionItem(item) {
-      const wire = (item as monaco.languages.CompletionItem & { wire?: WireCompletion }).wire;
-      const doc = [...docs.values()].find((d) => d.status.state === "running");
-      if (!wire || !doc) return item;
+      const { wire, wirePath } = item as monaco.languages.CompletionItem & {
+        wire?: WireCompletion;
+        wirePath?: string;
+      };
+      const doc = wirePath ? docs.get(wirePath) : undefined;
+      if (!wire || !doc || doc.status.state !== "running") return item;
       try {
         const full = await invoke<WireCompletion>("lsp_request", {
           path: doc.path,

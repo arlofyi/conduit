@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { CheckIcon, CopyIcon } from '@agents/components/RoomsIcons';
+import { copyText } from "@agents/lib/copyText";
 import { IconButton } from "./IconButton";
 
 /** How long the tick stays before the button offers to copy again. */
@@ -26,7 +27,7 @@ export function CopyButton({ label, text, className }: CopyButtonProps) {
   return (
     <IconButton
       label={copied ? "Copied" : label}
-      onClick={() => void navigator.clipboard.writeText(text()).then(() => setCopied(true), () => undefined)}
+      onClick={() => void copyText(text()).then(() => setCopied(true), () => undefined)}
       className={className}
     >
       {copied ? <CheckIcon size={12} className="tw:animate-pop-in tw:text-good" /> : <CopyIcon size={12} />}

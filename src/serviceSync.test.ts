@@ -43,4 +43,16 @@ describe("serviceSync", () => {
     // The engine did not answer: that is not "every service was disconnected".
     expect(serviceSync([row("sentry", "c1")], null)).toEqual({ add: [], remove: [], readdress: [] });
   });
+
+  it("keeps the row of a service whose check failed: it is still connected, and its row is where it is disconnected", () => {
+    const registry = [row("sentry", "c1")];
+    const failed = { ...svc("c1", "sentry"), usable: false };
+    expect(serviceSync(registry, [failed])).toEqual({ add: [], remove: [], readdress: [] });
+  });
+
+  it("gives no new row to a service that cannot work now", () => {
+    const failed = { ...svc("c1", "sentry"), usable: false };
+    expect(serviceSync([], [failed]).add).toEqual([]);
+    expect(serviceSync([], [{ ...svc("c1", "sentry"), usable: true }]).add).toHaveLength(1);
+  });
 });

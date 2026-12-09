@@ -1,3 +1,4 @@
+import { explain, tellError } from "../tell";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { desktopOs, revealLabel } from "../platform";
@@ -23,7 +24,7 @@ function tabName(path: string): string {
 }
 
 function fail(e: unknown): void {
-  useStore.getState().pushToast(String(e), "error");
+  tellError(explain("finish that in your vault", e, "docs"));
 }
 
 /** The notes that are open: a tab strip, the active note's header, and every tab's editor. */

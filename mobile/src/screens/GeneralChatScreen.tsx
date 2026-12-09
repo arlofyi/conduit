@@ -82,7 +82,7 @@ export function GeneralChatScreen({ route, navigation }: GeneralChatProps) {
   );
 
   const send = (text: string) => {
-    if (!sendRootChat(chatId, text)) return;
+    if (!sendRootChat(chatId, text)) return false;
     list.current?.scrollToOffset({ offset: 0, animated: true });
   };
 

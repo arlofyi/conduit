@@ -22,6 +22,7 @@ import { availabilityLine } from "../logic/usage";
 import { AgentMarkGlyph } from "../components/AgentAvatar";
 import { useListSelection } from "../data/ListSelection";
 import { accentFor } from "../logic/accent";
+import { defaultProject, profileName, projectsInProfile, selectedProfile } from "../logic/chatList";
 import { AGENTS, agentInfo, chatOnPhone } from "../logic/agents";
 import { glyphInk, mix } from "../logic/color";
 import type { NewChatProps } from "../navigation";
@@ -34,12 +35,17 @@ export function NewChatScreen({ navigation }: NewChatProps) {
   const { view, spawn, spawnState, resetSpawn, conn, usage } = useLive();
   useUsagePolling(true);
   const split = useIsSplit();
-  const { filter } = useListSelection();
-  const projects = useMemo(() => view?.projects ?? [], [view]);
+  const { filter, profileSel } = useListSelection();
+  // The projects of the profile the Sessions list is showing: a session started here must
+  // appear in the list the reader goes back to (logic/chatList.ts `selectedProfile`).
+  const profileId = view ? selectedProfile(view, profileSel) : null;
+  const projects = useMemo(() => (view ? projectsInProfile(view, profileId) : []), [view, profileId]);
 
-  const [projectId, setProjectId] = useState<string | null>(() =>
-    projects.some((x) => x.id === filter) ? filter : (projects[0]?.id ?? null),
-  );
+  // The reader's pick while it is still offered; else the list's project filter, else the
+  // first project. Derived, so a list that arrives (or a profile's projects that change)
+  // after the sheet opened still leaves a project chosen.
+  const [pickedProject, setProjectId] = useState<string | null>(null);
+  const projectId = defaultProject(projects, pickedProject, filter);
   // Claude first and the only one selectable: it is the agent whose chat the phone can show.
   // The others are listed so the reader knows they exist, and start on your computer.
   const agents = useMemo(() => {
@@ -84,6 +90,17 @@ export function NewChatScreen({ navigation }: NewChatProps) {
   return (
     <SheetScaffold title="New session" onClose={() => navigation.goBack()}>
       <Label>Project</Label>
+      {projects.length === 0 ? (
+        <Text style={{ marginHorizontal: 20, marginBottom: 6, fontSize: TYPE.footnote, color: p.textMid }}>
+          {!view
+            ? ready
+              ? "Waiting for your computer's projects…"
+              : "Not connected to your computer."
+            : view.projects.length === 0
+              ? "No projects yet. Add one in Conduit on your computer."
+              : `No projects in ${profileName(view, profileId)}. Pick another profile in the Sessions menu, or add a project on your computer.`}
+        </Text>
+      ) : null}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentInsetAdjustmentBehavior="never" style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 8, paddingHorizontal: 16, paddingBottom: 4 }}>
         {projects.map((x) => {
           const on = x.id === projectId;

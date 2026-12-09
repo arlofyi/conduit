@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   addDecision,
   approvalFocus,
+  approveFailure,
+  briefView,
   removeDecision,
   summarize,
   type PendingDecision,
@@ -44,6 +46,13 @@ describe("approvalFocus", () => {
     expect(approvalFocus(card).projectId).toBe("p-other");
   });
 
+  it("does not navigate to a project this window does not list, and says where it is", () => {
+    const hidden = approvalFocus(d("dp-1"), false);
+    expect(hidden.navigate).toBe(false);
+    expect(hidden.toast).toContain("another profile");
+    expect(approvalFocus(d("dp-1")).navigate).toBe(true);
+  });
+
   it("names the project in the toast, because the approval navigates", () => {
     expect(approvalFocus(d("dp-1")).toast).toContain("conduit");
   });
@@ -57,5 +66,39 @@ describe("summarize", () => {
     expect(s.length).toBeLessThanOrEqual(41);
     expect(s.endsWith("…")).toBe(true);
     expect(s).not.toContain("  ");
+  });
+});
+
+describe("briefView", () => {
+  const long = Array.from({ length: 80 }, (_, i) => `word${i}`).join(" ") + "\n\nSecond paragraph.";
+  it("shows a short brief whole, with nothing to toggle", () => {
+    expect(briefView("add rate limiting", false)).toEqual({
+      text: "add rate limiting",
+      canToggle: false,
+    });
+  });
+  it("clips a long brief when collapsed and gives every word when expanded", () => {
+    const closed = briefView(long, false);
+    expect(closed.canToggle).toBe(true);
+    expect(closed.text.endsWith("…")).toBe(true);
+    expect(closed.text.length).toBeLessThanOrEqual(221);
+    const open = briefView(long, true);
+    expect(open.text).toBe(long);
+    expect(open.text).toContain("Second paragraph.");
+  });
+});
+
+describe("approveFailure", () => {
+  it("drops the card for a proposal that is gone or answered, and says nothing started", () => {
+    for (const e of ["this proposal was already answered", "unknown proposal"]) {
+      const f = approveFailure(e);
+      expect(f.gone).toBe(true);
+      expect(f.toast).toContain("nothing was started");
+    }
+  });
+  it("keeps the card for a failure a retry could pass", () => {
+    const f = approveFailure("could not create session");
+    expect(f.gone).toBe(false);
+    expect(f.toast).toBe("Could not start that work: could not create session");
   });
 });

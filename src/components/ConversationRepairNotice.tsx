@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
@@ -75,7 +76,7 @@ export function ConversationRepairNotice() {
         conversationId,
       });
     } catch (e) {
-      useStore.getState().pushToast(`Couldn't switch "${o.sessionName}": ${String(e)}`, "error");
+      useStore.getState().pushToast(explain(`switch "${o.sessionName}" to that conversation`, e, "conversation-repair"), "error");
       return false;
     }
     // A running agent is still on the old conversation; restart it onto the new one. A

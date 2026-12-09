@@ -30,6 +30,7 @@ export function AskCard({
   className = "",
   side,
   keyboard = false,
+  embedded = false,
   style,
 }: {
   ask: PendingAsk;
@@ -39,6 +40,9 @@ export function AskCard({
   side?: "right" | "left";
   /** Also answer keys sent to the window, while this is the only card visible. */
   keyboard?: boolean;
+  /** Drawn inside a card that already names the session and how long it has waited (the
+   *  Now page): no name, no clock of its own, and so no per-card timer. */
+  embedded?: boolean;
   /** Anchor geometry (`--ask-top` / `--ask-tail`) from the node that carries the card. */
   style?: CSSProperties;
 }) {
@@ -63,7 +67,7 @@ export function AskCard({
     return () => clearTimeout(t);
   }, [state, ask.id]);
 
-  const ticking = state !== "done" && state !== "gone";
+  const ticking = !embedded && state !== "done" && state !== "gone";
   useEffect(() => {
     if (!ticking) return;
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -232,7 +236,22 @@ export function AskCard({
 
   if (!q) return null;
 
-  const meta = (
+  const meta = embedded ? (
+    // The card around it says who and for how long; only what is the question's own stays.
+    q.header?.trim() || total > 1 ? (
+      <div className="ask-card-who">
+        {q.header?.trim() && <span>{q.header}</span>}
+        {q.header?.trim() && total > 1 && (
+          <span className="ask-card-sep" aria-hidden>·</span>
+        )}
+        {total > 1 && (
+          <span className="ask-card-step">
+            Question {page + 1} of {total}
+          </span>
+        )}
+      </div>
+    ) : null
+  ) : (
     <div className="ask-card-who">
       <span className="ask-card-dot" aria-hidden />
       <span className="ask-card-name">{sessionName}</span>
@@ -402,11 +421,18 @@ export function AskCard({
                 >
                   Answer in terminal ↗
                 </button>
+                {page > 0 && (
+                  // An earlier pick advanced by itself; without a way back a slip could only
+                  // be undone by giving the whole question to the terminal.
+                  <button type="button" className="ask-card-link" disabled={busy} onClick={() => goTo(page - 1)}>
+                    Back
+                  </button>
+                )}
                 <span className="ask-card-grow" />
                 {footerRight}
               </div>
               {state === "error" && (
-                <div className="ask-card-note">Couldn't send — try again or answer in the terminal.</div>
+                <div className="ask-card-note">Couldn't send. Try again, or answer in the terminal.</div>
               )}
             </>
           )}

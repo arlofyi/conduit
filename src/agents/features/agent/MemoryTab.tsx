@@ -1,4 +1,5 @@
 import type { MemoryClaim, Project } from "@rooms/shared";
+import { conduitWords } from "@agents/lib/conduitWords";
 import { useMemo, useState } from "react";
 import { useRetractClaim } from '@agents/api/mutations';
 import { useAgentMemory } from '@agents/api/queries';
@@ -39,8 +40,9 @@ export function MemoryTab({ agent }: { agent: Project }) {
     <div className="tw:flex tw:flex-col tw:gap-3">
       {data.unavailable === "no_embedder" && (
         <Notice tone="warn">
-          Memory cannot be searched right now. It needs the embedding model, which runs in Ollama on this Mac and is
-          not answering. {agent.displayName} still has its notes.
+          Memory is off right now. It needs the embedding model, which runs in Ollama on this computer and is not
+          answering. Until it does, nothing new is remembered and nothing can be searched. {agent.displayName} still
+          has its notes.
         </Notice>
       )}
 
@@ -116,7 +118,7 @@ function ClaimRow({ agentId, claim }: { agentId: string; claim: MemoryClaim }) {
             <blockquote key={source.id} className="tw:border-l-2 tw:border-line tw:pl-2.5">
               <p className="tw:select-text tw:text-note tw:leading-normal tw:text-mid">{source.excerpt}</p>
               <footer className="tw:pt-0.5 tw:text-label tw:text-dim">
-                {ago(source.at)}, in {source.where}
+                {ago(source.at)}, in {conduitWords(source.where)}
               </footer>
             </blockquote>
           ))}

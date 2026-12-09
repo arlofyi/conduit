@@ -232,9 +232,9 @@ export function createLeadTurns({ db, ledger, runtime, briefs, accessOf, appTool
       ...turn.prompts(knowledge, history),
       access,
       limits: turn.budget?.limits ?? (project.kind === "project" ? REPLY_LIMITS : ASKING_REPLY_LIMITS),
-      // A Lead inside Conduit works through Conduit's tools. Rooms' tracker and docs are
-      // not shown there, so their tools are not offered and its prompt does not name them.
-      appTools: turn.conduit ? [] : [...appTools.for(project, replyBeingWritten), ...(turn.pass ? [pass] : [])],
+      // A Lead inside Conduit runs sessions through Conduit's own tools. Of this app's it has
+      // the tracker, which the person sees on Conduit's Work page.
+      appTools: turn.conduit ? appTools.forConduitLead(project) : [...appTools.for(project, replyBeingWritten), ...(turn.pass ? [pass] : [])],
       outside: turn.conduit?.outside,
       appToolCalls: turn.budget?.appToolCalls,
     });

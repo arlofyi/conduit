@@ -463,6 +463,7 @@
     "pairResult",
     "pending",
     "pendingAdded",
+    "ports",
     "projects",
     "resolved",
     "rootChatCreated",
@@ -475,10 +476,16 @@
     "sessionActionResult",
     "sessionOptions",
     "sessionSetResult",
+    "size",
     "spawned",
     "status",
+    "sudoAdded",
+    "sudoPending",
+    "sudoResolved",
+    "sudoResult",
     "tunnelOk",
     "uploadProgress",
-    "uploadResult"
+    "uploadResult",
+    "usage"
   ]
 }

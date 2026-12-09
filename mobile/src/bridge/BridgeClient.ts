@@ -156,21 +156,26 @@ export class BridgeClient {
     this.send(attachMsg(sessionId));
   }
 
-  interrupt(sessionId: string) {
-    this.send(interruptMsg(sessionId));
+  /** Whether the Esc went out. */
+  interrupt(sessionId: string): boolean {
+    return this.send(interruptMsg(sessionId));
   }
 
   /** Send a prompt: the text as a bracketed paste, then Enter, into the live PTY. With
-   * attachments the Enter follows after `submitDelayMs` (see there). */
-  prompt(sessionId: string, text: string) {
+   * attachments the Enter follows after `submitDelayMs` (see there). Answers whether the text
+   * went out. `onUnsubmitted` is called when the text went out but its later Enter could not
+   * (the link dropped in between): the message then sits typed, unsent, on the computer. The
+   * Enter is never retried later, because by then it could answer a menu instead. */
+  prompt(sessionId: string, text: string, onUnsubmitted?: () => void): boolean {
     const delay = submitDelayMs(text);
     if (delay > 0) {
-      if (this.send(inputMsg(sessionId, pasteInput(text)))) {
-        setTimeout(() => this.send(inputMsg(sessionId, "\r")), delay);
-      }
-      return;
+      if (!this.send(inputMsg(sessionId, pasteInput(text)))) return false;
+      setTimeout(() => {
+        if (!this.send(inputMsg(sessionId, "\r"))) onUnsubmitted?.();
+      }, delay);
+      return true;
     }
-    this.send(inputMsg(sessionId, promptInput(text)));
+    return this.send(inputMsg(sessionId, promptInput(text)));
   }
 
   /** The app went to the background: close the socket and do not redial until `resume`. */

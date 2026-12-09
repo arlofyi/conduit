@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { desktopOs, shiftShortcut } from "../platform";
 import { invoke } from "@tauri-apps/api/core";
+import { tellCouldNot, tellError } from "../tell";
+import { choosePreview, mdPreviewChoices, previewShown } from "../mdPreview";
 import type * as Monaco from "monaco-editor";
 import { monaco, languageFor, setLastFocusedEditor } from "../monaco/setup";
 import { LARGE_FILE_LINES, isLargeFile } from "../autoSave";
 import { enclosing, symbolsOf, type Sym } from "../symbols";
-import { attach as attachLsp } from "../lsp/lspClient";
-import { chipFor, hasServerFor, lspDecision, type LspStatus } from "../lsp/lspModel";
+import { attach as attachLsp, onLspStopped } from "../lsp/lspClient";
+import { createReadCache } from "../fileReadCache";
+import { chipFor, hasServerFor, lspDecision, startQuestion, type LspStatus } from "../lsp/lspModel";
 import { confirmDialog } from "../confirmDialog";
 import {
   anchorOf,
@@ -84,22 +87,21 @@ const editorLineHeight = (fontSize: number) => Math.round(fontSize * 1.5);
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i;
 const isImagePath = (p: string) => IMAGE_EXT.test(p);
 
-// Per-path load-result cache so banners survive tab switches without re-reading. Phase 2's
-// reload path will refresh this; for Phase 1 a file is read once per open.
+// What reading each open file answered, so a tab switch neither reads it again nor changes
+// its banner. Kept only while the buffer made from the read lives (`fileReadCache.ts`):
+// closing a file and opening it again reads it again.
 const EDIT_CAP = 8 * 1024 * 1024;
-const fileCache = new Map<string, FileContent>();
-async function loadFile(path: string): Promise<FileContent> {
-  const cached = fileCache.get(path);
-  if (cached) return cached;
-  let fc: FileContent;
-  try {
-    fc = await invoke<FileContent>("read_file", { path });
-  } catch (e) {
-    fc = { content: "", truncated: false, binary: false, readOnly: true, size: 0, mtimeMs: 0, error: String(e) };
-  }
-  fileCache.set(path, fc);
-  return fc;
-}
+const fileReads = createReadCache<FileContent>(
+  async (path) => {
+    try {
+      return await invoke<FileContent>("read_file", { path });
+    } catch (e) {
+      return { content: "", truncated: false, binary: false, readOnly: true, size: 0, mtimeMs: 0, error: String(e) };
+    }
+  },
+  (path) => registry.model(path)?.model != null,
+);
+const loadFile = (path: string): Promise<FileContent> => fileReads.load(path);
 
 type LoadState = { kind: "none" } | { kind: "loading" } | { kind: "ready"; fc: FileContent };
 
@@ -162,23 +164,30 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
 
   const [load, setLoad] = useState<LoadState>({ kind: "none" });
   // Markdown preview, per file: each markdown tab opens in Preview or Source by the user's
-  // default (Settings -> General) and remembers its own toggle while the pane lives. Only
-  // takes effect while the active model's language is markdown. The ref mirror lets the
-  // create-once editor command and the focus guards read it.
+  // default (Settings -> General) and remembers its own toggle for the run. The choice is
+  // kept by file path OUTSIDE this component (`mdPreview.ts`): there is one pane component
+  // per group and one page mounted, so as pane state it was lost on a split, a drag to
+  // another pane, and every visit to another page. Only takes effect while the active
+  // model's language is markdown. The ref mirror lets the create-once editor command and
+  // the focus guards read it.
   const mdPreviewDefault = useStore((s) => s.mdPreviewDefault);
-  const [previewByPath, setPreviewByPath] = useState<Record<string, boolean>>({});
-  const previewOn = activePath ? (previewByPath[activePath] ?? mdPreviewDefault) : false;
+  const paneId = projectId + "::" + groupId;
+  const previewOn = useSyncExternalStore(mdPreviewChoices.subscribe, () =>
+    previewShown(mdPreviewChoices, paneId, activePath, mdPreviewDefault),
+  );
   const previewOnRef = useRef(false);
   previewOnRef.current = previewOn;
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
+  const paneIdRef = useRef(paneId);
+  paneIdRef.current = paneId;
   const setPreviewOn = useCallback(
     (v: boolean | ((prev: boolean) => boolean)) => {
       const path = activePathRef.current;
       if (!path) return;
       const next = typeof v === "function" ? v(previewOnRef.current) : v;
       previewOnRef.current = next;
-      setPreviewByPath((m) => ({ ...m, [path]: next }));
+      choosePreview(mdPreviewChoices, paneIdRef.current, path, next);
     },
     [],
   );
@@ -829,10 +838,7 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
       .catch((e) => {
         if (!alive) return;
         setDiffOn(false);
-        void invoke("notify_user", {
-          title: "Diff",
-          body: String(e),
-        }).catch(() => {});
+        tellCouldNot("show what changed in this file", e, "editor-diff");
       });
 
     return () => {
@@ -979,6 +985,8 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
   const lspChoice = useStore((s) => s.lspChoices[projectId]);
   const projectPath = useStore((s) => s.projects.find((p) => p.id === projectId)?.path);
   const [lsp, setLsp] = useState<{ path: string; status: LspStatus } | null>(null);
+  /** Bumped by the chip's "Start again" / "Check again" / "Try again": asks the server again. */
+  const [lspRetry, setLspRetry] = useState(0);
   const lspWanted = !!activePath && hasModel && hasServerFor(langId);
   const decision = lspWanted ? lspDecision(lspPref, lspChoice) : "no";
   useEffect(() => {
@@ -994,12 +1002,26 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [decision, activePath, projectPath, projectId, load.kind, hasModel, langId]);
-  const lspChip = chipFor(decision, lsp && lsp.path === activePath ? lsp.status : null);
+  }, [decision, activePath, projectPath, projectId, load.kind, hasModel, langId, lspRetry]);
+  // The server stopped under an open file (a crash, a kill): the chip must say so. It was
+  // set only from `attach`'s answer, so it went on naming a server that no longer ran.
+  // Nothing restarts by itself (a server that dies on start would loop); the chip offers it.
+  useEffect(
+    () =>
+      onLspStopped((path, status) => {
+        setLsp((cur) => (cur && cur.path === path ? { path, status } : cur));
+      }),
+    [],
+  );
+  const [lspCopied, setLspCopied] = useState(false);
+  useEffect(() => {
+    if (!lspCopied) return;
+    const t = window.setTimeout(() => setLspCopied(false), 1600);
+    return () => window.clearTimeout(t);
+  }, [lspCopied]);
+  const lspChip = chipFor(decision, lsp && lsp.path === activePath ? lsp.status : null, langId);
   const onStartLsp = async () => {
-    const ok = await confirmDialog(
-      "Start a language server for this project?\n\nIt gives completion, hover, go to definition and errors as you type. It is a program from this project or your computer, and it runs code the project names (TypeScript plugins, Rust build scripts), the same as opening the folder in another editor.",
-    );
+    const ok = await confirmDialog(startQuestion(langId));
     // A cancel is "not now", not "never": a stored no would hide the only way back.
     if (ok) useStore.getState().setLspChoice(projectId, "yes");
   };
@@ -1079,9 +1101,41 @@ export function CodeEditorPane({ projectId, groupId, visible, style }: CodeEdito
               {lspChip.label}
             </button>
           ) : (
-            <span className="status-chip" title={lspChip.title}>
-              {lspChip.label}
-            </span>
+            <>
+              <span className="status-chip" title={lspChip.title}>
+                {lspChip.label}
+              </span>
+              {lspChip.command && (
+                <>
+                  <code className="lsp-install-line" title="The line that installs it. Run it in a terminal.">
+                    {lspChip.command}
+                  </code>
+                  <button
+                    className="md-toggle-btn"
+                    title="Copy the install line"
+                    onClick={() => {
+                      void invoke("clipboard_write_text", { text: lspChip.command })
+                        .then(() => setLspCopied(true))
+                        .catch((e) => tellError("Could not copy that line to the clipboard. Try again.", e, "copy"));
+                    }}
+                  >
+                    {lspCopied ? "Copied" : "Copy"}
+                  </button>
+                </>
+              )}
+              {lspChip.action === "retry" && (
+                <button
+                  className="md-toggle-btn"
+                  title={lspChip.title}
+                  onClick={() => {
+                    setLsp(null);
+                    setLspRetry((n) => n + 1);
+                  }}
+                >
+                  {lspChip.actionLabel}
+                </button>
+              )}
+            </>
           ))}
         {blame && (
           <span className="status-chip blame-chip" title={blame.text}>

@@ -584,11 +584,20 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
             // booted with, unrelated to the forking chat's own window). `known_chat`
             // already refused this request if `ctx.chat_id` weren't a real chat, so the
             // lookup falling through to the global default is defensive only.
-            let parent_profile = match ctx.store.root_chat(&ctx.chat_id) {
-                Some(parent) => parent.profile_id,
-                None => ctx.store.active_profile(),
+            //
+            // The fork also keeps what bounds its parent: the SCOPE (a room about one
+            // project must not fork a room about every project), whether a phone has
+            // driven it (the fork's seed was written in a phone-driven room, so it stays a
+            // room that never reads a private session), and the agent and options the
+            // parent runs with (an Antigravity room's fork used to be a Claude room).
+            let chat = match ctx.store.root_chat(&ctx.chat_id) {
+                Some(parent) => {
+                    let (scope, phone, opts) = fork_inherits(&parent);
+                    ctx.store
+                        .add_root_chat_opts(parent.profile_id, scope, phone, opts)
+                }
+                None => ctx.store.add_root_chat(ctx.store.active_profile()),
             };
-            let chat = ctx.store.add_root_chat(parent_profile);
             ctx.store.rename_root_chat(&chat.id, title);
             let seed = args.get("seed").and_then(|v| v.as_str()).unwrap_or("");
             // The seed is written by a chat that may hold private-session content: the
@@ -605,12 +614,36 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
             // only appears on the next reload.
             (ctx.emit)(
                 "root-chat-created",
-                json!({ "id": chat.id, "title": title, "seed": seed }),
+                // `parentId`: the window says which room started this one.
+                json!({ "id": chat.id, "title": title, "seed": seed, "parentId": ctx.chat_id }),
             );
             Ok(json!({ "id": chat.id, "title": title, "seeded": !seed.is_empty() }).to_string())
         }
         other => Err(format!("unknown tool: {other}")),
     }
+}
+
+/// What a forked room takes from its parent: the scope, the phone mark and the options
+/// its turns run with. Not the account (a new conversation takes the agent's current
+/// default) and not the conversation ids.
+fn fork_inherits(
+    parent: &crate::store::RootChat,
+) -> (
+    Option<crate::store::ChatScope>,
+    bool,
+    crate::store::RootChatOptions,
+) {
+    (
+        parent.scope.clone(),
+        parent.phone,
+        crate::store::RootChatOptions {
+            agent: parent.agent,
+            model: parent.model.clone(),
+            effort: parent.effort.clone(),
+            research: parent.research,
+            mcps: parent.mcps.clone(),
+        },
+    )
 }
 
 fn json_response(body: String) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -1561,6 +1594,57 @@ mod tests {
             .root_chat(parsed["id"].as_str().unwrap())
             .expect("fork was created");
         assert_eq!(fork.profile_id, Some(profile.id));
+    }
+
+    /// A room about one project forked a room about every project, and an Antigravity
+    /// room forked a Claude room: only the profile was carried.
+    #[test]
+    fn chat_fork_keeps_the_parents_scope_phone_mark_and_options() {
+        let dir = temp_dir("chat_fork_inherits");
+        let store = Arc::new(Store::for_test(&dir));
+        let scope = crate::store::ChatScope {
+            projects: vec!["only-this-project".to_string()],
+            ..Default::default()
+        };
+        let parent = store.add_root_chat_opts(
+            None,
+            Some(scope.clone()),
+            true,
+            crate::store::RootChatOptions {
+                agent: crate::agent::AgentId::Antigravity,
+                model: Some("gemini-x".to_string()),
+                effort: Some("high".to_string()),
+                research: true,
+                mcps: Vec::new(),
+            },
+        );
+        let (emit, log) = capturing_sink();
+        let ctx = Ctx {
+            emit,
+            store: store.clone(),
+            pty: Arc::new(PtyManager::new()),
+            fleet: Arc::new(FleetState::default()),
+            proposals: Arc::new(Proposals::default()),
+            chat_id: parent.id.clone(),
+        };
+        let out = dispatch_tool("chat_fork", &json!({ "title": "inherits" }), &ctx).unwrap();
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        let fork = store
+            .root_chat(parsed["id"].as_str().unwrap())
+            .expect("fork was created");
+        assert_eq!(fork.scope, Some(scope));
+        assert!(fork.phone);
+        assert_eq!(fork.agent, crate::agent::AgentId::Antigravity);
+        assert_eq!(fork.model.as_deref(), Some("gemini-x"));
+        assert_eq!(fork.effort.as_deref(), Some("high"));
+        assert!(fork.research);
+        // The window is told which room started it.
+        let seen = log.lock().unwrap().clone();
+        let created = seen
+            .iter()
+            .find(|(name, _)| name == "root-chat-created")
+            .expect("the fork is announced");
+        assert_eq!(created.1["parentId"], parent.id);
     }
 
     #[test]

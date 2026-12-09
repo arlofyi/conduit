@@ -67,3 +67,12 @@ export function connStatus(c: ConnState, macName: string): { tone: ConnTone; tex
       return { tone: "busy", text: `Connecting to ${macName}…` };
   }
 }
+
+/** The question before a paired computer is forgotten, the current one (Settings) or another
+ * one in the Connect list. Forgetting is local: it works while that computer is out of reach. */
+export function forgetConfirm(macName: string): { title: string; body: string } {
+  return {
+    title: `Forget ${macName}?`,
+    body: "This phone will need to pair again to reach it. To also remove the phone on your computer, use Settings → Mobile there.",
+  };
+}

@@ -1,3 +1,4 @@
+import { explain } from "../tell";
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
@@ -124,7 +125,7 @@ export function CommandCodePanel() {
     setErr(null);
     void invoke<CcConfig>("command_code_config", { accountConfigDir: accountDir })
       .then(setCfg)
-      .catch((e) => setErr(String(e)));
+      .catch((e) => setErr(explain("read Command Code's settings", e, "commandcode")));
   }, [accountDir]);
 
   useEffect(() => {
@@ -136,7 +137,7 @@ export function CommandCodePanel() {
         setModels(m);
         setModelsErr(m.length === 0 ? "Command Code returned no models." : null);
       })
-      .catch((e) => setModelsErr(String(e)));
+      .catch((e) => setModelsErr(explain("list Command Code's models", e, "commandcode")));
   }, []);
 
   const values = (cfg?.values ?? {}) as Record<string, unknown>;
@@ -150,7 +151,7 @@ export function CommandCodePanel() {
       patch: p,
     })
       .then(setCfg)
-      .catch((e) => setErr(String(e)))
+      .catch((e) => setErr(explain("save that setting", e, "commandcode")))
       .finally(() => setBusy(false));
   };
 

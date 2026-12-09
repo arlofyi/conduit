@@ -1,21 +1,25 @@
 import { useEffect } from "react";
-import { useStore, type ToastKind } from "../store";
+import { useStore, type ToastAction, type ToastKind } from "../store";
+import { toastLifeMs } from "../toastLife";
 
 function ToastItem({
   id,
   body,
   kind,
+  action,
   onDone,
 }: {
   id: string;
   body: string;
   kind: ToastKind;
+  action?: ToastAction;
   onDone: (id: string) => void;
 }) {
+  const hasAction = action !== undefined;
   useEffect(() => {
-    const h = setTimeout(() => onDone(id), 4000);
+    const h = setTimeout(() => onDone(id), toastLifeMs(hasAction, kind, body));
     return () => clearTimeout(h);
-  }, [id, onDone]);
+  }, [id, onDone, hasAction, kind, body]);
   return (
     <div
       className={`toast ${kind}`}
@@ -23,6 +27,20 @@ function ToastItem({
       role={kind === "error" ? "alert" : "status"}
     >
       {body}
+      {action && (
+        <button
+          type="button"
+          className="toast-action"
+          onClick={(e) => {
+            // The toast itself dismisses on a click; the button does its thing first.
+            e.stopPropagation();
+            onDone(id);
+            action.run();
+          }}
+        >
+          {action.label}
+        </button>
+      )}
     </div>
   );
 }
@@ -34,7 +52,7 @@ export function Toasts() {
   return (
     <div className="toasts">
       {toasts.map((t) => (
-        <ToastItem key={t.id} id={t.id} body={t.body} kind={t.kind} onDone={dismiss} />
+        <ToastItem key={t.id} id={t.id} body={t.body} kind={t.kind} action={t.action} onDone={dismiss} />
       ))}
     </div>
   );

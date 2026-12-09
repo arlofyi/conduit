@@ -12,7 +12,7 @@ import { usePrefs } from "../data/PrefsProvider";
 import { useBgWatch } from "../data/BgWatchProvider";
 import { anyNotify } from "../logic/watch";
 import type { Prefs } from "../data/prefs";
-import { connStatus } from "../logic/connCopy";
+import { connStatus, forgetConfirm } from "../logic/connCopy";
 import { isLoopbackMac } from "../logic/macs";
 import type { SettingsProps } from "../navigation";
 import { useTheme } from "../theme/ThemeContext";
@@ -49,14 +49,11 @@ export function SettingsScreen({ navigation }: SettingsProps) {
 
   const confirmForget = () => {
     if (!currentMac) return;
-    Alert.alert(
-      `Forget ${currentMac.macName}?`,
-      "This phone will need to pair again to reach it. To also remove the phone on your computer, use Settings → Mobile there.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Forget", style: "destructive", onPress: () => forget() },
-      ],
-    );
+    const c = forgetConfirm(currentMac.macName);
+    Alert.alert(c.title, c.body, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Forget", style: "destructive", onPress: () => forget() },
+    ]);
   };
 
   const toggle = (key: keyof Omit<Prefs, "theme" | "splitListWidth" | "codeTextScale" | "docTextScale">, title: string, first?: boolean, subtitle?: string) => (

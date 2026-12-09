@@ -1,3 +1,5 @@
+import { explain } from "../tell";
+import { BoardSessionAccess } from "./BoardSessionAccess";
 import { useEffect, useState } from "react";
 import { desktopOs, shiftShortcut } from "../platform";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -70,7 +72,7 @@ export function GeneralSettings() {
     try {
       setShim(await invoke<ShimStatus>(cmd));
     } catch (e) {
-      setShimError(String(e));
+      setShimError(explain("change the conduit command", e, "cli-shim"));
     }
   };
 
@@ -236,14 +238,15 @@ export function GeneralSettings() {
         title="Canvas"
         checked={canvasEnabled}
         onChange={setCanvasEnabled}
-        detail={`The global board you arrange sessions on by hand (${shiftShortcut(desktopOs(navigator.userAgent), "C")}). Off hides its button, shortcut and palette entry. Your board is kept and comes back when you turn this on.`}
+        detail={`One canvas across every project, where you arrange sessions by hand (${shiftShortcut(desktopOs(navigator.userAgent), "C")}). Off hides its button, shortcut and palette entry. Your canvas is kept and comes back when you turn this on.`}
       />
       <SettingRow
         id="board-enabled"
         title="Task board"
         checked={boardEnabled}
         onChange={setBoardEnabled}
-        detail={`The per-project Kanban backed by .conduit/ files (${shiftShortcut(desktopOs(navigator.userAgent), "B")}). Off hides its button, shortcut and palette entry. Cards are kept and come back when you turn this on.`}
+        detail={`The per-project Kanban backed by .conduit/ files (${shiftShortcut(desktopOs(navigator.userAgent), "B")}). Off hides its button, shortcut and palette entry. Cards are kept and come back when you turn this on. Opening a project's board also gives the sessions started in that project the board's task tools; hiding the view does not take them away.`}
+        status={<BoardSessionAccess />}
       />
 
       <SettingRow

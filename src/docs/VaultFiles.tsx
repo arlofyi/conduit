@@ -1,3 +1,4 @@
+import { explain, tellError } from "../tell";
 import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirmDialog } from "../confirmDialog";
@@ -12,7 +13,7 @@ const DRAG_MIME = "application/x-conduit-vault-path";
 type Menu = { x: number; y: number; node: TreeNode | null } | null;
 
 function fail(e: unknown): void {
-  useStore.getState().pushToast(String(e), "error");
+  tellError(explain("finish that in your vault", e, "docs"));
 }
 
 /** The vault as a tree: open, create, rename in place, drag to move, delete to trash. */
