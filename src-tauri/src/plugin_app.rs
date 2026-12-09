@@ -125,7 +125,8 @@ pub fn approve_app_plugin(
             "this plugin's files changed while you were reviewing it; review it again".into(),
         );
     }
-    crate::plugin_agent::write_snapshot(&id, &m, &bundle.skills)?;
+    crate::plugin_agent::write_snapshot(&id, &m, &bundle.skills)
+        .map_err(|e| format!("could not save the plugin's skills for agents: {e}"))?;
     let hash = bundle.hash;
     store.update_plugin_record(&id, |r| {
         r.consented_hash = hash;
@@ -151,7 +152,12 @@ pub fn read_app_plugin(
     may_run(&m, &problems, record.as_ref(), &bundle.hash).map_err(|r| r.message().to_string())?;
     if record.as_ref().is_some_and(|r| r.dev) {
         // Developer mode runs unpinned files, so the snapshot follows them.
-        crate::plugin_agent::write_snapshot(&id, &m, &bundle.skills)?;
+        if let Err(e) = crate::plugin_agent::write_snapshot(&id, &m, &bundle.skills) {
+            crate::diag::warn(
+                "plugins",
+                format!("could not refresh the skills snapshot of {id}: {e}"),
+            );
+        }
     }
     Ok(AppBundle {
         source: bundle.source,

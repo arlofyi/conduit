@@ -21,21 +21,43 @@ pub fn snapshot_dir(id: &str) -> PathBuf {
 
 /// Write the snapshot of `skills` into a fresh sibling directory, then swap it in.
 /// With no skills the snapshot directory is removed.
+/// Every write or removal of a snapshot in this process goes through this lock.
+static SNAPSHOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn write_snapshot(
     id: &str,
     m: &PluginManifest,
     skills: &[(String, Vec<u8>)],
 ) -> Result<(), String> {
+    let _g = lock();
     write_snapshot_in(&base_dir(), id, m, skills)
 }
 
 pub fn remove_snapshot(id: &str) {
+    let _g = lock();
     remove_snapshot_in(&base_dir(), id);
 }
 
 fn remove_snapshot_in(base: &Path, id: &str) {
     if is_valid_id(id) {
         let _ = std::fs::remove_dir_all(snapshot_dir_in(base, id));
+    }
+}
+
+/// Remove `.<id>.new-*` and `.<id>.old-*` siblings a crash left behind.
+fn sweep_leftovers(base: &Path, id: &str) {
+    let (new, old) = (format!(".{id}.new-"), format!(".{id}.old-"));
+    if let Ok(rd) = std::fs::read_dir(base) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with(&new) || n.starts_with(&old) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
     }
 }
 
@@ -48,6 +70,7 @@ fn write_snapshot_in(
     if !is_valid_id(id) {
         return Err("invalid plugin id".into());
     }
+    sweep_leftovers(base, id);
     if skills.is_empty() {
         remove_snapshot_in(base, id);
         return Ok(());
@@ -78,11 +101,19 @@ fn write_snapshot_in(
         let _ = std::fs::remove_dir_all(&fresh);
         return Err(e);
     }
-    let _ = std::fs::remove_dir_all(&target);
-    std::fs::rename(&fresh, &target).map_err(|e| {
+    let aside = base.join(format!(".{id}.old-{}", uuid::Uuid::new_v4()));
+    let had_old = std::fs::rename(&target, &aside).is_ok();
+    if let Err(e) = std::fs::rename(&fresh, &target) {
+        if had_old {
+            let _ = std::fs::rename(&aside, &target);
+        }
         let _ = std::fs::remove_dir_all(&fresh);
-        e.to_string()
-    })
+        return Err(e.to_string());
+    }
+    if had_old {
+        let _ = std::fs::remove_dir_all(&aside);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -147,7 +178,15 @@ mod tests {
             ]
         );
         // no leftover sibling staging directory
+        write_snapshot_in(&b, "hello", &manifest(), &skills).unwrap();
         assert_eq!(std::fs::read_dir(&b).unwrap().count(), 1);
+        // leftovers of a crashed run are swept, other plugins' are not
+        std::fs::create_dir_all(b.join(".hello.old-x")).unwrap();
+        std::fs::create_dir_all(b.join(".hello.new-y")).unwrap();
+        std::fs::create_dir_all(b.join(".hellox.new-z")).unwrap();
+        write_snapshot_in(&b, "hello", &manifest(), &skills).unwrap();
+        assert!(!b.join(".hello.old-x").exists() && !b.join(".hello.new-y").exists());
+        assert!(b.join(".hellox.new-z").exists());
         let _ = std::fs::remove_dir_all(&b);
     }
 

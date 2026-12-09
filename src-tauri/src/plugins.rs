@@ -363,19 +363,42 @@ pub fn read_skills(dir: &Path, m: &PluginManifest) -> Result<Vec<(String, Vec<u8
         if !is_skill_name(name) {
             return Err(format!("invalid skill name '{name}'"));
         }
-        let path = dir.join("skills").join(name).join("SKILL.md");
+        let skills_dir = dir.join("skills");
+        let skill_dir = skills_dir.join(name);
+        for d in [&skills_dir, &skill_dir] {
+            let meta = std::fs::symlink_metadata(d)
+                .map_err(|_| format!("skill '{name}': skills/{name}/SKILL.md is missing"))?;
+            if !meta.file_type().is_dir() {
+                return Err(format!(
+                    "skill '{name}': its folder is not a real directory"
+                ));
+            }
+        }
+        let path = skill_dir.join("SKILL.md");
         let meta = std::fs::symlink_metadata(&path)
             .map_err(|_| format!("skill '{name}': skills/{name}/SKILL.md is missing"))?;
         if !meta.file_type().is_file() {
             return Err(format!("skill '{name}': SKILL.md is not a regular file"));
         }
-        if meta.len() > MAX_SKILL_BYTES {
+        let file = std::fs::File::open(&path)
+            .map_err(|_| format!("skill '{name}': cannot read SKILL.md"))?;
+        let opened = file
+            .metadata()
+            .map_err(|_| format!("skill '{name}': cannot read SKILL.md"))?;
+        if !opened.is_file() {
+            return Err(format!("skill '{name}': SKILL.md is not a regular file"));
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(file, MAX_SKILL_BYTES + 1),
+            &mut bytes,
+        )
+        .map_err(|_| format!("skill '{name}': cannot read SKILL.md"))?;
+        if bytes.len() as u64 > MAX_SKILL_BYTES {
             return Err(format!(
                 "skill '{name}': SKILL.md is over {MAX_SKILL_BYTES} bytes"
             ));
         }
-        let bytes =
-            std::fs::read(&path).map_err(|_| format!("skill '{name}': cannot read SKILL.md"))?;
         out.push((name.clone(), bytes));
     }
     Ok(out)
@@ -405,7 +428,11 @@ pub fn read_bundle(dir: &Path) -> Result<Bundle, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.to_string()),
     };
-    let skills = read_skills(dir, &m)?;
+    let skills = if is_app_runtime(&m) {
+        read_skills(dir, &m)?
+    } else {
+        Vec::new()
+    };
     let hash = if skills.is_empty() {
         content_hash(&manifest_raw, source.as_bytes(), styles.as_bytes())
     } else {
@@ -787,6 +814,13 @@ mod tests {
         let e = read_bundle(&dir).err().unwrap();
         assert!(e.contains("notes"), "{e}");
         // symlink
+        // exactly the limit is accepted
+        std::fs::write(
+            dir.join("skills/notes/SKILL.md"),
+            vec![b'a'; MAX_SKILL_BYTES as usize],
+        )
+        .unwrap();
+        assert!(read_bundle(&dir).is_ok());
         #[cfg(unix)]
         {
             std::fs::remove_file(dir.join("skills/notes/SKILL.md")).unwrap();
@@ -797,6 +831,28 @@ mod tests {
             assert!(e.contains("notes"), "{e}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_skills_folder_is_refused() {
+        let dir = skill_dir(&[("notes", "x")]);
+        let outside =
+            std::env::temp_dir().join(format!("conduit-outside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(outside.join("notes")).unwrap();
+        std::fs::write(outside.join("notes/SKILL.md"), "secret").unwrap();
+        // symlinked skills/<name>
+        std::fs::remove_dir_all(dir.join("skills/notes")).unwrap();
+        std::os::unix::fs::symlink(outside.join("notes"), dir.join("skills/notes")).unwrap();
+        let e1 = read_bundle(&dir).err();
+        // symlinked skills
+        std::fs::remove_dir_all(dir.join("skills")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("skills")).unwrap();
+        let e2 = read_bundle(&dir).err();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+        assert!(e1.is_some_and(|e| e.contains("notes")));
+        assert!(e2.is_some_and(|e| e.contains("notes")));
     }
 
     #[test]
