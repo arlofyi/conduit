@@ -182,6 +182,8 @@ export interface Counters {
   lastErrorAt: number | null;
   /** newest first */
   recentErrors: RecentError[];
+  /** the newest native-log ERROR already counted (`absorbNativeErrors`); 0 = none yet */
+  nativeSeenAt: number;
 }
 
 export const COUNTER_KEYS: CounterKey[] = [
@@ -199,7 +201,7 @@ export function emptySet(): CounterSet {
 }
 
 export function emptyCounters(now = 0): Counters {
-  return { version: 1, lifetime: emptySet(), run: emptySet(), previousRun: null, runStartedAt: now, lastErrorAt: null, recentErrors: [] };
+  return { version: 1, lifetime: emptySet(), run: emptySet(), previousRun: null, runStartedAt: now, lastErrorAt: null, recentErrors: [], nativeSeenAt: 0 };
 }
 
 function setOf(v: unknown): CounterSet | null {
@@ -241,6 +243,7 @@ export function parseCounters(text: string | null, now = 0): Counters {
     runStartedAt: typeof o.runStartedAt === "number" ? o.runStartedAt : now,
     lastErrorAt: typeof o.lastErrorAt === "number" ? o.lastErrorAt : null,
     recentErrors: recent,
+    nativeSeenAt: typeof o.nativeSeenAt === "number" && Number.isFinite(o.nativeSeenAt) ? o.nativeSeenAt : 0,
   };
 }
 
@@ -265,6 +268,45 @@ export function recordError(c: Counters, e: DiagEntry): Counters {
   const next = bump(c, "errorsLogged");
   const item: RecentError = { at: e.at, source: e.source, event: e.event, detail: e.detail ? cleanDetail(e.detail, 200) : "" };
   return { ...next, lastErrorAt: e.at, recentErrors: [item, ...c.recentErrors].slice(0, RECENT_ERRORS) };
+}
+
+/**
+ * ERROR lines of the native log (`<iso> ERROR <source> <event>: <detail>`) written after
+ * `after`, oldest first. The native side's crash handler writes there and then the process
+ * dies, so nothing in JS ever counted a native crash: the header said "last error never" over
+ * a log that held two of them.
+ */
+export function nativeErrorsSince(text: string, after: number): DiagEntry[] {
+  const out: DiagEntry[] = [];
+  for (const line of text.split("\n")) {
+    const m = /^(\S+) ERROR +(\S+) (\S+?)(?:: (.*))?$/.exec(line.trim());
+    if (!m) continue;
+    const at = Date.parse(m[1]);
+    if (!Number.isFinite(at) || at <= after) continue;
+    out.push({ at, level: "error", source: m[2], event: m[3], detail: m[4] ?? "" });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/** Count native errors not seen before, as if JS had logged them. */
+export function absorbNativeErrors(c: Counters, nativeText: string): Counters {
+  const fresh = nativeErrorsSince(nativeText, c.nativeSeenAt);
+  if (!fresh.length) return c;
+  let next = c;
+  for (const e of fresh) next = recordError(next, e);
+  // A crash is older than the run that followed it; keep "last error" the newest of both.
+  const lastErrorAt = Math.max(c.lastErrorAt ?? 0, fresh[fresh.length - 1].at);
+  const recentErrors = next.recentErrors.slice().sort((a, b) => b.at - a.at).slice(0, RECENT_ERRORS);
+  return { ...next, lastErrorAt, recentErrors, nativeSeenAt: fresh[fresh.length - 1].at };
+}
+
+/** The errors block that goes straight under the header, so a crash is the first thing read. */
+export function errorsReport(c: Counters): string {
+  if (!c.recentErrors.length) return "---- recent errors ----\n(none)\n";
+  const rows = c.recentErrors.map(
+    (e) => `${new Date(e.at).toISOString()} ${e.source} ${e.event}${e.detail ? `: ${e.detail}` : ""}`,
+  );
+  return `---- recent errors (newest first) ----\n${rows.join("\n")}\n`;
 }
 
 /** The header of a shared log: counters as plain text, no addresses or names. */

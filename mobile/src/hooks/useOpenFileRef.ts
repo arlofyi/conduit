@@ -7,8 +7,9 @@ import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import { useCallback, useRef } from "react";
 import { Alert } from "react-native";
 import { useLive } from "../bridge/LiveProvider";
-import { fallbackPath, notFoundText } from "../logic/fileOpen";
-import { fsErrorText, TIMEOUT } from "../logic/files";
+import { diag } from "../data/diagnostics";
+import { fallbackPath, openFailedText } from "../logic/fileOpen";
+import { TIMEOUT } from "../logic/files";
 import type { RootStackParamList } from "../navigation";
 
 export function useOpenFileRef(sessionId: string | null): ((token: string) => void) | null {
@@ -32,7 +33,8 @@ export function useOpenFileRef(sessionId: string | null): ((token: string) => vo
             navigation.navigate("FileView", { sessionId, path: fb.path, line: fb.line ?? undefined });
             return;
           }
-          Alert.alert("Can't open this file", r.error === "not found" ? notFoundText(token) : fsErrorText(r.error));
+          diag.info("files", "link.refused", r.error);
+          Alert.alert("Can't open this file", openFailedText(token, r.error));
         })
         .finally(() => {
           busy.current = false;

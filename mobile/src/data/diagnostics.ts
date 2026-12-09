@@ -14,10 +14,13 @@
  */
 import { Directory, File, Paths } from "expo-file-system";
 import { AppState, Platform } from "react-native";
+import { AppUpdate } from "../../modules/app-update";
 import { BgWatch } from "../../modules/bg-watch";
 import {
+  absorbNativeErrors,
   bump,
   countersReport,
+  errorsReport,
   errorDetail,
   formatLine,
   LOG_KEEP,
@@ -100,6 +103,7 @@ function init() {
     logSize = 0;
   }
   counters = startRun(parseCounters(readCountersFile(), Date.now()), Date.now());
+  absorbNative();
   writeCountersNow();
 }
 
@@ -186,6 +190,25 @@ function readText(name: string): string {
   }
 }
 
+/** "0.60.1 (b600019)", or "unknown" where the module is absent (iOS, an old build). */
+function appVersion(): string {
+  try {
+    return AppUpdate ? `${AppUpdate.versionName()} (b${AppUpdate.versionCode()})` : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+/** Count the native log's crashes and errors since the last look (a native crash kills the
+ * process before JS hears of it, so this runs at the next start and before every export). */
+function absorbNative() {
+  try {
+    counters = absorbNativeErrors(counters, nativeLogText());
+  } catch {
+    // counters stay as they were
+  }
+}
+
 /** The native services' log (Android); "" on iOS or when the module predates it. */
 function nativeLogText(): string {
   try {
@@ -209,9 +232,12 @@ export function exportLog(): { uri: string; text: string } | null {
       .map(readText)
       .join("");
     const native = nativeLogText();
-    const header = `${countersReport(counters, Date.now())}platform ${Platform.OS} ${String(Platform.Version)}\n`;
+    absorbNative();
+    writeCountersNow();
+    const header = `${countersReport(counters, Date.now())}platform ${Platform.OS} ${String(Platform.Version)}\napp ${appVersion()}\n`;
     const text = [
       header,
+      errorsReport(counters),
       Platform.OS === "android" ? `---- native (background services) ----\n${native || "(empty)\n"}` : "",
       `---- app ----\n${app || "(empty)\n"}`,
     ].join("\n");
@@ -273,7 +299,7 @@ export function installDiagnostics() {
   if (installed) return;
   installed = true;
   init();
-  diag.info("app", "start", `${Platform.OS} ${String(Platform.Version)}${__DEV__ ? " dev" : ""}`);
+  diag.info("app", "start", `${appVersion()} ${Platform.OS} ${String(Platform.Version)}${__DEV__ ? " dev" : ""}`);
 
   const g = globalThis as unknown as { ErrorUtils?: ErrorUtilsLike; HermesInternal?: HermesLike };
   try {
