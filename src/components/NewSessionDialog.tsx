@@ -3,6 +3,8 @@ import { isGitRepo, useStore, type SessionRole } from "../store";
 import { AGENTS, agentForNewSession, agentMeta, type AgentId } from "../agents";
 import { AgentGlyph } from "./AgentGlyph";
 import { Dropdown } from "./Dropdown";
+import { presetMeta } from "./EndpointEditor";
+import { effortRows, endpointRows, typedModel } from "../newSessionOptions";
 import { pickTarget, type TaskKind } from "../routing";
 import { agyRow, availabilityFrom, claudeRow, codexAvailabilityRows, commandCodeRow } from "../usageRows";
 
@@ -35,6 +37,12 @@ export function NewSessionDialog({
     /** Start as an Agent Teams lead (Claude only). */
     agentTeams?: boolean;
     model?: string | null;
+    /** Reasoning effort, for agents that take the flag. */
+    effort?: string | null;
+    /** The pooled endpoint to start on (a provider slug). Absent = the agent's active one. */
+    provider?: string | null;
+    /** Start it marked sensitive (the session menu's "Mark sensitive"), before its first spawn. */
+    sensitive?: boolean;
   }) => void;
 }) {
   const defaultAgent = useStore((s) => s.defaultAgent);
@@ -59,6 +67,16 @@ export function NewSessionDialog({
    *  agent by hand drops the model too rather than sending it to a CLI that never
    *  offered it. */
   const [routedModel, setRoutedModel] = useState<string | null>(null);
+  /** A model id typed by hand. It wins over the routed one; empty = routed, else default. */
+  const [typedModelText, setTypedModelText] = useState("");
+  const [effort, setEffort] = useState("");
+  const [provider, setProvider] = useState("");
+  const [sensitive, setSensitive] = useState(false);
+  const endpointPools = useStore((s) => s.endpointPools);
+  const loadEndpointPools = useStore((s) => s.loadEndpointPools);
+  useEffect(() => {
+    void loadEndpointPools();
+  }, [loadEndpointPools]);
   const [name, setName] = useState("");
   const [useWorktree, setUseWorktree] = useState(false);
   const [gitOk, setGitOk] = useState(false);
@@ -149,8 +167,21 @@ export function NewSessionDialog({
     effectiveAgent === "claude"
       ? mcpServers.filter((s) => (mcpEnabled[s.name] ?? []).includes("claude"))
       : [];
+  // Model, effort and endpoint exist only where the agent takes them; a value left over
+  // from another agent is never sent (each is read through these lists at submit).
+  const takes = agentMeta(effectiveAgent);
+  const efforts = effortRows(takes);
+  const endpoints = endpointRows(takes, endpointPools[effectiveAgent], (preset) => presetMeta(preset)?.label ?? preset);
+  const typed = typedModel(typedModelText);
   const submit = () => {
+    if (typed.problem) return;
     const acct = account || null;
+    const extras = {
+      effort: efforts.some((r) => r.value === effort) && effort ? effort : null,
+      provider: endpoints.some((r) => r.value === provider) && provider ? provider : null,
+      sensitive,
+    };
+    const model = takes.supportsModelFlags ? (typed.model ?? routedModel) : routedModel;
     // Nothing unchecked -> null (inherit). An explicit allowlist naming every server is
     // NOT equivalent: it turns on strict mode, which also suppresses the repo's own
     // .mcp.json and any plugin-provided servers.
@@ -159,7 +190,7 @@ export function NewSessionDialog({
         ? null
         : mcpCandidates.filter((s) => !mcpOff.includes(s.name)).map((s) => s.name);
     if (conductor) {
-      onCreate({ name: name.trim() || undefined, useWorktree: false, agent: "claude", role: "conductor", account: acct, mcpServers: mcp, agentTeams });
+      onCreate({ name: name.trim() || undefined, useWorktree: false, agent: "claude", role: "conductor", account: acct, mcpServers: mcp, agentTeams, model: typed.model, ...extras });
       return;
     }
     if (!isReady(agent)) return;
@@ -173,8 +204,10 @@ export function NewSessionDialog({
       // The box forces the agent to Claude when ticked; picking another agent unticks it.
       agentTeams: agentTeams && agent === "claude",
       // Only send a model the route actually picked FOR this agent. Picking a different
-      // agent by hand clears it (below), so a Claude model can never reach Codex.
-      model: routedModel,
+      // agent by hand clears it (below), so a Claude model can never reach Codex. A model
+      // typed by hand wins: it was typed for the agent now chosen.
+      model,
+      ...extras,
     });
   };
 
@@ -272,6 +305,12 @@ export function NewSessionDialog({
                   // it: it named a model for a DIFFERENT CLI, and passing it on would
                   // either be rejected or, worse, silently mean something else.
                   if (a.id !== decision?.target?.agent) setRoutedModel(null);
+                  // A typed model, an effort and an endpoint were chosen for the other agent.
+                  if (a.id !== agent) {
+                    setTypedModelText("");
+                    setEffort("");
+                    setProvider("");
+                  }
                 }}
               >
                 <AgentGlyph id={a.id} size={20} />
@@ -295,6 +334,51 @@ export function NewSessionDialog({
               ]}
               onChange={setAccount}
             />
+          </>
+        )}
+
+        {(takes.supportsModelFlags || efforts.length > 0 || endpoints.length > 0) && (
+          <>
+            <div className="dialog-label">Model and effort</div>
+            {endpoints.length > 0 && (
+              <Dropdown
+                className="dd-dialog"
+                title="The endpoint this session starts on"
+                value={endpoints.some((r) => r.value === provider) ? provider : ""}
+                options={endpoints}
+                onChange={setProvider}
+              />
+            )}
+            {takes.supportsModelFlags && (
+              <input
+                className="dialog-input"
+                aria-label="Model"
+                aria-invalid={!!typed.problem}
+                placeholder={
+                  routedModel
+                    ? `Model (${routedModel}, picked by the route)`
+                    : `Model (optional, ${takes.label}'s default)`
+                }
+                spellCheck={false}
+                value={typedModelText}
+                onChange={(e) => setTypedModelText(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && submit()}
+              />
+            )}
+            {typed.problem && (
+              <div className="dialog-note" role="alert">
+                {typed.problem}
+              </div>
+            )}
+            {efforts.length > 0 && (
+              <Dropdown
+                className="dd-dialog"
+                title="Reasoning effort"
+                value={efforts.some((r) => r.value === effort) ? effort : ""}
+                options={efforts}
+                onChange={setEffort}
+              />
+            )}
           </>
         )}
 
@@ -325,6 +409,14 @@ export function NewSessionDialog({
             onChange={(e) => setUseWorktree(e.target.checked)}
           />
           <span>Isolate in a git worktree</span>
+        </label>
+
+        <label
+          className="dialog-toggle"
+          title="The same marks as the session menu's Mark sensitive, set before the session first starts: no other agent, room or phone reads it, and under private mode it stays on local endpoints."
+        >
+          <input type="checkbox" checked={sensitive} onChange={(e) => setSensitive(e.target.checked)} />
+          <span>Sensitive (no other agent or phone can read it)</span>
         </label>
 
         {mcpCandidates.length > 0 && (
@@ -361,7 +453,7 @@ export function NewSessionDialog({
           <button
             className="primary"
             onClick={submit}
-            disabled={conductor ? !isReady("claude") : !isReady(agent)}
+            disabled={(conductor ? !isReady("claude") : !isReady(agent)) || !!typed.problem}
           >
             Create
           </button>

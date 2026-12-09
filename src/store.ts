@@ -112,6 +112,7 @@ import {
 } from "./centerViews";
 import type * as Monaco from "monaco-editor";
 import { FIRST_SETTINGS_TAB, type AnySettingsTab } from "./settingsNav";
+import { sensitiveTrust } from "./newSessionOptions";
 import { runtimeOf, type PluginDescriptor, type PluginPermission } from "./plugins/types";
 import { pluginHost } from "./plugins/host";
 import { appPluginHost } from "./plugins/app/host";
@@ -2075,7 +2076,7 @@ interface AppState {
 
   addProject: (path: string) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
-  addSession: (projectId: string, opts?: { name?: string; useWorktree?: boolean; worktreeSlug?: string | null; prompt?: string | null; agent?: AgentId; role?: SessionRole; account?: string | null; mcpServers?: string[] | null; agentTeams?: boolean; model?: string | null; provider?: string | null }) => Promise<void>;
+  addSession: (projectId: string, opts?: { name?: string; useWorktree?: boolean; worktreeSlug?: string | null; prompt?: string | null; agent?: AgentId; role?: SessionRole; account?: string | null; mcpServers?: string[] | null; agentTeams?: boolean; model?: string | null; provider?: string | null; effort?: string | null; sensitive?: boolean }) => Promise<void>;
   renameSession: (projectId: string, sessionId: string, name: string) => Promise<void>;
   /** Rename a project's display label only (not the directory on disk). */
   renameProject: (projectId: string, name: string) => Promise<void>;
@@ -3266,7 +3267,16 @@ export const useStore = create<AppState>((set, get) => {
       set({ privateMode: on });
     },
     setSessionTrust: async (sessionId, trust) => {
-      await invoke("set_session_trust", { sessionId, trust }).catch(() => {});
+      // A failed write must not show as applied: "sensitive" that Rust never stored would
+      // read as protected here while phones and other agents could still see the session.
+      const ok = await invoke("set_session_trust", { sessionId, trust }).then(
+        () => true,
+        () => false,
+      );
+      if (!ok) {
+        get().pushToast("That could not be saved. The session's marks are unchanged.", "error");
+        return;
+      }
       set((s) => ({
         projects: s.projects.map((p) => ({
           ...p,
@@ -3693,6 +3703,32 @@ export const useStore = create<AppState>((set, get) => {
         await invoke("set_session_account", { sessionId: session.id, accountId: opts.account }).catch(
           () => {},
         );
+      }
+      // Effort and "sensitive" are stored here, BEFORE the session reaches the project list:
+      // its terminal spawns once it is listed, and a spawn reads both once (effort becomes a
+      // flag; a private session is denied services and hidden from phones from its first line).
+      const effort = opts?.effort?.trim() || null;
+      if (effort) {
+        const ok = await invoke("set_session_effort", { sessionId: session.id, effort }).then(
+          () => true,
+          () => false,
+        );
+        if (ok) session.effort = effort;
+      }
+      if (opts?.sensitive) {
+        const trust = sensitiveTrust(session.effort ?? null);
+        const ok = await invoke("set_session_trust", { sessionId: session.id, trust }).then(
+          () => true,
+          () => false,
+        );
+        if (ok) {
+          Object.assign(session, { clearance: trust.clearance, silo: true, localOnly: true });
+        } else {
+          // Never start a session the person asked to be private as an ordinary one.
+          await invoke("remove_session", { projectId, sessionId: session.id }).catch(() => {});
+          get().pushToast("The session could not be marked sensitive, so it was not started.", "error");
+          return;
+        }
       }
       set((s) => ({
         projects: s.projects.map((p) =>
