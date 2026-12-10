@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.63.0 — 2026-12-10
+
 - **Added — read and edit a Lead's brief.** A Brief button in a project's Lead chat shows
   what the Lead knows about the project before it looks at the code. You can edit the
   Lead's brief, and write your own "From you" notes beside it: the Lead reads them on every
