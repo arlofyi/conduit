@@ -70,6 +70,12 @@ addresses carry the Lead's key and are kept nowhere in the window.
 `useLeadsAvailable` (in `AgentsProvider.tsx`) is what the sidebar asks before a click on a
 project's name opens a Lead. See "Where the project Lead lives" in the root `CLAUDE.md`.
 
+`BriefDialog` (the header's Brief button) shows and edits the Lead's brief and what the
+person told it ("From you"), and asks the Lead to write it again. It uses three engine
+routes Rooms does not have (`useSaveBrief`, `useSaveBriefNotes`, `useRefreshBrief` in
+`api/mutations.ts`), and `useBrief` polls while `refreshing`. Rooms' read-only `BriefTab`
+is still not mounted anywhere.
+
 ## Work
 
 `features/work/` is Rooms' task tracker (board, list, the open task, quick add with the

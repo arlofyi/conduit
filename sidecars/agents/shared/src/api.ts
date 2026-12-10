@@ -12,6 +12,7 @@ import type {
   Artifact,
   ArtifactRef,
   Brief,
+  BriefNotes,
   CatalogEntry,
   Connector,
   DirectChat,
@@ -51,6 +52,8 @@ export const routes = {
   activity: () => `${API_PREFIX}/activity`,
   directChat: (conversationId: string) => `${API_PREFIX}/direct-chats/${conversationId}`,
   brief: (projectId: string) => `${API_PREFIX}/projects/${projectId}/brief`,
+  briefNotes: (projectId: string) => `${API_PREFIX}/projects/${projectId}/brief-notes`,
+  briefRefresh: (projectId: string) => `${API_PREFIX}/projects/${projectId}/brief/refresh`,
   persona: (projectId: string) => `${API_PREFIX}/projects/${projectId}/persona`,
   agents: () => `${API_PREFIX}/agents`,
   agentDraft: () => `${API_PREFIX}/agents/draft`,
@@ -333,6 +336,17 @@ export interface MessagesResponse {
 export interface BriefResponse {
   /** Null when the project has never been messaged, so no brief exists yet. */
   brief: Brief | null;
+  /** What the person told the lead, kept beside the brief. Null when never written. */
+  notes?: BriefNotes | null;
+  /** True while the lead is writing or rewriting its brief. */
+  refreshing?: boolean;
+  /** Why the last write of the brief failed, until one succeeds. */
+  refreshFailed?: string | null;
+}
+
+/** Your version of a lead's brief, or of what you told it. */
+export interface SaveBriefBody {
+  body: string;
 }
 
 // ---- Hired agents ----

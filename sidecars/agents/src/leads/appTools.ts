@@ -30,7 +30,7 @@ import { listProjects } from "../store/projects";
 import { ConnectorNotReady } from "../connectors/connectors";
 import type { AccessOf } from "./access";
 import type { Briefs } from "./briefs";
-import { knowledgeOf } from "./knowledge";
+import { knowledgeOf, toldOf } from "./knowledge";
 import { askedPrompt, askedSystemPrompt } from "./prompts";
 import { collectText, WakeFailedError, type AppTool, type LeadRuntime } from "./runtime";
 import type { VaultDocs } from "../conduit/vaultDocs";
@@ -169,18 +169,18 @@ export function createAppTools({
     watchSession({ conversationId: reply.conversationId, speakerId: speaker.id, projectId: target.id, sessionName });
   }
 
-  /** Briefs waiting to be written, and how many are being written now. */
-  const queue: Project[] = [];
+  /** Briefs waiting to be written (a stale one is rewritten), and how many are being written now. */
+  const queue: { project: Project; stale: boolean }[] = [];
   let writing = 0;
 
   function writeNextBrief(): void {
     while (writing < BRIEFS_AT_ONCE) {
-      const project = queue.shift();
-      if (!project) return;
+      const next = queue.shift();
+      if (!next) return;
+      const { project } = next;
 
       writing += 1;
-      briefs
-        .ensure(project)
+      (next.stale ? briefs.refresh(project) : briefs.ensure(project))
         .then((brief) => logEvent(db, "brief_refreshed", null, { projectId: project.id, version: brief?.version }))
         .catch((error) => console.error(`[sidecar] could not write a brief for ${project.handle}:`, error))
         .finally(() => {
@@ -256,22 +256,30 @@ export function createAppTools({
     return answer;
   }
 
-  function queueBriefs(handles: readonly string[]): string {
+  async function queueBriefs(handles: readonly string[]): Promise<string> {
     if (handles.length > BRIEFS_PER_CALL) {
       throw new Refused(`That is ${handles.length} projects. Ask for ${BRIEFS_PER_CALL} at most in one call.`);
     }
 
     const leads = handles.map(requireLead);
-    const due = leads.filter((lead) => briefs.isDue(lead) && !queue.includes(lead));
-    const has = leads.filter((lead) => !briefs.isDue(lead));
+    const waiting = (lead: Project) => queue.some((entry) => entry.project.id === lead.id) || briefs.isWriting(lead.id);
+    const stale = new Set<string>();
+    for (const lead of leads) if (!briefs.isDue(lead) && (await briefs.isStale(lead))) stale.add(lead.id);
 
-    queue.push(...due);
+    const due = leads.filter((lead) => briefs.isDue(lead) && !waiting(lead));
+    const old = leads.filter((lead) => stale.has(lead.id) && !waiting(lead));
+    const busy = leads.filter(waiting);
+    const has = leads.filter((lead) => !briefs.isDue(lead) && !stale.has(lead.id) && !waiting(lead));
+
+    queue.push(...due.map((project) => ({ project, stale: false })), ...old.map((project) => ({ project, stale: true })));
     writeNextBrief();
 
     return [
       due.length > 0 &&
         `Started: ${list(due)}. Each takes about a minute and they are written ${BRIEFS_AT_ONCE} at a time. ` +
           "They are not ready yet. Read them with read_brief in a later reply.",
+      old.length > 0 && `Out of date, being written again: ${list(old)}. Until then read_brief gives the old one.`,
+      busy.length > 0 && `Already being written: ${list(busy)}.`,
       has.length > 0 && `Already have a brief: ${list(has)}.`,
     ]
       .filter(Boolean)
@@ -298,19 +306,25 @@ export function createAppTools({
     },
     {
       name: "write_briefs",
-      description: `Have the leads of projects that have no brief yet write theirs. It starts the work and returns at once. At most ${BRIEFS_PER_CALL} projects in one call. Each brief costs the person about a minute of model time, so ask for the ones the question needs.`,
+      description: `Have the leads of projects that have no brief yet, or an out-of-date one, write theirs. It starts the work and returns at once. At most ${BRIEFS_PER_CALL} projects in one call. Each brief costs the person about a minute of model time, so ask for the ones the question needs.`,
       input: { handles: z.array(handle).min(1) },
       step: ({ handles }) => ({ kind: "queue_briefs", subject: countOf(handles) }),
-      run: async ({ handles }) => queueBriefs(handles as string[]),
+      run: ({ handles }) => queueBriefs(handles as string[]),
     },
     {
       name: "read_brief",
-      description: "Read the whole brief of a project or a product: what its own lead knows about it. Longer than the summary you were given.",
+      description:
+        "Read the whole brief of a project or a product: what its own lead knows about it, and what the person told it. Longer than the summary you were given.",
       input: { handle },
       step: ({ handle: asked }) => ({ kind: "read_brief", subject: String(asked) }),
       run: async ({ handle: asked }) => {
         const lead = requireLead(String(asked));
-        return ledger.readBrief(lead.id)?.body ?? `@${lead.handle} has no brief yet. write_briefs starts one.`;
+        const brief = ledger.readBrief(lead.id);
+        const told = toldOf(ledger, lead);
+        const head = brief
+          ? `${brief.body}\n\n(Version ${brief.version}, written ${brief.writtenAt.slice(0, 10)}${brief.writtenBy === "user" ? ", edited by the person" : ""}.)`
+          : `@${lead.handle} has no brief yet. write_briefs starts one.`;
+        return told ? `${head}\n\n## What the person told @${lead.handle}\nThis outranks the brief where they disagree.\n\n${told}` : head;
       },
     },
   ];

@@ -74,6 +74,13 @@ describe("what a hired agent is told inside Conduit", () => {
     expect(prompts().chat).toMatch(/ask_lead puts one question to a project's Lead/);
   });
 
+  it("is told on a schedule that it can reach the Leads and have briefs written", () => {
+    // A Project Manager on a schedule once reported it could not reach any Lead while holding all three.
+    const schedule = prompts().schedule;
+    for (const tool of ["ask_lead", "read_brief", "write_briefs"]) expect(schedule).toContain(tool);
+    expect(schedule).toMatch(/reach every project's Lead from here, schedule or not/);
+  });
+
   it("is not handed the titles of docs no tool of its can read", () => {
     expect(prompts().chat).not.toContain("Quarterly plan");
     expect(prompts().chat).toContain("T-1 Todo");

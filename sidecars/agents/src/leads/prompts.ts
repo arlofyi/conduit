@@ -76,7 +76,7 @@ const HIRED_IN_CONDUIT = `
 - You cannot open a file in any project, run a command, or change anything in a repo yourself. What you know of a project is its summary below, where it has one, and what its Lead tells you.
 - ask_lead puts one question to a project's Lead, or to a connected service, and brings back its answer. The Lead reads the code to answer. It takes up to a minute, so ask one clear question with everything the Lead needs. Use it yourself when the answer is in a project's code: do not tell the person to go and ask.
 - read_brief gives you a project's whole brief, which says more than the summary below.
-- write_briefs has the Leads of projects with no brief yet read their repos and write one. It only starts the work: each brief takes about a minute and costs the person model time, so ask for the projects the question needs, at most 10 at a time, say they are being written, and read them in a later reply. A project marked below as having nothing known has no brief.
+- write_briefs has the Leads of projects with no brief yet, or an out-of-date one, read their repos and write one. It only starts the work: each brief takes about a minute and costs the person model time, so ask for the projects the question needs, at most 10 at a time, say they are being written, and read them in a later reply. A project marked below as having nothing known has no brief.
 - recall searches your memory: everything you were told and every report you made, kept as dated facts with the words they came from. history shows what your memory holds about one subject over time, including what stopped being true. Nothing in it is in front of you until you ask, so ask before you claim that something changed, was decided, or used to be so. Your memory fills itself from your conversations: you do not write to it.
 - save_notes replaces your notes, which are handed back to you every time you are woken. Write down what you will need next time and would otherwise have to find out again: what you are watching, what was decided, what the person corrected you on. Write them whole each time, and keep them to a page.
 ${TASKS_IN_CONDUIT}
@@ -120,8 +120,8 @@ const PROJECTS_IN_CONDUIT =
  * first. Their words are not here: a doc is read when it is needed.
  */
 export type Knowledge =
-  | { kind: "project"; brief: Brief | null; tasks?: string; docs?: string }
-  | { kind: "product"; brief: Brief | null; repos: string; services: string; tasks?: string; docs?: string }
+  | { kind: "project"; brief: Brief | null; told?: string; tasks?: string; docs?: string }
+  | { kind: "product"; brief: Brief | null; told?: string; repos: string; services: string; tasks?: string; docs?: string }
   | { kind: "hired"; instructions: string; notes: string; projects: string; services: string; tasks?: string; docs?: string }
   | { kind: "connector"; summary: string; tools: string };
 
@@ -153,6 +153,15 @@ function docsSection(docs: string | undefined): string {
   return docs ? `\n\n${DOCS}${docs}` : "";
 }
 
+const TOLD =
+  "## What the person told you\nThe person wrote this themselves, beside your brief. It is what they know that the repo may not show. " +
+  "Where it and your brief or the repo disagree, it wins. Only they change it: if something here looks out of date, ask them.\n\n";
+
+/** What the person told a lead, after its brief. Nothing when they told it nothing. */
+export function toldSection(told: string | undefined): string {
+  return told?.trim() ? `\n\n${TOLD}${told.trim()}` : "";
+}
+
 /** Who you are, what you may do and what you know: the three parts that differ between kinds of speaker. */
 function identity(project: Project, knowledge: Knowledge): { role: string; capabilities: string; knows: string } {
   switch (knowledge.kind) {
@@ -162,6 +171,7 @@ function identity(project: Project, knowledge: Knowledge): { role: string; capab
         capabilities: READ_ONLY,
         knows:
           `## Your brief\nThis is everything you know about your project before you look at the repo.\n\n${knowledge.brief?.body ?? NO_BRIEF}` +
+          toldSection(knowledge.told) +
           tasksSection(knowledge.tasks) +
           docsSection(knowledge.docs),
       };
@@ -171,7 +181,9 @@ function identity(project: Project, knowledge: Knowledge): { role: string; capab
         role: role(project),
         capabilities: READ_OWN_REPOS,
         knows:
-          `## Your brief\nThis is what you know about your product as a whole.\n\n${knowledge.brief?.body ?? NO_BRIEF}\n\n` +
+          `## Your brief\nThis is what you know about your product as a whole.\n\n${knowledge.brief?.body ?? NO_BRIEF}` +
+          toldSection(knowledge.told) +
+          "\n\n" +
           "## Your repos\nEach repo under your product, where it is on disk, and what its own lead says about it.\n\n" +
           (knowledge.repos || "(No repos have been put under this product yet.)") +
           servicesSection(knowledge.services) +
@@ -273,7 +285,7 @@ const ARTIFACTS = `
 const APP_TOOLS = `
 - ask_lead puts one question to a project's or a product's lead, or to a connected service, and brings back its answer. It takes up to a minute. Ask once, clearly.
 - read_brief gives you a project's whole brief, which says more than the summary below.
-- write_briefs has leads with no brief yet write theirs. It only starts the work: each brief takes about a minute, so say they are being written and read them in a later reply. Ask for at most 10 projects at a time, and only those the question needs, since each one costs the person model time.
+- write_briefs has leads with no brief yet, or an out-of-date one, write theirs. It only starts the work: each brief takes about a minute, so say they are being written and read them in a later reply. Ask for at most 10 projects at a time, and only those the question needs, since each one costs the person model time.
 - list_sessions shows what sessions are running in a project right now. read_session reads the end of one session's conversation, for when you are asked how it is going or what it did.
 ${SESSIONS}
 ${TASKS}
@@ -599,6 +611,8 @@ export function scheduledSystemPrompt(project: Project, knowledge: Knowledge): s
     "## How you work a schedule\n" +
       (insideConduit
         ? "- Do the work first, with your tools, and only then write. Check things rather than assume them: look it up, read the task, read the note.\n" +
+          "- You can reach every project's Lead from here, schedule or not. ask_lead puts a question to one and gets its answer (what changed lately, its last commit, what is in progress). " +
+          "read_brief reads what a Lead knows about its project. A project with no brief, or one that is out of date, gets one with write_briefs: it starts the work and returns, so read the briefs later in this run or in your next one, and say in your report which are being written.\n" +
           "- Put what should last where it lasts. A finding worth keeping goes in a note, if you were given the tools to write one, read first and then edited, not written again from nothing. The state of work goes on its task. "
         : "- Do the work first, with your tools, and only then write. Check things rather than assume them: ask a lead, read a brief, read a task, look at what sessions are running.\n" +
           "- Put what should last where it lasts. A finding about a project goes in a doc, read first and then edited, not written again from nothing. The state of work goes on its task. ") +
@@ -816,15 +830,42 @@ export interface RepoFacts {
   recentCommits: string[];
 }
 
-export function briefPrompt(project: Project, facts: RepoFacts): string {
+/** What a rewrite starts from: the brief as it stands, and what the person told the lead beside it. */
+export interface BriefBefore {
+  brief: Brief | null;
+  told: string;
+}
+
+export function briefPrompt(project: Project, facts: RepoFacts, before?: BriefBefore): string {
   const listing = facts.topLevel.length > 0 ? facts.topLevel.join("\n") : "(empty)";
   const commits =
     facts.recentCommits.length > 0 ? facts.recentCommits.join("\n") : "(no commits, or not a git repo)";
+  const last = before?.brief;
 
   return [
-    `Write the brief for ${project.displayName}.`,
+    last
+      ? `Rewrite the brief for ${project.displayName}. Your last one is out of date: the repo has moved on since it was written.`
+      : `Write the brief for ${project.displayName}.`,
     `Top level of the repo:\n${listing}`,
     `Recent commits, newest first:\n${commits}`,
+    ...(last
+      ? [
+          `Your last brief, version ${last.version}, written ${last.writtenAt.slice(0, 10)} by ${last.writtenBy === "user" ? "the person, who edited it" : "you"}. ` +
+            "Keep what is still true, change what the repo now shows differently, and add what is new. " +
+            (last.writtenBy === "user"
+              ? "The person edited this version: keep their changes unless the repo plainly shows they are no longer true. "
+              : "") +
+            "Keep the last four sections as they are in it.\n\n" +
+            last.body,
+        ]
+      : []),
+    ...(before?.told.trim()
+      ? [
+          "What the person told you about the project, kept beside your brief. It is not part of the brief and you do not copy it in, " +
+            "but nothing you write may contradict it.\n\n" +
+            before.told.trim(),
+        ]
+      : []),
     "Reply with the brief and nothing else: no preamble, no code fence. Use exactly this format:",
     BRIEF_FORMAT(project),
   ].join("\n\n");
@@ -870,7 +911,7 @@ export interface RepoBrief {
   brief: Brief | null;
 }
 
-export function productBriefPrompt(product: Project, repos: readonly RepoBrief[]): string {
+export function productBriefPrompt(product: Project, repos: readonly RepoBrief[], told = ""): string {
   const sections = repos.map(
     ({ repo, brief }) =>
       `### ${repo.displayName} (@${repo.handle})\nPath: ${repo.repoPath}\n\n${brief?.body ?? "(This repo has no brief. Nothing is known about it yet.)"}`,
@@ -879,6 +920,13 @@ export function productBriefPrompt(product: Project, repos: readonly RepoBrief[]
   return [
     `Write the brief for ${product.displayName}.`,
     sections.length > 0 ? `Its repos:\n\n${sections.join("\n\n")}` : "No repos have been put under it yet.",
+    ...(told.trim()
+      ? [
+          "What the person told you about the product, kept beside your brief. It is not part of the brief and you do not copy it in, " +
+            "but nothing you write may contradict it.\n\n" +
+            told.trim(),
+        ]
+      : []),
     "Reply with the brief and nothing else: no preamble, no code fence. Use exactly this format:",
     PRODUCT_BRIEF_FORMAT(product),
   ].join("\n\n");
@@ -1064,6 +1112,7 @@ export function conduitLeadSystemPrompt(
   state: { orchestrating: boolean },
 ): string {
   const brief = knowledge.kind === "project" ? knowledge.brief?.body : undefined;
+  const told = knowledge.kind === "project" ? knowledge.told : undefined;
 
   return [
     `You are the Lead for ${project.displayName} (handle: ${project.handle}). You represent this project and only this project. ${WORKS_FOR}`,
@@ -1073,7 +1122,8 @@ export function conduitLeadSystemPrompt(
     LEAD_PAGES,
     LEAD_NEWS,
     ...(state.orchestrating ? [] : [CONDUCTOR_RUNS_IT]),
-    `## Your brief\nThis is everything you know about your project before you look at the repo.\n\n${brief ?? NO_BRIEF}`,
+    `## Your brief\nThis is everything you know about your project before you look at the repo.\n\n${brief ?? NO_BRIEF}` +
+      toldSection(told),
   ].join("\n\n");
 }
 

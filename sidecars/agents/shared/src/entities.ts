@@ -255,6 +255,25 @@ export interface Brief {
 }
 
 /**
+ * What the person told a lead about its project, kept beside its brief. Only the
+ * person writes it, so a refresh of the brief never touches it. Every version is
+ * kept, like the brief's.
+ */
+export interface BriefNotes {
+  projectId: string;
+  version: number;
+  /** Empty when the person cleared it. */
+  body: string;
+  writtenAt: string;
+}
+
+/** The most a person's notes on a brief may hold. */
+export const BRIEF_NOTES_MAX_CHARS = 8_000;
+
+/** The most a brief may hold (the ledger's own cap, BRIEF_MAX_CHARS). */
+export const BRIEF_EDIT_MAX_CHARS = 16_000;
+
+/**
  * A project agent's persona: a few lines saying what this agent is and what
  * to ask it about, in the words a person would use. The gate reads it to
  * decide whether an untagged message is for this agent. It is written for

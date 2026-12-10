@@ -4479,6 +4479,19 @@ the agents engine (the Claude Agent SDK) and is shown as a chat, not a terminal.
   draws no card (`touchedSessions`). `fleet_send`'s id is in the call itself. The cards
   get Conduit's sessions through `SessionCardsContext`, provided only by `LeadView`, so a
   hired agent's chat draws none and `src/agents` still reads no Conduit store.
+- **A brief has two parts, and the person owns one of them.** The Lead's brief (`briefs`,
+  versioned, `writtenBy` lead or user) and "From you" (`brief_notes`, versioned, only the
+  person writes it). Every prompt that shows a brief shows "From you" right after it and says
+  it wins (`toldSection`), including the Conduit Lead's, an asked Lead's, `read_brief` and the
+  digests hired agents and product Leads get. A rewrite is handed both and copies neither
+  part: never let a refresh write into `brief_notes`. The window edits both through
+  `BriefDialog` (the Lead header's Brief button).
+- **A project brief goes stale by commits, not by time** (`STALE_AFTER_COMMITS`, counted
+  with `git rev-list --since` one second after `writtenAt`). A Lead's turn checks at most
+  every `STALE_CHECK_MS` and refreshes in the BACKGROUND (`refreshIfStale`): the turn answers
+  from the brief as it stands, because a rewrite is a minute of model time nobody asked to
+  wait for. A product keeps its own rule (its repo list changed). `briefs.lastFailure` is how
+  a failed rewrite reaches the dialog.
 - NOT done: the Notes tab; the Windows and Linux legs of the Rust changes have only CI
   behind them.
 - Design: `docs/superpowers/specs/2026-12-08-project-lead-design.md`; plan beside it in

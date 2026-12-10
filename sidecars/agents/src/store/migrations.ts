@@ -413,4 +413,15 @@ export const migrations: readonly Migration[] = [
   -- "Which task is this session working on" is asked whenever a session finishes.
   CREATE INDEX tasks_by_session ON tasks (session_id) WHERE session_id IS NOT NULL;
   `,
+  `
+  -- What the person told a lead about its project, beside its brief. Only the person writes it,
+  -- so a refresh of the brief never loses it. Every version is kept, like briefs.
+  CREATE TABLE brief_notes (
+    project_id  TEXT NOT NULL REFERENCES projects(id),
+    version     INTEGER NOT NULL,
+    body        TEXT NOT NULL,
+    written_at  TEXT NOT NULL,
+    PRIMARY KEY (project_id, version)
+  );
+  `,
 ];

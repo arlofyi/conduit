@@ -1,7 +1,10 @@
 import {
   API_PREFIX,
   type ActivityResponse,
+  BRIEF_EDIT_MAX_CHARS,
+  BRIEF_NOTES_MAX_CHARS,
   type BriefResponse,
+  type Project,
   type DirectChat,
   type DirectChatResponse,
   type DirectChatsResponse,
@@ -25,6 +28,24 @@ import { invalid } from "../errors";
 
 const updateDirectChatBody = z.object({ added: z.boolean() });
 const savePersonaBody = z.object({ body: z.string().trim().min(1).max(PERSONA_MAX_LENGTH) });
+const saveBriefBody = z.object({ body: z.string().trim().min(1).max(BRIEF_EDIT_MAX_CHARS) });
+/** Empty clears what you told it. */
+const saveBriefNotesBody = z.object({ body: z.string().trim().max(BRIEF_NOTES_MAX_CHARS) });
+
+/** Only a project's or a product's lead has a brief. */
+function requireBriefHolder(project: Project): Project {
+  if (project.kind !== "project" && project.kind !== "product") throw invalid("Only a project or a product has a brief.");
+  return project;
+}
+
+function briefAnswer(ctx: AppContext, project: Project): BriefResponse {
+  return {
+    brief: ctx.ledger.readBrief(project.id),
+    notes: ctx.ledger.readBriefNotes(project.id),
+    refreshing: ctx.briefs.isWriting(project.id),
+    refreshFailed: ctx.briefs.lastFailure(project.id),
+  };
+}
 
 /**
  * Brings the projects mirrored from Conduit up to date. Each read of the
@@ -86,7 +107,36 @@ export function projectRoutes(ctx: AppContext): Hono {
 
   app.get(`${API_PREFIX}/projects/:projectId/brief`, (c) => {
     const project = requireProject(ctx, c.req.param("projectId"));
-    return c.json<BriefResponse>({ brief: ctx.ledger.readBrief(project.id) });
+    return c.json<BriefResponse>(briefAnswer(ctx, project));
+  });
+
+  /** Your edit of the lead's brief. It becomes the current version; the older ones are kept. */
+  app.put(`${API_PREFIX}/projects/:projectId/brief`, async (c) => {
+    const project = requireBriefHolder(requireProject(ctx, c.req.param("projectId")));
+    const parsed = saveBriefBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) throw invalid(`A brief is 1 to ${BRIEF_EDIT_MAX_CHARS} characters.`);
+
+    ctx.ledger.writeBrief(project.id, parsed.data.body, "user");
+    return c.json<BriefResponse>(briefAnswer(ctx, project));
+  });
+
+  /** What you tell the lead, kept beside its brief. A refresh of the brief never touches it. */
+  app.put(`${API_PREFIX}/projects/:projectId/brief-notes`, async (c) => {
+    const project = requireBriefHolder(requireProject(ctx, c.req.param("projectId")));
+    const parsed = saveBriefNotesBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) throw invalid(`What you tell it is at most ${BRIEF_NOTES_MAX_CHARS} characters.`);
+
+    ctx.ledger.writeBriefNotes(project.id, parsed.data.body);
+    return c.json<BriefResponse>(briefAnswer(ctx, project));
+  });
+
+  /** Has the lead write its brief again, from its repo, now. Returns at once; the brief reads `refreshing` until done. */
+  app.post(`${API_PREFIX}/projects/:projectId/brief/refresh`, (c) => {
+    const project = requireBriefHolder(requireProject(ctx, c.req.param("projectId")));
+    ctx.briefs
+      .refresh(project)
+      .catch((error) => console.error(`[sidecar] could not refresh the brief of ${project.handle}:`, error));
+    return c.json<BriefResponse>(briefAnswer(ctx, project), 202);
   });
 
   /** Opening a persona that does not exist yet starts the lead writing one. */

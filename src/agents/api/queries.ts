@@ -97,9 +97,14 @@ export function useMessages(conversationId: string) {
   return useSWR<MessagesResponse, Error>(routes.messages(conversationId), getJson, LIVE);
 }
 
-/** Pass null to skip the request, for a sheet that is closed. */
+/** How often to look again while a lead is writing its brief. */
+const BRIEF_WRITING_POLL_MS = 2_500;
+
+/** Pass null to skip the request, for a sheet that is closed. Polls while the lead is writing it. */
 export function useBrief(projectId: string | null) {
-  return useSWR<BriefResponse, Error>(projectId && routes.brief(projectId), getJson);
+  return useSWR<BriefResponse, Error>(projectId && routes.brief(projectId), getJson, {
+    refreshInterval: (latest) => (latest?.refreshing ? BRIEF_WRITING_POLL_MS : 0),
+  });
 }
 
 /** A hired agent's instructions. Pass null to skip the request. */

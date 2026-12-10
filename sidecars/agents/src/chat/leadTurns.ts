@@ -157,6 +157,10 @@ export function createLeadTurns({ db, ledger, runtime, briefs, accessOf, appTool
         postFailedReply(turn, failure);
         return null;
       }
+    } else {
+      // A brief the repo has moved on from is written again in the background. This turn
+      // answers from the brief as it stands; a later one gets the new one.
+      briefs.refreshIfStale(project);
     }
 
     return knowledgeOf(db, ledger, project);

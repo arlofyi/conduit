@@ -18,6 +18,7 @@ import {
   type HireAgentRequest,
   type DirectChatResponse,
   type DraftResponse,
+  type BriefResponse,
   type PersonaResponse,
   type ProductResponse,
   type Project,
@@ -186,6 +187,35 @@ export function useSavePersona(projectId: string) {
     routes.persona(projectId),
     (path, { arg: body }) => sendJson<PersonaResponse>("PUT", path, { body }),
     // The answer is the saved persona, so it goes straight into the cache the view reads.
+    { populateCache: true, revalidate: false },
+  );
+}
+
+/**
+ * Your edit of a lead's brief, what you tell it beside the brief, and having it written
+ * again. Each answers with the brief as it now stands, which goes straight into the cache
+ * the brief dialog reads.
+ */
+export function useSaveBrief(projectId: string) {
+  return useSWRMutation<BriefResponse, Error, string, string>(
+    routes.brief(projectId),
+    (path, { arg: body }) => sendJson<BriefResponse>("PUT", path, { body }),
+    { populateCache: true, revalidate: false },
+  );
+}
+
+export function useSaveBriefNotes(projectId: string) {
+  return useSWRMutation<BriefResponse, Error, string, string>(
+    routes.brief(projectId),
+    (_path, { arg: body }) => sendJson<BriefResponse>("PUT", routes.briefNotes(projectId), { body }),
+    { populateCache: true, revalidate: false },
+  );
+}
+
+export function useRefreshBrief(projectId: string) {
+  return useSWRMutation<BriefResponse, Error, string>(
+    routes.brief(projectId),
+    () => sendJson<BriefResponse>("POST", routes.briefRefresh(projectId)),
     { populateCache: true, revalidate: false },
   );
 }

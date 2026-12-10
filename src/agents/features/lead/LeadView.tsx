@@ -10,6 +10,7 @@ import { MessageStream } from "@agents/features/conversation/MessageStream";
 import { ChatWithDock } from "@agents/features/dock/Dock";
 import type { LeadSession } from "./sessionCards";
 import { SessionCardsContext } from "./StartedSessions";
+import { BriefDialog } from "./BriefDialog";
 import { useLead } from "./useLead";
 
 interface LeadViewProps {
@@ -114,6 +115,7 @@ function LeadChat({ conversationId, projectId, projectName, conductorName, onRem
 
   const projectOf = useCallback((id: string): Project | undefined => (id === projectId ? project : undefined), [project, projectId]);
   const joining = useMemo(() => (project && chat?.leadStatus === "joining" ? [project] : []), [chat?.leadStatus, project]);
+  const [briefOpen, setBriefOpen] = useState(false);
 
   return (
     <>
@@ -124,6 +126,14 @@ function LeadChat({ conversationId, projectId, projectName, conductorName, onRem
         actions={
           <>
             <Badge tone="accent">Lead</Badge>
+            <Button
+              variant="secondary"
+              onClick={() => setBriefOpen(true)}
+              disabled={!project}
+              title="Read and edit what the Lead knows about this project"
+            >
+              Brief
+            </Button>
             <Button variant="secondary" onClick={onOpenWorkspace} title="Show this project's panes">
               Open workspace
             </Button>
@@ -147,6 +157,8 @@ function LeadChat({ conversationId, projectId, projectName, conductorName, onRem
 
       {/* Keyed by conversation, so each project's Lead keeps its own draft and focus. */}
       <Composer key={conversationId} conversationId={conversationId} placeholder="Message the Lead" />
+
+      {project && <BriefDialog open={briefOpen} onClose={() => setBriefOpen(false)} project={project} />}
     </>
   );
 }

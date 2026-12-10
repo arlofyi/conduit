@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { BRIEF_NOTES_MAX_CHARS } from "@rooms/shared";
 import { openMemoryDb } from "../store/db";
 import { syncProjects } from "../store/projects";
 import type { Ledger } from "./ledger";
@@ -44,5 +45,22 @@ describe("personas", () => {
 
     expect(ledger.readBrief("p1")?.body).toBe("# Arlo");
     expect(ledger.readPersona("p1")?.body).toBe("Arlo is a workspace app.");
+  });
+});
+
+describe("what the person told a lead", () => {
+  it("has none until written, keeps every version, and lives apart from the brief", () => {
+    expect(ledger.readBriefNotes("p1")).toBeNull();
+    ledger.writeBrief("p1", "# Arlo", "lead");
+    ledger.writeBriefNotes("p1", "Jev labels posts.");
+    const second = ledger.writeBriefNotes("p1", "");
+
+    expect(second.version).toBe(2);
+    expect(ledger.readBriefNotes("p1")).toMatchObject({ version: 2, body: "" });
+    expect(ledger.readBrief("p1")?.body).toBe("# Arlo");
+  });
+
+  it("refuses more than the limit", () => {
+    expect(() => ledger.writeBriefNotes("p1", "x".repeat(BRIEF_NOTES_MAX_CHARS + 1))).toThrow();
   });
 });
