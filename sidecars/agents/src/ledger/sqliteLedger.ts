@@ -1,4 +1,4 @@
-import type { Brief, Persona } from "@rooms/shared";
+import { BRIEF_NOTES_MAX_CHARS, type Brief, type BriefNotes, type Persona } from "@rooms/shared";
 import type { Db } from "../store/db";
 import { BRIEF_MAX_CHARS, BriefTooLongError, type Ledger } from "./ledger";
 
@@ -51,6 +51,35 @@ export function createSqliteLedger(db: Db): Ledger {
       ).run(brief.projectId, brief.version, brief.body, brief.writtenAt, brief.writtenBy);
 
       return brief;
+    },
+
+    readBriefNotes(projectId) {
+      const row = db
+        .prepare("SELECT * FROM brief_notes WHERE project_id = ? ORDER BY version DESC LIMIT 1")
+        .get(projectId) as Omit<BriefRow, "written_by"> | undefined;
+      return row ? { projectId: row.project_id, version: row.version, body: row.body, writtenAt: row.written_at } : null;
+    },
+
+    writeBriefNotes(projectId, body) {
+      if (body.length > BRIEF_NOTES_MAX_CHARS) {
+        throw new Error(`What you told it is ${body.length} characters. The limit is ${BRIEF_NOTES_MAX_CHARS}.`);
+      }
+
+      const notes: BriefNotes = {
+        projectId,
+        version: (this.readBriefNotes(projectId)?.version ?? 0) + 1,
+        body,
+        writtenAt: new Date().toISOString(),
+      };
+
+      db.prepare("INSERT INTO brief_notes (project_id, version, body, written_at) VALUES (?, ?, ?, ?)").run(
+        notes.projectId,
+        notes.version,
+        notes.body,
+        notes.writtenAt,
+      );
+
+      return notes;
     },
 
     readPersona(projectId) {

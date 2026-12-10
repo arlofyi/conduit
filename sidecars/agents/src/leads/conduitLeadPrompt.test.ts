@@ -76,3 +76,17 @@ describe("whether a project's chat is its Lead's", () => {
     ).toBeNull();
   });
 });
+
+describe("what the person told the Lead", () => {
+  it("follows the brief, and is said to outrank it", () => {
+    const told = conduitLeadSystemPrompt(project, { kind: "project", brief: null, told: "Jev labels every post." }, { orchestrating: true });
+    expect(told).toContain("## What the person told you");
+    expect(told).toContain("Jev labels every post.");
+    expect(told.indexOf("## Your brief")).toBeLessThan(told.indexOf("## What the person told you"));
+    expect(told).toMatch(/it wins/);
+  });
+
+  it("is left out when they told it nothing", () => {
+    expect(conduitLeadSystemPrompt(project, knowledge, { orchestrating: true })).not.toContain("What the person told you");
+  });
+});

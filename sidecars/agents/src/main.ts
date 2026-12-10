@@ -241,7 +241,7 @@ async function main(): Promise<void> {
   if (!config.embedded) void warmGate(gate, gateName);
 
   const token = newToken();
-  const app = createApp({ passThroughSecret: loadPassThroughSecret(config.dataDir), pageSecret: loadPageSecret(config.dataDir), config, db, ledger, runtime, bus, directChats, channels, personas, connectors, work, docs, scheduler, memory, browser, browserAvailability, settings, sessions, hosted, live, terminalStreams: createTerminalStreams(live), leadLinks, watchLeadNews: (projectId) => leadNews.watch(projectId), token, toolsToken: hostFiles.toolsToken });
+  const app = createApp({ passThroughSecret: loadPassThroughSecret(config.dataDir), pageSecret: loadPageSecret(config.dataDir), config, db, ledger, runtime, bus, directChats, channels, personas, briefs, connectors, work, docs, scheduler, memory, browser, browserAvailability, settings, sessions, hosted, live, terminalStreams: createTerminalStreams(live), leadLinks, watchLeadNews: (projectId) => leadNews.watch(projectId), token, toolsToken: hostFiles.toolsToken });
   const server = await listen(app, config.port);
 
   writeRuntimeFile(config.dataDir, { port: config.port, token, pid: process.pid });

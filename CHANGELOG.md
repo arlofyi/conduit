@@ -5,6 +5,19 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — read and edit a Lead's brief.** A Brief button in a project's Lead chat shows
+  what the Lead knows about the project before it looks at the code. You can edit the
+  Lead's brief, and write your own "From you" notes beside it: the Lead reads them on every
+  reply and trusts them over the brief and the code where they disagree. Rewriting the brief
+  never touches your notes. "Rewrite from the repo" has the Lead write it again now.
+- **Added — briefs that keep up with the code.** Once ten commits have landed since a
+  project's brief was written, the Lead writes it again in the background, keeping your
+  edits unless the code shows they no longer hold. Before, a brief was written once and
+  never again.
+- **Fixed — a scheduled agent that said it could not reach the Leads.** An agent you hired,
+  run on a schedule, now knows it can ask a project's Lead, read its brief, and have missing
+  or out-of-date briefs written.
+
 ## 0.62.0 — 2026-12-09
 
 - **Fixed — a Windows build that did not compile.** 0.61.0 shipped no Windows update; this release does.

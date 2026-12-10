@@ -17,12 +17,19 @@ import type { Knowledge } from "./prompts";
 export function knowledgeOf(db: Db, ledger: Ledger, project: Project): Knowledge {
   switch (project.kind) {
     case "project":
-      return { kind: "project", brief: ledger.readBrief(project.id), tasks: tasksDigest(db, project), docs: docsDigest(db, project) };
+      return {
+        kind: "project",
+        brief: ledger.readBrief(project.id),
+        told: toldOf(ledger, project),
+        tasks: tasksDigest(db, project),
+        docs: docsDigest(db, project),
+      };
 
     case "product":
       return {
         kind: "product",
         brief: ledger.readBrief(project.id),
+        told: toldOf(ledger, project),
         repos: reposDigest(db, ledger, project),
         services: servicesDigest(db),
         tasks: tasksDigest(db, project),
@@ -47,6 +54,19 @@ export function knowledgeOf(db: Db, ledger: Ledger, project: Project): Knowledge
       return { kind: "connector", summary: connector?.summary ?? "", tools: toolsDigest(connector?.tools ?? []) };
     }
   }
+}
+
+/** What the person told a lead about its project, beside its brief. Empty when they told it nothing. */
+export function toldOf(ledger: Ledger, project: Project): string {
+  return ledger.readBriefNotes(project.id)?.body.trim() ?? "";
+}
+
+/** A person's word on a project in a digest: cut short, since the whole is a read_brief away. */
+function toldLine(ledger: Ledger, project: Project, maxChars: number): string {
+  const told = toldOf(ledger, project);
+  if (!told) return "";
+  const cut = told.length > maxChars ? `${told.slice(0, maxChars).trimEnd()} (more in read_brief)` : told;
+  return `\nThe person adds: ${cut}`;
 }
 
 /** Each tool of a service on a line, marked by whether the service says it changes anything. */
@@ -138,7 +158,7 @@ export function projectsDigest(db: Db, ledger: Ledger): string {
     .map((project) => {
       const brief = ledger.readBrief(project.id);
       const summary = brief ? sectionsOf(brief.body, ["Purpose", "State"], PER_PROJECT_CHARS) : NOTHING_KNOWN;
-      return `### ${project.displayName} (@${project.handle})${placeOf(project, productOf)}\n${summary}`;
+      return `### ${project.displayName} (@${project.handle})${placeOf(project, productOf)}\n${summary}${toldLine(ledger, project, PER_PROJECT_CHARS / 2)}`;
     })
     .join("\n\n");
 }
@@ -159,7 +179,7 @@ function reposDigest(db: Db, ledger: Ledger, product: Project): string {
       const summary = brief
         ? sectionsOf(brief.body, ["Purpose", "State", "Owned surface"], PER_REPO_CHARS)
         : NOTHING_KNOWN;
-      return `### ${repo.displayName} (@${repo.handle})\nPath: ${repo.repoPath}\n${summary}`;
+      return `### ${repo.displayName} (@${repo.handle})\nPath: ${repo.repoPath}\n${summary}${toldLine(ledger, repo, PER_REPO_CHARS / 2)}`;
     })
     .join("\n\n");
 }

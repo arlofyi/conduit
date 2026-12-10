@@ -7,6 +7,7 @@ import type { Config } from "../config";
 import type { Connectors } from "../connectors/connectors";
 import type { Docs } from "../docs/docs";
 import type { Ledger } from "../ledger/ledger";
+import type { Briefs } from "../leads/briefs";
 import type { Personas } from "../leads/personas";
 import type { AgentMemory } from "../memory/agentMemory";
 import type { LeadLinks } from "../leads/conduitLead";
@@ -33,6 +34,8 @@ export interface AppContext {
   directChats: DirectChatService;
   channels: ChannelService;
   personas: Personas;
+  /** Writing and rewriting a lead's brief (leads/briefs.ts). */
+  briefs: Briefs;
   connectors: Connectors;
   /** What the pass-through's keys are derived from (connectors/passThrough.ts). */
   passThroughSecret: string;

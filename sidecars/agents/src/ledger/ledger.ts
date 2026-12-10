@@ -1,4 +1,4 @@
-import type { Brief, Persona } from "@rooms/shared";
+import type { Brief, BriefNotes, Persona } from "@rooms/shared";
 
 /**
  * The project ledger: a project's durable record, and the only memory a lead
@@ -13,6 +13,11 @@ export interface Ledger {
   readBrief(projectId: string): Brief | null;
   /** Stores a new version. Throws BriefTooLongError past the hard cap (R-LEAD-03). */
   writeBrief(projectId: string, body: string, writtenBy: Brief["writtenBy"]): Brief;
+
+  /** What the person last told the lead about its project, or null if never. */
+  readBriefNotes(projectId: string): BriefNotes | null;
+  /** Stores a new version of what the person told it. Throws past BRIEF_NOTES_MAX_CHARS. */
+  writeBriefNotes(projectId: string, body: string): BriefNotes;
 
   /** The latest persona, or null if none has been written. */
   readPersona(projectId: string): Persona | null;
