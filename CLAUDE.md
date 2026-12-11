@@ -878,6 +878,10 @@ only draws it. Products are stored in Rust (`Store.products`, `Project.product_i
 - **`product_id` is skipped when `None`** and both new fields are `#[serde(default)]`, so a
   state.json with no products in use is what an older build writes (the orphan-sweep
   rule). A project whose product is gone is drawn loose, never hidden.
+- **Sessions fold the same way, one level down** (`quietSessionIds`): stopped, parked or
+  never-started sessions sit behind an "N quiet sessions" row, per project
+  (`conduit.project.<id>.quietSessions`). A session with a status, one started this run,
+  or the one in front of the user (`globalSelectedSessionId`) is never folded.
 - **Removing a product only ungroups.** `remove_product` clears `product_id` on its
   members; a test pins that the projects survive.
 - **Now / Work / Docs are routes** (`/now`, `/work`, `/docs`), each its own page

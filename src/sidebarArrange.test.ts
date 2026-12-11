@@ -5,6 +5,7 @@ import {
   parseQuietOpen,
   productsToShow,
   projectStatus,
+  quietSessionIds,
   type ArrangeProject,
   type LiveStatuses,
 } from "./sidebarArrange";
@@ -222,5 +223,25 @@ describe("parseQuietOpen", () => {
   it("is open only for the exact stored flag", () => {
     expect(parseQuietOpen("1")).toBe(true);
     for (const raw of [null, "", "true", "{", "0"]) expect(parseQuietOpen(raw)).toBe(false);
+  });
+});
+
+describe("quietSessionIds", () => {
+  const sessions = p("a", "s1", "s2!", "s3", "s4", "s5!").sessions;
+
+  it("folds stopped and never-started sessions, keeps any started this run", () => {
+    expect(quietSessionIds(sessions, live({ s3: "idle", s4: "running" }), null)).toEqual([
+      "s1",
+      "s2",
+      "s5",
+    ]);
+  });
+
+  it("a stopped session with a stale live entry is still quiet", () => {
+    expect(quietSessionIds(sessions, live({ s2: "running" }), null)).toContain("s2");
+  });
+
+  it("never folds the session the user is looking at", () => {
+    expect(quietSessionIds(sessions, {}, "s2")).toEqual(["s1", "s3", "s4", "s5"]);
   });
 });

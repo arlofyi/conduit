@@ -194,3 +194,25 @@ export const QUIET_OPEN_KEY = "conduit.sidebar.quietOpen";
 export function parseQuietOpen(raw: string | null): boolean {
   return raw === "1";
 }
+
+/**
+ * Which of a project's sessions fold away as quiet: the project-level rule applied one
+ * level down. A session stays in view while it has a status (needs you, done, working),
+ * while its agent has started this run and not been stopped, or while it is the one the
+ * user is looking at (`keepId`), so a row never vanishes into a fold under them. Everything
+ * else (stopped, parked, never started) is quiet. Returns the ids, in the project's order.
+ */
+export function quietSessionIds(
+  sessions: readonly ArrangeSession[],
+  live: LiveStatuses,
+  keepId: string | null,
+): string[] {
+  return sessions
+    .filter(
+      (s) =>
+        s.id !== keepId &&
+        sessionStatus(s, live) === "idle" &&
+        (s.stopped || live[s.id] === undefined),
+    )
+    .map((s) => s.id);
+}

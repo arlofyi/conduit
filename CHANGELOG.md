@@ -5,6 +5,12 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.63.1 — 2026-12-11
+
+- **Changed — quiet sessions fold away inside a project.** Stopped and not-yet-started
+  sessions collapse under an "N quiet sessions" row at the end of their project, as quiet
+  projects already do. The session you are looking at never folds away.
+
 ## 0.63.0 — 2026-12-10
 
 - **Added — read and edit a Lead's brief.** A Brief button in a project's Lead chat shows
