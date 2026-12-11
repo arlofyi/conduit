@@ -7890,6 +7890,19 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
 .quiet-toggle.product-quiet {
   color: var(--text-dim);
 }
+/* A project's own quiet sessions: sized like the session rows around it, and folded with
+   them while the project is collapsed (the height belongs to `.session-row-slot`). */
+.quiet-toggle.session-quiet {
+  padding: 4px 7px;
+  color: var(--text-dim);
+  overflow: hidden;
+  transition: opacity 0.16s ease, transform 0.2s ease;
+}
+.quiet-toggle.session-quiet.collapsed-hidden {
+  opacity: 0;
+  transform: translateY(-3px);
+  pointer-events: none;
+}
 
 .product-dialog {
   width: 360px;

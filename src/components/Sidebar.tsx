@@ -35,6 +35,7 @@ import {
   openReposStart,
   parseQuietOpen,
   QUIET_OPEN_KEY,
+  quietSessionIds,
   STATUS_LABEL,
   type ProjectStatus,
   type ProductEntry,
@@ -1008,6 +1009,14 @@ function ProjectBlock({
     clearCommand();
   }, [newSessionAsked, clearCommand]);
   const [collapsed, setCollapsed] = useState(() => loadCollapsed().has(project.id));
+  // Sessions with nothing going on fold away, as quiet projects do one level up. The
+  // selector answers a string so this re-renders when the set changes, not on every hook.
+  const quietKey = useStore((s) =>
+    quietSessionIds(project.sessions, s.live, globalSelectedSessionId(s)).join("\n"),
+  );
+  const quietIds = useMemo(() => new Set(quietKey ? quietKey.split("\n") : []), [quietKey]);
+  const quietFlag = `conduit.project.${project.id}.quietSessions`;
+  const [showQuiet, setShowQuiet] = useState(() => readFlag(quietFlag, false));
   const [dragSelf, setDragSelf] = useState(false);
   const [drop, setDrop] = useState<null | "before" | "after">(null);
 
@@ -1162,9 +1171,39 @@ function ProjectBlock({
         </button>
       </div>
       <div className="session-list">
-        {project.sessions.map((s) => (
-          <SessionRow key={s.id} project={project} session={s} collapsed={collapsed} />
-        ))}
+        {project.sessions
+          .filter((s) => !quietIds.has(s.id))
+          .map((s) => (
+            <SessionRow key={s.id} project={project} session={s} collapsed={collapsed} />
+          ))}
+        {quietIds.size > 0 && (
+          <div className={`session-row-slot ${collapsed ? "collapsed" : ""}`}>
+            <button
+              className={`quiet-toggle session-quiet ${collapsed ? "collapsed-hidden" : ""}`}
+              aria-expanded={showQuiet}
+              onClick={() =>
+                setShowQuiet((v) => {
+                  writeFlag(quietFlag, !v);
+                  return !v;
+                })
+              }
+            >
+              <span>
+                {quietIds.size === 1 ? "1 quiet session" : `${quietIds.size} quiet sessions`}
+              </span>
+              <ChevronRightIcon
+                size={12}
+                className={`project-chevron ${showQuiet ? "expanded" : ""}`}
+              />
+            </button>
+          </div>
+        )}
+        {showQuiet &&
+          project.sessions
+            .filter((s) => quietIds.has(s.id))
+            .map((s) => (
+              <SessionRow key={s.id} project={project} session={s} collapsed={collapsed} />
+            ))}
         <div className={`session-row-slot ${collapsed ? "collapsed" : ""}`}>
           <button
             className={`new-session ${collapsed ? "collapsed-hidden" : ""}`}
