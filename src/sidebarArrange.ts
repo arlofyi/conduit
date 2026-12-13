@@ -1,11 +1,12 @@
 /**
- * Decides what the sidebar's project list shows. Every project appears once, in the user's
- * own order, and a project with nothing running is folded away as quiet, so the list stays
- * short however many projects there are.
+ * Decides what the sidebar's project list shows. Every project appears once: products
+ * first, then loose repos, each group in the user's own order, and a project with nothing
+ * running is folded away as quiet, so the list stays short however many projects there are.
  *
- * Status never moves a row. It used to (needs you, then done, then working), and since every
- * turn flips a session between working and done, the list reordered under the pointer on
- * every turn. Status is shown on the row instead; only folding into Quiet moves anything.
+ * Status never moves a row. It used to (needs you, then done, then working, across both
+ * kinds), and since every turn flips a session between working and done, the list
+ * reordered on every turn and a busy loose repo jumped up among the products. Status is
+ * shown on the row instead; only folding into Quiet moves anything.
  *
  * This is a VIEW. It never changes the stored project order (`reorderProject`, the
  * `project_reorder` tool).
@@ -97,7 +98,7 @@ export interface ProductEntry<P, G> {
 export type SidebarEntry<P, G = ArrangeProduct> = ProjectEntry<P> | ProductEntry<P, G>;
 
 export interface SidebarArrangement<P, G = ArrangeProduct> {
-  /** Products, and loose projects with something going on, in the user's order. */
+  /** Products, then loose projects with something going on, each in the user's order. */
   entries: SidebarEntry<P, G>[];
   /** LOOSE projects with nothing running, in the user's order. A product's idle members
    *  are its own `quietRepos`, never here. */
@@ -152,7 +153,9 @@ export function arrangeSidebar<P extends ArrangeProject, G extends ArrangeProduc
     else group.entry.quietRepos.push(project);
   });
   for (const group of groups.values()) placed.push(group);
-  placed.sort((a, b) => a.at - b.at);
+  // Two groups that never mix: products, then loose repos. Each keeps the user's order.
+  const kind = ({ entry }: { entry: SidebarEntry<P, G> }) => (entry.kind === "product" ? 0 : 1);
+  placed.sort((a, b) => kind(a) - kind(b) || a.at - b.at);
   return { entries: placed.map((x) => x.entry), quiet };
 }
 
@@ -170,6 +173,13 @@ export function productsToShow<G extends { id: string; profileId?: string | null
   const used = new Set(allProjects.map((p) => p.productId));
   const visible = new Set(visibleProjects.map((p) => p.productId));
   return products.filter((g) => visible.has(g.id) || (!used.has(g.id) && inProfile(g.profileId)));
+}
+
+/** Where the loose repos begin in `entries`, when a line belongs above them: there is at
+ *  least one, and a product is drawn before it. Else -1. */
+export function openReposStart(entries: readonly SidebarEntry<unknown, unknown>[]): number {
+  const at = entries.findIndex((e) => e.kind === "project");
+  return at > 0 ? at : -1;
 }
 
 export const QUIET_OPEN_KEY = "conduit.sidebar.quietOpen";

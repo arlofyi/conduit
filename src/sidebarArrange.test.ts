@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   arrangeSidebar,
+  openReposStart,
   parseQuietOpen,
   productsToShow,
   projectStatus,
@@ -125,7 +126,7 @@ describe("arrangeSidebar with products", () => {
 
   it("a project whose product is not known is loose", () => {
     const { entries } = arrangeSidebar([m("gone", "x", "s")], live({ s: "running" }), null, [arlo]);
-    expect(top(entries)).toEqual(["x", "[arlo]"]);
+    expect(top(entries)).toEqual(["[arlo]", "x"]);
   });
 
   it("folds a product's idle members into its quiet repos, never the top-level quiet", () => {
@@ -152,7 +153,7 @@ describe("arrangeSidebar with products", () => {
     expect(product.repos.map((r) => r.project.id)).toEqual(["dead"]);
   });
 
-  it("orders products and loose projects together by the first member's place", () => {
+  it("products first, then loose repos, each by the user's order", () => {
     const projects = [
       p("l1", "a"), // idle, started
       m("fc", "f1", "b"), // working
@@ -165,7 +166,20 @@ describe("arrangeSidebar with products", () => {
     // An empty product goes last.
     const empty = { id: "empty" };
     const { entries } = arrangeSidebar(projects, l, null, [empty, arlo, fc]);
-    expect(top(entries)).toEqual(["l1", "[fc]", "l2", "[arlo]", "l3", "[empty]"]);
+    expect(top(entries)).toEqual(["[fc]", "[arlo]", "[empty]", "l1", "l2", "l3"]);
+    expect(openReposStart(entries)).toBe(3);
+  });
+
+  it("a busy loose repo never moves up among the products", () => {
+    const projects = [p("busy", "s1"), m("arlo", "a1", "s2"), p("calm", "s3")];
+    const { entries } = arrangeSidebar(projects, live({ s1: "needsInput", s2: "idle", s3: "idle" }), null, [arlo]);
+    expect(top(entries)).toEqual(["[arlo]", "busy", "calm"]);
+  });
+
+  it("no line when there are no products, or no loose repos", () => {
+    const l = live({ a: "idle", b: "running" });
+    expect(openReposStart(arrangeSidebar([p("o", "a"), p("busy", "b")], l, null).entries)).toBe(-1);
+    expect(openReposStart(arrangeSidebar([m("arlo", "x", "b")], l, null, [arlo]).entries)).toBe(-1);
   });
 
   it("a status change never moves a row", () => {

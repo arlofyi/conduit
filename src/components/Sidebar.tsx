@@ -32,6 +32,7 @@ import { useVisibleProjects } from "../hooks/useVisibleProjects";
 import {
   arrangeSidebar,
   productsToShow,
+  openReposStart,
   parseQuietOpen,
   QUIET_OPEN_KEY,
   quietSessionIds,
@@ -286,6 +287,7 @@ export function Sidebar() {
   const route = useRoute();
   const openGlobalView = useStore((s) => s.openGlobalView);
   const setPalette = useStore((s) => s.setPalette);
+  const openStart = useMemo(() => openReposStart(entries), [entries]);
   const [quietOpen, setQuietOpen] = useState(readQuietOpen);
   const toggleQuiet = () =>
     setQuietOpen((open) => {
@@ -432,11 +434,14 @@ export function Sidebar() {
         </SectionLabel>
         {/* Keyed by project id, so a row that moves into or out of Quiet keeps its own
             state (an open rename, its collapse) instead of being rebuilt. */}
-        {entries.map((e) =>
+        {entries.map((e, i) =>
           e.kind === "product" ? (
             <ProductBlock key={e.product.id} entry={e} />
           ) : (
-            <ProjectBlock key={e.project.id} project={e.project} status={e.status} />
+            // A line between the products and the loose repos.
+            <div key={e.project.id} className={i === openStart ? "open-repos-start" : undefined}>
+              <ProjectBlock project={e.project} status={e.status} />
+            </div>
           ),
         )}
         {quiet.length > 0 && (

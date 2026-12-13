@@ -863,8 +863,9 @@ Conduit adds is making a connected service usable by the coding agents.
 `src/sidebarArrange.ts` (pure, tested) decides what the project list shows; `Sidebar.tsx`
 only draws it. Products are stored in Rust (`Store.products`, `Project.product_id`).
 
-- **The arrangement is a VIEW, and status never moves a row.** Rows keep the stored project
-  order; status is the label on the row. Sorting by status (it once did: needs you > done >
+- **The arrangement is a VIEW, and status never moves a row.** Products come first, then
+  loose repos below a line (`openReposStart`); the two never mix, and each keeps the stored
+  project order. Status is the label on the row. Sorting by status (it once did: needs you > done >
   working > idle) reordered the list on every turn, because every turn flips a session
   between working and done. Only folding into or out of Quiet moves a row. Nothing here may
   call `reorderProject`; that order is the user's, and `project_reorder` (app control) must
