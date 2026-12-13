@@ -7960,12 +7960,6 @@ span.mach-project { display: inline-flex; align-items: center; gap: 4px; cursor:
   padding-bottom: 0;
   border-bottom: 0;
 }
-/* Products above, the loose projects that are merely open below. */
-.open-repos-start {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
-}
 
 .section-hint {
   padding: 2px 7px 4px;

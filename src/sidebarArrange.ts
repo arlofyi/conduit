@@ -1,11 +1,14 @@
 /**
- * Decides what the sidebar's project list shows and in what order. Every project appears
- * once: what needs the user first, then what finished, then what is working, and a project
- * with nothing running is folded away as quiet, so the list stays short however many
- * projects there are.
+ * Decides what the sidebar's project list shows. Every project appears once, in the user's
+ * own order, and a project with nothing running is folded away as quiet, so the list stays
+ * short however many projects there are.
+ *
+ * Status never moves a row. It used to (needs you, then done, then working), and since every
+ * turn flips a session between working and done, the list reordered under the pointer on
+ * every turn. Status is shown on the row instead; only folding into Quiet moves anything.
  *
  * This is a VIEW. It never changes the stored project order (`reorderProject`, the
- * `project_reorder` tool): that order is the user's, and here it only breaks ties.
+ * `project_reorder` tool).
  *
  * Standalone on purpose: `store.ts` touches `localStorage` and the Tauri bridge at module
  * scope and cannot be imported under the node-env vitest, so the shapes below are the
@@ -85,7 +88,7 @@ export interface ProductEntry<P, G> {
   product: G;
   /** The most pressing status among ALL its members, listed or folded. */
   status: ProjectStatus;
-  /** Members with something going on, most pressing first. */
+  /** Members with something going on, in the user's order. */
   repos: ProjectEntry<P>[];
   /** The rest of its members, shown only when asked for. */
   quietRepos: P[];
@@ -94,7 +97,7 @@ export interface ProductEntry<P, G> {
 export type SidebarEntry<P, G = ArrangeProduct> = ProjectEntry<P> | ProductEntry<P, G>;
 
 export interface SidebarArrangement<P, G = ArrangeProduct> {
-  /** Products, and loose projects with something going on, most pressing first. */
+  /** Products, and loose projects with something going on, in the user's order. */
   entries: SidebarEntry<P, G>[];
   /** LOOSE projects with nothing running, in the user's order. A product's idle members
    *  are its own `quietRepos`, never here. */
@@ -105,9 +108,6 @@ export interface SidebarArrangement<P, G = ArrangeProduct> {
 function hasStartedSession(project: ArrangeProject, live: LiveStatuses): boolean {
   return project.sessions.some((s) => !s.stopped && live[s.id] !== undefined);
 }
-
-const byRank = (a: { status: ProjectStatus }, b: { status: ProjectStatus }) =>
-  STATUS_RANK[a.status] - STATUS_RANK[b.status];
 
 /**
  * `products` are the products to draw (see `productsToShow`). A project is a member when
@@ -151,17 +151,8 @@ export function arrangeSidebar<P extends ArrangeProject, G extends ArrangeProduc
     if (isKept(project, status)) group.entry.repos.push({ kind: "project", project, status });
     else group.entry.quietRepos.push(project);
   });
-  for (const group of groups.values()) {
-    // Array.prototype.sort is stable, so equal ranks keep the user's own order.
-    group.entry.repos.sort(byRank);
-    placed.push(group);
-  }
-
-  // Busy rows lead whatever they are. The idle tail is split by kind: products first, then
-  // the loose projects that are merely open, so the sidebar can rule a line between them.
-  const idleKind = ({ entry }: { entry: SidebarEntry<P, G> }) =>
-    entry.status === "idle" && entry.kind === "project" ? 1 : 0;
-  placed.sort((a, b) => byRank(a.entry, b.entry) || idleKind(a) - idleKind(b) || a.at - b.at);
+  for (const group of groups.values()) placed.push(group);
+  placed.sort((a, b) => a.at - b.at);
   return { entries: placed.map((x) => x.entry), quiet };
 }
 
@@ -179,13 +170,6 @@ export function productsToShow<G extends { id: string; profileId?: string | null
   const used = new Set(allProjects.map((p) => p.productId));
   const visible = new Set(visibleProjects.map((p) => p.productId));
   return products.filter((g) => visible.has(g.id) || (!used.has(g.id) && inProfile(g.profileId)));
-}
-
-/** Where the idle, open loose projects begin in `entries`, when a line belongs above them:
- *  there is at least one, and a product is drawn before it. Else -1. */
-export function openReposStart(entries: readonly SidebarEntry<unknown, unknown>[]): number {
-  const at = entries.findIndex((e) => e.kind === "project" && e.status === "idle");
-  return at > 0 && entries.slice(0, at).some((e) => e.kind === "product") ? at : -1;
 }
 
 export const QUIET_OPEN_KEY = "conduit.sidebar.quietOpen";
