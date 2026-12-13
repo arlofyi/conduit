@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.63.2 — 2026-12-14
+
 - **Fixed — a sidebar that reordered itself on every turn.** Projects no longer jump up
   and down as their sessions move between working and done, and a busy repo no longer moves
   up among your products. Products stay above the line and repos below it, each in your
