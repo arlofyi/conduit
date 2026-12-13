@@ -248,7 +248,6 @@ export function Sidebar() {
     () => arrangeSidebar(visibleProjects, live, selectedProjectId, shownProducts),
     [visibleProjects, live, selectedProjectId, shownProducts],
   );
-  const openStart = useMemo(() => openReposStart(entries), [entries]);
   const hireAgent = useHireAgent();
   // No engine (not in this build, or it did not start): both "+" are off and say why.
   // Their dialogs would otherwise take a name and a brief before saying it cannot work.
@@ -288,6 +287,7 @@ export function Sidebar() {
   const route = useRoute();
   const openGlobalView = useStore((s) => s.openGlobalView);
   const setPalette = useStore((s) => s.setPalette);
+  const openStart = useMemo(() => openReposStart(entries), [entries]);
   const [quietOpen, setQuietOpen] = useState(readQuietOpen);
   const toggleQuiet = () =>
     setQuietOpen((open) => {
@@ -432,13 +432,13 @@ export function Sidebar() {
         >
           Projects
         </SectionLabel>
-        {/* Keyed by project id, so a row that moves when its status changes keeps its own
+        {/* Keyed by project id, so a row that moves into or out of Quiet keeps its own
             state (an open rename, its collapse) instead of being rebuilt. */}
         {entries.map((e, i) =>
           e.kind === "product" ? (
             <ProductBlock key={e.product.id} entry={e} />
           ) : (
-            // A line between the products and the loose projects that are merely open.
+            // A line between the products and the loose repos.
             <div key={e.project.id} className={i === openStart ? "open-repos-start" : undefined}>
               <ProjectBlock project={e.project} status={e.status} />
             </div>

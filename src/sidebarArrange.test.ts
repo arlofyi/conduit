@@ -41,7 +41,7 @@ describe("arrangeSidebar", () => {
   const ids = (xs: ReturnType<typeof arrangeSidebar>["entries"]) =>
     xs.map((x) => (x.kind === "project" ? x.project.id : `[${x.product.id}]`));
 
-  it("orders needs_you, done, working, idle and keeps input order on ties", () => {
+  it("keeps the user's order whatever each project is doing", () => {
     const projects = [
       p("w1", "a"),
       p("idleStarted", "b"),
@@ -52,7 +52,7 @@ describe("arrangeSidebar", () => {
     ];
     const l = live({ a: "running", b: "idle", c: "needsInput", d: "done", e: "running", f: "needsInput" });
     const { entries, quiet } = arrangeSidebar(projects, l, null);
-    expect(ids(entries)).toEqual(["n1", "n2", "d1", "w1", "w2", "idleStarted"]);
+    expect(ids(entries)).toEqual(["w1", "idleStarted", "n1", "d1", "w2", "n2"]);
     expect(quiet).toEqual([]);
   });
 
@@ -69,7 +69,7 @@ describe("arrangeSidebar", () => {
     expect(quiet).toEqual([]);
   });
 
-  it("a started idle session keeps its project, ranked idle", () => {
+  it("a started idle session keeps its project, as idle", () => {
     const { entries } = arrangeSidebar([p("a", "s")], live({ s: "idle" }), null);
     expect(ids(entries)).toEqual(["a"]);
     expect(entries[0].status).toBe("idle");
@@ -117,8 +117,8 @@ describe("arrangeSidebar with products", () => {
     if (product.kind !== "product") throw new Error("expected a product");
     expect(product.status).toBe("needs_you");
     expect(product.repos.map((r) => [r.project.id, r.status])).toEqual([
-      ["a2", "needs_you"],
       ["a1", "working"],
+      ["a2", "needs_you"],
     ]);
     expect(product.quietRepos).toEqual([]);
     expect(quiet).toEqual([]);
@@ -126,7 +126,7 @@ describe("arrangeSidebar with products", () => {
 
   it("a project whose product is not known is loose", () => {
     const { entries } = arrangeSidebar([m("gone", "x", "s")], live({ s: "running" }), null, [arlo]);
-    expect(top(entries)).toEqual(["x", "[arlo]"]);
+    expect(top(entries)).toEqual(["[arlo]", "x"]);
   });
 
   it("folds a product's idle members into its quiet repos, never the top-level quiet", () => {
@@ -153,7 +153,7 @@ describe("arrangeSidebar with products", () => {
     expect(product.repos.map((r) => r.project.id)).toEqual(["dead"]);
   });
 
-  it("orders products and loose projects together: rank, then the first member's place", () => {
+  it("products first, then loose repos, each by the user's order", () => {
     const projects = [
       p("l1", "a"), // idle, started
       m("fc", "f1", "b"), // working
@@ -163,26 +163,30 @@ describe("arrangeSidebar with products", () => {
       p("l3", "f"), // needs you
     ];
     const l = live({ a: "idle", b: "running", c: "running", d: "idle", e: "idle", f: "needsInput" });
-    // An empty product goes last, after every idle row.
+    // An empty product goes last.
     const empty = { id: "empty" };
     const { entries } = arrangeSidebar(projects, l, null, [empty, arlo, fc]);
-    expect(top(entries)).toEqual(["l3", "[fc]", "l2", "[arlo]", "[empty]", "l1"]);
-  });
-
-  it("among idle rows, products come before open loose projects", () => {
-    // Busy rows still lead whatever they are; only the idle tail is split by kind.
-    const projects = [p("open1", "a"), m("arlo", "a1"), p("busy", "b"), p("open2", "c")];
-    const l = live({ a: "idle", b: "running", c: "idle" });
-    const { entries } = arrangeSidebar(projects, l, null, [arlo, fc]);
-    expect(top(entries)).toEqual(["busy", "[arlo]", "[fc]", "open1", "open2"]);
+    expect(top(entries)).toEqual(["[fc]", "[arlo]", "[empty]", "l1", "l2", "l3"]);
     expect(openReposStart(entries)).toBe(3);
   });
 
-  it("no line above open projects when no product is drawn before them", () => {
+  it("a busy loose repo never moves up among the products", () => {
+    const projects = [p("busy", "s1"), m("arlo", "a1", "s2"), p("calm", "s3")];
+    const { entries } = arrangeSidebar(projects, live({ s1: "needsInput", s2: "idle", s3: "idle" }), null, [arlo]);
+    expect(top(entries)).toEqual(["[arlo]", "busy", "calm"]);
+  });
+
+  it("no line when there are no products, or no loose repos", () => {
     const l = live({ a: "idle", b: "running" });
-    expect(openReposStart(arrangeSidebar([p("o", "a")], l, null).entries)).toBe(-1);
-    expect(openReposStart(arrangeSidebar([p("busy", "b"), p("o", "a")], l, null).entries)).toBe(-1);
+    expect(openReposStart(arrangeSidebar([p("o", "a"), p("busy", "b")], l, null).entries)).toBe(-1);
     expect(openReposStart(arrangeSidebar([m("arlo", "x", "b")], l, null, [arlo]).entries)).toBe(-1);
+  });
+
+  it("a status change never moves a row", () => {
+    const projects = [p("a", "s1"), m("arlo", "a1", "s2"), p("b", "s3")];
+    const before = arrangeSidebar(projects, live({ s1: "running", s2: "running", s3: "running" }), null, [arlo]);
+    const after = arrangeSidebar(projects, live({ s1: "done", s2: "needsInput", s3: "running" }), null, [arlo]);
+    expect(top(after.entries)).toEqual(top(before.entries));
   });
 
   it("every project appears exactly once across entries, repos, quiet repos and quiet", () => {
