@@ -1,6 +1,7 @@
 import { OpenInApp } from "./viewers/OpenInApp";
 import { MediaView } from "./viewers/MediaView";
 import { PdfView } from "./viewers/PdfView";
+import { DocxView, XlsxView } from "./viewers/OfficeViews";
 import { fileKind } from "./fileKind";
 import { renderMermaidIn } from "../mermaidRender";
 import { svgDataUrl, useLightbox } from "../lightbox";
@@ -319,6 +320,8 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
 
       {!isNote && isImage && image && <img className="docs-image-view" src={image} alt={displayName(path)} />}
       {fileKind(path) === "pdf" && <PdfView path={path} page={pageOf(heading)} />}
+      {fileKind(path) === "docx" && <DocxView path={path} />}
+      {fileKind(path) === "xlsx" && <XlsxView path={path} />}
       {(fileKind(path) === "audio" || fileKind(path) === "video") && (
         <MediaView path={path} kind={fileKind(path) as "audio" | "video"} />
       )}

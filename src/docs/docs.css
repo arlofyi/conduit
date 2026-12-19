@@ -1720,3 +1720,21 @@ button.docs-mode:hover {
 .docs-pdf-text ::selection {
   background: color-mix(in srgb, var(--accent) 35%, transparent);
 }
+
+/* ---------- Word and Excel ---------- */
+
+.docs-office {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+.docs-office-body {
+  flex: 1;
+  overflow: auto;
+  padding: 16px 24px;
+}
+.docs-xlsx-cell {
+  padding: 3px 6px;
+  white-space: nowrap;
+}
