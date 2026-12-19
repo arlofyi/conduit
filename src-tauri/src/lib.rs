@@ -69,6 +69,7 @@ mod machines;
 mod machines_mcp;
 mod memory_scope;
 mod memory_settings;
+mod memory_store;
 mod menu;
 mod mobile_devices;
 mod notify;

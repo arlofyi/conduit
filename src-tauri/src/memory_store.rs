@@ -1,0 +1,710 @@
+//! One scope's ledger (memory spec 6.4): an append-only SQLite file, `ledger.db`, beside
+//! a `blobs/` folder of texts kept by their SHA-256.
+//!
+//! - **Append only, by trigger.** `UPDATE` on `record`, `source`, `cite` and `link` aborts,
+//!   and so does `DELETE` unless a `tombstone` row names the record. A correction is a new
+//!   record that `supersedes`; a withdrawal one that `retracts`.
+//! - **Purge is the one way content leaves** (`Ledger::purge`): tombstone first (who, a
+//!   reason class, never content), then the row with its cites and links, then each blob
+//!   no other record names, then a checkpoint and `VACUUM`.
+//! - Files are created 0600 and folders 0700. One connection per ledger behind a mutex: an
+//!   append and its cites and links are one transaction.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS source   (id TEXT PRIMARY KEY, kind TEXT NOT NULL, bytes INTEGER NOT NULL,
+                       has_blob INTEGER NOT NULL, first_seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sighting (source_id TEXT NOT NULL, root TEXT NOT NULL, rel_path TEXT NOT NULL,
+                       seen_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS record   (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                       kind TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+                       data TEXT NOT NULL DEFAULT '{}', privacy TEXT NOT NULL, class TEXT NOT NULL,
+                       integrity TEXT NOT NULL, origin_kind TEXT NOT NULL, origin_id TEXT,
+                       origin_agent TEXT, parent_session TEXT, recorded_at INTEGER NOT NULL,
+                       valid_from INTEGER, supersedes TEXT, retracts TEXT);
+CREATE TABLE IF NOT EXISTS cite     (record_id TEXT NOT NULL, source_id TEXT, locator TEXT,
+                       file_path TEXT, commit_id TEXT);
+CREATE TABLE IF NOT EXISTS link     (from_id TEXT NOT NULL, rel TEXT NOT NULL, to_ref TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tombstone(record_id TEXT PRIMARY KEY, purged_at INTEGER NOT NULL, by TEXT NOT NULL,
+                       reason TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS cite_record ON cite(record_id);
+CREATE INDEX IF NOT EXISTS cite_path ON cite(file_path);
+CREATE INDEX IF NOT EXISTS cite_commit ON cite(commit_id);
+CREATE INDEX IF NOT EXISTS link_from ON link(from_id);
+CREATE INDEX IF NOT EXISTS record_supersedes ON record(supersedes);
+CREATE INDEX IF NOT EXISTS record_retracts ON record(retracts);
+CREATE INDEX IF NOT EXISTS record_type ON record(type);
+CREATE TRIGGER IF NOT EXISTS record_no_update BEFORE UPDATE ON record
+  BEGIN SELECT RAISE(ABORT, 'the ledger is append only'); END;
+CREATE TRIGGER IF NOT EXISTS source_no_update BEFORE UPDATE ON source
+  BEGIN SELECT RAISE(ABORT, 'the ledger is append only'); END;
+CREATE TRIGGER IF NOT EXISTS cite_no_update BEFORE UPDATE ON cite
+  BEGIN SELECT RAISE(ABORT, 'the ledger is append only'); END;
+CREATE TRIGGER IF NOT EXISTS link_no_update BEFORE UPDATE ON link
+  BEGIN SELECT RAISE(ABORT, 'the ledger is append only'); END;
+CREATE TRIGGER IF NOT EXISTS record_no_delete BEFORE DELETE ON record
+  WHEN NOT EXISTS (SELECT 1 FROM tombstone WHERE record_id = OLD.id)
+  BEGIN SELECT RAISE(ABORT, 'the ledger is append only'); END;
+CREATE TRIGGER IF NOT EXISTS cite_no_delete BEFORE DELETE ON cite
+  WHEN NOT EXISTS (SELECT 1 FROM tombstone WHERE record_id = OLD.record_id)
+  BEGIN SELECT RAISE(ABORT, 'the ledger is append only'); END;
+CREATE TRIGGER IF NOT EXISTS link_no_delete BEFORE DELETE ON link
+  WHEN NOT EXISTS (SELECT 1 FROM tombstone WHERE record_id = OLD.from_id)
+  BEGIN SELECT RAISE(ABORT, 'the ledger is append only'); END;
+CREATE TRIGGER IF NOT EXISTS source_no_delete BEFORE DELETE ON source
+  BEGIN SELECT RAISE(ABORT, 'the ledger is append only'); END;
+";
+
+macro_rules! label {
+    ($name:ident { $($variant:ident => $word:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+        #[serde(rename_all = "camelCase")]
+        pub enum $name { $($variant),+ }
+        impl $name {
+            pub fn as_str(&self) -> &'static str {
+                match self { $($name::$variant => $word),+ }
+            }
+            /// An unknown word reads as the most cautious value: the first variant.
+            fn from_word(s: &str) -> $name {
+                match s { $($word => $name::$variant,)+ _ => label!(@first $($name::$variant),+) }
+            }
+        }
+    };
+    (@first $first:expr $(, $rest:expr)*) => { $first };
+}
+
+label!(Privacy { Sealed => "sealed", Shared => "shared" });
+label!(Class { Model => "model", Rule => "rule", Found => "found" });
+label!(Integrity {
+    External => "external",
+    Agent => "agent",
+    System => "system",
+    Reviewed => "reviewed",
+    Human => "human",
+});
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Origin {
+    pub kind: String,
+    pub id: Option<String>,
+    pub agent: Option<String>,
+    pub parent_session: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cite {
+    pub source_id: Option<String>,
+    pub locator: Option<String>,
+    pub file_path: Option<String>,
+    pub commit_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewRecord {
+    pub kind: String,
+    pub type_: String,
+    pub body: String,
+    pub data: serde_json::Value,
+    pub privacy: Privacy,
+    pub class: Class,
+    pub integrity: Integrity,
+    pub origin: Origin,
+    pub recorded_at: i64,
+    pub valid_from: Option<i64>,
+    pub supersedes: Option<String>,
+    pub retracts: Option<String>,
+    pub cites: Vec<Cite>,
+    /// (rel, to_ref)
+    pub links: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    pub seq: i64,
+    pub id: String,
+    pub kind: String,
+    #[serde(rename = "type")]
+    pub type_: String,
+    pub body: String,
+    pub data: serde_json::Value,
+    pub privacy: Privacy,
+    pub class: Class,
+    pub integrity: Integrity,
+    pub origin: Origin,
+    pub recorded_at: i64,
+    pub valid_from: Option<i64>,
+    pub supersedes: Option<String>,
+    pub retracts: Option<String>,
+    pub cites: Vec<Cite>,
+    pub links: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Query {
+    /// Empty: every type.
+    pub types: Vec<String>,
+    /// Only records with a higher `seq`.
+    pub after_seq: Option<i64>,
+    /// Only records with a cite naming exactly this path.
+    pub file_path: Option<String>,
+    pub limit: usize,
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn is_hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Create `dir` (and missing parents) 0700.
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+pub struct Ledger {
+    dir: PathBuf,
+    conn: Mutex<Connection>,
+}
+
+impl Ledger {
+    pub fn open(dir: &Path) -> Result<Ledger, String> {
+        private_dir(dir).map_err(|e| e.to_string())?;
+        let db = dir.join("ledger.db");
+        if !db.exists() {
+            // Created 0600 before SQLite opens it; its -wal and -shm take the same mode.
+            let mut o = fs::OpenOptions::new();
+            o.write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                o.mode(0o600);
+            }
+            o.open(&db).map_err(|e| e.to_string())?;
+        }
+        let conn = Connection::open(&db).map_err(|e| e.to_string())?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| e.to_string())?;
+        conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+        Ok(Ledger {
+            dir: dir.to_path_buf(),
+            conn: Mutex::new(conn),
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Append one record with its cites and links, in one transaction. Answers its new id.
+    pub fn append(&self, r: &NewRecord) -> Result<String, String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO record (id, kind, type, body, data, privacy, class, integrity,
+               origin_kind, origin_id, origin_agent, parent_session, recorded_at, valid_from,
+               supersedes, retracts)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            params![
+                id,
+                r.kind,
+                r.type_,
+                r.body,
+                r.data.to_string(),
+                r.privacy.as_str(),
+                r.class.as_str(),
+                r.integrity.as_str(),
+                r.origin.kind,
+                r.origin.id,
+                r.origin.agent,
+                r.origin.parent_session,
+                r.recorded_at,
+                r.valid_from,
+                r.supersedes,
+                r.retracts,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        for c in &r.cites {
+            tx.execute(
+                "INSERT INTO cite (record_id, source_id, locator, file_path, commit_id)
+                 VALUES (?1,?2,?3,?4,?5)",
+                params![id, c.source_id, c.locator, c.file_path, c.commit_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        for (rel, to) in &r.links {
+            tx.execute(
+                "INSERT INTO link (from_id, rel, to_ref) VALUES (?1,?2,?3)",
+                params![id, rel, to],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    fn blob_path(&self, hash: &str) -> PathBuf {
+        self.dir.join("blobs").join(&hash[..2]).join(hash)
+    }
+
+    /// Keep `bytes` under their SHA-256 and answer the hash. Stored once.
+    pub fn put_blob(&self, bytes: &[u8]) -> Result<String, String> {
+        let hash = sha256_hex(bytes);
+        let path = self.blob_path(&hash);
+        if !path.exists() {
+            private_dir(path.parent().expect("blob has a folder")).map_err(|e| e.to_string())?;
+            let mut tmp = path.as_os_str().to_owned();
+            tmp.push(format!(".{}", uuid::Uuid::new_v4().simple()));
+            let tmp = PathBuf::from(tmp);
+            crate::machines::write_private(&tmp, bytes, 0o600).map_err(|e| e.to_string())?;
+            fs::rename(&tmp, &path).map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                e.to_string()
+            })?;
+        }
+        Ok(hash)
+    }
+
+    /// A kept text, by hash. Only a lowercase 64-hex name is ever looked up.
+    pub fn blob(&self, hash: &str) -> Option<Vec<u8>> {
+        if !is_hash(hash) {
+            return None;
+        }
+        fs::read(self.blob_path(hash)).ok()
+    }
+
+    fn read_row(conn: &Connection, row: &rusqlite::Row) -> rusqlite::Result<Record> {
+        let id: String = row.get(1)?;
+        let data: String = row.get(5)?;
+        let privacy: String = row.get(6)?;
+        let class: String = row.get(7)?;
+        let integrity: String = row.get(8)?;
+        let mut cites = Vec::new();
+        let mut stmt = conn.prepare_cached(
+            "SELECT source_id, locator, file_path, commit_id FROM cite WHERE record_id=?1 ORDER BY rowid",
+        )?;
+        for c in stmt.query_map([&id], |r| {
+            Ok(Cite {
+                source_id: r.get(0)?,
+                locator: r.get(1)?,
+                file_path: r.get(2)?,
+                commit_id: r.get(3)?,
+            })
+        })? {
+            cites.push(c?);
+        }
+        let mut links = Vec::new();
+        let mut stmt =
+            conn.prepare_cached("SELECT rel, to_ref FROM link WHERE from_id=?1 ORDER BY rowid")?;
+        for l in stmt.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            links.push(l?);
+        }
+        Ok(Record {
+            seq: row.get(0)?,
+            id,
+            kind: row.get(2)?,
+            type_: row.get(3)?,
+            body: row.get(4)?,
+            data: serde_json::from_str(&data).unwrap_or(serde_json::Value::Null),
+            privacy: Privacy::from_word(&privacy),
+            class: Class::from_word(&class),
+            integrity: Integrity::from_word(&integrity),
+            origin: Origin {
+                kind: row.get(9)?,
+                id: row.get(10)?,
+                agent: row.get(11)?,
+                parent_session: row.get(12)?,
+            },
+            recorded_at: row.get(13)?,
+            valid_from: row.get(14)?,
+            supersedes: row.get(15)?,
+            retracts: row.get(16)?,
+            cites,
+            links,
+        })
+    }
+
+    const COLUMNS: &'static str = "seq, id, kind, type, body, data, privacy, class, integrity,
+        origin_kind, origin_id, origin_agent, parent_session, recorded_at, valid_from,
+        supersedes, retracts";
+
+    /// Records matching `q`, newest first. A read error answers an empty list.
+    pub fn list(&self, q: &Query) -> Vec<Record> {
+        let conn = self.conn();
+        let mut sql = format!("SELECT {} FROM record WHERE 1=1", Self::COLUMNS);
+        let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        if !q.types.is_empty() {
+            let marks: Vec<String> = q
+                .types
+                .iter()
+                .map(|t| {
+                    args.push(Box::new(t.clone()));
+                    format!("?{}", args.len())
+                })
+                .collect();
+            sql.push_str(&format!(" AND type IN ({})", marks.join(",")));
+        }
+        if let Some(after) = q.after_seq {
+            args.push(Box::new(after));
+            sql.push_str(&format!(" AND seq > ?{}", args.len()));
+        }
+        if let Some(path) = &q.file_path {
+            args.push(Box::new(path.clone()));
+            sql.push_str(&format!(
+                " AND id IN (SELECT record_id FROM cite WHERE file_path = ?{})",
+                args.len()
+            ));
+        }
+        args.push(Box::new(q.limit.min(i64::MAX as usize) as i64));
+        sql.push_str(&format!(" ORDER BY seq DESC LIMIT ?{}", args.len()));
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return Vec::new();
+        };
+        let refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+        let rows = stmt.query_map(refs.as_slice(), |row| Self::read_row(&conn, row));
+        match rows {
+            Ok(rows) => rows.filter_map(Result::ok).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<Record> {
+        let conn = self.conn();
+        conn.query_row(
+            &format!("SELECT {} FROM record WHERE id=?1", Self::COLUMNS),
+            [id],
+            |row| Self::read_row(&conn, row),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    /// Whether a later record supersedes or retracts `id`.
+    pub fn is_closed(&self, id: &str) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM record WHERE supersedes=?1 OR retracts=?1)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+    }
+
+    /// Remove a record for good. `reason` is a class of reason, never content.
+    pub fn purge(&self, id: &str, by: &str, reason: &str) -> Result<(), String> {
+        let mut conn = self.conn();
+        let data: Option<String> = conn
+            .query_row("SELECT data FROM record WHERE id=?1", [id], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(data) = data else {
+            return Err("There is no such record.".into());
+        };
+        let data: serde_json::Value = serde_json::from_str(&data).unwrap_or_default();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR IGNORE INTO tombstone (record_id, purged_at, by, reason) VALUES (?1,?2,?3,?4)",
+            params![id, now_ms(), by, reason],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM cite WHERE record_id=?1", [id])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM link WHERE from_id=?1", [id])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM record WHERE id=?1", [id])
+            .map_err(|e| e.to_string())?;
+        let mut orphans = Vec::new();
+        for key in ["before", "after"] {
+            let Some(hash) = data
+                .get(key)
+                .and_then(|v| v.as_str())
+                .filter(|h| is_hash(h))
+            else {
+                continue;
+            };
+            let named: bool = tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM record WHERE json_extract(data,'$.before')=?1
+                       OR json_extract(data,'$.after')=?1)",
+                    [hash],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if !named {
+                orphans.push(hash.to_string());
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        for h in orphans {
+            let _ = fs::remove_file(self.blob_path(&h));
+        }
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+        Ok(())
+    }
+
+    /// Bytes on disk: the database and its blobs.
+    pub fn bytes_on_disk(&self) -> u64 {
+        fn walk(p: &Path) -> u64 {
+            let Ok(rd) = fs::read_dir(p) else { return 0 };
+            rd.filter_map(Result::ok)
+                .map(|e| match e.metadata() {
+                    Ok(m) if m.is_dir() => walk(&e.path()),
+                    Ok(m) => m.len(),
+                    Err(_) => 0,
+                })
+                .sum()
+        }
+        walk(&self.dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp() -> PathBuf {
+        std::env::temp_dir().join(format!("ledger-{}", uuid::Uuid::new_v4().simple()))
+    }
+
+    fn event(body: &str) -> NewRecord {
+        NewRecord {
+            kind: "event".into(),
+            type_: "file.edited".into(),
+            body: body.into(),
+            data: serde_json::json!({}),
+            privacy: Privacy::Shared,
+            class: Class::Found,
+            integrity: Integrity::System,
+            origin: Origin {
+                kind: "conduit".into(),
+                id: Some("s1".into()),
+                agent: Some("claude".into()),
+                parent_session: None,
+            },
+            recorded_at: 1,
+            valid_from: None,
+            supersedes: None,
+            retracts: None,
+            cites: vec![Cite {
+                file_path: Some(format!("src/{body}.rs")),
+                ..Default::default()
+            }],
+            links: vec![("session".into(), "session:s1".into())],
+        }
+    }
+
+    #[test]
+    fn append_then_list_returns_it_newest_first() {
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        let a = l.append(&event("a")).unwrap();
+        let b = l.append(&event("b")).unwrap();
+        let all = l.list(&Query {
+            limit: 10,
+            ..Default::default()
+        });
+        assert_eq!(
+            all.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+            vec![b.clone(), a]
+        );
+        assert_eq!(all[0].cites[0].file_path.as_deref(), Some("src/b.rs"));
+        assert_eq!(
+            all[0].links,
+            vec![("session".to_string(), "session:s1".to_string())]
+        );
+        let one = l.list(&Query {
+            file_path: Some("src/b.rs".into()),
+            limit: 10,
+            ..Default::default()
+        });
+        assert_eq!(one.len(), 1);
+        assert_eq!(l.get(&b).unwrap().body, "b");
+        let after = l.list(&Query {
+            after_seq: Some(all[1].seq),
+            limit: 10,
+            ..Default::default()
+        });
+        assert_eq!(after.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_database_refuses_update_and_delete() {
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        l.append(&event("a")).unwrap();
+        let raw = rusqlite::Connection::open(dir.join("ledger.db")).unwrap();
+        assert!(raw.execute("UPDATE record SET body='x'", []).is_err());
+        assert!(raw.execute("DELETE FROM record", []).is_err());
+        assert!(raw.execute("DELETE FROM cite", []).is_err());
+        assert!(raw.execute("UPDATE link SET rel='x'", []).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_superseding_record_closes_the_old_one() {
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        let a = l.append(&event("a")).unwrap();
+        assert!(!l.is_closed(&a));
+        let mut b = event("b");
+        b.supersedes = Some(a.clone());
+        let b = l.append(&b).unwrap();
+        assert!(l.is_closed(&a));
+        assert!(!l.is_closed(&b));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_blob_is_stored_once_under_its_hash_and_bad_names_read_nothing() {
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        let h = l.put_blob(b"hello").unwrap();
+        assert_eq!(
+            h,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        assert_eq!(l.put_blob(b"hello").unwrap(), h);
+        assert_eq!(l.blob(&h).as_deref(), Some(&b"hello"[..]));
+        assert!(dir.join("blobs").join("2c").join(&h).exists());
+        assert_eq!(l.blob("../../x"), None);
+        assert_eq!(l.blob(&h.to_uppercase()), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_removes_the_row_and_its_uncited_blob_and_leaves_a_tombstone() {
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        let kept = l.put_blob(b"shared").unwrap();
+        let gone = l.put_blob(b"secret").unwrap();
+        let mut a = event("a");
+        a.data = serde_json::json!({"before": kept, "after": gone});
+        let a = l.append(&a).unwrap();
+        let mut b = event("b");
+        b.data = serde_json::json!({"before": null, "after": kept});
+        let b = l.append(&b).unwrap();
+        l.purge(&a, "person", "secret").unwrap();
+        assert!(l.get(&a).is_none());
+        assert!(l.get(&b).is_some());
+        assert_eq!(l.blob(&gone), None);
+        assert!(l.blob(&kept).is_some());
+        let raw = rusqlite::Connection::open(dir.join("ledger.db")).unwrap();
+        let (by, reason): (String, String) = raw
+            .query_row(
+                "SELECT by, reason FROM tombstone WHERE record_id=?1",
+                [&a],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((by.as_str(), reason.as_str()), ("person", "secret"));
+        let cites: i64 = raw
+            .query_row("SELECT count(*) FROM cite WHERE record_id=?1", [&a], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(cites, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn it_survives_reopen() {
+        let dir = tmp();
+        let id = Ledger::open(&dir).unwrap().append(&event("a")).unwrap();
+        let l = Ledger::open(&dir).unwrap();
+        assert_eq!(l.get(&id).unwrap().body, "a");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        let h = l.put_blob(b"x").unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir.join("ledger.db")), 0o600);
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("blobs").join(&h[..2]).join(&h)), 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_threads_appending_lose_nothing() {
+        let dir = tmp();
+        let l = std::sync::Arc::new(Ledger::open(&dir).unwrap());
+        let hs: Vec<_> = (0..2)
+            .map(|t| {
+                let l = l.clone();
+                std::thread::spawn(move || {
+                    for i in 0..200 {
+                        l.append(&event(&format!("t{t}-{i}"))).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        let all = l.list(&Query {
+            limit: 1000,
+            ..Default::default()
+        });
+        assert_eq!(all.len(), 400);
+        for t in 0..2 {
+            let mine: Vec<_> = all
+                .iter()
+                .rev()
+                .filter(|r| r.body.starts_with(&format!("t{t}-")))
+                .map(|r| r.body.clone())
+                .collect();
+            let want: Vec<_> = (0..200).map(|i| format!("t{t}-{i}")).collect();
+            assert_eq!(mine, want);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
