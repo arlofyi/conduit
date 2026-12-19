@@ -4830,11 +4830,12 @@ pub fn run() {
             if let Some(memory) = memory::installed() {
                 let (s1, s2) = (store.clone(), store.clone());
                 memory.set_namer(memory::Namer {
+                    // A session that is private now has no name on any page (spec 6.7).
                     session: Arc::new(move |id: &str| {
                         s1.list().iter().find_map(|p| {
                             p.sessions
                                 .iter()
-                                .find(|s| s.id == id)
+                                .find(|s| s.id == id && !(s.silo || s.local_only))
                                 .map(|s| s.name.clone())
                         })
                     }),
