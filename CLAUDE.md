@@ -650,7 +650,10 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   caller kinds write with nobody watching; the journal and `restore` are what stand in
   for an approval. A restore is itself journalled, so it can be undone, and never brings
   back a note that was deleted. A copy is found by an id that must be hex: the id names
-  a file.
+  a file. The memory ledger records the same writes with both texts and no cap
+  (`docs_mcp::Log`, "Where memory lives"); Docs → What changed reads the ledger, and
+  Settings → Docs keeps the journal's list ("Earlier agent changes") so writes from before
+  the ledger can still be restored (`journalList.seam.test.ts`).
 - After a write the server refreshes the index and emits `vault-changed` (the open note
   follows as for any outside change) and `docs-agent-wrote` (the toast).
 - **`docs-agent-wrote` is heard in `App.tsx`, main window only, never on the Docs page.**
