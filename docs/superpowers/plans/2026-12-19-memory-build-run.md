@@ -23,7 +23,7 @@ Keep this table true. Change it in the same commit as the work it describes.
 | 2. Tiers and views | `2026-12-19-memory-stage-2-tiers-and-views.md` | `feat/memory-tiers-views` | Built and reviewed; fix pass `4d2911c..1507757`, checks green 2026-12-19. Built, not verified live. |
 | 3. Every agent | not written | | Waiting for the owner: local-only on an agent with no local model (asked 2026-12-19) |
 | 4. Memory engine | not written | | Not started |
-| 5. Viewers | `2026-12-19-memory-stage-5-viewers.md` | `feat/memory-viewers` | Built while stage 3 waits for the owner: plan written and checked by a builder; building |
+| 5. Viewers | `2026-12-19-memory-stage-5-viewers.md` | `feat/memory-viewers` | Built and reviewed; fix pass `0051950`, checks green 2026-12-19. Built, not verified live. Built while stage 3 waits for the owner. |
 | 6. Ingestion | not written | | Not started |
 
 Nothing is pushed. `main` is `d980430` and `docs/memory-redesign` is `d865d3b`. Neither moves in this run.
@@ -153,5 +153,7 @@ Each plan ends with `## As built`, written when its stage's final review is clea
 | 0 | Two builder's rulings not yet answered | See the last two rows of "Where the code differs" above. |
 | 1 | Live check: What changed | In the dev build, have an agent write a note through the vault tools; open Docs, What changed; check the row, the diff, Keep and Undo; then Settings → Docs → Earlier agent changes still lists older writes. |
 | 2 | Live check: memory review | In the dev build: have a Claude session record a decision (`memory_record`) and end it; in Docs → What changed accept the bundle; open the project's memory folder from the vault menu and read `_conduit/Decisions.md`; edit that page and see the correction; mark a session sensitive, record in it, and promote one record by hand; open Settings → Memory. |
+| 5 | Live check: Docs viewers | In the dev build, in a test vault: open a PDF (scroll, zoom, select text, `[[x.pdf#page=3]]`, "Add a note for this page"), a Word file (headings, numbered list, a table with merged cells), an Excel file (sheet tabs), audio and video, a Mermaid note in Reading mode (click a diagram; a diagram with a `click … href` link must not leave the app), a CSV (edit a cell, a multi-line cell, add a row, close the tab mid-edit, then check the file with `git diff`), an Obsidian-made `.canvas` (move a card, edit text, click a file card), an unedited CSV and canvas (must stay unchanged on disk), and "Open in default app". Then a PDF with a JPEG 2000 image: if it does not draw, decide whether to allow `'wasm-unsafe-eval'`. |
+| 5 | Word reading uses docx-preview, not mammoth | mammoth brings `argparse` (PSF-2.0), outside the run's licence list. Say if PSF-2.0 is acceptable; mammoth gives cleaner semantic HTML. |
 | all | Root disk | It filled during the stage 1 build (167 MB free); the build cache was trimmed. Keep an eye on free space. |
 | all | Not decided | Who else builds this, and whether Uzair has seen the design. |

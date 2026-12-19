@@ -670,21 +670,33 @@ with Rust); viewers live in `src/docs/viewers/` with their rules beside them.
   note's save, autosave, flushes, conflict bar and outside-change verdicts apply unchanged.
   Opening never touches the document. A file that would not come back byte for byte
   (`csv.canEdit`, `canvas.canEdit`), one over the size caps, or one under `_conduit/`
-  opens read-only (`viewers/editable.ts`). Tests: `round_trips_byte_for_byte`,
-  `unknown_fields_survive_an_edit`.
+  opens read-only (`viewers/editable.ts`), and so does one whose line endings the editor
+  would change (`survivesEditor`: a lone CR, CRLF mixed with LF). A cell holding a line
+  break is a textarea (`cellEditor`); a commit compares with the text at focus, and
+  `commitPending` commits a focused cell before any save, because closing a tab fires no
+  blur. A reload bumps `viewerKey` so the viewer redraws from disk. A canvas is written in
+  the layout it was read in (Obsidian's own, or indented JSON), and its fields are drawn
+  through `shownText`. Tests: `round_trips_byte_for_byte`, `unknown_fields_survive_an_edit`.
 - **Binary files are read through `vault_asset` (25 MB) and never written.** PDF.js 4.10.38
   (legacy build) runs in its worker, `isEvalSupported: false`, with character maps and
   standard fonts served from the app (`/pdfjs/`, an inline Vite plugin): no network. Its
   worker carries a WebAssembly JPEG 2000 decoder; `'wasm-unsafe-eval'` is NOT in the CSP, so
-  such images do not draw (owner's call). Word files go through docx-preview into a detached
-  element, then `sanitizeHtml` (remote images parked); Excel through read-excel-file as text.
-  Both load lazily.
+  such images may not draw (unmeasured: the worker's own response sets its policy; owner's
+  live check). PDF.js loads lazily, with its view. Word files go through docx-preview into a
+  detached element, then `docxHtml` turns its classes and styles into headings, emphasis,
+  lists and merged cells before `sanitizeHtml` (remote images parked); Excel through
+  read-excel-file as text. Both load lazily. PDF, Word and Excel scroll themselves inside a
+  `docs-reader-fill` reader.
 - **"Open in default app" is allow-listed** (`opensInSystemApp`, `vault_open_in_system_app`):
-  the kinds Docs knows plus Office files, never a script, launcher or web page.
+  the kinds Docs knows plus Office files, never a script, launcher or web page. The name of
+  what a link leads to is checked too (`system_app_target`).
 - **The CSP has `media-src 'self' blob: data:`** for audio and video from bytes Rust read
   (`media_src_names_nothing_remote`).
-- **Links in a viewer never navigate the window** (Word, Canvas text): http(s) goes through
-  `open_external`, a vault link through `followLink`.
+- **Links in a viewer never navigate the window** (Word, Canvas text, a Mermaid diagram's
+  `click … href`, which `readerClick.ts` treats as a link before a diagram): http(s) goes
+  through `open_external`, a vault link through `followLink`. A CSV or canvas the editor
+  could not open as text reaches the reader as "other" (`readerView`): a sentence and the
+  button.
 - **The note beside a file** (`sidecar.ts`) is `<name> (notes).md` with `annotates:
   "[[name]]"`; made by `vault_create_note_with` (never replaces, never in `_conduit/`); a PDF
   page's section goes through that note's own tab (`docsStore.pendingInsert`).

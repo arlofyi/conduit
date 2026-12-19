@@ -6,7 +6,7 @@
 
 **Architecture:** One pure router (`src/docs/fileKind.ts`) decides which viewer draws a file. Each viewer is a component under `src/docs/viewers/` with its rules in a pure module beside it (parse, serialize, dirty). Text formats (CSV, Canvas) save through the existing stat-checked note save (`vault_write` (`{ path, content, expectMtimeMs, expectSize }` → `saved | conflict | missing`)); binary formats are read through `vault_asset` (25 MB cap) and never written. Office files open in the system's own app from a button (D10).
 
-**Tech Stack:** React 19, TypeScript, vitest. New dependencies, each only because the format cannot be read without one: `pdfjs-dist` 4.x (Apache-2.0), `mammoth` (BSD-2-Clause), `read-excel-file` (MIT). Rust: one command to open a vault file in the system app; `mime_of` learns the new extensions.
+**Tech Stack:** React 19, TypeScript, vitest. New dependencies, each only because the format cannot be read without one: `pdfjs-dist` 4.x (Apache-2.0), `mammoth` (BSD-2-Clause; replaced by `docx-preview`, see As built), `read-excel-file` (MIT). Rust: one command to open a vault file in the system app; `mime_of` learns the new extensions.
 
 **Spec:** `docs/superpowers/specs/2026-12-19-memory-ledger-and-tiered-vaults-design.md` (D9, D10; 7 stage 5; 8 item 5).
 
@@ -157,3 +157,30 @@ These settle what the plan first left open. Each is binding on the tasks below.
 - [ ] **Step 2: `CLAUDE.md`:** "Where Docs lives" gains "Viewers": the router, the never-write rule and its tests, the sanitizer path for docx, PDF.js without network or WebAssembly, `media-src`, the dependencies.
 - [ ] **Step 3: Run every pre-PR check.** **Step 4: Commit** `docs: record the Docs viewers`.
 - [ ] **Step 5: Live check for the owner** (not a gate; no display server here for the e2e harness): open one file of each kind in the dev build, edit a CSV and a Canvas, and confirm an unedited file's modified time does not change.
+
+## As built
+
+Branch `feat/memory-viewers`, from `2cb754f`. Commits: `15aff9b` file kinds and "Open in default app"; `4c97cfb` media and diagrams; `55147d2` CSV; `3dcdcbe` JSON Canvas; `b2c5967` PDF; `bafd256` Word and Excel; `17c232f` the note beside a file; `b23e66e` docs; `0051950` the review's fix pass.
+
+Pre-PR checks after the fix pass: `cargo fmt --check` 0, `tsc` 0, `clippy -D warnings` 0, `cargo test` 0 (lib 2178), `pnpm test` 0 (206 files, 2425 tests), `pnpm build` 0.
+
+**Dependencies** (exact versions): `pdfjs-dist` 4.10.38 (Apache-2.0; legacy build); `docx-preview` 0.4.1 (Apache-2.0; brings `jszip`, MIT or GPL-3.0, used under MIT) in place of `mammoth`, whose `argparse` 3 is PSF-2.0; `read-excel-file` 5.8.8 (MIT; `fflate`, `unzipper`, `@xmldom/xmldom`, MIT/ISC/BSD-3). Word, Excel and PDF load lazily.
+
+**Measurement (spec 8 item 5):** the built PDF.js worker contains WebAssembly only in its OpenJPEG decoder, loaded lazily for JPEG 2000 images. `'wasm-unsafe-eval'` was not added. The reviewer noted that a worker takes its policy from its own response, not the page's CSP, so whether such images draw is unmeasured; it is on the owner's live check.
+
+**Rulings** (cost if wrong):
+- Character maps and standard fonts are emitted under `/pdfjs/` by an inline Vite plugin, no new dependency (about 1.5 MB more in the bundle).
+- A `#page=N` link reaches the PDF as `openHeading` `page=N` (none).
+- The sidecar is made by `vault_create_note_with`; a page section for an existing sidecar goes through that note's own tab (`pendingInsert`) (none).
+- `pageAt` added for "Add a note for this page" (none).
+- `decodeText` maps a lone CR to `\n`, as CodeMirror already did; an older test pinned the opposite and was rewritten (none found; Rust's `text_shape` returns only the shape).
+- A viewer edits a file only when `survivesEditor` holds (no lone CR, no mixed endings) as well as its own round trip (such files open read-only).
+- Canvas has two serializers, chosen by which reproduces the file: Obsidian's own layout and indented JSON (a third layout opens read-only).
+- Word lists are flattened to one level, numbered or bulleted by the counter rule docx-preview generates (nested numbering reads as one level).
+- Decision 4 (a refused save on close keeps the tab open) is not built (a close during a conflict hides the bar; nothing is overwritten).
+- The PDF scroller, the reload redraw (`viewerKey`), the commit before a save (`commitPending`) and the lazy PDF chunk have no unit test, as component tests are absent by design; checked by typecheck and build, and on the owner's live check.
+
+**Deferred minors:** over 5,000 CSV rows stays editable with hidden rows and no windowing; every `vault_asset` failure is worded "too large"; `vault_create_note_with` checks `_conduit` before trimming a leading space; a `"` in a file name breaks the sidecar's YAML, `pendingInsert` can stay set, and a Reading-mode tab does not show the inserted section; the conflict bar says "This note" for a file; the previous Word document shows while the next loads; `.svg` may open in a browser from the system-app list; no decompressed-size guard for docx/xlsx; the canvas text box normalises CRLF and a sub-pixel drag rounds a coordinate; PDF page sizes are all read before the first page shows.
+
+**Not verified:** nothing was launched (no display here): PDF.js, the media players, Word and Excel rendering and the canvas pointer handling in the bundled app on any OS; the Windows legs of `vault_open_in_system_app` (`rundll32`, `\\?\` paths after a link). Windows and macOS arms added: none new beyond `open_uri`, which existed.
+
