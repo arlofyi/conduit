@@ -3331,6 +3331,9 @@ fn remove_session(
     fleet: State<Arc<crate::fleet::FleetState>>,
     jobs: State<Arc<jobs::Jobs>>,
 ) {
+    // Memory first, while the session still exists: its end is recorded and what it recorded
+    // is bundled for its project (a deleted session's records would otherwise be stranded).
+    memory_session_ending(&store, &session_id);
     fleet.news.forget(&session_id);
     fleet.lead_news.forget_session(&session_id);
     jobs.kill_owned_by(&session_id);
@@ -3400,6 +3403,11 @@ pub(crate) fn retire_session(
     store.set_session_stopped(session_id, true);
     // Memory: the session's end is recorded and its records bundled for its project, as
     // when the agent reports its own end (an agent killed here may never send it).
+    memory_session_ending(store, session_id);
+}
+
+/// Every way a session ends in the app (stop, idle stop, delete) tells memory once.
+fn memory_session_ending(store: &Store, session_id: &str) {
     if let (Some(memory), Some(facts)) = (memory::installed(), store.memory_facts(session_id)) {
         memory.session_stopped(facts);
     }
@@ -3452,12 +3460,8 @@ fn stop_idle_sessions(
     let running: std::collections::HashSet<String> = fleet.running_sessions().into_iter().collect();
     let targets = idle_stop_targets(&session_ids, &alive, &running);
     for id in &targets {
-        // Same contract as stop_session: retire, don't destroy.
-        pty.retire(id);
-        pty.retire_shells(id);
-        fleet.set_running(id, false);
-        store.set_session_agent_state(id, Some("idle"));
-        store.set_session_stopped(id, true);
+        // Same contract as stop_session: retire, don't destroy (and memory hears of it).
+        retire_session(&store, &pty, &fleet, id);
     }
     targets
 }
