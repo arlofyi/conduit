@@ -47,3 +47,15 @@ describe("remote images", () => {
     expect(renderMarkdown("![d](data:image/png;base64,AAAA)")).toContain('src="data:image/png;base64,AAAA"');
   });
 });
+
+describe("remote images the browser would clean up", () => {
+  const BYPASS = ['<img src="ht&#9;tps://example.com/p.png">', '<img src="https&#10;://example.com/p.png">',
+    '<img src="&#1;https://example.com/p.png">', '<img src="&#31;https://example.com/p.png">'];
+  it("parks every spelling", () => {
+    for (const src of BYPASS) {
+      const out = renderMarkdown(src);
+      expect(out, src).not.toMatch(/\ssrc=/);
+      expect(out, src).toContain("data-remote-src=");
+    }
+  });
+});

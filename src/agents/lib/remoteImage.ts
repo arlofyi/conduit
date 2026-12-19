@@ -15,16 +15,28 @@ export const REMOTE_ATTR = "data-remote-src";
 /** The class a parked image carries, which the click handlers and `theme.css` look for. */
 export const REMOTE_CLASS = "remote-image";
 
-/** True for an `http:` or `https:` address, in any letter case. Anything else (a data
- *  image, a relative path, a protocol-relative `//host/x`) is not remote here: the
- *  sanitisers keep or drop those by their own rules. */
+/** Control characters and spaces, which a browser drops from an address before it reads
+ *  the scheme (`ht<TAB>tps:`, a leading `\u0001`). The allow-list check drops them too. */
+function compact(src: string): string {
+  return src.replace(/[\u0000-\u0020]+/g, "");
+}
+
+/** True for any address the browser would fetch from somewhere else: a scheme other than
+ *  `data:` or `blob:`, or a protocol-relative `//host/x`, read after {@link compact}. Decided
+ *  by exclusion, because a test on the raw text (`^https?:`) let respelled addresses load on
+ *  draw. A relative path has no scheme and is not remote here. */
 export function isRemoteImageSrc(src: string): boolean {
-  return /^\s*https?:/i.test(src);
+  const c = compact(src);
+  if (c.startsWith("//")) return true;
+  const m = /^([a-z][a-z0-9+.-]*):/i.exec(c);
+  if (!m) return false;
+  const scheme = m[1].toLowerCase();
+  return scheme !== "data" && scheme !== "blob";
 }
 
 function hostOf(src: string): string {
   try {
-    return new URL(src.trim()).host || "elsewhere";
+    return new URL(compact(src)).host || "elsewhere";
   } catch {
     return "elsewhere";
   }

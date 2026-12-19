@@ -101,6 +101,14 @@ describe("embeds", () => {
     }
   });
 
+  it("parks a remote image whose address carries characters the browser drops", () => {
+    for (const src of ["![a](<ht\ttp://example.com/p.png>)", '<img src="ht&#9;tps://example.com/p.png">',
+      '<img src="&#1;https://example.com/p.png">']) {
+      const img = dom(renderNote(src, ctx)).querySelector("img");
+      expect(img?.hasAttribute("src") ?? false, src).toBe(false);
+    }
+  });
+
   it("never loads a protocol-relative image", () => {
     const img = dom(renderNote('<img src="//example.com/a.png">', ctx)).querySelector("img");
     expect(img?.hasAttribute("src") ?? false).toBe(false);

@@ -32,6 +32,16 @@ describe("remote images", () => {
     expect(isRemoteImageSrc("img/a.png")).toBe(false);
   });
 
+  it("sees through the spellings a browser cleans up before it fetches", () => {
+    // The allow-list pass strips control characters and spaces before it reads a scheme,
+    // and so does the browser: a test on the raw text let these through (review, stage 0).
+    for (const src of ["ht\ttps://e.com/a.png", "https\n://e.com/a.png", "\u0001https://e.com/a.png",
+      "\u001fhttp://e.com/a.png", " //e.com/a.png", "ftp://e.com/a.png"]) {
+      expect(isRemoteImageSrc(src), JSON.stringify(src)).toBe(true);
+    }
+    expect(isRemoteImageSrc("da\tta:image/png;base64,AAAA")).toBe(false);
+  });
+
   it("names no host it cannot read, and reveals only what it parked", () => {
     const img = el('<img src="https://[bad/p.png">');
     parkRemoteImage(img);

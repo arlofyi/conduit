@@ -9,6 +9,7 @@
 //   WKWebView, Linux's WebKitGTK) taints a canvas that draws a foreignObject, so "Save as
 //   PNG" would throw a SecurityError on two of the three desktops.
 
+import { remoteImageInDiagram } from "./mermaidGuard";
 import { THEMES, currentThemeId } from "./themes";
 
 type Mermaid = typeof import("mermaid").default;
@@ -68,6 +69,16 @@ export async function renderMermaidIn(root: HTMLElement): Promise<void> {
     if (!pre || pre.dataset.mermaid) continue;
     pre.dataset.mermaid = "pending";
     const source = code.textContent ?? "";
+    // An image node is fetched while Mermaid draws, so such a diagram stays as source.
+    const host = remoteImageInDiagram(source);
+    if (host !== null) {
+      pre.dataset.mermaid = "error";
+      const note = document.createElement("div");
+      note.className = "mermaid-error";
+      note.textContent = `Diagram not drawn: it loads an image from ${host}, and images from other sites are not fetched on their own.`;
+      pre.after(note);
+      continue;
+    }
     try {
       const svg = await renderMermaid(source);
       if (!pre.isConnected) continue;
