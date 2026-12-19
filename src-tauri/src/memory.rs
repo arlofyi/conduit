@@ -34,6 +34,13 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// How pages learn session and project names, without `memory` reading the store.
+#[derive(Clone)]
+pub struct Namer {
+    pub session: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    pub project: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+}
+
 pub struct Memory {
     data_dir: PathBuf,
     settings: SettingsFile,
@@ -46,6 +53,9 @@ pub struct Memory {
     last_scan: Mutex<HashMap<String, std::time::Instant>>,
     /// Held while commits are checked and appended, so one commit lands once.
     commit_lock: Mutex<()>,
+    /// Scopes with a render already on its way (`after_change`).
+    render_pending: Mutex<std::collections::HashSet<Scope>>,
+    namer: Mutex<Option<Namer>>,
 }
 
 impl Memory {
@@ -85,6 +95,8 @@ impl Memory {
             heads: Mutex::new(heads),
             last_scan: Mutex::new(HashMap::new()),
             commit_lock: Mutex::new(()),
+            render_pending: Mutex::new(Default::default()),
+            namer: Mutex::new(None),
         }
     }
 
@@ -209,9 +221,54 @@ impl Memory {
         self.scan_soon(facts);
     }
 
-    /// Something in `scope` changed that its pages show. Rendering arrives with the renderer.
+    /// Something in `scope` changed that its pages show: render them again on another
+    /// thread (project, profile and global scopes only). Tests render explicitly instead.
     pub fn after_change(self: &Arc<Self>, scope: Scope) {
-        let _ = scope;
+        if matches!(scope, Scope::Session(_)) || cfg!(test) {
+            return;
+        }
+        {
+            let mut pending = self
+                .render_pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !pending.insert(scope.clone()) {
+                return;
+            }
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            me.render_pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&scope);
+            crate::memory_render::render(&me, &scope);
+        });
+    }
+
+    /// Where names come from (the store), set once when the app starts.
+    pub fn set_namer(&self, namer: Namer) {
+        *self.namer.lock().unwrap_or_else(|e| e.into_inner()) = Some(namer);
+    }
+
+    /// A session's name, for pages.
+    pub fn session_name(&self, id: &str) -> Option<String> {
+        let n = self
+            .namer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        (n.session)(id)
+    }
+
+    /// A project's name, for pages.
+    pub fn project_name(&self, id: &str) -> Option<String> {
+        let n = self
+            .namer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        (n.project)(id)
     }
 
     /// Keep the heads across restarts. A head is a commit id, not content; a private
@@ -833,6 +890,14 @@ pub fn memory_proposal_texts(
     }
 }
 
+/// Render a scope's pages now (Settings and Docs offer it).
+#[tauri::command(async)]
+pub fn memory_render(scope: String, memory: MemoryState, store: StoreState) -> Result<(), String> {
+    let scope = scope_arg(&scope, &store)?;
+    crate::memory_render::render(&memory, &scope);
+    Ok(())
+}
+
 /// The person records a statement into a scope of the active profile, or global.
 #[tauri::command(async)]
 pub fn memory_record_person(
@@ -1261,6 +1326,53 @@ mod tests {
         let recs = all(&m.ledger(&Scope::Project("p1".into()), false).unwrap());
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].body, "made while Conduit was closed");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_decision_recorded_in_a_session_is_proposed_approved_and_rendered() {
+        // Stage 2 done-when (spec 7): recorded in one session, proposed at its end,
+        // approved, on the project's Decisions.md; an edit there is a correction.
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let caller = crate::memory_access::Caller {
+            kind: crate::memory_access::CallerKind::Session,
+            place: crate::memory_scope::Place {
+                session_id: Some("s1".into()),
+                project_id: Some("p1".into()),
+                profile_id: None,
+            },
+            private: false,
+            phone: false,
+            peeked_private: false,
+        };
+        let f = facts("s1", false);
+        let rec = crate::memory_statement::statement(
+            &caller,
+            Some(&f),
+            "decision",
+            "Store memory in SQLite",
+            &[],
+            &[],
+            1,
+        )
+        .unwrap();
+        crate::memory_statement::file(&m, &caller, rec, None).unwrap();
+        m.session_stopped(f);
+        let p = crate::memory_propose::open_proposals(&m, &|_| true).remove(0);
+        let scope = Scope::Project("p1".into());
+        crate::memory_propose::accept(&m, &scope, &p.id).unwrap();
+        crate::memory_render::render(&m, &scope);
+        let v = m.vault(&scope, false).unwrap();
+        let page = v.pages_root.join("_conduit/Decisions.md");
+        let text = std::fs::read_to_string(&page).unwrap();
+        assert!(text.contains("Store memory in SQLite"), "{text}");
+        std::fs::write(&page, format!("{text}\n- Use Postgres instead\n")).unwrap();
+        let r = crate::memory_render::render(&m, &scope);
+        assert_eq!(r.corrections, 1);
+        assert!(std::fs::read_to_string(&page)
+            .unwrap()
+            .contains("Use Postgres instead"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

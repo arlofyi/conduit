@@ -71,6 +71,7 @@ mod memory;
 mod memory_access;
 mod memory_propose;
 mod memory_record;
+mod memory_render;
 mod memory_scope;
 mod memory_settings;
 mod memory_statement;
@@ -4821,6 +4822,27 @@ pub fn run() {
                 machines_mcp::start(store.clone(), machines);
             }
 
+            // Memory's pages name sessions and projects; the names come from the store.
+            if let Some(memory) = memory::installed() {
+                let (s1, s2) = (store.clone(), store.clone());
+                memory.set_namer(memory::Namer {
+                    session: Arc::new(move |id: &str| {
+                        s1.list().iter().find_map(|p| {
+                            p.sessions
+                                .iter()
+                                .find(|s| s.id == id)
+                                .map(|s| s.name.clone())
+                        })
+                    }),
+                    project: Arc::new(move |id: &str| {
+                        s2.list()
+                            .iter()
+                            .find(|p| p.id == id)
+                            .map(|p| p.name.clone())
+                    }),
+                });
+            }
+
             // Docs: agents the user let in reach the vault through its own server.
             {
                 let app_for_docs = app.handle().clone();
@@ -5099,6 +5121,7 @@ pub fn run() {
             memory::memory_change_undo,
             memory::memory_usage,
             memory::memory_proposals,
+            memory::memory_render,
             memory::memory_record_person,
             memory::memory_proposal_texts,
             memory::memory_proposal_accept,

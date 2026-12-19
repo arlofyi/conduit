@@ -349,8 +349,50 @@ fn accept_other(
 ) -> Result<(), String> {
     match kind {
         "note" => accept_note(memory, l, r),
+        "correction" => accept_correction(memory, _scope, l, r),
         _ => Err("This proposal cannot be answered here.".into()),
     }
+}
+
+/// The person's edit to a rendered page becomes a ruling (`integrity: human`) whose body is
+/// the lines they removed and added; the page then counts as Conduit's again, so the next
+/// render writes it, with the ruling listed among the decisions in force.
+fn accept_correction(
+    memory: &Arc<Memory>,
+    scope: &Scope,
+    l: &Ledger,
+    r: &Record,
+) -> Result<(), String> {
+    let item = items_of(r)
+        .into_iter()
+        .next()
+        .ok_or("That proposal is empty.")?;
+    let page = item.data["page"]
+        .as_str()
+        .ok_or("That correction names no page.")?;
+    let text = |k: &str| {
+        item.data[k]
+            .as_str()
+            .and_then(|h| l.blob(h))
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default()
+    };
+    let after_hash = item.data["after"].as_str().unwrap_or("").to_string();
+    let body = format!(
+        "Correction to {page}:\n{}",
+        crate::memory_render::changed_lines(&text("before"), &text("after"))
+    );
+    let mut ruling = event(
+        "ruling",
+        json!({ "page": page }),
+        Integrity::Human,
+        "person",
+    );
+    ruling.kind = "statement".into();
+    ruling.body = body;
+    l.append(&ruling)?;
+    crate::memory_render::adopt(memory, scope, page, &after_hash);
+    Ok(())
 }
 
 /// Write an agent's proposed note, only while the note still holds what the agent saw (or,
@@ -413,7 +455,18 @@ fn accept_note(memory: &Arc<Memory>, l: &Ledger, r: &Record) -> Result<(), Strin
 
 /// The person rejects a proposal.
 pub fn reject(memory: &Arc<Memory>, scope: &Scope, id: &str) -> Result<(), String> {
-    let (l, _) = open_proposal(memory, scope, id)?;
+    let (l, r) = open_proposal(memory, scope, id)?;
+    if r.data["kind"] == "correction" {
+        // Rendered over again, but only while the page still holds the text the correction
+        // saw (`adopt`); a page changed since stays the person's.
+        if let Some(item) = items_of(&r).first() {
+            if let (Some(page), Some(after)) =
+                (item.data["page"].as_str(), item.data["after"].as_str())
+            {
+                crate::memory_render::adopt(memory, scope, page, after);
+            }
+        }
+    }
     answer(&l, id, false)?;
     memory.after_change(scope.clone());
     Ok(())
