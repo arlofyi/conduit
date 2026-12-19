@@ -266,6 +266,20 @@ pub fn can_read(caller: &Session, target: &Session) -> bool {
     caller.clearance >= target.clearance
 }
 
+/// May `caller` read `target`'s output, given whether private mode is on? A session may
+/// always read itself. A siloed target is never readable by anyone else, whatever
+/// `private_mode` says: "sensitive" means the same with private mode on or off. Private mode
+/// switches only the clearance ceiling (`can_read`).
+pub fn may_read_session(private_mode: bool, caller: &Session, target: &Session) -> bool {
+    if caller.id == target.id {
+        return true;
+    }
+    if target.silo {
+        return false;
+    }
+    !private_mode || can_read(caller, target)
+}
+
 /// Directed INJECT policy: may `caller` type into `target`? Phase 1 keeps the existing
 /// self-block; channel/clearance-aware injection is Phase 3. The confidentiality guarantee
 /// does not rely on this gate -- siloed data never reaches a cloud agent because `can_read`
@@ -630,9 +644,10 @@ pub fn detect_account_agents(_config_dir: &str) -> Vec<AgentId> {
     vec![AgentId::Claude]
 }
 
-/// Opt-in trust-boundary settings (Feature 4). When `private_mode` is false the entire regime
-/// is inert: the `can_read` / `can_inject` gates are skipped and a session's silo / local_only
-/// flags have no effect, so OpenCode and every other agent behave like normal sessions.
+/// Opt-in trust-boundary settings (Feature 4). `private_mode` switches only the clearance
+/// ceiling (`may_read_session`): a session's silo and local_only flags apply whether it is on
+/// or off. A siloed session is never readable by another and never streams to a phone; a
+/// local-only session must run on a local endpoint.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TrustSettings {
@@ -692,7 +707,7 @@ pub const LOCAL_PRESETS: &[&str] = &["ollama", "lmstudio", "vllm", "llamacpp", "
 
 impl ProviderSettings {
     /// Whether this endpoint keeps inference on the machine. This is what a `local_only`
-    /// session under private mode checks — NOT `enabled`, and NOT `pin_local`, which only
+    /// session checks (private mode or not) — NOT `enabled`, and NOT `pin_local`, which only
     /// says "don't fall back elsewhere" and is equally true of a cloud aggregator.
     pub fn is_local(&self) -> bool {
         LOCAL_PRESETS.contains(&self.preset.as_str())
@@ -2947,7 +2962,7 @@ impl Store {
             .unwrap_or(false)
     }
 
-    /// Whether a session is marked local-only (trust boundaries). Under private mode this makes the
+    /// Whether a session is marked local-only (trust boundaries). With private mode on or off this makes the
     /// OpenCode spawner pin the injected local provider as the ONLY enabled provider.
     pub fn is_session_local_only(&self, session_id: &str) -> bool {
         self.projects
@@ -4400,6 +4415,29 @@ mod tests {
             can_read(&confidential, &public),
             "confidential can read public"
         );
+    }
+
+    #[test]
+    fn a_siloed_session_is_unreadable_with_private_mode_off() {
+        let a = mk("a");
+        let silo = Session {
+            silo: true,
+            ..mk("s")
+        };
+        assert!(!may_read_session(false, &a, &silo));
+        assert!(may_read_session(false, &silo, &silo));
+        assert!(!may_read_session(true, &a, &silo));
+    }
+
+    #[test]
+    fn clearance_applies_only_under_private_mode() {
+        let low = mk("l");
+        let high = Session {
+            clearance: Clearance::Confidential,
+            ..mk("h")
+        };
+        assert!(may_read_session(false, &low, &high));
+        assert!(!may_read_session(true, &low, &high));
     }
 
     #[test]

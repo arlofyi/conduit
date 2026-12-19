@@ -386,15 +386,16 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
             // private mode) and BEFORE any `ctx.pty` call -- a foreign-project or unknown
             // id is rejected here, full stop.
             let (caller, target) = resolve_pair(&ctx.store, &ctx.caller, id)?;
-            // Trust-boundary READ gate (the primary silo), layered on top. Under private mode
-            // the orchestrator may not read a siloed session (or one above its clearance).
+            // Trust-boundary READ gate (the primary silo), layered on top. The orchestrator
+            // may never read a siloed session, and under private mode not one above its
+            // clearance either (`may_read_session`).
             // Prevent-by-construction: because the Conductor never receives the bytes, it
             // cannot forward them into a cloud worker -- the guarantee never relies on the
             // soft persona rule.
-            if ctx.store.is_private_mode()
-                && caller
-                    .as_ref()
-                    .is_some_and(|me| !crate::store::can_read(me, &target))
+            let private_mode = ctx.store.is_private_mode();
+            if caller
+                .as_ref()
+                .is_some_and(|me| !crate::store::may_read_session(private_mode, me, &target))
             {
                 return Err("access-denied: this session is siloed or above your clearance".into());
             }

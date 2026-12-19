@@ -355,7 +355,7 @@ struct PtySession {
     size: Arc<(AtomicU16, AtomicU16)>,
     /// Recent raw output, for the Conductor's `fleet_peek`.
     output: Arc<RingBuffer>,
-    /// Feature 4 silo: when true (a siloed session under private mode), output is NOT fanned
+    /// Feature 4 silo: when true (a siloed session, private mode or not), output is NOT fanned
     /// out to remote (mobile-bridge) subscribers and new subscriptions are refused. Kept as an
     /// atomic so marking a *running* session sensitive can cut its remote stream immediately.
     suppress_remote: Arc<AtomicBool>,

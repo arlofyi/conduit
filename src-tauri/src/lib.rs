@@ -685,14 +685,14 @@ fn pty_spawn(
         extra_plugin_dirs.extend(plugin_snapshot_dirs);
     }
 
-    // Feature 4 silo: a siloed session (under private mode) must not stream its output to any
-    // remote (mobile-bridge) viewer. Resolved here so the PTY reader can gate its fan-out.
-    let suppress_remote =
-        !shell_only && store.is_private_mode() && store.is_session_siloed(&session_id);
+    // Feature 4 silo: a siloed session must not stream its output to any remote
+    // (mobile-bridge) viewer, with private mode on or off. Resolved here so the PTY reader can
+    // gate its fan-out.
+    let suppress_remote = !shell_only && store.is_session_siloed(&session_id);
 
     // Hermes: always write the per-session overlay for a real Hermes session -- the
     // status hooks are not optional, and the endpoint block rides along only when the
-    // user enabled routing for Hermes. A local-only session under private mode refuses a
+    // user enabled routing for Hermes. A local-only session (private mode or not) refuses a
     // non-local endpoint outright rather than silently routing sensitive work at a cloud
     // aggregator: `is_local()` is the check, not `enabled`, because OpenRouter is a
     // perfectly valid endpoint that happens not to be local.
@@ -702,7 +702,7 @@ fn pty_spawn(
         // longer names anything -- an endpoint the user has since deleted must degrade to
         // "the normal one", never to "no endpoint at all".
         let settings = session_endpoint(&store, crate::agent::AgentId::Hermes, &session_id);
-        let must_be_local = store.is_private_mode() && store.is_session_local_only(&session_id);
+        let must_be_local = store.is_session_local_only(&session_id);
         let usable = settings.is_ready() && (!must_be_local || settings.is_local());
         if settings.is_ready() && !usable {
             crate::diag::warn(
@@ -742,15 +742,15 @@ fn pty_spawn(
     // OpenCode local provider: route the session to the configured local/self-hosted
     // endpoint. None (feature off / not an OpenCode session / settings incomplete) spawns
     // untouched. Pinning (`enabled_providers: ["conduit"]`) applies globally by user
-    // choice, or is forced for a local-only (siloed) session under private mode — the
+    // choice, or is forced for a local-only session (private mode or not) — the
     // "guaranteed local model" half of the trust-boundary silo.
     let opencode = if !shell_only && agent == crate::agent::AgentId::OpenCode {
         let mut settings = store.opencode_settings();
-        // A local-only session under private mode must reach a LOCAL endpoint or none.
+        // A local-only session (private mode or not) must reach a LOCAL endpoint or none.
         // `pin_local` is not the test: it only says "don't fall back elsewhere", which is
         // equally true of OpenRouter, so pinning a cloud aggregator would satisfy the flag
         // while defeating the silo. Drop the routing instead of honouring it.
-        let must_be_local = store.is_private_mode() && store.is_session_local_only(&session_id);
+        let must_be_local = store.is_session_local_only(&session_id);
         if must_be_local && settings.is_ready() && !settings.is_local() {
             crate::diag::warn(
                 "spawn",
@@ -3053,7 +3053,7 @@ fn set_session_trust(
 ) {
     let siloed = trust.silo;
     store.set_session_trust(&session_id, trust);
-    pty.set_remote_suppressed(&session_id, store.is_private_mode() && siloed);
+    pty.set_remote_suppressed(&session_id, siloed);
 }
 
 /// Move a stopped session to another project: the person's own "Move to project", under
