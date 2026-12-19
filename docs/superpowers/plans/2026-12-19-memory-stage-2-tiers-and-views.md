@@ -23,7 +23,7 @@
 - `Deny` and "does not exist" answer with `docs_mcp::NO_VAULT`. The docs server is never added to a coding session's `--allowedTools`; a root chat's allow list names each tool.
 - Commands that open a ledger, render or walk a folder are `#[tauri::command(async)]`; rendering runs on its own thread, coalesced per scope.
 - Text follows `src/plainError.ts`; failures go through `explain`/`tellError`.
-- Old journal files (`docs-agent-log.json`, `docs-history/`) are left on disk untouched; nothing deletes them.
+- The old journal (`docs-agent-log.json`, `docs-history/`) stays on disk, readable and restorable from Settings; agents' writes no longer add to it.
 - No version bump; bullets under `## Unreleased`; update `CLAUDE.md`.
 - Cargo with `CARGO_TARGET_DIR="$HOME/.cache/conduit-target" CARGO_INCREMENTAL=0`; vitest `--maxWorkers=4`.
 - Pre-PR checks: `pnpm exec tsc --noEmit`, `pnpm test --maxWorkers=4`, `pnpm build`, `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
@@ -69,6 +69,7 @@
   - `pages_root`: the vault for `Created`, or `Attached` with `write_pages`; otherwise `<dataDir>/memory/scopes/<dir>/pages/`. `state_dir` is always `<dataDir>/memory/scopes/<dir>/` (sealed: its compartment).
   - `None` when the scope is off or its id names no folder. `Memory::vault` creates `root` (for `Created`) and `pages_root`, 0700.
   - `vault_attach` calls `set_global_vault(path, false)`, `vault_create` calls `set_global_vault(path, true)`: `scopes["global"].vault_path` = path, `created` as given, `on: Some(true)` unless an explicit `on` is stored.
+  - `memory.json` becomes the owner of the global scope. Stage 1's `MemorySettings::with_docs` (global follows `docs.json` at every read) is replaced by `set_global_vault` plus a sync at load that adopts `docs.json`'s vault when `memory.json` names none; `docs.json` `agents.projectIds`/`allProjects` stop deciding access (Task 2) but keep being written for older builds. Stage 1's `a_vault_attached_after_memory_json_exists_is_recorded` must still pass.
   - `safe_name`: first line only, at most 80 characters; every character outside `[A-Za-z0-9 ._-]` becomes `-`; leading dots and trailing dots/spaces removed; empty becomes `untitled`; a Windows reserved stem (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, any case) gets a trailing `-`; a name already in `taken` (compared lowercased) gets ` 2`, ` 3`, … The caller passes names in a stable order (record `seq` ascending).
 
 - [ ] **Step 1: Failing tests:** `a_scope_with_no_folder_gets_one_in_the_data_dir`; `an_attached_vault_gets_pages_only_when_switched_on`; `a_vault_conduit_created_gets_pages_at_once`; `a_sealed_scope_lives_in_the_private_compartment`; `an_off_scope_or_bad_id_has_no_vault`; `safe_name_never_leaves_the_folder` (`../x`, `a/b`, `a\\b`, `C:`, `""`, `...`, `con`, `Nul.txt`, `Plan` then `plan` → `plan 2`); `attaching_the_docs_vault_points_the_global_scope_at_it`.
@@ -138,7 +139,7 @@ Read `CLAUDE.md` "Agents and the vault". This task replaces `docs_access`'s per-
 
 ### Task 5: Vault writes become proposals (D3)
 
-**Files:** Modify `docs_mcp.rs`, `memory_propose.rs`, `lib.rs`, `vault_commands.rs`, `src/App.tsx`, `src/docs/docsStore.ts`, `sidecars/agents/src/leads/prompts.ts` and its test (the sentence that says hired agents write docs says they propose changes a person accepts). Delete `docs_journal.rs`, `vault_agent_log`, `vault_agent_restore`, `docs_mcp::Log`'s journal half, `Ctx.journal`, and `AgentWrite` in `src/docs/agentAccess.ts` (keep `writeLine`, now used by the proposal toast).
+**Files:** Modify `docs_mcp.rs`, `memory_propose.rs`, `lib.rs`, `vault_commands.rs`, `src/App.tsx`, `src/docs/docsStore.ts`, `sidecars/agents/src/leads/prompts.ts` and its test (the sentence that says hired agents write docs says they propose changes a person accepts). Stop writing the journal: remove `docs_mcp::Log`'s journal half and `Ctx.journal`. Keep `docs_journal.rs`'s reading side, `vault_agent_log`, `vault_agent_restore` and Settings → Docs → "Earlier agent changes" (stage 1 review I3: writes from before the ledger stay restorable; `journalList.seam.test.ts` pins it).
 
 **Interfaces:**
 - `pub fn propose_note(memory: &Arc<Memory>, who: &str, tool: &str, path: &str, before: Option<&[u8]>, after: &[u8]) -> Result<String, String>`: a `note` proposal in the global ledger, `items[0].data: {"tool", "path", "who", "before": <hash or null>, "after": <hash>}`, both texts as blobs. `Err(NO_VAULT)` when the global scope is off (agents never write a note directly; D3).
@@ -148,7 +149,7 @@ Read `CLAUDE.md` "Agents and the vault". This task replaces `docs_access`'s per-
 - `docsStore.openWhatChanged()`: loads the vault if needed, sets `whatChanged`; `App.tsx`'s toast for `docs-agent-proposed` reads `<who> proposed a change to <path>.` with the button "Open What changed" that navigates to Docs and calls it.
 
 - [ ] **Step 1: Failing tests:** `each_write_tool_proposes_and_leaves_the_note_untouched`; `a_path_under_conduit_pages_is_refused`; `with_global_memory_off_a_write_is_refused`; `accepting_a_note_proposal_writes_it_and_records_the_write_as_kept`; `accepting_after_the_note_changed_refuses_and_writes_nothing`; `accepting_a_created_note_that_now_exists_refuses`. Rewrite stage-1 tests that asserted direct writes.
-- [ ] **Step 2: Run**; fail. **Step 3: Implement**, then delete the journal and its commands. **Step 4: Run** `cargo test ... --lib`, `pnpm exec vitest run src/docs`, `pnpm exec tsc --noEmit`, and in `sidecars/agents` `pnpm test` (or the runner its README names); PASS.
+- [ ] **Step 2: Run**; fail. **Step 3: Implement**, then stop the journal's writes. **Step 4: Run** `cargo test ... --lib`, `pnpm exec vitest run src/docs`, `pnpm exec tsc --noEmit`, and in `sidecars/agents` `pnpm test` (or the runner its README names); PASS.
 - [ ] **Step 5: Commit** `feat(memory): agents propose notes instead of writing them`.
 
 ### Task 6: The renderer and corrections
