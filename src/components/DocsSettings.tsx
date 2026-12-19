@@ -1,11 +1,9 @@
 import { explain } from "../tell";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { desktopOs, revealLabel } from "../platform";
 import { useStore } from "../store";
-import { ago, writeLine, type AgentWrite } from "../docs/agentAccess";
 import { accessSummary, NO_ACCESS, projectAllowed, pruned, readAccess, withAllProjects, withProject, type AccessLevel, type AgentAccess } from "../docs/agentAccess";
 import { useDocsStore } from "../docs/docsStore";
 import { Notice, Segmented, SettingRow, SettingsSection } from "./ui";
@@ -77,75 +75,25 @@ function AgentAccessSection() {
   );
 }
 
-/** What agents changed in the vault, newest first, each with a way back. */
+/** What agents changed in the vault lives in Docs, "What changed": the ledger keeps all of it. */
 function AgentWrites() {
-  const [writes, setWrites] = useState<AgentWrite[]>([]);
-  const [shown, setShown] = useState(8);
-  const [note, setNote] = useState<string | null>(null);
-  const lastDiff = useDocsStore((s) => s.lastDiff);
-
-  const load = () =>
-    invoke<AgentWrite[]>("vault_agent_log")
-      .then(setWrites)
-      .catch(() => setWrites([]));
-  // Again whenever the vault changes: a write that just happened belongs in the list.
-  useEffect(() => {
-    void load();
-  }, [lastDiff]);
-  // `lastDiff` only moves while the Docs page is open (it is fed by that page's listener).
-  // This page is usually opened from somewhere else, so it hears the write itself.
-  useEffect(() => {
-    const un = listen("docs-agent-wrote", () => void load());
-    return () => {
-      void un.then((off) => off());
-    };
-  }, []);
-
-  if (writes.length === 0) return null;
-  const now = Date.now();
   return (
-    <div className="docs-writes">
-      <div className="docs-settings-label">Changed by agents</div>
-      {writes.slice(0, shown).map((w) => (
-        <div className="docs-write" key={w.id}>
-          <div className="docs-write-text">
-            <span className="docs-write-line">{writeLine(w)}</span>
-            <span className="docs-write-meta" title={w.path}>
-              {ago(w.atMs, now)} · {w.path}
-            </span>
-          </div>
-          <button
-            className="docs-btn"
-            onClick={() => {
-              useDocsStore.getState().open(w.path);
-              useStore.getState().openGlobalView("docs");
-              useStore.getState().setShowSettings(false);
-            }}
-          >
-            Open
-          </button>
-          {w.hasCopy && (
-            <button
-              className="docs-btn"
-              title="Put back the text this note had before this change"
-              onClick={() =>
-                invoke<string>("vault_agent_restore", { id: w.id })
-                  .then(() => (setNote(`Put back the earlier text of ${w.path}.`), load()))
-                  .catch((e) => setNote(explain("bring that note back", e, "docs-restore")))
-              }
-            >
-              Restore the text from before
-            </button>
-          )}
-        </div>
-      ))}
-      {writes.length > shown && (
-        <button className="docs-btn" onClick={() => setShown(shown + 20)}>
-          Show more
+    <SettingRow
+      title="Changed by agents"
+      detail="Every note an agent changed, with what it changed and a way to undo it, is under What changed in Docs."
+      trailing={
+        <button
+          className="docs-btn"
+          onClick={() => {
+            useDocsStore.getState().setWhatChanged(true);
+            useStore.getState().openGlobalView("docs");
+            useStore.getState().setShowSettings(false);
+          }}
+        >
+          Open What changed
         </button>
-      )}
-      {note && <Notice tone="info">{note}</Notice>}
-    </div>
+      }
+    />
   );
 }
 

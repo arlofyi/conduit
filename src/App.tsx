@@ -1210,7 +1210,7 @@ export default function App() {
     const un = listen<{ who: string; tool: string; path: string }>("docs-agent-wrote", ({ payload }) => {
       const st = useStore.getState();
       if (!st.windowProfile.isMain) return;
-      st.pushToast(`${writeLine(payload)}. Settings → Docs can put the earlier text back.`, "info", {
+      st.pushToast(`${writeLine(payload)}. What changed, in Docs, can undo it.`, "info", {
         label: "Open",
         run: () => {
           void useDocsStore

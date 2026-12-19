@@ -6,6 +6,7 @@ import type { SearchHit } from "./types";
 import { buildTagTree, displayName, folderOf, notesWithTag, type TagNode } from "./vaultTree";
 import { VaultTree } from "./VaultFiles";
 import { GRAPH_TAB } from "./tabs";
+import { unseenCount } from "./changes";
 
 const SEARCH_DEBOUNCE_MS = 200;
 const TABS: { id: LeftTab; label: string }[] = [
@@ -20,6 +21,8 @@ export function VaultSidebar({ vaultName }: { vaultName: string }) {
   const setLeftTab = useDocsStore((s) => s.setLeftTab);
   const indexing = useDocsStore((s) => s.indexing);
   const count = useDocsStore((s) => s.index?.notes.length ?? null);
+  const unseen = useDocsStore((s) => unseenCount(s.changes, s.changesSeen));
+  const whatChanged = useDocsStore((s) => s.whatChanged);
 
   return (
     <aside className="docs-side">
@@ -42,6 +45,13 @@ export function VaultSidebar({ vaultName }: { vaultName: string }) {
           </svg>
         </button>
       </div>
+      <button
+        className={`docs-changes-entry${whatChanged ? " on" : ""}`}
+        onClick={() => useDocsStore.getState().setWhatChanged(!whatChanged)}
+      >
+        What changed
+        {unseen > 0 && <span className="docs-changes-count">{unseen}</span>}
+      </button>
       <div className="docs-side-tabs" role="tablist">
         {TABS.map((t) => (
           <button

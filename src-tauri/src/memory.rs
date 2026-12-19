@@ -304,6 +304,270 @@ impl Memory {
     }
 }
 
+/// The answer when an undo would replace text nobody has reviewed.
+pub const CHANGED_AGAIN: &str = "This note has changed since. Open it to compare.";
+/// The answer for undoing a write that made the note.
+pub const NOTHING_EARLIER: &str =
+    "This change made the note, so there is no earlier text to put back. Delete the note in Docs if you do not want it.";
+
+/// One agent write, as the "What changed" screen lists it.
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeRow {
+    pub seq: i64,
+    pub id: String,
+    pub at: i64,
+    pub who: String,
+    pub tool: String,
+    pub path: String,
+    pub before: Option<String>,
+    pub after: String,
+    /// `kept` or `undone` once a person settled it.
+    pub settled: Option<String>,
+}
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeTexts {
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeUsage {
+    pub scope: String,
+    pub bytes: u64,
+}
+
+fn dir_bytes(p: &std::path::Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(p) else {
+        return 0;
+    };
+    rd.filter_map(Result::ok)
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => dir_bytes(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+impl Memory {
+    /// Every agent write recorded in the global ledger, newest first. No cap.
+    pub fn changes(&self, after_seq: Option<i64>) -> Vec<ChangeRow> {
+        let Some(l) = self.ledger(&Scope::Global, false) else {
+            return Vec::new();
+        };
+        let all = crate::memory_store::Query {
+            limit: usize::MAX,
+            ..Default::default()
+        };
+        let mut settled: HashMap<String, String> = HashMap::new();
+        for r in l.list(&crate::memory_store::Query {
+            types: vec!["review.kept".into(), "review.undone".into()],
+            ..all.clone()
+        }) {
+            let word = r.type_.trim_start_matches("review.").to_string();
+            for (rel, to) in &r.links {
+                if rel == "reviews" {
+                    // Newest first: the first answer seen is the latest.
+                    settled.entry(to.clone()).or_insert_with(|| word.clone());
+                }
+            }
+        }
+        let text = |r: &crate::memory_store::Record, k: &str| -> Option<String> {
+            r.data.get(k).and_then(Value::as_str).map(str::to_string)
+        };
+        l.list(&crate::memory_store::Query {
+            types: vec!["vault.wrote".into()],
+            after_seq,
+            ..all
+        })
+        .into_iter()
+        .filter_map(|r| {
+            Some(ChangeRow {
+                seq: r.seq,
+                at: r.recorded_at,
+                who: text(&r, "who").unwrap_or_default(),
+                tool: text(&r, "tool").unwrap_or_default(),
+                path: text(&r, "path")?,
+                before: text(&r, "before"),
+                after: text(&r, "after")?,
+                settled: settled.get(&r.id).cloned(),
+                id: r.id,
+            })
+        })
+        .collect()
+    }
+
+    fn change(&self, id: &str) -> Option<(Arc<Ledger>, ChangeRow)> {
+        let l = self.ledger(&Scope::Global, false)?;
+        let r = l.get(id).filter(|r| r.type_ == "vault.wrote")?;
+        let row = self
+            .changes(Some(r.seq - 1))
+            .into_iter()
+            .find(|c| c.id == id)?;
+        Some((l, row))
+    }
+
+    /// The kept texts on either side of a change. None where a text was not kept (over
+    /// `BLOB_MAX_BYTES`) or is not UTF-8.
+    pub fn change_texts(&self, id: &str) -> ChangeTexts {
+        let Some((l, row)) = self.change(id) else {
+            return ChangeTexts {
+                before: None,
+                after: None,
+            };
+        };
+        let read = |h: &str| l.blob(h).and_then(|b| String::from_utf8(b).ok());
+        ChangeTexts {
+            before: row.before.as_deref().and_then(read),
+            after: read(&row.after),
+        }
+    }
+
+    fn settle(&self, l: &Ledger, id: &str, word: &str) -> Result<(), String> {
+        let r = NewRecord {
+            kind: "event".into(),
+            type_: format!("review.{word}"),
+            body: String::new(),
+            data: json!({}),
+            privacy: Privacy::Shared,
+            class: Class::Found,
+            integrity: Integrity::Human,
+            origin: Origin {
+                kind: "person".into(),
+                ..Default::default()
+            },
+            recorded_at: now_ms(),
+            valid_from: None,
+            supersedes: None,
+            retracts: None,
+            cites: Vec::new(),
+            links: vec![("reviews".into(), id.to_string())],
+        };
+        l.append(&r).map(|_| ())
+    }
+
+    /// The person keeps an agent's write as it is.
+    pub fn keep_change(&self, id: &str) -> Result<(), String> {
+        let (l, _) = self
+            .change(id)
+            .ok_or_else(|| "That change is not in the record.".to_string())?;
+        self.settle(&l, id, "kept")
+    }
+
+    /// Put the text from before an agent's write back, only while the note still holds
+    /// exactly what that write left. Written through `vault_ops::write_note` with the stat
+    /// just read, so a change in between is refused, never overwritten.
+    pub fn undo_change(&self, id: &str, root: &std::path::Path) -> Result<(), String> {
+        use crate::vault_ops::{read_note, write_note, Expect, NoteRead, WriteOutcome};
+        let (l, row) = self
+            .change(id)
+            .ok_or_else(|| "That change is not in the record.".to_string())?;
+        let Some(before_hash) = row.before.as_deref() else {
+            return Err(NOTHING_EARLIER.into());
+        };
+        let (text, expect) = match read_note(root, &row.path) {
+            Ok(NoteRead::Text {
+                text,
+                mtime_ms,
+                size,
+            }) => (text, Expect { mtime_ms, size }),
+            Ok(_) => return Err("That note cannot be changed here.".into()),
+            Err(_) => return Err("That note is no longer there.".into()),
+        };
+        if crate::memory_store::sha256_hex(text.as_bytes()) != row.after {
+            return Err(CHANGED_AGAIN.into());
+        }
+        let before = l
+            .blob(before_hash)
+            .and_then(|b| String::from_utf8(b).ok())
+            .ok_or_else(|| {
+                "The earlier text was too large to keep, so it cannot be put back.".to_string()
+            })?;
+        match write_note(root, &row.path, &before, Some(&expect)).map_err(|e| e.message())? {
+            WriteOutcome::Saved { .. } => self.settle(&l, id, "undone"),
+            WriteOutcome::Conflict { .. } => Err(CHANGED_AGAIN.into()),
+            WriteOutcome::Missing => Err("That note is no longer there.".into()),
+        }
+    }
+
+    /// Bytes on disk per scope (ledger and blobs), and the private compartments together.
+    pub fn usage(&self) -> Vec<ScopeUsage> {
+        let mem = self.data_dir.join("memory");
+        let mut out: Vec<ScopeUsage> = std::fs::read_dir(mem.join("scopes"))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let scope = match name.split_once('-') {
+                    None if name == "global" => "global".to_string(),
+                    Some((kind, id)) => format!("{kind}:{id}"),
+                    None => return None,
+                };
+                Some(ScopeUsage {
+                    scope,
+                    bytes: dir_bytes(&e.path()),
+                })
+            })
+            .collect();
+        let private = dir_bytes(&mem.join("private"));
+        if private > 0 {
+            out.push(ScopeUsage {
+                scope: "private".into(),
+                bytes: private,
+            });
+        }
+        out.sort_by(|a, b| a.scope.cmp(&b.scope));
+        out
+    }
+}
+
+// ---- Tauri commands for the "What changed" screen. Each opens a ledger or reads a file,
+// so each is `(async)` (off the UI thread).
+
+type MemoryState<'a> = tauri::State<'a, Arc<Memory>>;
+
+#[tauri::command(async)]
+pub fn memory_changes(after_seq: Option<i64>, memory: MemoryState) -> Vec<ChangeRow> {
+    memory.changes(after_seq)
+}
+
+#[tauri::command(async)]
+pub fn memory_change_texts(id: String, memory: MemoryState) -> ChangeTexts {
+    memory.change_texts(&id)
+}
+
+#[tauri::command(async)]
+pub fn memory_change_keep(id: String, memory: MemoryState) -> Result<(), String> {
+    memory.keep_change(&id)
+}
+
+#[tauri::command(async)]
+pub fn memory_change_undo(
+    id: String,
+    memory: MemoryState,
+    vault: tauri::State<Arc<crate::vault_watch::VaultState>>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    let root = vault
+        .root_or_load()
+        .map_err(|_| "There is no vault open.".to_string())?;
+    memory.undo_change(&id, &root)?;
+    let diff = vault.refresh().unwrap_or_default();
+    let _ = app.emit("vault-changed", diff);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn memory_usage(memory: MemoryState) -> Vec<ScopeUsage> {
+    memory.usage()
+}
+
 /// A git read in `dir`, through `git::command`. None on any failure.
 fn git_out(dir: &str, args: &[&str]) -> Option<String> {
     let out = crate::git::command(dir)
@@ -470,6 +734,88 @@ mod tests {
         assert_eq!(l.blob(before).as_deref(), Some(&b"old"[..]));
         let after = recs[0].data["after"].as_str().unwrap();
         assert_eq!(l.blob(after).as_deref(), Some(&b"new"[..]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn with_global(d: &std::path::Path) -> Memory {
+        let m = Memory::new(d.to_path_buf());
+        m.settings_file()
+            .update(|s| {
+                s.scopes.insert(
+                    "global".into(),
+                    crate::memory_settings::ScopeSettings {
+                        on: Some(true),
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+        m
+    }
+
+    #[test]
+    fn undo_puts_the_old_text_back_and_records_it() {
+        let d = tmp();
+        let vault = d.join("vault");
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::write(vault.join("a.md"), "new").unwrap();
+        let m = with_global(&d);
+        m.record_vault_write("chat: R", "vault_write", "a.md", Some(b"old"), b"new");
+        let row = m.changes(None).remove(0);
+        assert_eq!(row.path, "a.md");
+        assert_eq!(row.settled, None);
+        m.undo_change(&row.id, &vault).unwrap();
+        assert_eq!(std::fs::read_to_string(vault.join("a.md")).unwrap(), "old");
+        assert_eq!(m.changes(None)[0].settled.as_deref(), Some("undone"));
+        // A second undo finds the note no longer holds what the write left.
+        assert!(m.undo_change(&row.id, &vault).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn undo_refuses_when_the_note_changed_again_and_leaves_it_untouched() {
+        let d = tmp();
+        let vault = d.join("vault");
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::write(vault.join("a.md"), "someone else's").unwrap();
+        let m = with_global(&d);
+        m.record_vault_write("chat: R", "vault_write", "a.md", Some(b"old"), b"new");
+        let row = m.changes(None).remove(0);
+        assert_eq!(
+            m.undo_change(&row.id, &vault),
+            Err(CHANGED_AGAIN.to_string())
+        );
+        assert_eq!(
+            std::fs::read_to_string(vault.join("a.md")).unwrap(),
+            "someone else's"
+        );
+        assert_eq!(m.changes(None)[0].settled, None);
+        // A created note has nothing earlier to put back.
+        std::fs::write(vault.join("b.md"), "made").unwrap();
+        m.record_vault_write("chat: R", "vault_create", "b.md", None, b"made");
+        let made = m.changes(None).remove(0);
+        assert_eq!(
+            m.undo_change(&made.id, &vault),
+            Err(NOTHING_EARLIER.to_string())
+        );
+        assert!(vault.join("b.md").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn keep_settles_a_row() {
+        let d = tmp();
+        let m = with_global(&d);
+        m.record_vault_write("chat: R", "vault_append", "a.md", Some(b"x"), b"xy");
+        let row = m.changes(None).remove(0);
+        m.keep_change(&row.id).unwrap();
+        let rows = m.changes(None);
+        assert_eq!(rows.len(), 1, "only vault.wrote rows are listed");
+        assert_eq!(rows[0].settled.as_deref(), Some("kept"));
+        let texts = m.change_texts(&row.id);
+        assert_eq!(texts.before.as_deref(), Some("x"));
+        assert_eq!(texts.after.as_deref(), Some("xy"));
+        assert!(m.usage().iter().any(|u| u.scope == "global" && u.bytes > 0));
         let _ = std::fs::remove_dir_all(&d);
     }
 
