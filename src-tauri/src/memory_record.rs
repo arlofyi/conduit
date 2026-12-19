@@ -187,6 +187,17 @@ pub fn parse_commits(git_log_output: &str) -> Vec<(String, String)> {
     git_log_output.lines().filter_map(commit_line).collect()
 }
 
+/// A Unix-style absolute path for a test, as an absolute path on this OS: on Windows
+/// `/home/u/app` is not absolute, so it becomes `C:\home\u\app`.
+#[cfg(test)]
+pub(crate) fn test_abs(unix: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{}", unix.replace('/', "\\"))
+    } else {
+        unix.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,7 +207,7 @@ mod tests {
         SessionFacts {
             session_id: "s1".into(),
             project_id: "p1".into(),
-            project_path: "/home/u/app".into(),
+            project_path: test_abs("/home/u/app").into(),
             worktree: None,
             agent: "claude".into(),
             private: false,
@@ -207,8 +218,7 @@ mod tests {
 
     #[test]
     fn an_edit_inside_the_project_becomes_file_edited_with_a_relative_path() {
-        let body =
-            json!({"tool_name": "Edit", "tool_input": {"file_path": "/home/u/app/src/main.rs"}});
+        let body = json!({"tool_name": "Edit", "tool_input": {"file_path": test_abs("/home/u/app/src/main.rs")}});
         let r = event_from_hook("tooluse", &body, &facts(), 7).unwrap();
         assert_eq!(r.type_, "file.edited");
         assert_eq!(r.cites.len(), 1);
@@ -223,34 +233,35 @@ mod tests {
     #[test]
     fn an_edit_in_a_worktree_is_relative_to_the_worktree() {
         let mut f = facts();
-        f.worktree = Some("/home/u/app/.claude/worktrees/w1".into());
+        f.worktree = Some(test_abs("/home/u/app/.claude/worktrees/w1").into());
         assert_eq!(
-            rel_path(&f, "/home/u/app/.claude/worktrees/w1/src/a.rs").as_deref(),
+            rel_path(&f, &test_abs("/home/u/app/.claude/worktrees/w1/src/a.rs")).as_deref(),
             Some("src/a.rs")
         );
         assert_eq!(
-            rel_path(&f, "/home/u/app/src/b.rs").as_deref(),
+            rel_path(&f, &test_abs("/home/u/app/src/b.rs")).as_deref(),
             Some("src/b.rs")
         );
     }
 
     #[test]
     fn an_edit_outside_the_project_records_nothing() {
-        let body = json!({"tool_name": "Write", "tool_input": {"file_path": "/home/u/.zshrc"}});
+        let body =
+            json!({"tool_name": "Write", "tool_input": {"file_path": test_abs("/home/u/.zshrc")}});
         assert!(event_from_hook("tooluse", &body, &facts(), 1).is_none());
-        assert_eq!(rel_path(&facts(), "/home/u/app2/x.rs"), None);
-        assert_eq!(rel_path(&facts(), "/home/u/app/../x.rs"), None);
+        assert_eq!(rel_path(&facts(), &test_abs("/home/u/app2/x.rs")), None);
+        assert_eq!(rel_path(&facts(), &test_abs("/home/u/app/../x.rs")), None);
         assert_eq!(rel_path(&facts(), "src/relative.rs"), None);
-        assert_eq!(rel_path(&facts(), "/home/u/app"), None);
+        assert_eq!(rel_path(&facts(), &test_abs("/home/u/app")), None);
     }
 
     #[test]
     fn a_subagents_edit_keeps_its_agent_id() {
         let body = json!({"tool_name": "MultiEdit", "agent_id": "a7",
-            "tool_input": {"file_path": "/home/u/app/x.rs"}});
+            "tool_input": {"file_path": test_abs("/home/u/app/x.rs")}});
         let r = event_from_hook("tooluse", &body, &facts(), 1).unwrap();
         assert_eq!(r.data["agentId"], "a7");
-        let nb = json!({"tool_name": "NotebookEdit", "tool_input": {"notebook_path": "/home/u/app/n.ipynb"}});
+        let nb = json!({"tool_name": "NotebookEdit", "tool_input": {"notebook_path": test_abs("/home/u/app/n.ipynb")}});
         assert_eq!(
             event_from_hook("tooluse", &nb, &facts(), 1).unwrap().cites[0]
                 .file_path
@@ -291,7 +302,8 @@ mod tests {
         ] {
             assert!(event_from_hook(v, &json!({}), &facts(), 1).is_none(), "{v}");
         }
-        let read = json!({"tool_name": "Read", "tool_input": {"file_path": "/home/u/app/x.rs"}});
+        let read =
+            json!({"tool_name": "Read", "tool_input": {"file_path": test_abs("/home/u/app/x.rs")}});
         assert!(event_from_hook("tooluse", &read, &facts(), 1).is_none());
     }
 

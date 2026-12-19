@@ -616,6 +616,7 @@ fn git_out(dir: &str, args: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory_record::test_abs;
     use crate::memory_record::Commit;
     use crate::memory_store::{Query, Record};
     use serde_json::json;
@@ -630,7 +631,7 @@ mod tests {
         SessionFacts {
             session_id: id.into(),
             project_id: "p1".into(),
-            project_path: "/home/u/app".into(),
+            project_path: test_abs("/home/u/app").into(),
             worktree: None,
             agent: "claude".into(),
             private,
@@ -657,7 +658,7 @@ mod tests {
         m.record_hook(
             &facts("s1", false),
             "tooluse",
-            &edit("/home/u/app/src/a.rs"),
+            &edit(&test_abs("/home/u/app/src/a.rs")),
         );
         let l = m.ledger(&Scope::Project("p1".into()), false).unwrap();
         let recs = all(&l);
@@ -673,7 +674,11 @@ mod tests {
         let d = tmp();
         let m = Memory::new(d.clone());
         let f = facts("s9", true);
-        m.record_hook(&f, "tooluse", &edit("/home/u/app/src/secret-plan.rs"));
+        m.record_hook(
+            &f,
+            "tooluse",
+            &edit(&test_abs("/home/u/app/src/secret-plan.rs")),
+        );
         m.record_hook(&f, "stop", &json!({}));
         let project = all(&m.ledger(&Scope::Project("p1".into()), false).unwrap());
         assert_eq!(project.len(), 1);
@@ -744,7 +749,7 @@ mod tests {
         m.record_hook(
             &facts("s1", false),
             "tooluse",
-            &edit("/home/u/app/src/a.rs"),
+            &edit(&test_abs("/home/u/app/src/a.rs")),
         );
         assert!(m.ledger(&Scope::Project("p1".into()), false).is_none());
         assert!(!d.join("memory/scopes/project-p1").exists());

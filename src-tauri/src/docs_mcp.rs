@@ -1251,6 +1251,7 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory_record::test_abs;
     use std::fs;
     use std::path::PathBuf;
 
@@ -1393,7 +1394,7 @@ mod tests {
         fs::create_dir_all(&data).unwrap();
         let m = crate::memory::Memory::new(data.join("data"));
         let store = Store::for_test(&data.join("state"));
-        let p = store.add_project("/repo".into(), None);
+        let p = store.add_project(test_abs("/repo").into(), None);
         let s = store
             .add_session(
                 &p.id,
@@ -1414,8 +1415,8 @@ mod tests {
     fn history_lists_edits_and_commits_for_a_path_newest_first() {
         let (m, store, sid, data) = history_world();
         let facts = store.memory_facts(&sid).unwrap();
-        m.record_hook(&facts, "tooluse", &edit_of("/repo/src/a.rs"));
-        m.record_hook(&facts, "tooluse", &edit_of("/repo/src/other.rs"));
+        m.record_hook(&facts, "tooluse", &edit_of(&test_abs("/repo/src/a.rs")));
+        m.record_hook(&facts, "tooluse", &edit_of(&test_abs("/repo/src/other.rs")));
         m.record_commits(
             &facts,
             &[crate::memory_record::Commit {
@@ -1435,7 +1436,7 @@ mod tests {
         assert!(!text.contains("other.rs"));
         // An absolute path inside the project is the same file.
         assert_eq!(
-            memory_history(&m, &store, &sid, "/repo/src/a.rs").unwrap(),
+            memory_history(&m, &store, &sid, &test_abs("/repo/src/a.rs")).unwrap(),
             text
         );
         let _ = fs::remove_dir_all(&data);
@@ -1446,7 +1447,7 @@ mod tests {
         let (m, store, sid, data) = history_world();
         let facts = store.memory_facts(&sid).unwrap();
         for _ in 0..HISTORY_MAX + 5 {
-            m.record_hook(&facts, "tooluse", &edit_of("/repo/x.rs"));
+            m.record_hook(&facts, "tooluse", &edit_of(&test_abs("/repo/x.rs")));
         }
         let text = memory_history(&m, &store, &sid, "x.rs").unwrap();
         assert_eq!(
