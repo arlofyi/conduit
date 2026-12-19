@@ -79,7 +79,10 @@ function ProposalView({ row, now }: { row: ProposalRow; now: number }) {
       {open && !hasDiff && (
         <ul className="docs-proposal-items">
           {row.items.map((item, i) => (
-            <li key={i}>{itemText(item)}</li>
+            <li key={i}>
+              {itemText(item)}
+              {item.kind === "document" && <DocumentText scope={row.scope} id={row.id} index={i} />}
+            </li>
           ))}
         </ul>
       )}
@@ -95,6 +98,25 @@ function ProposalView({ row, now }: { row: ProposalRow; now: number }) {
       {note && <p className="docs-change-note">{note}</p>}
     </div>
   );
+}
+
+/** A proposed document's whole text, read on request before it is accepted. */
+function DocumentText({ scope, id, index }: { scope: string; id: string; index: number }) {
+  const [text, setText] = useState<string | null | undefined>(undefined);
+  if (text === undefined)
+    return (
+      <button
+        className="docs-btn"
+        onClick={() =>
+          invoke<ChangeTexts>("memory_proposal_texts", { scope, id, index })
+            .then((t) => setText(t.after))
+            .catch(() => setText(null))
+        }
+      >
+        Read it
+      </button>
+    );
+  return <pre className="docs-change-diff">{text ?? "The text of this document was not kept."}</pre>;
 }
 
 function ProposalDiff({ texts }: { texts: ChangeTexts | null }) {

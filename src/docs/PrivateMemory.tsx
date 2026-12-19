@@ -18,6 +18,7 @@ interface PrivateRecordRow {
   body: string;
   at: number;
   promoted: boolean;
+  text: string | null;
 }
 
 type Target = "project" | "profile" | "global";
@@ -129,6 +130,7 @@ function PrivateRecord({
         {record.type} · {ago(record.at, now)}
         {record.promoted ? " · promoted" : ""}
       </div>
+      {record.text !== null && <pre className="docs-change-diff">{record.text}</pre>}
       <textarea className="docs-private-text" value={text} onChange={(e) => setText(e.target.value)} rows={3} />
       <div className="docs-change-actions">
         <select value={target} onChange={(e) => setTarget(e.target.value as Target)} aria-label="Where to promote it">

@@ -913,6 +913,12 @@ pub fn memory_proposal_texts(
     let Some(item) = l.get(&id).and_then(|r| r.data["items"].get(index).cloned()) else {
         return empty;
     };
+    item_texts(&l, &item)
+}
+
+/// The texts on either side of a proposal item: a note's or a correction's before and after,
+/// or a document's whole text as `after` (review I5: it must be read before it is accepted).
+pub fn item_texts(l: &Ledger, item: &Value) -> ChangeTexts {
     let read = |k: &str| {
         item["data"][k]
             .as_str()
@@ -921,7 +927,7 @@ pub fn memory_proposal_texts(
     };
     ChangeTexts {
         before: read("before"),
-        after: read("after"),
+        after: read("after").or_else(|| read("hash")),
     }
 }
 
@@ -1132,6 +1138,8 @@ pub struct PrivateRecordRow {
     pub body: String,
     pub at: i64,
     pub promoted: bool,
+    /// A document's whole text, so the person reads it before promoting.
+    pub text: Option<String>,
 }
 
 /// The sessions of the active profile with records in a private compartment.
@@ -1190,9 +1198,15 @@ pub fn memory_private_records(
             .collect()
         })
         .unwrap_or_default();
+    let sealed = memory.ledger(&Scope::Session(session_id.clone()), true);
     crate::memory_propose::private_records(&memory, &session_id)
         .into_iter()
         .map(|r| PrivateRecordRow {
+            text: (r.kind == "document")
+                .then(|| r.data["hash"].as_str().map(str::to_string))
+                .flatten()
+                .and_then(|h| sealed.as_ref()?.blob(&h))
+                .and_then(|b| String::from_utf8(b).ok()),
             promoted: promoted.contains(&r.id),
             id: r.id,
             kind: r.kind,
@@ -1571,6 +1585,40 @@ mod tests {
             Some((Scope::Project("p1".into()), false))
         );
         assert_eq!(showable("global#pages"), Some((Scope::Global, true)));
+    }
+
+    #[test]
+    fn a_proposed_documents_text_can_be_read_before_it_is_accepted() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let session = m.ledger(&Scope::Session("s1".into()), false).unwrap();
+        let hash = session.put_blob(b"# Design\nthe whole text").unwrap();
+        let mut doc = crate::memory_statement::document(
+            &crate::memory_access::Caller {
+                kind: crate::memory_access::CallerKind::Session,
+                place: crate::memory_scope::Place {
+                    session_id: Some("s1".into()),
+                    project_id: Some("p1".into()),
+                    profile_id: None,
+                },
+                private: false,
+                phone: false,
+                peeked_private: false,
+            },
+            "Design",
+            &hash,
+            20,
+            1,
+        )
+        .unwrap();
+        doc.origin.id = Some("s1".into());
+        session.append(&doc).unwrap();
+        crate::memory_propose::bundle_on_end(&m, &facts("s1", false));
+        let p = crate::memory_propose::open_proposals(&m, &|_| true).remove(0);
+        let l = m.ledger(&Scope::Project("p1".into()), false).unwrap();
+        let texts = item_texts(&l, &p.items[0]);
+        assert_eq!(texts.after.as_deref(), Some("# Design\nthe whole text"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
