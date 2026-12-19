@@ -20,10 +20,10 @@ Keep this table true. Change it in the same commit as the work it describes.
 |---|---|---|---|
 | 0. Privacy gaps | `2026-12-19-memory-stage-0-privacy-gaps.md` | `fix/private-session-gaps` | Built and reviewed; fix pass `1a4789b..f362abe`, checks green 2026-12-19. Built, not verified live (see Needs the owner). |
 | 1. Trust base | `2026-12-19-memory-stage-1-trust-base.md` | `feat/memory-trust-base` | Built and reviewed; fix pass `d7866e3..b0e7777`, checks green 2026-12-19. Built, not verified live. |
-| 2. Tiers and views | `2026-12-19-memory-stage-2-tiers-and-views.md` | `feat/memory-tiers-views` | Plan written and checked by a builder; building |
-| 3. Every agent | not written | | Not started |
+| 2. Tiers and views | `2026-12-19-memory-stage-2-tiers-and-views.md` | `feat/memory-tiers-views` | Built and reviewed; fix pass `4d2911c..1507757`, checks green 2026-12-19. Built, not verified live. |
+| 3. Every agent | not written | | Waiting for the owner: local-only on an agent with no local model (asked 2026-12-19) |
 | 4. Memory engine | not written | | Not started |
-| 5. Viewers | not written | | Not started |
+| 5. Viewers | `2026-12-19-memory-stage-5-viewers.md` | `feat/memory-viewers` | Built while stage 3 waits for the owner: plan written and checked by a builder; building |
 | 6. Ingestion | not written | | Not started |
 
 Nothing is pushed. `main` is `d980430` and `docs/memory-redesign` is `d865d3b`. Neither moves in this run.
@@ -152,5 +152,6 @@ Each plan ends with `## As built`, written when its stage's final review is clea
 | 0 | Live check: a private Claude session leaves the shared auto memory alone | Run `CONDUIT_DATA_DIR_NAME=ConduitTauri-dev pnpm tauri dev`. Mark a Claude session sensitive. Ask it to remember a made-up fact. Confirm no file under that account's `projects/<repo>/memory/` changed. |
 | 0 | Two builder's rulings not yet answered | See the last two rows of "Where the code differs" above. |
 | 1 | Live check: What changed | In the dev build, have an agent write a note through the vault tools; open Docs, What changed; check the row, the diff, Keep and Undo; then Settings → Docs → Earlier agent changes still lists older writes. |
+| 2 | Live check: memory review | In the dev build: have a Claude session record a decision (`memory_record`) and end it; in Docs → What changed accept the bundle; open the project's memory folder from the vault menu and read `_conduit/Decisions.md`; edit that page and see the correction; mark a session sensitive, record in it, and promote one record by hand; open Settings → Memory. |
 | all | Root disk | It filled during the stage 1 build (167 MB free); the build cache was trimmed. Keep an eye on free space. |
 | all | Not decided | Who else builds this, and whether Uzair has seen the design. |

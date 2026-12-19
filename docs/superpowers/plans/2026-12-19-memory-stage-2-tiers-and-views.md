@@ -232,3 +232,112 @@ Read `CLAUDE.md` "Where Tailwind lives" and `src/settingsNav.ts`.
 - [ ] **Step 2: `CLAUDE.md`:** extend "Where memory lives" (folders, proposals, renderer and corrections, D3, hand promotion, each with its pinning test) and rewrite "Agents and the vault" (journal gone; access by `decide` and `readers`; writes propose; reads across the chain; `_conduit/` refused).
 - [ ] **Step 3: Run every pre-PR check.** All must pass.
 - [ ] **Step 4: Commit** `docs: record memory tiers and views`.
+
+## As built
+
+**Commits** (`feat/memory-tiers-views`, from `feat/memory-trust-base` `73d4f85`):
+- `17f6b91` docs(memory): stage 2 plan, tiers and views
+- `e8ff8ff` docs(memory): stage 2 plan follows the stage 1 fixes
+- `39ced4d` docs(memory): stage 2 under way
+- `045795d` feat(memory): a vault folder per scope
+- `7aba6ae` feat(memory): the vault tools read the caller's chain under one rule
+- `e4be9ab` feat(memory): proposals and session bundles
+- `f8f639f` feat(memory): agents record statements and file documents
+- `3b6ee85` feat(memory): agents propose notes instead of writing them
+- `a1ee1ca` feat(memory): render each scope's memory as pages
+- `0bdf5ab` feat(memory): a person promotes from a private session by hand
+- `8c5375f` feat(memory): Settings for memory per scope
+- `7b2fff1` feat(docs): Docs can show any memory folder without changing the saved vault
+- `bb390ca` feat(docs): every scope's vault in Docs, and proposals in What changed
+- `3818c5d` docs: record memory tiers and views
+- `4d2911c` fix(memory): auto-accepted records keep their label; pages readable; safe page names
+- `dffb890` fix(memory): pages keep no text in the ledger, and a render never overwrites a save that lands mid-render
+- `9692228` fix(memory): a proposed or private document can be read before it is accepted
+- `051e2b9` fix(memory): deleting or idle-stopping a session bundles its records; private sessions go unnamed on pages
+- `ebab653` fix(memory): a private session goes unnamed on memory pages
+- `1507757` fix(docs): memory's review is reachable without a vault; failures are told
+
+**Pre-PR checks after the fix pass** (2026-12-19): `cargo fmt --check` 0; `tsc --noEmit` 0; `cargo clippy -- -D warnings` 0; `cargo test` 0 (lib 2175 passed, 3 ignored); `pnpm test --maxWorkers=4` 0 (198 files, 2388 tests); `pnpm build` 0.
+
+**Final review** (fresh reviewer): 0 Critical, 7 Important, about 25 Minor. All seven Important fixed (auto-accept labels, agents reading pages, a render/save window, review reachable without a vault, delete and idle stop bundle, document text visible before accept, no page text kept in the ledger), plus three re-graded minors (leading-dot page names, private sessions named on pages, dropped errors).
+
+**Rulings** (from the ledger, each with its cost if wrong):
+- Ruling: builder check (stage 2) raised 45 items; all settled from the design, none needed the owner. Plan rewritten. Key calls:
+- Ruling: C1 agent vault writes with global memory off are refused (D3: agents never write notes directly) — cost if wrong: an agent that used to write notes cannot while global memory is off.
+- Ruling: C2 a document is a record; its page is rendered at _conduit/Documents/<name>.md (generated zone, 6.9), never a file in the person's zone — cost if wrong: none.
+- Ruling: C3 old journal files on disk are left untouched (deleting is not reversible) — cost if wrong: a few MB stay.
+- Ruling: C4/A1 vault tools move onto memory_access::decide and read across the chain (stage 1 row, 6.8); docs.json project switches are replaced by memory.json readers of global; chat and hired levels stay in docs.json — cost if wrong: one place to set project reads instead of two.
+- Ruling: C5 an accepted correction becomes a ruling listed under Decisions "In force", with removed and added lines — cost if wrong: the page shows the person's change as a ruling rather than in place.
+- Ruling: A2 Docs shows any scope's vault for the run via VaultState::show without writing docs.json; agents' tools resolve scope folders themselves — cost if wrong: none.
+- Ruling: A6 retire_session also records session.ended and bundles — cost if wrong: none.
+- Ruling: A8 root chats get record tools by name in their allow list when they may record; hired agents and Leads get memory tools in stage 3 — cost if wrong: hired agents only propose notes until stage 3.
+- Ruling: A12 re-pointing a scope's folder never moves files — cost if wrong: person moves them.
+- Ruling: D5 a page Conduit wrote that the person deleted is written again; a page no longer produced is removed only if untouched — cost if wrong: a deleted page comes back.
+- Ruling: memory.json now owns the global scope; Docs keeps it in step through set_global_vault (vault_attach, vault_create), adopt_global_vault (vault_status adopting a registered vault) and set_global_readers (vault_set_agent_access); a memory.json naming no global vault adopts docs.json's at start. with_docs removed. Stage 1 test kept, now through these calls — cost if wrong: a docs.json changed by hand while Conduit runs is not seen until restart.
+- Ruling: set_global_vault keeps an explicit `on: false`; any other value becomes on — cost if wrong: none.
+- Ruling: Settings → Docs project switches keep writing docs.json and are mirrored into memory.json global readers by vault_set_agent_access (Task 1), so no TS change was needed here; access for sessions now comes from memory readers — cost if wrong: none while both are written together.
+- Ruling: `dispatch` (one folder, the saved vault) stays for callers outside the server and older tests; the server uses `dispatch_in` with `access_for` — cost if wrong: none.
+- Ruling: with several folders, search prefixes hits `[scope] path`, read/links add `scope: <word>`, list shows each folder under `[scope]`, tags merge; with one folder output is byte-for-byte as before — cost if wrong: none.
+- Ruling: read/links without `scope` take the nearest scope that has the path — cost if wrong: a same-named note in a wider scope is shadowed unless `scope` is given.
+- Ruling: stage 1's test that refused a private session history was replaced (spec 2, private sessions read their chain from stage 2) — cost if wrong: none.
+- Ruling: open_proposals takes a `visible` predicate (the command passes memory::in_active_profile) instead of a profile id, because a project's profile needs the store — cost if wrong: none.
+- Ruling: retire_session reaches Memory through memory::installed() (a OnceLock set where it is managed), since its three callers hold no AppHandle — cost if wrong: none; tests that never install it skip the call.
+- Ruling: a closed (superseded/retracted) session record is not bundled; copied items drop record-id references (supersedes, retracts, record links) that would not resolve in the target ledger — cost if wrong: a correction made inside a session reaches the project as a plain record.
+- Ruling: accepted items become `reviewed` unless `human`, and `shared` — cost if wrong: none.
+- Ruling: a Tauri arg named `type_` is sent from JS as `type_` (camelCase conversion leaves it) — the window must use `type_`; cost if wrong: the person's record command fails until the name is matched.
+- Ruling: a proposed (chat) record's document blob is put in the target ledger before the proposal; a session's document blob in its own (or sealed) ledger — cost if wrong: none.
+- Ruling: record_person also accepts type `ruling` (a person's own, spec 6.4) — cost if wrong: none.
+- Ruling: the tools/list adds the record tools for any claim that may record; hired agents reach this server only through the engine's five doc tools, so they do not see them until stage 3 — cost if wrong: none.
+- Ruling: with memory managed (the app, always) the four write tools propose; the memory-less `dispatch` path, used only by older tests, still writes, so those tests keep pinning the text-building (gaps, shapes, find/replace) the proposals reuse — cost if wrong: two paths through the same functions.
+- Ruling: vault_write's proposal still checks the agent's read stat against the note now (CHANGED_SINCE); append and edit propose from the current text — cost if wrong: none.
+- Ruling: a create proposal for a path that already exists is refused at once ("read it and propose a change"); a path without .md gets .md — cost if wrong: none.
+- Ruling: Ctx.journal and Log.journal stay (the legacy test path writes the journal); in the app nothing writes the journal any more, and its list and restore stay in Settings — cost if wrong: none.
+- Ruling: the stage-1 test every_agent_write_is_recorded_in_the_global_ledger_with_both_texts was replaced by accepting_a_note_proposal_writes_it_and_records_the_write_as_kept (vault.wrote now lands on accept) — cost if wrong: none.
+- Ruling: render state keeps the hash of what Conduit wrote (not mtime/size): a page is Conduit's while its bytes hash to that; writes still go through vault_ops::write_note with the stat just read — cost if wrong: none; hashing a page per render is cheap.
+- Ruling: a page with no state that already holds the same text (ignoring `rendered:`) is adopted; one with other text becomes a correction (before: null) — cost if wrong: none.
+- Ruling: a ruling from a correction is titled by the first line the person added, and listed under "In force" as "(your ruling)" — cost if wrong: an edit that only deleted lines gets the generic first line as title.
+- Ruling: after_change does nothing under cfg(test) (tests render explicitly, so a background render cannot race them); in the app it renders on a thread, coalesced per scope, all renders serialised by one mutex — cost if wrong: none.
+- Ruling: session and project names reach the renderer through Memory::set_namer (set in setup from the store), so memory never reads the store — cost if wrong: none.
+- Ruling: a new proposal made by propose_note does not re-render Home (no Arc there); Home's count catches up at the next change — cost if wrong: Home's "needs a look" lags.
+- Ruling: promote_by_hand takes the allowed targets from the caller (the command computes the session's project, its profile, global); the window names the target in words (project/profile/global) — cost if wrong: none.
+- Ruling: a promoted document lands as a `fact` statement with the person's text (a document's file text never leaves the compartment) — cost if wrong: a person who wants the whole document shared must paste it.
+- Ruling: the confirmation names who will read it ("every session in <project>") through confirmDialog, once — cost if wrong: none.
+- Ruling: ScopePatch carries `clearVaultPath: bool` instead of a double Option (builder check B9); a folder the person picks is always attached (created: false) — cost if wrong: none.
+- Ruling: the global scope's folder is the Docs vault, so the page offers no "Use Conduit's folder" for it (Docs owns that choice); changing it re-points Docs through VaultState::attach — cost if wrong: none.
+- Ruling: global readers set here are also written to docs.json agents (the same switches Settings → Docs shows) — cost if wrong: none.
+- Ruling: the page uses the existing ui.tsx parts (SettingsSection, SettingRow, Switch, Button) and no new tw: size utilities (the theme starts empty) — cost if wrong: none.
+- Ruling: VaultState keeps a `shown` folder for the run; status reports it as Attached with its own path (prefs are keyed by path, so each folder keeps its tabs); attach/create clear it; the journal's list and restore and What changed's Undo always use the saved vault (saved_root / memory's global vault), never the shown one — cost if wrong: none.
+- Ruling: VaultStatus was not given a `scope` field; the picker knows what it chose — cost if wrong: after a reload the name in the header is the folder's name, not the scope's.
+- Ruling: "Applied" statements come from `memory_recent` (last 7 days, project/session scopes of the active profile and global, at most 100) with Withdraw (a `retracts` record); the person's Record form writes with `memory_record_person` (`statementType`) — cost if wrong: none.
+- Ruling: the sidebar badge is needsLookCount = unseen agent writes + open proposals (proposals come from several ledgers, so they are counted, not compared by seq) — cost if wrong: none.
+- Ruling: settled by spec 6.8/6.9 (only writes are forbidden), not the owner's — cost if wrong: none.
+- Ruling: no test could make the race fail first (it needs a write between two syscalls); verified by order and the existing suite — cost if wrong: the microsecond window stays.
+- Ruling: test written with the helper, so not watched failing separately — cost if wrong: none, the old code returned no text for a document.
+- Ruling: Tauri command wiring has no unit seam; the bundling itself is pinned by stopping_a_session_in_the_app_bundles_too — cost if wrong: a later refactor could drop the call unseen.
+- Ruling: closure in lib.rs setup, no unit seam — cost if wrong: as above.
+- Ruling: declined lines (C5 ruling shown as a ruling, D5 deleted page returns, no supersede UI, purge/encryption stage 4/9, private commits via shared checkout, hired/Lead memory stage 3, local-only on cloud reads notes, shell can edit pages, Settings not profile-filtered, no session-scope switch, non-ASCII titles, append/edit conflicts, global Choose re-points Docs, old journal stays, Windows/macOS untested, screens untested) stand as ruled or specified — cost if wrong: as each states.
+
+**Deferred minors:**
+- adopt() sets state unconditionally (a stale correction answer can file one bogus correction)
+- render state saved once at the end of a render
+- render coalescing clears pending before the lock, so N changes queue N renders
+- a render reads the whole ledger under its lock (hook appends wait)
+- retire_session and the agent's own sessionend both record session.ended; bundle_on_end takes no lock (rare duplicate bundle)
+- accept forces privacy shared instead of refusing a sealed item (nothing produces one); statement accepts not atomic
+- record tools skip a chat's/hired agent's Docs level (not reachable through today's delivery)
+- index_for takes root and index under two locks; rebuilds from scratch; ignores Obsidian's ignore list
+- vault_status can adopt a shown folder into memory (unreachable from the UI)
+- write-tool descriptions still read as direct writes; repeated creates file duplicates
+- VaultPicker switches folders without flushAll (up to 2 s of typing)
+- RecordForm defaults to "Your notes" (off by default) and does not refresh the list
+- memory_recent creates a ledger.db for every listed session
+- a_sealed_or_other_profile_scope_cannot_be_shown tests showable only; sidecar tests not run
+- pages in Conduit's own vault folders are 0644 in 0755 subfolders (0700 parent)
+
+**Measurements:** none in this stage's scope.
+
+**Not verified:** the screens in a running app (What changed with proposals, the vault picker, Settings → Memory, hand promotion; needs the owner); the sidecar's tests (no node_modules under `sidecars/agents`); Windows and macOS (only the Linux leg compiled).
+
+**Not compiled here:** no `#[cfg(windows)]` or macOS-only arm was added; `not_pages` compares trailing dots and spaces for Windows' sake, in shared code.
+
+**New dependencies:** none.
