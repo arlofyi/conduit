@@ -27,6 +27,8 @@ import { fileKind } from "./fileKind";
 import { canEdit as csvCanEdit } from "./viewers/csv";
 import { CSV_EDIT_MAX_BYTES, CsvView } from "./viewers/CsvView";
 import { readOnlyReason } from "./viewers/editable";
+import { canEdit as canvasCanEdit } from "./viewers/canvas";
+import { CanvasFileView } from "./viewers/CanvasFileView";
 
 type WriteOutcome = { kind: "saved"; mtimeMs: number; size: number } | { kind: "conflict"; mtimeMs: number; size: number } | { kind: "missing" };
 
@@ -198,7 +200,7 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
         if (textViewer) {
           setReadOnly(
             readOnlyReason(path, read.text, {
-              faithful: kind === "csv" ? csvCanEdit(read.text, /\.tsv$/i.test(path) ? "\t" : undefined) : false,
+              faithful: kind === "csv" ? csvCanEdit(read.text, /\.tsv$/i.test(path) ? "\t" : undefined) : canvasCanEdit(read.text),
               tooLarge: read.text.length > CSV_EDIT_MAX_BYTES,
             }),
           );
@@ -503,6 +505,9 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
           readOnlyReason={readOnly}
           onEdit={replaceDoc}
         />
+      )}
+      {editing && textViewer && kind === "canvas" && (
+        <CanvasFileView path={path} text={readingText} readOnly={readOnly !== null} readOnlyReason={readOnly} onEdit={replaceDoc} />
       )}
       {editing && !textViewer && mode === "reading" && <NoteReader path={path} text={readingText} />}
       <div

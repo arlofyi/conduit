@@ -1603,3 +1603,70 @@ button.docs-mode:hover {
 .docs-csv-head input {
   font-weight: 600;
 }
+
+/* ---------- JSON Canvas files ---------- */
+
+.docs-canvas-file {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+.docs-canvas-board {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  cursor: grab;
+}
+.docs-canvas-plane {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+.docs-canvas-edges {
+  position: absolute;
+  overflow: visible;
+  width: 1px;
+  height: 1px;
+}
+.docs-canvas-edge-label {
+  fill: var(--text-mid);
+  font-size: 12px;
+}
+.docs-canvas-node {
+  position: absolute;
+  overflow: auto;
+  padding: 8px;
+  border: 2px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-bg);
+  font-size: 13px;
+  cursor: move;
+}
+.docs-canvas-group {
+  background: transparent;
+}
+.docs-canvas-label {
+  position: absolute;
+  top: -22px;
+  left: 0;
+  color: var(--text-mid);
+  font-size: 12px;
+}
+.docs-canvas-node textarea {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-bright);
+  font: inherit;
+  resize: none;
+}
+.docs-canvas-open {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
