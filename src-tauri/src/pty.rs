@@ -651,6 +651,8 @@ impl PtyManager {
         account_config_dir: Option<String>,
         agent: crate::agent::AgentId,
         suppress_remote: bool,
+        // A private (silo or local-only) session: see `private_session_env`.
+        private: bool,
         opencode: Option<crate::agent::OpenCodeSpawnConfig>,
         // Hermes: the per-session managed-config overlay (status hooks, and the endpoint
         // block when provider routing is on). None = spawn untouched.
@@ -810,6 +812,7 @@ impl PtyManager {
                 // an unsalted cwd-hash label.
                 session_env.extend(continuity_env(&session_id, plugin_dir.is_some()));
                 session_env.extend(self.preference_env(agent));
+                session_env.extend(private_session_env(agent, private));
                 let script = build_script(
                     adapter.as_ref(),
                     &session_id,
@@ -926,6 +929,11 @@ impl PtyManager {
                 cmd.env(k, v);
             }
             for (k, v) in self.preference_env(agent) {
+                cmd.env(k, v);
+            }
+            // Under tmux this reaches only the client; the export line above carries it there.
+            // Windows has no tmux, so this is what reaches the agent.
+            for (k, v) in private_session_env(agent, private) {
                 cmd.env(k, v);
             }
             if adapter.id() == crate::agent::AgentId::Codex {
@@ -2376,6 +2384,23 @@ fn env_export_prefix(env: &[(String, String)]) -> String {
     }
 }
 
+/// Env for a private (silo or local-only) session. Claude keeps "auto memory" per
+/// repository (`~/.claude/projects/<project>/memory/`), shared by every session in that
+/// repository and its worktrees, so a private Claude session runs with it off. The switch is
+/// Claude Code's own ("To disable auto memory via environment variable, set
+/// CLAUDE_CODE_DISABLE_AUTO_MEMORY=1."). Other agents: nothing measured yet (stage 3).
+/// Shared by the POSIX export line (the tmux boundary) and `cmd.env` (Windows).
+fn private_session_env(agent: crate::agent::AgentId, private: bool) -> Vec<(String, String)> {
+    if private && agent == crate::agent::AgentId::Claude {
+        vec![(
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(),
+            "1".to_string(),
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
 /// Continuity identity env for a spawn: empty unless continuity is on. Shared by the POSIX
 /// export line (the only channel that crosses the tmux server) and unit tests.
 #[cfg_attr(windows, allow(dead_code))]
@@ -2488,6 +2513,21 @@ mod tests {
     // `super::*` brings in `fs`, `Path`, and `PathBuf` from the file's top-level
     // imports (same pattern as the hooks.rs test module).
     use super::*;
+
+    #[test]
+    fn only_a_private_claude_session_turns_auto_memory_off() {
+        use crate::agent::AgentId;
+        let on = private_session_env(AgentId::Claude, true);
+        assert_eq!(
+            on,
+            vec![(
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(),
+                "1".to_string()
+            )]
+        );
+        assert!(private_session_env(AgentId::Claude, false).is_empty());
+        assert!(private_session_env(AgentId::Codex, true).is_empty());
+    }
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]

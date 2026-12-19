@@ -967,6 +967,7 @@ fn pty_spawn(
         account_config_dir,
         agent,
         suppress_remote,
+        private,
         opencode,
         hermes_cfg,
         is_conductor,
