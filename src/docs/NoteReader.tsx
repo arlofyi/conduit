@@ -1,4 +1,8 @@
 import { OpenInApp } from "./viewers/OpenInApp";
+import { MediaView } from "./viewers/MediaView";
+import { fileKind } from "./fileKind";
+import { renderMermaidIn } from "../mermaidRender";
+import { svgDataUrl, useLightbox } from "../lightbox";
 import { explain, tellError } from "../tell";
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -92,6 +96,7 @@ function fillEmbeds(root: HTMLElement, index: VaultIndex, depth: number, seen: S
         body.className = "docs-embed-body";
         // renderNote sanitizes; the embedded note gets the same boundary as the open one.
         body.innerHTML = renderNote(part, contextFor(index, path));
+        void renderMermaidIn(body);
         slot.appendChild(body);
         fillImages(body, alive);
         fillEmbeds(body, index, depth + 1, new Set([...seen, path]), alive);
@@ -197,6 +202,9 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
     const alive = () => live;
     fillImages(root, alive);
     fillEmbeds(root, index, 1, new Set([path]), alive);
+    // Diagrams draw in Reading mode too (stage 0's guard leaves one with a remote image node
+    // as text).
+    void renderMermaidIn(root);
     return () => {
       live = false;
     };
@@ -244,6 +252,12 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
     // A remote image waits for a click, and that click only loads it.
     if (revealClicked(e.target)) {
       e.preventDefault();
+      return;
+    }
+    const fig = (e.target as HTMLElement).closest<HTMLElement>(".mermaid-diagram");
+    if (fig) {
+      const svg = fig.querySelector("svg")?.outerHTML;
+      if (svg) useLightbox.getState().open({ src: svgDataUrl(svg), svg, name: `${displayName(path)} diagram` });
       return;
     }
     const el = (e.target as HTMLElement).closest("a");
@@ -303,7 +317,12 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
       {error && <p className="docs-notice">{error}</p>}
 
       {!isNote && isImage && image && <img className="docs-image-view" src={image} alt={displayName(path)} />}
-      {!isNote && !isImage && <OtherFile path={path} reveal={() => void reveal()} revealText={revealText} />}
+      {(fileKind(path) === "audio" || fileKind(path) === "video") && (
+        <MediaView path={path} kind={fileKind(path) as "audio" | "video"} />
+      )}
+      {(fileKind(path) === "other" || fileKind(path) === "office") && (
+        <OtherFile path={path} reveal={() => void reveal()} revealText={revealText} />
+      )}
 
       {!given && read?.kind === "notDownloaded" && (
         <div className="docs-notice">

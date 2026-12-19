@@ -33,6 +33,7 @@
         "connect-src": "'self' ipc: http://ipc.localhost http://127.0.0.1:*",
         "object-src": "'none'",
         "frame-src": "http://127.0.0.1:*",
+        "media-src": "'self' blob: data:",
         "base-uri": "'self'",
         "form-action": "'none'"
       },

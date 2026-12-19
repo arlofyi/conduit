@@ -1567,3 +1567,9 @@ button.docs-mode:hover {
   padding: 12px 24px;
   border-top: 1px solid var(--border);
 }
+
+.docs-media {
+  display: block;
+  max-width: 100%;
+  margin: 24px auto;
+}

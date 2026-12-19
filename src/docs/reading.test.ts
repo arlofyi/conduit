@@ -266,3 +266,11 @@ describe("safety", () => {
     }
   });
 });
+
+describe("diagrams", () => {
+  it("a mermaid fence reaches the reader as a code block the diagram renderer finds", () => {
+    const el = dom(renderNote("```mermaid\ngraph TD\n  A --> B\n```", ctx));
+    const code = el.querySelector("pre > code.language-mermaid");
+    expect(code?.textContent).toContain("A --> B");
+  });
+});

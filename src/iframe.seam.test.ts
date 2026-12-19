@@ -47,4 +47,9 @@ describe("iframe seam", () => {
     const conf = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
     expect(conf.app.security.csp["frame-src"]).toBe("http://127.0.0.1:*");
   });
+
+  it("media_src_names_nothing_remote: audio and video play only from bytes Rust read", () => {
+    const conf = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
+    expect(conf.app.security.csp["media-src"]).toBe("'self' blob: data:");
+  });
 });
