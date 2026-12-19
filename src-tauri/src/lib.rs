@@ -69,6 +69,7 @@ mod machines;
 mod machines_mcp;
 mod memory;
 mod memory_access;
+mod memory_propose;
 mod memory_record;
 mod memory_scope;
 mod memory_settings;
@@ -3395,6 +3396,11 @@ pub(crate) fn retire_session(
     fleet.set_running(session_id, false);
     store.set_session_agent_state(session_id, Some("idle"));
     store.set_session_stopped(session_id, true);
+    // Memory: the session's end is recorded and its records bundled for its project, as
+    // when the agent reports its own end (an agent killed here may never send it).
+    if let (Some(memory), Some(facts)) = (memory::installed(), store.memory_facts(session_id)) {
+        memory.session_stopped(facts);
+    }
 }
 
 /// Clear the stopped flag. Spawning stays with the frontend -- `TerminalView` owns the
@@ -4457,7 +4463,9 @@ pub fn run() {
         .manage(Arc::new(docs_journal::Journal::in_data_dir(
             &store::data_dir(),
         )))
-        .manage(Arc::new(memory::Memory::new(store::data_dir())))
+        .manage(memory::install(Arc::new(memory::Memory::new(
+            store::data_dir(),
+        ))))
         .manage(Arc::new(asks::Asks::default()))
         .manage(Arc::new(asks::AskGate::default()))
         .manage(Arc::new(proposals::Proposals::default()))
@@ -5089,6 +5097,10 @@ pub fn run() {
             memory::memory_change_keep,
             memory::memory_change_undo,
             memory::memory_usage,
+            memory::memory_proposals,
+            memory::memory_proposal_texts,
+            memory::memory_proposal_accept,
+            memory::memory_proposal_reject,
             vault_commands::vault_status,
             vault_commands::vault_registered,
             vault_commands::vault_attach,

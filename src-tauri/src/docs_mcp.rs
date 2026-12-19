@@ -980,7 +980,8 @@ fn scope_word(scope: &crate::memory_scope::Scope) -> &'static str {
 }
 
 /// Run one tool against the saved vault alone, for a caller that was let in at
-/// `caller.level`. What callers outside the server and the older tests use.
+/// `caller.level`. The older tests use it; the server uses `dispatch_in`.
+#[cfg(test)]
 pub fn dispatch<'a>(
     tool: &str,
     args: &Value,

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const SCHEMA: &str = "
@@ -64,9 +64,14 @@ CREATE TRIGGER IF NOT EXISTS source_no_delete BEFORE DELETE ON source
 
 macro_rules! label {
     ($name:ident { $($variant:ident => $word:literal),+ $(,)? }) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-        #[serde(rename_all = "camelCase")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "camelCase", from = "String")]
         pub enum $name { $($variant),+ }
+        impl From<String> for $name {
+            fn from(s: String) -> $name {
+                $name::from_word(&s)
+            }
+        }
         impl $name {
             pub fn as_str(&self) -> &'static str {
                 match self { $($name::$variant => $word),+ }
@@ -90,8 +95,8 @@ label!(Integrity {
     Human => "human",
 });
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Origin {
     pub kind: String,
     pub id: Option<String>,
@@ -99,8 +104,8 @@ pub struct Origin {
     pub parent_session: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Cite {
     pub source_id: Option<String>,
     pub locator: Option<String>,
@@ -108,9 +113,11 @@ pub struct Cite {
     pub commit_id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NewRecord {
     pub kind: String,
+    #[serde(rename = "type")]
     pub type_: String,
     pub body: String,
     pub data: serde_json::Value,
@@ -158,6 +165,14 @@ pub struct Query {
     /// Only records with a cite naming exactly this path.
     pub file_path: Option<String>,
     pub limit: usize,
+}
+
+/// Copy a kept text from one ledger's blobs to another's. False when `from` does not hold it.
+pub fn copy_blob(from: &Ledger, to: &Ledger, hash: &str) -> bool {
+    match from.blob(hash) {
+        Some(bytes) => to.put_blob(&bytes).is_ok(),
+        None => false,
+    }
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -530,6 +545,32 @@ mod tests {
             }],
             links: vec![("session".into(), "session:s1".into())],
         }
+    }
+
+    #[test]
+    fn a_record_round_trips_through_json() {
+        let mut r = event("a");
+        r.privacy = Privacy::Sealed;
+        r.integrity = Integrity::Reviewed;
+        let back: NewRecord = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
+        assert_eq!(back, r);
+        // An unknown label word reads as the cautious value.
+        let mut v = serde_json::to_value(&r).unwrap();
+        v["integrity"] = serde_json::json!("superhuman");
+        let back: NewRecord = serde_json::from_value(v).unwrap();
+        assert_eq!(back.integrity, Integrity::External);
+    }
+
+    #[test]
+    fn a_blob_copies_between_ledgers() {
+        let (a, b) = (tmp(), tmp());
+        let (la, lb) = (Ledger::open(&a).unwrap(), Ledger::open(&b).unwrap());
+        let h = la.put_blob(b"text").unwrap();
+        assert!(copy_blob(&la, &lb, &h));
+        assert_eq!(lb.blob(&h).as_deref(), Some(&b"text"[..]));
+        assert!(!copy_blob(&la, &lb, &"0".repeat(64)));
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
     }
 
     #[test]

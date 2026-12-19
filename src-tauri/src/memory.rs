@@ -197,6 +197,23 @@ impl Memory {
         }
     }
 
+    pub(crate) fn data_dir(&self) -> &std::path::Path {
+        &self.data_dir
+    }
+
+    /// A session was stopped in the app: its end is recorded and its records are bundled
+    /// for its project, as when the agent reports its own end.
+    pub fn session_stopped(self: &Arc<Self>, facts: SessionFacts) {
+        self.record_hook_as(&facts, "sessionend", &json!({}), true);
+        crate::memory_propose::bundle_on_end(self, &facts);
+        self.scan_soon(facts);
+    }
+
+    /// Something in `scope` changed that its pages show. Rendering arrives with the renderer.
+    pub fn after_change(self: &Arc<Self>, scope: Scope) {
+        let _ = scope;
+    }
+
     /// Keep the heads across restarts. A head is a commit id, not content; a private
     /// session's head is a commit in the shared repository either way.
     fn save_heads(&self, heads: &HashMap<String, String>) {
@@ -304,6 +321,9 @@ impl Memory {
     /// runs on its own thread, never the hook worker.
     pub fn on_hook(self: &Arc<Self>, facts: SessionFacts, verb: &str, body: &Value, keyed: bool) {
         self.record_hook_as(&facts, verb, body, keyed);
+        if verb == "sessionend" {
+            crate::memory_propose::bundle_on_end(self, &facts);
+        }
         if scans_for_commits(verb) {
             self.scan_soon(facts);
         }
@@ -680,6 +700,46 @@ impl Memory {
     }
 }
 
+/// The app's one `Memory`, for code paths that hold no `AppHandle` (`retire_session`).
+static INSTALLED: std::sync::OnceLock<Arc<Memory>> = std::sync::OnceLock::new();
+
+/// Keep the app's `Memory` for `installed`, and hand it back for `.manage`.
+pub fn install(memory: Arc<Memory>) -> Arc<Memory> {
+    let _ = INSTALLED.set(memory.clone());
+    memory
+}
+
+pub fn installed() -> Option<Arc<Memory>> {
+    INSTALLED.get().cloned()
+}
+
+/// Whether a shared scope belongs to the person's active profile (or is global): what the
+/// window may show of it (spec 6.6).
+pub fn in_active_profile(store: &crate::store::Store, scope: &Scope) -> bool {
+    let active = store
+        .active_profile()
+        .unwrap_or_else(|| crate::memory_scope::DEFAULT_PROFILE.to_string());
+    let profile_of = |p: &crate::store::Project| {
+        p.profile_id
+            .clone()
+            .unwrap_or_else(|| crate::memory_scope::DEFAULT_PROFILE.to_string())
+    };
+    match scope {
+        Scope::Global => true,
+        Scope::Profile(id) => *id == active,
+        Scope::Project(id) => store
+            .list()
+            .iter()
+            .find(|p| &p.id == id)
+            .is_some_and(|p| profile_of(p) == active),
+        Scope::Session(id) => store
+            .list()
+            .iter()
+            .find(|p| p.sessions.iter().any(|s| &s.id == id))
+            .is_some_and(|p| profile_of(p) == active),
+    }
+}
+
 // ---- Tauri commands for the "What changed" screen. Each opens a ledger or reads a file,
 // so each is `(async)` (off the UI thread).
 
@@ -720,6 +780,79 @@ pub fn memory_change_undo(
 #[tauri::command(async)]
 pub fn memory_usage(memory: MemoryState) -> Vec<ScopeUsage> {
     memory.usage()
+}
+
+type StoreState<'a> = tauri::State<'a, Arc<crate::store::Store>>;
+
+fn scope_arg(scope: &str, store: &crate::store::Store) -> Result<Scope, String> {
+    Scope::parse(scope)
+        .filter(|s| in_active_profile(store, s))
+        .ok_or_else(|| crate::memory_propose::SCOPE_OFF.to_string())
+}
+
+/// Open proposals in the active profile's scopes and global, newest first.
+#[tauri::command(async)]
+pub fn memory_proposals(
+    memory: MemoryState,
+    store: StoreState,
+) -> Vec<crate::memory_propose::Proposal> {
+    crate::memory_propose::open_proposals(&memory, &|s| in_active_profile(&store, s))
+}
+
+/// The texts on either side of one item of a proposal (a note or a correction).
+#[tauri::command(async)]
+pub fn memory_proposal_texts(
+    scope: String,
+    id: String,
+    index: usize,
+    memory: MemoryState,
+    store: StoreState,
+) -> ChangeTexts {
+    let empty = ChangeTexts {
+        before: None,
+        after: None,
+    };
+    let Ok(scope) = scope_arg(&scope, &store) else {
+        return empty;
+    };
+    let Some(l) = memory.ledger(&scope, false) else {
+        return empty;
+    };
+    let Some(item) = l.get(&id).and_then(|r| r.data["items"].get(index).cloned()) else {
+        return empty;
+    };
+    let read = |k: &str| {
+        item["data"][k]
+            .as_str()
+            .and_then(|h| l.blob(h))
+            .and_then(|b| String::from_utf8(b).ok())
+    };
+    ChangeTexts {
+        before: read("before"),
+        after: read("after"),
+    }
+}
+
+#[tauri::command(async)]
+pub fn memory_proposal_accept(
+    scope: String,
+    id: String,
+    memory: MemoryState,
+    store: StoreState,
+) -> Result<(), String> {
+    let scope = scope_arg(&scope, &store)?;
+    crate::memory_propose::accept(&memory, &scope, &id)
+}
+
+#[tauri::command(async)]
+pub fn memory_proposal_reject(
+    scope: String,
+    id: String,
+    memory: MemoryState,
+    store: StoreState,
+) -> Result<(), String> {
+    let scope = scope_arg(&scope, &store)?;
+    crate::memory_propose::reject(&memory, &scope, &id)
 }
 
 /// Hook verbs after which a session's branch head is compared with the last one seen: a
