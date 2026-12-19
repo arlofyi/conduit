@@ -40,8 +40,10 @@ pub struct Memory {
     ledgers: Mutex<HashMap<(Scope, bool), Arc<Ledger>>>,
     /// A private session's open `private.worked` record this run: (record id, start).
     worked: Mutex<HashMap<String, (String, i64)>>,
-    /// The branch head each session's last scan saw.
+    /// The branch head each session's last scan saw (`memory/heads.json`).
     heads: Mutex<HashMap<String, String>>,
+    /// When each session's commits were last looked for (`scan_soon`).
+    last_scan: Mutex<HashMap<String, std::time::Instant>>,
     /// Held while commits are checked and appended, so one commit lands once.
     commit_lock: Mutex<()>,
 }
@@ -49,12 +51,17 @@ pub struct Memory {
 impl Memory {
     pub fn new(data_dir: PathBuf) -> Memory {
         let settings = SettingsFile::at(data_dir.join("memory.json"));
+        let heads = std::fs::read(data_dir.join("memory").join("heads.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         Memory {
             data_dir,
             settings,
             ledgers: Mutex::new(HashMap::new()),
             worked: Mutex::new(HashMap::new()),
-            heads: Mutex::new(HashMap::new()),
+            heads: Mutex::new(heads),
+            last_scan: Mutex::new(HashMap::new()),
             commit_lock: Mutex::new(()),
         }
     }
@@ -117,6 +124,18 @@ impl Memory {
                 );
                 None
             }
+        }
+    }
+
+    /// Keep the heads across restarts. A head is a commit id, not content; a private
+    /// session's head is a commit in the shared repository either way.
+    fn save_heads(&self, heads: &HashMap<String, String>) {
+        let dir = self.data_dir.join("memory");
+        if crate::memory_store::private_dir(&dir).is_err() {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec(heads) {
+            let _ = crate::machines::write_private(&dir.join("heads.json"), &bytes, 0o600);
         }
     }
 
@@ -199,24 +218,39 @@ impl Memory {
         }
     }
 
-    /// `record_hook`, then the branch head: read at a session's start, scanned for new
-    /// commits at each turn's end. Git runs on its own thread, never the hook worker.
+    /// `record_hook`, then a look for new commits at every turn and session boundary. Git
+    /// runs on its own thread, never the hook worker.
     pub fn on_hook(self: &Arc<Self>, facts: SessionFacts, verb: &str, body: &Value) {
         self.record_hook(&facts, verb, body);
-        if verb != "stop" && verb != "sessionstart" {
-            return;
+        if scans_for_commits(verb) {
+            self.scan_soon(facts);
         }
+    }
+
+    /// Look for new commits on its own thread, at most once per `SCAN_GAP` for a session
+    /// (agy's status line, which is how an Antigravity session is seen, ticks often).
+    pub fn scan_soon(self: &Arc<Self>, facts: SessionFacts) {
         if self.session_ledger(&facts).is_none() {
             return;
         }
+        {
+            let mut last = self.last_scan.lock().unwrap_or_else(|e| e.into_inner());
+            let now = std::time::Instant::now();
+            if last
+                .get(&facts.session_id)
+                .is_some_and(|t| now.duration_since(*t) < SCAN_GAP)
+            {
+                return;
+            }
+            last.insert(facts.session_id.clone(), now);
+        }
         let me = self.clone();
-        let start = verb == "sessionstart";
-        std::thread::spawn(move || me.scan_commits(&facts, start));
+        std::thread::spawn(move || me.scan_commits(&facts));
     }
 
-    /// Compare the session's branch head with the last one seen and record what is new.
-    /// The first look in a run (or a session start) only sets the baseline.
-    pub fn scan_commits(&self, facts: &SessionFacts, baseline_only: bool) {
+    /// Compare the session's branch head with the last one seen (kept across restarts in
+    /// `heads.json`) and record what is new. With no head seen yet, this one is the start.
+    pub fn scan_commits(&self, facts: &SessionFacts) {
         let dir = facts
             .worktree
             .clone()
@@ -226,9 +260,13 @@ impl Memory {
         };
         let old = {
             let mut heads = self.heads.lock().unwrap_or_else(|e| e.into_inner());
-            heads.insert(facts.session_id.clone(), head.clone())
+            let old = heads.insert(facts.session_id.clone(), head.clone());
+            if old.as_deref() != Some(head.as_str()) {
+                self.save_heads(&heads);
+            }
+            old
         };
-        let Some(old) = old.filter(|o| !baseline_only && *o != head) else {
+        let Some(old) = old.filter(|o| *o != head) else {
             return;
         };
         let range = format!("{old}..{head}");
@@ -602,6 +640,16 @@ pub fn memory_usage(memory: MemoryState) -> Vec<ScopeUsage> {
     memory.usage()
 }
 
+/// Hook verbs after which a session's branch head is compared with the last one seen: a
+/// turn's end (success or failure), a session's end, and a session's start (which also
+/// fires after a compaction and a clear).
+pub fn scans_for_commits(verb: &str) -> bool {
+    matches!(verb, "stop" | "stopfailure" | "sessionend" | "sessionstart")
+}
+
+/// The shortest time between two looks for one session's commits.
+const SCAN_GAP: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A git read in `dir`, through `git::command`. None on any failure.
 fn git_out(dir: &str, args: &[&str]) -> Option<String> {
     let out = crate::git::command(dir)
@@ -890,6 +938,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn every_turn_and_session_boundary_looks_for_commits() {
+        // Review I2: a turn that fails, a session that ends, and a session start (which also
+        // fires after a compaction) all look; none resets what was seen before.
+        for v in ["stop", "stopfailure", "sessionend", "sessionstart"] {
+            assert!(scans_for_commits(v), "{v}");
+        }
+        for v in ["tooluse", "prompt", "notification"] {
+            assert!(!scans_for_commits(v), "{v}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_last_head_seen_survives_a_restart() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp();
+        let repo = d.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap()
+                .status
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        let mut f = facts("s1", false);
+        f.project_path = repo.to_string_lossy().into_owned();
+        Memory::new(d.join("data")).scan_commits(&f);
+        git(&[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "made while Conduit was closed",
+        ]);
+        let m = Memory::new(d.join("data"));
+        m.scan_commits(&f);
+        let recs = all(&m.ledger(&Scope::Project("p1".into()), false).unwrap());
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].body, "made while Conduit was closed");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Forks git; one at a time (the fork/descriptor race `tests/cli_jobs.rs` documents).
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -918,12 +1017,12 @@ mod tests {
         let m = Memory::new(d.join("data"));
         let mut f = facts("s1", false);
         f.project_path = repo.to_string_lossy().into_owned();
-        m.scan_commits(&f, true);
+        m.scan_commits(&f);
         std::fs::write(repo.join("a.txt"), "1").unwrap();
         git(&["add", "a.txt"]);
         git(&["commit", "-q", "-m", "first change"]);
         git(&["commit", "-q", "--allow-empty", "-m", "second change"]);
-        m.scan_commits(&f, false);
+        m.scan_commits(&f);
         let l = m.ledger(&Scope::Project("p1".into()), false).unwrap();
         let recs = all(&l);
         let on_a = l.list(&Query {
@@ -937,7 +1036,7 @@ mod tests {
         assert_eq!(subjects, vec!["second change", "first change"]);
         assert!(recs.iter().all(|r| r.type_ == "commit.made"));
         // A second look with nothing new adds nothing.
-        m.scan_commits(&f, false);
+        m.scan_commits(&f);
         assert_eq!(
             all(&m.ledger(&Scope::Project("p1".into()), false).unwrap()).len(),
             2

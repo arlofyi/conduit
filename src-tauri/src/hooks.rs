@@ -330,6 +330,16 @@ pub fn start(
                         sid,
                         Some(if active { "running" } else { "idle" }),
                     );
+                    // Antigravity fires no lifecycle hooks, so an idle tick is where its
+                    // commits are looked for (memory spec 6.7). `scan_soon` throttles it.
+                    if !active {
+                        if let (Some(memory), Some(facts)) = (
+                            app.try_state::<Arc<crate::memory::Memory>>(),
+                            store.memory_facts(sid),
+                        ) {
+                            memory.scan_soon(facts);
+                        }
+                    }
                 }
                 let line = crate::agy_usage::format_status_line(&usage);
                 // Only replace the snapshot when this tick carried real quota data; a
