@@ -430,6 +430,62 @@ dragged in from the sidebar.
 - **A card whose terminal is not mounted in this window draws a summary body**
   (`mountedInWindow`), never an empty frame.
 
+## Where memory lives
+
+Stage 1 of `docs/superpowers/specs/2026-12-19-memory-ledger-and-tiered-vaults-design.md`.
+Rust: `memory_scope.rs` (scopes, folder names, the read chain; pure), `memory_settings.rs`
+(`memory.json`), `memory_store.rs` (one ledger), `memory_access.rs` (`decide`, `readable`;
+pure), `memory_record.rs` (hook verb to event; pure), `memory.rs` (the managed `Memory`, the
+work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineDiff.ts`,
+`WhatChanged.tsx`.
+
+- **Files.** `<dataDir>/memory.json`; `<dataDir>/memory/scopes/<scope dir>/ledger.db` and
+  `blobs/<aa>/<sha256>`; a private session's compartment is
+  `<dataDir>/memory/private/session-<id>/`, never anywhere else. Files 0600, folders 0700
+  (`files_are_private`). A scope id names a folder only when it is 1 to 128 of
+  `[A-Za-z0-9_-]` (`keys_round_trip_and_bad_ids_name_no_folder`).
+- **The ledger is append only, by trigger.** `UPDATE` on `record`, `source`, `cite`, `link`
+  aborts, and so does `DELETE` unless a `tombstone` names the record
+  (`the_database_refuses_update_and_delete`). `Ledger::purge` is the only removal: tombstone
+  first, then the row, its cites and links, and each blob no other record names
+  (`purge_removes_the_row_and_its_uncited_blob_and_leaves_a_tombstone`). A correction is a
+  new record with `supersedes`. Appends from two threads both land
+  (`two_threads_appending_lose_nothing`).
+- **`memory.json` follows the `mobile-devices.json` rules** (set aside as `.bak.<secs>-<8 hex>`;
+  unreadable refuses every write). With no file, it is built from `docs.json`: today's vault
+  becomes the global scope, on, and its project switches become the projects that may read
+  it (`todays_vault_becomes_the_global_scope_with_its_project_switches`). Session and project
+  scopes are on by default, profile and global off.
+- **Events are written only for a hook post `hook_post_admitted` let in**, from the hook
+  worker (`memory.on_hook` after `fleet_news`), never the accept loop; git runs on its own
+  thread. A file edit records only a path relative to the worktree or project folder; an
+  edit anywhere else records nothing (`an_edit_outside_the_project_records_nothing`). A
+  commit is recorded once per ledger, with the files it changed
+  (`a_commit_seen_by_two_sessions_is_recorded_once`, `two_commits_in_a_turn_are_two_commit_records`).
+- **A private session writes only to its sealed ledger.** Its project's ledger gets
+  `private.worked` with a start (and, at `sessionend`, a superseding start and end) and
+  nothing else: no path, no session id, no agent
+  (`a_private_sessions_edit_lands_only_in_its_sealed_ledger`).
+- **Every write through the docs tools is `vault.wrote` in the global ledger**, with both
+  texts kept as blobs up to 1 MiB (`docs_mcp::Log`,
+  `every_agent_write_is_recorded_in_the_global_ledger_with_both_texts`). "What changed"
+  reads it, with no cap. Undo writes the earlier text through `vault_ops::write_note` with
+  the stat just read, only when the note's SHA-256 is still what the write left
+  (`undo_refuses_when_the_note_changed_again_and_leaves_it_untouched`), and records
+  `review.undone`; it never writes `vault.wrote`.
+- **The vault tools still use `docs_access`** until stage 2, and `docs_journal.rs` still
+  runs. `memory_history` (on `conduit-docs`, `HISTORY_MAX` lines) is offered to any
+  non-private session whose project's memory is on, decided by `memory_access::decide`, and
+  a session that may not read it gets `NO_VAULT` (`a_private_session_gets_the_no_vault_sentence`).
+  The docs server is delivered at spawn when either holds.
+- **Every note property is in the index** (`NoteMeta.properties`, capped at
+  `vault_scan::MAX_PROPERTIES` and `MAX_PROPERTY_BYTES`). A property whose value is exactly
+  one wikilink is a link with `via` set, on the frontmatter line that holds it, so a rename
+  rewrites it (`a_rename_rewrites_a_link_stored_as_a_property`). Cases are under
+  `properties` in `vault_syntax_cases.json`.
+- Stage-2 APIs that nothing calls yet carry `#[allow(dead_code)]` with a note; remove the
+  attribute when the caller lands.
+
 ## Where Docs lives
 
 The Docs view is a window onto the user's Obsidian vault: a folder of markdown files. Rust

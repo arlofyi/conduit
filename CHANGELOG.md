@@ -5,6 +5,21 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — Conduit keeps a record of the work in each project.** Each session's start and
+  end, the files it edits and the commits it makes are recorded per project on this
+  computer, by Conduit itself. A sensitive or local-only session's work is kept in its own
+  private record; its project learns only when it worked, not what it did.
+- **Added — "What changed" in Docs.** Every note an agent changed is listed with what it
+  changed, line by line. Keep it, undo it (only while the note still holds what the agent
+  left), or open the note. Changes that replaced your own text are listed first, and the
+  Docs sidebar counts the ones you have not seen.
+- **Added — agents can ask for a file's history.** A coding session can ask Conduit which
+  sessions edited a file and which commits changed it, newest first.
+- **Changed — the list of agent writes moved from Settings into Docs** and no longer drops
+  old entries.
+- **Changed — links stored as note properties count as links.** A property such as
+  `related: "[[Plan]]"` shows in the linked note's backlinks, and renaming the note updates
+  it.
 - **Fixed — private sessions no longer get Continuity.** A session marked sensitive or local
   only starts without the Continuity plugin, so nothing it does lands in the database other
   sessions read.
