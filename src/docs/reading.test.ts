@@ -92,10 +92,18 @@ describe("embeds", () => {
     expect(img.getAttribute("alt")).toBe("alt");
   });
 
-  it("leaves a remote image alone", () => {
-    const img = dom(renderNote("![a](https://example.com/p.png)", ctx)).querySelector("img")!;
-    expect(img.getAttribute("src")).toBe("https://example.com/p.png");
-    expect(img.hasAttribute("data-vault-asset")).toBe(false);
+  it("parks a remote image, markdown or raw HTML", () => {
+    for (const src of ["![a](https://example.com/p.png)", '<img src="https://example.com/p.png">']) {
+      const img = dom(renderNote(src, ctx)).querySelector("img")!;
+      expect(img.hasAttribute("src")).toBe(false);
+      expect(img.getAttribute("data-remote-src")).toBe("https://example.com/p.png");
+      expect(img.hasAttribute("data-vault-asset")).toBe(false);
+    }
+  });
+
+  it("never loads a protocol-relative image", () => {
+    const img = dom(renderNote('<img src="//example.com/a.png">', ctx)).querySelector("img");
+    expect(img?.hasAttribute("src") ?? false).toBe(false);
   });
 
   it("draws a note embed as a slot for the reader to fill", () => {

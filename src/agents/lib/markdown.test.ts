@@ -1,5 +1,8 @@
+// @vitest-environment happy-dom
+// @vitest-environment-options {"settings": {"disableIframePageLoading": true, "disableJavaScriptEvaluation": true, "disableCSSFileLoading": true}}
+
 import { describe, expect, it } from "vitest";
-import { splitInsights } from "./markdown";
+import { renderMarkdown, splitInsights } from "./markdown";
 
 const RULE = "─".repeat(40);
 
@@ -31,5 +34,16 @@ describe("splitInsights", () => {
 
   it("leaves text with no block, or with only a short dash, as it is", () => {
     expect(splitInsights("Plain ── text.")).toEqual([{ kind: "md", text: "Plain ── text." }]);
+  });
+});
+
+describe("remote images", () => {
+  it("parks one, markdown or raw HTML, and keeps an inline data image", () => {
+    for (const src of ["![a](https://example.com/p.png)", '<img src="HTTPS://example.com/p.png">']) {
+      const out = renderMarkdown(src);
+      expect(out).not.toMatch(/\ssrc=/);
+      expect(out).toMatch(/data-remote-src="(https|HTTPS):\/\/example\.com\/p\.png"/);
+    }
+    expect(renderMarkdown("![d](data:image/png;base64,AAAA)")).toContain('src="data:image/png;base64,AAAA"');
   });
 });
