@@ -20,6 +20,7 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -291,9 +292,6 @@ pub fn session_tools(vault_level: Option<Level>, history: bool) -> Vec<Value> {
 /// The memory caller a coding session is, or None for an unknown or private session.
 fn memory_caller(store: &Store, session_id: &str) -> Option<crate::memory_access::Caller> {
     let facts = store.memory_facts(session_id)?;
-    if facts.private {
-        return None;
-    }
     let profile_id = store
         .list()
         .into_iter()
@@ -306,7 +304,7 @@ fn memory_caller(store: &Store, session_id: &str) -> Option<crate::memory_access
             project_id: Some(facts.project_id),
             profile_id,
         },
-        private: false,
+        private: facts.private,
         phone: false,
         peeked_private: false,
     })
@@ -462,10 +460,14 @@ fn cut(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
-fn search(root: &std::path::Path, index: &VaultIndex, query: &str) -> Result<String, String> {
-    if query.is_empty() {
-        return Err("Give the words to look for.".into());
-    }
+/// What one folder's search found: notes with a tag, or hits with their lines, already
+/// prefixed with the folder's scope when there is more than one.
+enum SearchFound {
+    Tag(Vec<String>),
+    Hits(Vec<String>, usize),
+}
+
+fn search_in(root: &std::path::Path, index: &VaultIndex, query: &str, prefix: &str) -> SearchFound {
     // `#tag` alone is a question about tags, which the index answers (frontmatter tags
     // included), exactly as the Docs search does.
     if let Some(tag) = query
@@ -474,23 +476,19 @@ fn search(root: &std::path::Path, index: &VaultIndex, query: &str) -> Result<Str
     {
         let want = tag.to_lowercase();
         let nested = format!("{want}/");
-        let notes: Vec<&str> = index
-            .notes
-            .iter()
-            .filter(|n| {
-                n.tags.iter().any(|t| {
-                    let t = t.to_lowercase();
-                    t == want || t.starts_with(&nested)
+        return SearchFound::Tag(
+            index
+                .notes
+                .iter()
+                .filter(|n| {
+                    n.tags.iter().any(|t| {
+                        let t = t.to_lowercase();
+                        t == want || t.starts_with(&nested)
+                    })
                 })
-            })
-            .map(|n| n.path.as_str())
-            .take(SEARCH_MAX_HITS)
-            .collect();
-        return Ok(if notes.is_empty() {
-            format!("No note has the tag #{tag}.")
-        } else {
-            format!("Notes tagged #{tag}:\n{}", notes.join("\n"))
-        });
+                .map(|n| format!("{prefix}{}", n.path))
+                .collect(),
+        );
     }
     let notes: Vec<String> = index
         .notes
@@ -499,25 +497,55 @@ fn search(root: &std::path::Path, index: &VaultIndex, query: &str) -> Result<Str
         .map(|n| n.path.clone())
         .collect();
     let hits = vault_ops::search(root, &notes, query);
-    if hits.is_empty() {
-        return Ok("No note matches.".into());
-    }
-    let mut out = String::new();
-    for hit in hits.iter().take(SEARCH_MAX_HITS) {
-        out.push_str(&hit.path);
-        out.push('\n');
-        for line in &hit.lines {
-            out.push_str(&format!("  {}: {}\n", line.line + 1, line.text));
+    let total = hits.len();
+    let blocks = hits
+        .iter()
+        .map(|hit| {
+            let mut b = format!("{prefix}{}\n", hit.path);
+            for line in &hit.lines {
+                b.push_str(&format!("  {}: {}\n", line.line + 1, line.text));
+            }
+            b
+        })
+        .collect();
+    SearchFound::Hits(blocks, total)
+}
+
+fn join_search(query: &str, found: Vec<SearchFound>) -> String {
+    let mut tagged: Vec<String> = Vec::new();
+    let mut blocks: Vec<String> = Vec::new();
+    let mut total = 0;
+    let mut is_tag = false;
+    for f in found {
+        match f {
+            SearchFound::Tag(n) => {
+                is_tag = true;
+                tagged.extend(n);
+            }
+            SearchFound::Hits(b, t) => {
+                blocks.extend(b);
+                total += t;
+            }
         }
     }
-    if hits.len() > SEARCH_MAX_HITS {
-        out.push_str(&format!(
-            "(and {} more notes)\n",
-            hits.len() - SEARCH_MAX_HITS
-        ));
+    if is_tag {
+        let tag = query.trim_start_matches('#');
+        tagged.truncate(SEARCH_MAX_HITS);
+        return if tagged.is_empty() {
+            format!("No note has the tag #{tag}.")
+        } else {
+            format!("Notes tagged #{tag}:\n{}", tagged.join("\n"))
+        };
+    }
+    if blocks.is_empty() {
+        return "No note matches.".into();
+    }
+    let mut out: String = blocks.iter().take(SEARCH_MAX_HITS).cloned().collect();
+    if total > SEARCH_MAX_HITS {
+        out.push_str(&format!("(and {} more notes)\n", total - SEARCH_MAX_HITS));
     }
     out.push_str(NOTE_TEXT_NOTICE);
-    Ok(out)
+    out
 }
 
 fn list(index: &VaultIndex, folder: &str) -> Result<String, String> {
@@ -925,7 +953,34 @@ pub struct Done {
     pub wrote: Option<String>,
 }
 
-/// Run one tool for a caller that was let in at `caller.level`.
+/// One folder a caller may read through these tools: which scope, and where it is.
+#[derive(Clone, Debug)]
+pub struct ScopeRoot {
+    /// `session`, `project`, `profile` or `global`: what an agent names in `scope`.
+    pub label: String,
+    pub root: PathBuf,
+}
+
+/// A caller that was let in: who, at which level, and the folders it reads, nearest first.
+/// Writes go to the `global` folder only.
+#[derive(Clone, Debug)]
+pub struct Access {
+    pub caller: Caller,
+    pub roots: Vec<ScopeRoot>,
+}
+
+fn scope_word(scope: &crate::memory_scope::Scope) -> &'static str {
+    use crate::memory_scope::Scope;
+    match scope {
+        Scope::Global => "global",
+        Scope::Profile(_) => "profile",
+        Scope::Project(_) => "project",
+        Scope::Session(_) => "session",
+    }
+}
+
+/// Run one tool against the saved vault alone, for a caller that was let in at
+/// `caller.level`. What callers outside the server and the older tests use.
 pub fn dispatch<'a>(
     tool: &str,
     args: &Value,
@@ -933,44 +988,304 @@ pub fn dispatch<'a>(
     journal: impl Into<Log<'a>>,
     caller: &Caller,
 ) -> Result<Done, String> {
+    let root = vault.root_or_load().map_err(|_| NO_VAULT.to_string())?;
+    let access = Access {
+        caller: caller.clone(),
+        roots: vec![ScopeRoot {
+            label: "global".into(),
+            root,
+        }],
+    };
+    dispatch_in(tool, args, vault, journal, &access)
+}
+
+/// A folder's index: the Docs view's when it is that folder, else one built from a walk and
+/// kept while nothing in the folder changed.
+fn index_for(vault: &VaultState, root: &std::path::Path) -> Arc<VaultIndex> {
+    if vault.root().ok().as_deref() == Some(root) {
+        return vault.index();
+    }
+    static CACHE: Mutex<Option<HashMap<PathBuf, (String, Arc<VaultIndex>)>>> = Mutex::new(None);
+    let (stats, folders) = crate::vault_index::walk(root, &[]);
+    let mut sig = format!("{}:{}", stats.len(), folders.len());
+    for st in &stats {
+        sig.push_str(&format!("|{}:{}:{}", st.path, st.mtime_ms, st.size));
+    }
+    let sig = crate::memory_store::sha256_hex(sig.as_bytes());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = cache.get_or_insert_with(HashMap::new);
+    if let Some((s, idx)) = map.get(root) {
+        if *s == sig {
+            return idx.clone();
+        }
+    }
+    let idx = Arc::new(crate::vault_index::build(
+        root,
+        &stats,
+        folders,
+        None,
+        &Default::default(),
+    ));
+    map.insert(root.to_path_buf(), (sig, idx.clone()));
+    idx
+}
+
+/// Run one tool for a caller that was let in. Reads look across `access.roots` (or the one
+/// named by a `scope` argument) and name the scope of each answer when there is more than
+/// one; writes go to the global folder only.
+pub fn dispatch_in<'a>(
+    tool: &str,
+    args: &Value,
+    vault: &VaultState,
+    journal: impl Into<Log<'a>>,
+    access: &Access,
+) -> Result<Done, String> {
     let journal = &journal.into();
+    let caller = &access.caller;
     let Some(level) = needs(tool) else {
         return Err(format!("unknown tool: {tool}"));
     };
     if level > caller.level {
         return Err("You can read the notes here, not change them.".into());
     }
-    let root = vault.root_or_load().map_err(|_| NO_VAULT.to_string())?;
     let changed = |r: Result<(String, String), String>| {
         r.map(|(text, path)| Done {
             text,
             wrote: Some(path),
         })
     };
-    // One change at a time. Each write checks that the note is the one that was read and
-    // then replaces it; two at once could both pass the check, and the second would
-    // replace the first's text with no copy of it kept.
-    static WRITING: Mutex<()> = Mutex::new(());
-    let _one_at_a_time =
-        (level == Level::Write).then(|| WRITING.lock().unwrap_or_else(|e| e.into_inner()));
-    match tool {
-        "vault_create" => changed(create(&root, journal, caller, args)),
-        "vault_write" => changed(write(&root, journal, caller, args)),
-        "vault_append" => changed(append(&root, journal, caller, args)),
-        "vault_edit" => changed(edit(&root, journal, caller, args)),
-        _ => {
-            let index = vault.index();
-            let text = match tool {
-                "vault_search" => search(&root, &index, str_arg(args, "query")),
-                "vault_list" => list(&index, &agent_path(str_arg(args, "folder"))?),
-                "vault_read" => read(&root, &index, &agent_path(str_arg(args, "path"))?),
-                "vault_links" => links(&index, &agent_path(str_arg(args, "path"))?),
-                "vault_tags" => Ok(tags(&index)),
-                _ => Err(format!("unknown tool: {tool}")),
-            };
-            text.map(|text| Done { text, wrote: None })
-        }
+    if level == Level::Write {
+        let root = access
+            .roots
+            .iter()
+            .find(|r| r.label == "global")
+            .map(|r| r.root.clone())
+            .ok_or_else(|| NO_VAULT.to_string())?;
+        // One change at a time. Each write checks that the note is the one that was read
+        // and then replaces it; two at once could both pass the check, and the second would
+        // replace the first's text with no copy of it kept.
+        static WRITING: Mutex<()> = Mutex::new(());
+        let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        return match tool {
+            "vault_create" => changed(create(&root, journal, caller, args)),
+            "vault_write" => changed(write(&root, journal, caller, args)),
+            "vault_append" => changed(append(&root, journal, caller, args)),
+            "vault_edit" => changed(edit(&root, journal, caller, args)),
+            _ => Err(format!("unknown tool: {tool}")),
+        };
     }
+    let wanted = str_arg(args, "scope");
+    let roots: Vec<&ScopeRoot> = access
+        .roots
+        .iter()
+        .filter(|r| wanted.is_empty() || r.label == wanted)
+        .collect();
+    if roots.is_empty() {
+        return Err(NO_VAULT.into());
+    }
+    let multi = roots.len() > 1;
+    let tag = |r: &ScopeRoot| {
+        if multi {
+            format!("[{}] ", r.label)
+        } else {
+            String::new()
+        }
+    };
+    let text = match tool {
+        "vault_search" => {
+            let query = str_arg(args, "query");
+            if query.is_empty() {
+                return Err("Give the words to look for.".into());
+            }
+            let mut found: Vec<SearchFound> = Vec::new();
+            for r in &roots {
+                let index = index_for(vault, &r.root);
+                found.push(search_in(&r.root, &index, query, &tag(r)));
+            }
+            Ok(join_search(query, found))
+        }
+        "vault_list" => {
+            let folder = agent_path(str_arg(args, "folder"))?;
+            let mut parts = Vec::new();
+            let mut last_err = None;
+            for r in &roots {
+                match list(&index_for(vault, &r.root), &folder) {
+                    Ok(t) if multi => parts.push(format!("[{}]\n{t}", r.label)),
+                    Ok(t) => parts.push(t),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if parts.is_empty() {
+                Err(last_err.unwrap_or_else(|| NO_VAULT.into()))
+            } else {
+                Ok(parts.join("\n\n"))
+            }
+        }
+        "vault_read" | "vault_links" => {
+            let path = agent_path(str_arg(args, "path"))?;
+            // The nearest scope that has it.
+            let found = roots.iter().find_map(|r| {
+                let index = index_for(vault, &r.root);
+                let here = index.notes.iter().any(|n| n.path == path)
+                    || index.files.iter().any(|f| f.path == path);
+                here.then(|| (*r, index))
+            });
+            match found {
+                None if tool == "vault_links" => Err("There is no such note.".into()),
+                None => read(&roots[0].root, &index_for(vault, &roots[0].root), &path),
+                Some((r, index)) => {
+                    let body = if tool == "vault_read" {
+                        read(&r.root, &index, &path)
+                    } else {
+                        links(&index, &path)
+                    };
+                    body.map(|b| {
+                        if multi {
+                            format!("scope: {}\n{b}", r.label)
+                        } else {
+                            b
+                        }
+                    })
+                }
+            }
+        }
+        "vault_tags" => {
+            let mut merged = VaultIndex::default();
+            for r in &roots {
+                merged
+                    .notes
+                    .extend(index_for(vault, &r.root).notes.iter().cloned());
+            }
+            Ok(tags(&merged))
+        }
+        _ => Err(format!("unknown tool: {tool}")),
+    };
+    text.map(|text| Done { text, wrote: None })
+}
+
+/// The caller a request's claim stands for, in memory's terms. A session carries its
+/// project's profile and its privacy; a root chat its profile and how it can be reached.
+fn docs_caller(claim: &Claim, store: &Store) -> Option<crate::memory_access::Caller> {
+    use crate::memory_access::{Caller as MemCaller, CallerKind};
+    use crate::memory_scope::Place;
+    match claim {
+        Claim::Session(id) => {
+            let facts = store.memory_facts(id)?;
+            let profile_id = store
+                .list()
+                .into_iter()
+                .find(|p| p.id == facts.project_id)
+                .and_then(|p| p.profile_id);
+            Some(MemCaller {
+                kind: CallerKind::Session,
+                place: Place {
+                    session_id: Some(facts.session_id),
+                    project_id: Some(facts.project_id),
+                    profile_id,
+                },
+                private: facts.private,
+                phone: false,
+                peeked_private: false,
+            })
+        }
+        Claim::Chat(id) => {
+            let chat = store.list_root_chats().into_iter().find(|c| &c.id == id)?;
+            Some(MemCaller {
+                kind: CallerKind::RootChat,
+                place: Place {
+                    profile_id: chat.profile_id.clone(),
+                    ..Default::default()
+                },
+                private: false,
+                phone: chat.phone,
+                peeked_private: chat.peeked_private,
+            })
+        }
+        Claim::Engine { .. } => Some(MemCaller {
+            kind: CallerKind::Hired,
+            place: Place::default(),
+            private: false,
+            phone: false,
+            peeked_private: false,
+        }),
+    }
+}
+
+/// Who may use these tools now, at which level, over which folders. A session is let in by
+/// memory's rule alone (its chain, with the global scope's project list); a root chat and a
+/// hired agent also need their switch in Settings → Docs. A private session reads, never
+/// writes. None answers exactly as a vault that does not exist.
+fn access_for(
+    claim: &Claim,
+    store: &Store,
+    vault: &VaultState,
+    memory: Option<&crate::memory::Memory>,
+) -> Option<Access> {
+    let Some(memory) = memory else {
+        let caller = caller_of(claim, store, vault)?;
+        let root = vault.root_or_load().ok()?;
+        return Some(Access {
+            caller,
+            roots: vec![ScopeRoot {
+                label: "global".into(),
+                root,
+            }],
+        });
+    };
+    let who = docs_caller(claim, store)?;
+    let access = vault.agent_access();
+    let caller = match claim {
+        Claim::Session(id) => {
+            let label = store
+                .list()
+                .iter()
+                .find_map(|p| {
+                    p.sessions
+                        .iter()
+                        .find(|s| &s.id == id)
+                        .map(|s| format!("{} ({})", one_line(&s.name), one_line(&p.name)))
+                })
+                .unwrap_or_else(|| "a session".into());
+            Caller {
+                level: if who.private {
+                    Level::Read
+                } else {
+                    Level::Write
+                },
+                label,
+            }
+        }
+        Claim::Chat(id) => docs_access::chat_caller(&store.list_root_chats(), &access, id)?,
+        Claim::Engine { agent } => docs_access::engine_caller(&access, agent)?,
+    };
+    let roots: Vec<ScopeRoot> = crate::memory_access::readable(&memory.settings(), &who)
+        .into_iter()
+        .filter_map(|scope| {
+            let sealed = who.private && matches!(scope, crate::memory_scope::Scope::Session(_));
+            let v = memory.vault(&scope, sealed)?;
+            Some(ScopeRoot {
+                label: scope_word(&scope).to_string(),
+                root: v.root,
+            })
+        })
+        .collect();
+    (!roots.is_empty()).then_some(Access { caller, roots })
+}
+
+/// Whether a session gets this server at spawn: it can read something through it.
+pub fn session_has_docs(
+    store: &Store,
+    vault: &VaultState,
+    memory: Option<&crate::memory::Memory>,
+    session_id: &str,
+) -> bool {
+    access_for(
+        &Claim::Session(session_id.to_string()),
+        store,
+        vault,
+        memory,
+    )
+    .is_some()
 }
 
 /// Who a request says it is, before anything is checked.
@@ -1160,7 +1475,8 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
         "tools/list" => {
             // A caller that is not let in is still shown the read tools: each then answers
             // that there is no vault, which is what a caller with no vault is told too.
-            let level = caller_of(&claim, store, vault).map(|c| c.level);
+            let level =
+                access_for(&claim, store, vault, ctx.memory.as_deref()).map(|a| a.caller.level);
             let tools = match (&claim, &ctx.memory) {
                 (Claim::Session(sid), Some(memory)) => {
                     session_tools(level, history_offered(memory, store, sid))
@@ -1189,16 +1505,16 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
                     None => Err(NO_VAULT.to_string()),
                 }
             } else {
-                match caller_of(&claim, store, vault) {
+                match access_for(&claim, store, vault, ctx.memory.as_deref()) {
                     None => Err(NO_VAULT.to_string()),
                     Some(_) if !limiter.allow(&who, CALLS_PER_MINUTE, Instant::now()) => {
                         Err(format!(
                     "Too many calls: at most {CALLS_PER_MINUTE} a minute. Wait, then go on."
                 ))
                     }
-                    Some(caller)
+                    Some(access)
                         if needs(name) == Some(Level::Write)
-                            && caller.level == Level::Write
+                            && access.caller.level == Level::Write
                             && !limiter.allow(
                                 &format!("{who}#write"),
                                 WRITES_PER_MINUTE,
@@ -1209,7 +1525,7 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
                         "Too many changes: at most {WRITES_PER_MINUTE} a minute. Wait, then go on."
                     ))
                     }
-                    Some(caller) => dispatch(
+                    Some(access) => dispatch_in(
                         name,
                         &args,
                         vault,
@@ -1217,7 +1533,7 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
                             journal: &ctx.journal,
                             memory: ctx.memory.as_deref(),
                         },
-                        &caller,
+                        &access,
                     )
                     .map(|done| {
                         if let Some(path) = &done.wrote {
@@ -1226,7 +1542,7 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
                             (ctx.emit)("vault-changed", json!(diff));
                             (ctx.emit)(
                                 WROTE_EVENT,
-                                json!({ "who": caller.label, "path": path, "tool": name }),
+                                json!({ "who": access.caller.label, "path": path, "tool": name }),
                             );
                         }
                         done.text
@@ -1472,7 +1788,8 @@ mod tests {
     }
 
     #[test]
-    fn a_private_session_gets_the_no_vault_sentence() {
+    fn a_private_session_reads_history_and_an_unknown_one_gets_the_no_vault_sentence() {
+        // From stage 2 a private session reads its chain, shared scopes included (spec 2).
         let (m, store, sid, data) = history_world();
         store.set_session_trust(
             &sid,
@@ -1481,15 +1798,12 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(
-            memory_history(&m, &store, &sid, "x.rs"),
-            Err(NO_VAULT.to_string())
-        );
+        assert!(history_offered(&m, &store, &sid));
+        assert!(memory_history(&m, &store, &sid, "x.rs").is_ok());
         assert_eq!(
             memory_history(&m, &store, "nobody", "x.rs"),
             Err(NO_VAULT.to_string())
         );
-        assert!(!history_offered(&m, &store, &sid));
         let _ = fs::remove_dir_all(&data);
     }
 
@@ -1531,6 +1845,194 @@ mod tests {
             Err(NO_VAULT.to_string())
         );
         let _ = fs::remove_dir_all(&data);
+    }
+
+    struct World {
+        memory: crate::memory::Memory,
+        store: Store,
+        vault: VaultState,
+        session: String,
+        project: String,
+        dir: PathBuf,
+    }
+
+    /// A store with one project and session, memory with the Docs vault as global, and a
+    /// note in the project's own memory vault.
+    fn access_world() -> World {
+        let (root, vault) = temp_vault();
+        let dir = root.parent().unwrap().to_path_buf();
+        let memory = crate::memory::Memory::new(dir.join("data"));
+        memory.set_global_vault(&root.to_string_lossy(), false);
+        let store = Store::for_test(&dir.join("state"));
+        let p = store.add_project(test_abs("/repo"), None);
+        let s = store
+            .add_session(
+                &p.id,
+                "Fix login".into(),
+                false,
+                crate::agent::AgentId::Claude,
+                crate::store::SessionRole::Worker,
+            )
+            .unwrap();
+        let pv = memory
+            .vault(&crate::memory_scope::Scope::Project(p.id.clone()), false)
+            .unwrap();
+        fs::write(
+            pv.root.join("Plan.md"),
+            "Project plan. Alpha matters here.\n",
+        )
+        .unwrap();
+        World {
+            memory,
+            store,
+            vault,
+            session: s.id,
+            project: p.id,
+            dir,
+        }
+    }
+
+    fn labels(a: &Access) -> Vec<String> {
+        a.roots.iter().map(|r| r.label.clone()).collect()
+    }
+
+    #[test]
+    fn a_session_reads_global_only_when_its_project_is_a_reader() {
+        let w = access_world();
+        let claim = Claim::Session(w.session.clone());
+        let a = access_for(&claim, &w.store, &w.vault, Some(&w.memory)).unwrap();
+        assert_eq!(labels(&a), vec!["session", "project"]);
+        assert_eq!(a.caller.level, Level::Write);
+        w.memory
+            .set_global_readers(&crate::docs_access::AgentAccess {
+                project_ids: vec![w.project.clone()],
+                ..Default::default()
+            });
+        let a = access_for(&claim, &w.store, &w.vault, Some(&w.memory)).unwrap();
+        assert_eq!(labels(&a), vec!["session", "project", "global"]);
+        let _ = fs::remove_dir_all(&w.dir);
+    }
+
+    #[test]
+    fn a_session_reads_its_project_vault_and_not_anothers() {
+        let w = access_world();
+        let other = w.store.add_project(test_abs("/other"), None);
+        let ov = w
+            .memory
+            .vault(
+                &crate::memory_scope::Scope::Project(other.id.clone()),
+                false,
+            )
+            .unwrap();
+        fs::write(ov.root.join("Secret.md"), "Other project. Alpha too.\n").unwrap();
+        let claim = Claim::Session(w.session.clone());
+        let a = access_for(&claim, &w.store, &w.vault, Some(&w.memory)).unwrap();
+        let found = dispatch_in(
+            "vault_search",
+            &json!({ "query": "Alpha" }),
+            &w.vault,
+            &journal(),
+            &a,
+        )
+        .unwrap()
+        .text;
+        assert!(found.contains("Plan.md"), "{found}");
+        assert!(!found.contains("Secret.md"), "{found}");
+        let read = dispatch_in(
+            "vault_read",
+            &json!({ "path": "Plan.md", "scope": "project" }),
+            &w.vault,
+            &journal(),
+            &a,
+        )
+        .unwrap()
+        .text;
+        assert!(read.contains("Project plan."));
+        let _ = fs::remove_dir_all(&w.dir);
+    }
+
+    #[test]
+    fn a_private_session_reads_and_is_offered_no_write_tool() {
+        let w = access_world();
+        w.memory
+            .set_global_readers(&crate::docs_access::AgentAccess {
+                all_projects: true,
+                ..Default::default()
+            });
+        w.store.set_session_trust(
+            &w.session,
+            crate::store::SessionTrust {
+                silo: true,
+                ..Default::default()
+            },
+        );
+        let claim = Claim::Session(w.session.clone());
+        let a = access_for(&claim, &w.store, &w.vault, Some(&w.memory)).unwrap();
+        assert_eq!(a.caller.level, Level::Read);
+        assert!(labels(&a).contains(&"global".to_string()));
+        assert!(dispatch_in(
+            "vault_append",
+            &json!({ "path": "Alpha.md", "text": "x" }),
+            &w.vault,
+            &journal(),
+            &a
+        )
+        .is_err());
+        let _ = fs::remove_dir_all(&w.dir);
+    }
+
+    #[test]
+    fn a_phone_chat_is_offered_read_tools_only() {
+        let w = access_world();
+        let chat = w.store.add_root_chat(None);
+        w.store.mark_root_chat_phone(&chat.id);
+        let mut access = w.vault.agent_access();
+        access.root_chat = Level::Write;
+        w.vault.set_agent_access(access).unwrap();
+        let a = access_for(
+            &Claim::Chat(chat.id.clone()),
+            &w.store,
+            &w.vault,
+            Some(&w.memory),
+        )
+        .unwrap();
+        assert_eq!(a.caller.level, Level::Read);
+        assert_eq!(labels(&a), vec!["global"]);
+        let _ = fs::remove_dir_all(&w.dir);
+    }
+
+    #[test]
+    fn search_names_the_scope_of_each_hit() {
+        let w = access_world();
+        w.memory
+            .set_global_readers(&crate::docs_access::AgentAccess {
+                all_projects: true,
+                ..Default::default()
+            });
+        let claim = Claim::Session(w.session.clone());
+        let a = access_for(&claim, &w.store, &w.vault, Some(&w.memory)).unwrap();
+        let found = dispatch_in(
+            "vault_search",
+            &json!({ "query": "Alpha" }),
+            &w.vault,
+            &journal(),
+            &a,
+        )
+        .unwrap()
+        .text;
+        assert!(found.contains("[project] Plan.md"), "{found}");
+        assert!(found.contains("[global] Alpha.md"), "{found}");
+        let only = dispatch_in(
+            "vault_search",
+            &json!({ "query": "Alpha", "scope": "global" }),
+            &w.vault,
+            &journal(),
+            &a,
+        )
+        .unwrap()
+        .text;
+        assert!(!only.contains("Plan.md"), "{only}");
+        let _ = fs::remove_dir_all(&w.dir);
     }
 
     #[test]
