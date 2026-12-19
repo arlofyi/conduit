@@ -563,9 +563,43 @@ fn saved(outcome: WriteOutcome, done: &str) -> Result<String, String> {
     }
 }
 
+/// Where an agent's write is recorded: the old journal (kept until stage 2) and, when
+/// memory is managed, the global ledger as `vault.wrote` with both texts.
+#[derive(Clone, Copy)]
+pub struct Log<'a> {
+    pub journal: &'a Journal,
+    pub memory: Option<&'a crate::memory::Memory>,
+}
+
+impl<'a> From<&'a Journal> for Log<'a> {
+    fn from(journal: &'a Journal) -> Self {
+        Log {
+            journal,
+            memory: None,
+        }
+    }
+}
+
+impl Log<'_> {
+    fn record(
+        &self,
+        who: &str,
+        tool: &str,
+        root: &std::path::Path,
+        path: &str,
+        before: Option<&[u8]>,
+        after: &[u8],
+    ) {
+        self.journal.record(who, tool, root, path, before);
+        if let Some(m) = self.memory {
+            m.record_vault_write(who, tool, path, before, after);
+        }
+    }
+}
+
 fn create(
     root: &std::path::Path,
-    journal: &Journal,
+    journal: &Log,
     caller: &Caller,
     args: &Value,
 ) -> Result<(String, String), String> {
@@ -575,13 +609,20 @@ fn create(
     }
     let text = vault_ops::in_shape(text_arg(args)?, vault_ops::TextShape::default());
     let made = vault_ops::create_note_with(root, &path, &text).map_err(|e| e.message())?;
-    journal.record(&caller.label, "vault_create", root, &made, None);
+    journal.record(
+        &caller.label,
+        "vault_create",
+        root,
+        &made,
+        None,
+        text.as_bytes(),
+    );
     Ok((format!("Created {made}."), made))
 }
 
 fn write(
     root: &std::path::Path,
-    journal: &Journal,
+    journal: &Log,
     caller: &Caller,
     args: &Value,
 ) -> Result<(String, String), String> {
@@ -608,13 +649,14 @@ fn write(
         root,
         &path,
         Some(before.as_bytes()),
+        next.as_bytes(),
     );
     Ok((done, path))
 }
 
 fn append(
     root: &std::path::Path,
-    journal: &Journal,
+    journal: &Log,
     caller: &Caller,
     args: &Value,
 ) -> Result<(String, String), String> {
@@ -652,6 +694,7 @@ fn append(
                     root,
                     &path,
                     Some(before.as_bytes()),
+                    next.as_bytes(),
                 );
                 return Ok((done, path));
             }
@@ -662,7 +705,7 @@ fn append(
 
 fn edit(
     root: &std::path::Path,
-    journal: &Journal,
+    journal: &Log,
     caller: &Caller,
     args: &Value,
 ) -> Result<(String, String), String> {
@@ -708,6 +751,7 @@ fn edit(
         root,
         &path,
         Some(before.as_bytes()),
+        next.as_bytes(),
     );
     Ok((done, path))
 }
@@ -719,13 +763,14 @@ pub struct Done {
 }
 
 /// Run one tool for a caller that was let in at `caller.level`.
-pub fn dispatch(
+pub fn dispatch<'a>(
     tool: &str,
     args: &Value,
     vault: &VaultState,
-    journal: &Journal,
+    journal: impl Into<Log<'a>>,
     caller: &Caller,
 ) -> Result<Done, String> {
+    let journal = &journal.into();
     let Some(level) = needs(tool) else {
         return Err(format!("unknown tool: {tool}"));
     };
@@ -860,6 +905,7 @@ pub struct Ctx {
     pub store: Arc<Store>,
     pub vault: Arc<VaultState>,
     pub journal: Arc<Journal>,
+    pub memory: Option<Arc<crate::memory::Memory>>,
     pub limiter: Arc<Limiter>,
     pub emit: Emit,
 }
@@ -979,7 +1025,17 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
                         "Too many changes: at most {WRITES_PER_MINUTE} a minute. Wait, then go on."
                     ))
                 }
-                Some(caller) => dispatch(name, &args, vault, &ctx.journal, &caller).map(|done| {
+                Some(caller) => dispatch(
+                    name,
+                    &args,
+                    vault,
+                    Log {
+                        journal: &ctx.journal,
+                        memory: ctx.memory.as_deref(),
+                    },
+                    &caller,
+                )
+                .map(|done| {
                     if let Some(path) = &done.wrote {
                         // The index and the open note follow at once, and the person is told.
                         let diff = vault.refresh().unwrap_or_default();
@@ -1100,6 +1156,61 @@ mod tests {
             fs::read_to_string(root.join("Beta.md")).unwrap(),
             "Back to [[Alpha]]. #Idea\n"
         );
+    }
+
+    #[test]
+    fn every_agent_write_is_recorded_in_the_global_ledger_with_both_texts() {
+        let (_root, vault) = temp_vault();
+        let j = journal();
+        let data = std::env::temp_dir().join(format!("conduit-docs-m-{}", uuid::Uuid::new_v4()));
+        let m = crate::memory::Memory::new(data.clone());
+        m.settings_file()
+            .update(|s| {
+                s.scopes.insert(
+                    "global".into(),
+                    crate::memory_settings::ScopeSettings {
+                        on: Some(true),
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+        let log = Log {
+            journal: &j,
+            memory: Some(&m),
+        };
+        dispatch(
+            "vault_append",
+            &json!({ "path": "Alpha.md", "text": "more" }),
+            &vault,
+            log,
+            &writer(),
+        )
+        .unwrap();
+        dispatch(
+            "vault_create",
+            &json!({ "path": "New.md", "text": "fresh" }),
+            &vault,
+            log,
+            &writer(),
+        )
+        .unwrap();
+        let l = m
+            .ledger(&crate::memory_scope::Scope::Global, false)
+            .unwrap();
+        let recs = l.list(&crate::memory_store::Query {
+            limit: 10,
+            ..Default::default()
+        });
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[0].data["tool"], "vault_create");
+        assert_eq!(recs[0].data["before"], Value::Null);
+        assert_eq!(recs[1].data["path"], "Alpha.md");
+        let after = recs[1].data["after"].as_str().unwrap();
+        assert!(String::from_utf8(l.blob(after).unwrap())
+            .unwrap()
+            .ends_with("more\n"));
+        let _ = fs::remove_dir_all(&data);
     }
 
     #[test]

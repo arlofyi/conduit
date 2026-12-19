@@ -1,0 +1,520 @@
+//! The managed memory state: settings, the ledgers per scope, the work record (memory spec
+//! 6.3, 6.7). Tauri commands for the "What changed" screen live at the end.
+//!
+//! Where records go:
+//! - A shared session's events go to its project's ledger.
+//! - A private session's events go ONLY to its sealed ledger,
+//!   `<dataDir>/memory/private/session-<id>/`. Its project's ledger gets `private.worked`
+//!   with times and nothing else: no path, no name, no session id.
+//! - A write through the docs tools goes to the global ledger as `vault.wrote`.
+//!
+//! Nothing here runs on the hook server's accept loop. `record_hook` runs on the hook
+//! worker; anything that runs git runs on its own thread.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+
+use crate::memory_record::{event_from_hook, parse_commits, SessionFacts};
+use crate::memory_scope::Scope;
+use crate::memory_settings::{MemorySettings, SettingsFile};
+use crate::memory_store::{Cite, Class, Integrity, Ledger, NewRecord, Origin, Privacy};
+
+/// Texts larger than this are recorded by hash only (memory spec 6.4).
+pub const BLOB_MAX_BYTES: usize = 1024 * 1024;
+/// The most commits one turn end records.
+pub const COMMITS_PER_TURN: usize = 50;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub struct Memory {
+    data_dir: PathBuf,
+    settings: SettingsFile,
+    ledgers: Mutex<HashMap<(Scope, bool), Arc<Ledger>>>,
+    /// A private session's open `private.worked` record this run: (record id, start).
+    worked: Mutex<HashMap<String, (String, i64)>>,
+    /// The branch head each session's last scan saw.
+    heads: Mutex<HashMap<String, String>>,
+    /// Held while commits are checked and appended, so one commit lands once.
+    commit_lock: Mutex<()>,
+}
+
+impl Memory {
+    pub fn new(data_dir: PathBuf) -> Memory {
+        let settings = SettingsFile::at(data_dir.join("memory.json"));
+        Memory {
+            data_dir,
+            settings,
+            ledgers: Mutex::new(HashMap::new()),
+            worked: Mutex::new(HashMap::new()),
+            heads: Mutex::new(HashMap::new()),
+            commit_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn settings(&self) -> MemorySettings {
+        self.settings.get()
+    }
+
+    pub fn settings_file(&self) -> &SettingsFile {
+        &self.settings
+    }
+
+    /// The folder of a scope's ledger. Sealed: a private session's compartment, which only
+    /// a session scope has.
+    fn ledger_dir(&self, scope: &Scope, sealed: bool) -> Option<PathBuf> {
+        let name = scope.dir_name()?;
+        let mem = self.data_dir.join("memory");
+        match (sealed, scope) {
+            (true, Scope::Session(_)) => Some(mem.join("private").join(name)),
+            (true, _) => None,
+            (false, _) => Some(mem.join("scopes").join(name)),
+        }
+    }
+
+    /// The scope's ledger, opened once and kept. None when the scope is off, its id names no
+    /// folder, or it cannot be opened.
+    pub fn ledger(&self, scope: &Scope, sealed: bool) -> Option<Arc<Ledger>> {
+        if !self.settings.get().is_on(scope) {
+            return None;
+        }
+        let dir = self.ledger_dir(scope, sealed)?;
+        let mut map = self.ledgers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = map.get(&(scope.clone(), sealed)) {
+            return Some(l.clone());
+        }
+        match Ledger::open(&dir) {
+            Ok(l) => {
+                let l = Arc::new(l);
+                map.insert((scope.clone(), sealed), l.clone());
+                Some(l)
+            }
+            Err(e) => {
+                crate::diag::warn_once(
+                    &format!("memory-open-{}", scope.key()),
+                    "memory",
+                    format!("could not open a ledger: {e}"),
+                );
+                None
+            }
+        }
+    }
+
+    /// Where a session's own events go: its project's ledger, or its sealed one.
+    fn session_ledger(&self, facts: &SessionFacts) -> Option<Arc<Ledger>> {
+        if facts.private {
+            self.ledger(&Scope::Session(facts.session_id.clone()), true)
+        } else {
+            self.ledger(&Scope::Project(facts.project_id.clone()), false)
+        }
+    }
+
+    fn append(&self, l: &Ledger, r: &NewRecord) -> Option<String> {
+        match l.append(r) {
+            Ok(id) => Some(id),
+            Err(e) => {
+                crate::diag::warn_once("memory-append", "memory", format!("append failed: {e}"));
+                None
+            }
+        }
+    }
+
+    /// A record of a private session's work in its project's ledger: times only.
+    fn worked_record(data: Value, supersedes: Option<String>) -> NewRecord {
+        NewRecord {
+            kind: "event".into(),
+            type_: "private.worked".into(),
+            body: String::new(),
+            data,
+            privacy: Privacy::Shared,
+            class: Class::Found,
+            integrity: Integrity::System,
+            origin: Origin {
+                kind: "conduit".into(),
+                ..Default::default()
+            },
+            recorded_at: now_ms(),
+            valid_from: None,
+            supersedes,
+            retracts: None,
+            cites: Vec::new(),
+            links: Vec::new(),
+        }
+    }
+
+    /// The project ledger's side of a private session's event.
+    fn note_private_work(&self, facts: &SessionFacts, verb: &str) {
+        let Some(project) = self.ledger(&Scope::Project(facts.project_id.clone()), false) else {
+            return;
+        };
+        let mut worked = self.worked.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_ms();
+        if !worked.contains_key(&facts.session_id) {
+            if let Some(id) =
+                self.append(&project, &Self::worked_record(json!({"start": now}), None))
+            {
+                worked.insert(facts.session_id.clone(), (id, now));
+            }
+        }
+        if verb == "sessionend" {
+            if let Some((id, start)) = worked.remove(&facts.session_id) {
+                self.append(
+                    &project,
+                    &Self::worked_record(json!({"start": start, "end": now}), Some(id)),
+                );
+            }
+        }
+    }
+
+    /// Record what an admitted hook post stands for. Called on the hook worker.
+    pub fn record_hook(&self, facts: &SessionFacts, verb: &str, body: &Value) {
+        let Some(rec) = event_from_hook(verb, body, facts, now_ms()) else {
+            return;
+        };
+        if let Some(l) = self.session_ledger(facts) {
+            self.append(&l, &rec);
+        }
+        if facts.private {
+            self.note_private_work(facts, verb);
+        }
+    }
+
+    /// `record_hook`, then the branch head: read at a session's start, scanned for new
+    /// commits at each turn's end. Git runs on its own thread, never the hook worker.
+    pub fn on_hook(self: &Arc<Self>, facts: SessionFacts, verb: &str, body: &Value) {
+        self.record_hook(&facts, verb, body);
+        if verb != "stop" && verb != "sessionstart" {
+            return;
+        }
+        if self.session_ledger(&facts).is_none() {
+            return;
+        }
+        let me = self.clone();
+        let start = verb == "sessionstart";
+        std::thread::spawn(move || me.scan_commits(&facts, start));
+    }
+
+    /// Compare the session's branch head with the last one seen and record what is new.
+    /// The first look in a run (or a session start) only sets the baseline.
+    pub fn scan_commits(&self, facts: &SessionFacts, baseline_only: bool) {
+        let dir = facts
+            .worktree
+            .clone()
+            .unwrap_or_else(|| facts.project_path.clone());
+        let Some(head) = git_out(&dir, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()) else {
+            return;
+        };
+        let old = {
+            let mut heads = self.heads.lock().unwrap_or_else(|e| e.into_inner());
+            heads.insert(facts.session_id.clone(), head.clone())
+        };
+        let Some(old) = old.filter(|o| !baseline_only && *o != head) else {
+            return;
+        };
+        let range = format!("{old}..{head}");
+        let max = format!("-n{COMMITS_PER_TURN}");
+        let Some(out) = git_out(&dir, &["log", "--format=%H%x09%s", &max, &range]) else {
+            return;
+        };
+        let mut commits = parse_commits(&out);
+        commits.reverse();
+        self.record_commits(facts, &commits);
+    }
+
+    /// Append one `commit.made` per commit not already in the ledger, oldest first.
+    pub fn record_commits(&self, facts: &SessionFacts, commits: &[(String, String)]) {
+        let Some(l) = self.session_ledger(facts) else {
+            return;
+        };
+        let _guard = self.commit_lock.lock().unwrap_or_else(|e| e.into_inner());
+        for (id, subject) in commits {
+            if l.cites_commit(id) {
+                continue;
+            }
+            let mut data = json!({});
+            if facts.worktree.is_none() {
+                data["sharedCheckout"] = json!(true);
+            }
+            let mut r = crate::memory_record::event_from_hook("stop", &json!({}), facts, now_ms())
+                .expect("stop is an event");
+            r.type_ = "commit.made".into();
+            r.body = subject.clone();
+            r.data = data;
+            r.cites.push(Cite {
+                commit_id: Some(id.clone()),
+                ..Default::default()
+            });
+            r.links.push(("commit".into(), format!("commit:{id}")));
+            self.append(&l, &r);
+        }
+    }
+
+    /// A write through the docs tools: `vault.wrote` in the global ledger, with both texts
+    /// kept when each is at most `BLOB_MAX_BYTES`.
+    pub fn record_vault_write(
+        &self,
+        who: &str,
+        tool: &str,
+        rel_path: &str,
+        before: Option<&[u8]>,
+        after: &[u8],
+    ) {
+        let Some(l) = self.ledger(&Scope::Global, false) else {
+            return;
+        };
+        let keep = |bytes: &[u8]| -> Option<String> {
+            if bytes.len() <= BLOB_MAX_BYTES {
+                l.put_blob(bytes).ok()
+            } else {
+                Some(crate::memory_store::sha256_hex(bytes))
+            }
+        };
+        let before = before.and_then(keep);
+        let Some(after) = keep(after) else { return };
+        let r = NewRecord {
+            kind: "event".into(),
+            type_: "vault.wrote".into(),
+            body: String::new(),
+            data: json!({"tool": tool, "path": rel_path, "who": who, "before": before, "after": after}),
+            privacy: Privacy::Shared,
+            class: Class::Found,
+            integrity: Integrity::System,
+            origin: Origin {
+                kind: "conduit".into(),
+                ..Default::default()
+            },
+            recorded_at: now_ms(),
+            valid_from: None,
+            supersedes: None,
+            retracts: None,
+            cites: vec![Cite {
+                file_path: Some(rel_path.to_string()),
+                ..Default::default()
+            }],
+            links: Vec::new(),
+        };
+        self.append(&l, &r);
+    }
+}
+
+/// A git read in `dir`, through `git::command`. None on any failure.
+fn git_out(dir: &str, args: &[&str]) -> Option<String> {
+    let out = crate::git::command(dir)
+        .args(crate::git::hardened_args(args))
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory_store::{Query, Record};
+    use serde_json::json;
+
+    fn tmp() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("memory-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn facts(id: &str, private: bool) -> SessionFacts {
+        SessionFacts {
+            session_id: id.into(),
+            project_id: "p1".into(),
+            project_path: "/home/u/app".into(),
+            worktree: None,
+            agent: "claude".into(),
+            private,
+            parent_session: None,
+        }
+    }
+
+    fn edit(path: &str) -> serde_json::Value {
+        json!({"tool_name": "Edit", "tool_input": {"file_path": path}})
+    }
+
+    fn all(l: &Ledger) -> Vec<Record> {
+        l.list(&Query {
+            limit: 1000,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn a_shared_sessions_edit_lands_in_its_project_ledger() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        m.record_hook(
+            &facts("s1", false),
+            "tooluse",
+            &edit("/home/u/app/src/a.rs"),
+        );
+        let l = m.ledger(&Scope::Project("p1".into()), false).unwrap();
+        let recs = all(&l);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].type_, "file.edited");
+        assert_eq!(recs[0].cites[0].file_path.as_deref(), Some("src/a.rs"));
+        assert!(d.join("memory/scopes/project-p1/ledger.db").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_private_sessions_edit_lands_only_in_its_sealed_ledger() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let f = facts("s9", true);
+        m.record_hook(&f, "tooluse", &edit("/home/u/app/src/secret-plan.rs"));
+        m.record_hook(&f, "stop", &json!({}));
+        let project = all(&m.ledger(&Scope::Project("p1".into()), false).unwrap());
+        assert_eq!(project.len(), 1);
+        assert_eq!(project[0].type_, "private.worked");
+        assert!(project[0].body.is_empty());
+        assert!(project[0].cites.is_empty() && project[0].links.is_empty());
+        assert_eq!(project[0].origin.id, None);
+        let text = serde_json::to_string(&project).unwrap();
+        for part in ["secret", "plan", "src/", "s9"] {
+            assert!(!text.contains(part), "{part} in {text}");
+        }
+        let sealed = all(&m.ledger(&Scope::Session("s9".into()), true).unwrap());
+        assert_eq!(sealed.len(), 2);
+        assert!(sealed.iter().all(|r| r.privacy == Privacy::Sealed));
+        assert!(d.join("memory/private/session-s9/ledger.db").exists());
+        assert!(!d.join("memory/scopes/session-s9").exists());
+        // The end closes the start with a superseding record that carries both times.
+        m.record_hook(&f, "sessionend", &json!({}));
+        let project = all(&m.ledger(&Scope::Project("p1".into()), false).unwrap());
+        assert_eq!(project.len(), 2);
+        assert_eq!(
+            project[0].supersedes.as_deref(),
+            Some(project[1].id.as_str())
+        );
+        assert!(project[0].data.get("end").is_some() && project[0].data.get("start").is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_scope_switched_off_records_nothing() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        m.settings_file()
+            .update(|s| {
+                s.scopes.insert(
+                    "project:p1".into(),
+                    crate::memory_settings::ScopeSettings {
+                        on: Some(false),
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+        m.record_hook(
+            &facts("s1", false),
+            "tooluse",
+            &edit("/home/u/app/src/a.rs"),
+        );
+        assert!(m.ledger(&Scope::Project("p1".into()), false).is_none());
+        assert!(!d.join("memory/scopes/project-p1").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_commit_seen_by_two_sessions_is_recorded_once() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let c = vec![("a".repeat(40), "first".to_string())];
+        m.record_commits(&facts("s1", false), &c);
+        m.record_commits(&facts("s2", false), &c);
+        let recs = all(&m.ledger(&Scope::Project("p1".into()), false).unwrap());
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].type_, "commit.made");
+        assert_eq!(recs[0].body, "first");
+        assert_eq!(
+            recs[0].cites[0].commit_id.as_deref(),
+            Some("a".repeat(40).as_str())
+        );
+        assert_eq!(recs[0].data["sharedCheckout"], true);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_vault_write_keeps_both_texts_in_the_global_ledger() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        m.settings_file()
+            .update(|s| {
+                s.scopes.insert(
+                    "global".into(),
+                    crate::memory_settings::ScopeSettings {
+                        on: Some(true),
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+        m.record_vault_write("chat: R", "vault_write", "Notes/a.md", Some(b"old"), b"new");
+        let l = m.ledger(&Scope::Global, false).unwrap();
+        let recs = all(&l);
+        assert_eq!(recs[0].type_, "vault.wrote");
+        assert_eq!(recs[0].data["path"], "Notes/a.md");
+        let before = recs[0].data["before"].as_str().unwrap();
+        assert_eq!(l.blob(before).as_deref(), Some(&b"old"[..]));
+        let after = recs[0].data["after"].as_str().unwrap();
+        assert_eq!(l.blob(after).as_deref(), Some(&b"new"[..]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Forks git; one at a time (the fork/descriptor race `tests/cli_jobs.rs` documents).
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    #[cfg(unix)]
+    #[test]
+    fn two_commits_in_a_turn_are_two_commit_records() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp();
+        let repo = d.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        let m = Memory::new(d.join("data"));
+        let mut f = facts("s1", false);
+        f.project_path = repo.to_string_lossy().into_owned();
+        m.scan_commits(&f, true);
+        git(&["commit", "-q", "--allow-empty", "-m", "first change"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "second change"]);
+        m.scan_commits(&f, false);
+        let recs = all(&m.ledger(&Scope::Project("p1".into()), false).unwrap());
+        let subjects: Vec<_> = recs.iter().map(|r| r.body.as_str()).collect();
+        assert_eq!(subjects, vec!["second change", "first change"]);
+        assert!(recs.iter().all(|r| r.type_ == "commit.made"));
+        // A second look with nothing new adds nothing.
+        m.scan_commits(&f, false);
+        assert_eq!(
+            all(&m.ledger(&Scope::Project("p1".into()), false).unwrap()).len(),
+            2
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

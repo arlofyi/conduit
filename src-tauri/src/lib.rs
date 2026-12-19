@@ -67,7 +67,9 @@ mod local_llm;
 mod local_ports;
 mod machines;
 mod machines_mcp;
+mod memory;
 mod memory_access;
+mod memory_record;
 mod memory_scope;
 mod memory_settings;
 mod memory_store;
@@ -4442,6 +4444,7 @@ pub fn run() {
         .manage(Arc::new(docs_journal::Journal::in_data_dir(
             &store::data_dir(),
         )))
+        .manage(Arc::new(memory::Memory::new(store::data_dir())))
         .manage(Arc::new(asks::Asks::default()))
         .manage(Arc::new(asks::AskGate::default()))
         .manage(Arc::new(proposals::Proposals::default()))
@@ -4803,6 +4806,7 @@ pub fn run() {
                     store: store.clone(),
                     vault: app.state::<Arc<vault_watch::VaultState>>().inner().clone(),
                     journal: app.state::<Arc<docs_journal::Journal>>().inner().clone(),
+                    memory: Some(app.state::<Arc<memory::Memory>>().inner().clone()),
                     limiter: Arc::new(docs_mcp::Limiter::default()),
                     emit: Arc::new(move |name, payload| {
                         let _ = app_for_docs.emit(name, payload);

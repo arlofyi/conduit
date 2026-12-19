@@ -2950,6 +2950,27 @@ impl Store {
         self.save(&projects);
     }
 
+    /// What the memory work record needs about a session (`memory_record::SessionFacts`), or
+    /// None for an unknown id. Private is `silo || local_only`.
+    pub fn memory_facts(&self, session_id: &str) -> Option<crate::memory_record::SessionFacts> {
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        projects.iter().find_map(|p| {
+            let s = p.sessions.iter().find(|s| s.id == session_id)?;
+            Some(crate::memory_record::SessionFacts {
+                session_id: s.id.clone(),
+                project_id: p.id.clone(),
+                project_path: p.path.clone(),
+                worktree: s.worktree_path.clone().filter(|w| !w.is_empty()),
+                agent: serde_json::to_value(s.agent)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default(),
+                private: s.silo || s.local_only,
+                parent_session: s.parent_session_id.clone(),
+            })
+        })
+    }
+
     /// Whether a session is siloed. Read by the spawner to suppress its remote (bridge) stream.
     pub fn is_session_siloed(&self, session_id: &str) -> bool {
         self.projects
@@ -4389,6 +4410,36 @@ mod tests {
         let b = mk("b");
         assert!(can_read(&a, &a), "a session can always read itself");
         assert!(can_read(&a, &b), "public reads public");
+    }
+
+    #[test]
+    fn memory_facts_name_the_project_folder_and_privacy() {
+        let dir = temp_dir("memory_facts");
+        let store = Store::for_test(&dir);
+        let p = store.add_project("/repo".into(), None);
+        let s = store
+            .add_session(
+                &p.id,
+                "a".into(),
+                false,
+                AgentId::Claude,
+                SessionRole::Worker,
+            )
+            .unwrap();
+        let f = store.memory_facts(&s.id).unwrap();
+        assert_eq!(f.project_id, p.id);
+        assert_eq!(f.project_path, "/repo");
+        assert_eq!(f.agent, "claude");
+        assert!(!f.private);
+        store.set_session_trust(
+            &s.id,
+            SessionTrust {
+                local_only: true,
+                ..Default::default()
+            },
+        );
+        assert!(store.memory_facts(&s.id).unwrap().private);
+        assert!(store.memory_facts("nobody").is_none());
     }
 
     #[test]

@@ -433,6 +433,17 @@ impl Ledger {
             .unwrap_or(false)
     }
 
+    /// Whether any record cites this commit.
+    pub fn cites_commit(&self, commit_id: &str) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM cite WHERE commit_id=?1)",
+                [commit_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+    }
+
     /// Remove a record for good. `reason` is a class of reason, never content.
     pub fn purge(&self, id: &str, by: &str, reason: &str) -> Result<(), String> {
         let mut conn = self.conn();

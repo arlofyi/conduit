@@ -576,6 +576,15 @@ pub fn start(
             // poll fleet_list. See `fleet_news`.
             crate::fleet_news::on_hook_event(&store, &pty, &fleet, &session, &event, &parsed);
 
+            // The work record (memory spec 6.7): only for a post admitted above, and on this
+            // worker, never the accept loop. Git runs on its own thread inside `on_hook`.
+            if let (Some(memory), Some(facts)) = (
+                app.try_state::<Arc<crate::memory::Memory>>(),
+                store.memory_facts(&session),
+            ) {
+                memory.on_hook(facts, &event, &parsed);
+            }
+
             // SPEC-A Tier 2 / SPEC-F (shared hook-channel infra): `result`/`note` are
             // HIGH-STAKES verbs -- data another session or the Conductor may act on --
             // unlike the other lifecycle verbs, which only ever move a cosmetic status
