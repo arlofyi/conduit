@@ -473,20 +473,57 @@ work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineD
   the stat just read, only when the note's SHA-256 is still what the write left
   (`undo_refuses_when_the_note_changed_again_and_leaves_it_untouched`), and records
   `review.undone`; it never writes `vault.wrote`.
-- **The vault tools still use `docs_access`** until stage 2, and `docs_journal.rs` still
-  runs. `memory_history` (on `conduit-docs`, `HISTORY_MAX` lines) is offered to any
-  non-private session whose project's memory is on, decided by `memory_access::decide`, and
-  a session that may not read it gets `NO_VAULT` (`a_private_session_gets_the_no_vault_sentence`).
-  The docs server is delivered at spawn when either holds.
+- **The docs tools use one rule** (`docs_mcp::access_for`): a caller's folders are its
+  `memory_access::readable` scopes (a session: its session, project, profile and global;
+  global only when the project is a reader). A root chat and a hired agent still need their
+  level in Settings → Docs. A private session reads (its session folder is its sealed one)
+  and is never offered a write tool. Reads take an optional `scope` and name it in answers
+  when there is more than one folder (`search_names_the_scope_of_each_hit`). `memory_history`
+  (`HISTORY_MAX` lines) reads the caller's project ledger. The server reaches a session at
+  spawn when it can read anything (`session_has_docs`).
+- **Scope folders** (`memory_vault.rs`): a scope with no `vault_path` has
+  `<dataDir>/memory/scopes/<dir>/vault/`; `_conduit/` pages go into it, or into an attached
+  folder only once "Write Conduit's pages into this vault" is on, else into the scope's own
+  `pages/`. `safe_name` makes every page name from a record (`safe_name_never_leaves_the_folder`).
+- **Agents record; they do not write notes (D3).** `memory_record`/`memory_document`
+  (`memory_statement.rs`) land in the caller's own session ledger (sealed when private), or,
+  for a root chat, as a proposal in the nearest scope it may propose to; a phone or peeked
+  chat gets `NO_VAULT`. The four vault write tools file a `note` proposal in the global
+  ledger and touch nothing (`each_write_tool_proposes_and_leaves_the_note_untouched`); an
+  agent may not name `_conduit/`. With global memory off they are refused. Accepting writes
+  the note only if it still hashes to what the agent saw
+  (`accepting_after_the_note_changed_refuses_and_writes_nothing`), then records
+  `vault.wrote` as kept. The memory-less `dispatch` path writes directly; only older tests
+  use it.
+- **Proposals** (`memory_propose.rs`): `promotion.proposed`/`correction.proposed` with
+  copies of the items, `carries` links to their sources, blobs copied in; answered by
+  `promotion.accepted`/`promotion.rejected` with `settles`. A shared session's statements and
+  documents go to its project as one bundle at `sessionend` and when it is stopped in the app
+  (`retire_session` → `memory.session_stopped`); `auto_accept` accepts at once. A private
+  session never bundles; a person promotes its records by hand with their own text, which
+  names no session (`hand_promotion_carries_only_the_persons_text`).
+- **Pages** (`memory_render.rs`): Home, Decisions (and one page each), Documents,
+  Timeline (UTC days), Sessions, every stated line linked to its record and date. Written
+  only over a file that still hashes to what Conduit wrote (`render-state.json` in the
+  scope's own folder); a person's edit becomes one correction and is left alone
+  (`an_edited_page_becomes_one_correction_and_is_not_overwritten`); accepting makes a `ruling`
+  shown under "In force" without looping. Renders run one at a time, on a thread
+  (`after_change`), and never under `cfg(test)`.
+- **Docs can show any memory folder for the run** (`VaultState::show`, `vault_show_scope`)
+  without writing `docs.json`; the journal's restore and What changed's Undo always use the
+  saved vault (`saved_root`, memory's global vault). Session scopes are never shown.
 - **Every note property is in the index** (`NoteMeta.properties`, capped at
   `vault_scan::MAX_PROPERTIES` and `MAX_PROPERTY_BYTES`). A property whose value is exactly
   one wikilink is a link with `via` set, on the frontmatter line that holds it, so a rename
   rewrites it (`a_rename_rewrites_a_link_stored_as_a_property`). Cases are under
   `properties` in `vault_syntax_cases.json`.
-- **In stage 1 the global scope follows `docs.json` at every read** (`MemorySettings::with_docs`,
-  `a_vault_attached_after_memory_json_exists_is_recorded`): Docs and Settings write
-  `docs.json`, so its vault and project switches are the live source; `memory.json`'s copy
-  of `global` is overridden. Stage 2 makes `memory.json` the owner.
+- **`memory.json` owns every scope, the global one included.** Docs keeps it in step:
+  `vault_attach`/`vault_create` call `set_global_vault`, `vault_status` adopting a
+  registered vault calls `adopt_global_vault`, and `vault_set_agent_access` calls
+  `set_global_readers`; a `memory.json` naming no global vault adopts `docs.json`'s at start
+  (`a_vault_attached_after_memory_json_exists_is_recorded`,
+  `attaching_the_docs_vault_points_the_global_scope_at_it`). `docs.json` keeps being written
+  for older builds. An explicit `on: false` for global survives a re-attach.
 - **A shared session records no commits when a private session of the project runs in the
   same folder** (`SessionFacts::private_shares_checkout`): its branch head would carry the
   private session's subjects and file names into the project ledger.
@@ -632,10 +669,11 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   bridge's, inside `CONDUIT_RESERVED`), sharing no `authorize()` with the other four.** Three kinds of caller, each with its own
   `url_key` scope so one's key is never another's: `docs` (`?session=`), `docs-chat`
   (`?chat=`), `docs-engine` (`?engine=`). `Origin` is refused first.
-- **The address delivers; `docs_access` decides, on every call.** A session must exist,
-  not be private, and its project be switched on. `docs.json` holds the switches
-  (`agents`), everything off by default, and every `DocsConfig` write must carry them over
-  (`..config.clone()`): three call sites once rebuilt the struct from two fields.
+- **The address delivers; `docs_mcp::access_for` decides, on every call** (memory's rule,
+  see "Where memory lives"). A session's reach comes from `memory.json` (the global scope's
+  readers mirror `docs.json`'s project switches); a chat's and a hired agent's level stay in
+  `docs.json` (`agents`), everything off by default, and every `DocsConfig` write must carry
+  them over (`..config.clone()`).
 - **Refused and "no vault" are ONE sentence (`NO_VAULT`).** A caller that was not let in
   must not learn that a vault exists.
 - **Never add it to a coding session's `--allowedTools`**: that session's own permission
@@ -646,8 +684,11 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   nor does one that has read a private session (`RootChat.peeked_private`): what it wrote
   into the shared vault could carry that session's content out (`docs_access::chat_caller`,
   which both the server's per-call check and the allow list read).
-- **An agent may not name a path with a dot segment** (`agent_path`): `.obsidian`,
-  `.trash`. Every path still goes through `vault_paths` like any other vault command.
+- **An agent may not name a path with a dot segment or under `_conduit/`** (`agent_path`):
+  `.obsidian`, `.trash`, Conduit's pages. Every path still goes through `vault_paths`.
+- **Agents propose; they never write a note** (memory D3): the four write tools answer
+  `Proposed: …` and emit `docs-agent-proposed`; `docs-agent-wrote` follows only a person's
+  accept. Nothing writes the old journal any more; its list and restore stay in Settings.
 - **There is no delete and no rename tool, and a test says so.**
 - Every answer carrying note text ends with `NOTE_TEXT_NOTICE`; tool text takes its
   numbers from the constants and a test pins them.
@@ -661,7 +702,7 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   part of it.
 - **The agent sends plain text; the server puts the note's own shape back**
   (`vault_ops::text_shape` / `in_shape`, the Rust twin of `textCodec.ts`, same cases).
-- **Every agent write is journalled before anyone is told** (`docs_journal.rs`):
+- **Before stage 2, every agent write was journalled** (`docs_journal.rs`); the files stay:
   `docs-agent-log.json` (last 500) and the replaced text in `<dataDir>/docs-history/`
   (200 copies, 50 MB), both 0600, never in the vault, never in `diag`. Two of the three
   caller kinds write with nobody watching; the journal and `restore` are what stand in

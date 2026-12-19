@@ -37,9 +37,12 @@ fn now_ms() -> i64 {
 /// How pages learn session and project names, without `memory` reading the store.
 #[derive(Clone)]
 pub struct Namer {
-    pub session: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
-    pub project: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    pub session: NameOf,
+    pub project: NameOf,
 }
+
+/// A name by id, or None.
+pub type NameOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 pub struct Memory {
     data_dir: PathBuf,
@@ -529,9 +532,7 @@ impl Memory {
         before: Option<&[u8]>,
         after: &[u8],
     ) -> Option<String> {
-        let Some(l) = self.ledger(&Scope::Global, false) else {
-            return None;
-        };
+        let l = self.ledger(&Scope::Global, false)?;
         let keep = |bytes: &[u8]| -> Option<String> {
             if bytes.len() <= BLOB_MAX_BYTES {
                 l.put_blob(bytes).ok()
@@ -1331,7 +1332,7 @@ pub fn memory_recent(memory: MemoryState, store: StoreState) -> Vec<RecentRow> {
             });
         }
     }
-    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out.sort_by_key(|r| std::cmp::Reverse(r.at));
     out.truncate(100);
     out
 }

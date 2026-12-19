@@ -11,7 +11,6 @@
 //! - A private session never bundles; only a person's hand promotion moves its records.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -595,6 +594,7 @@ mod tests {
     use crate::memory_record::{test_abs, SessionFacts};
     use crate::memory_store::{Class, Integrity, Origin, Privacy, Query};
     use serde_json::json;
+    use std::path::PathBuf;
 
     fn tmp() -> PathBuf {
         let d = std::env::temp_dir().join(format!("propose-{}", uuid::Uuid::new_v4().simple()));

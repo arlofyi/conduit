@@ -34,9 +34,7 @@ impl Scope {
         }
     }
 
-    /// The scope a key names, or None for anything else (an empty id included). Settings
-    /// keys are read back with it in stage 2.
-    #[allow(dead_code)]
+    /// The scope a key names, or None for anything else (an empty id included).
     pub fn parse(key: &str) -> Option<Scope> {
         if key == "global" {
             return Some(Scope::Global);

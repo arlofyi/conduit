@@ -434,8 +434,7 @@ impl Ledger {
         .flatten()
     }
 
-    /// Whether a later record supersedes or retracts `id`. Read by stage 2's views.
-    #[allow(dead_code)]
+    /// Whether a later record supersedes or retracts `id`.
     pub fn is_closed(&self, id: &str) -> bool {
         self.conn()
             .query_row(

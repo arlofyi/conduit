@@ -1086,7 +1086,8 @@ fn index_for(vault: &VaultState, root: &std::path::Path) -> Arc<VaultIndex> {
     if vault.root().ok().as_deref() == Some(root) {
         return vault.index();
     }
-    static CACHE: Mutex<Option<HashMap<PathBuf, (String, Arc<VaultIndex>)>>> = Mutex::new(None);
+    type Cache = HashMap<PathBuf, (String, Arc<VaultIndex>)>;
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
     let (stats, folders) = crate::vault_index::walk(root, &[]);
     let mut sig = format!("{}:{}", stats.len(), folders.len());
     for st in &stats {
@@ -1211,7 +1212,7 @@ pub fn dispatch_in<'a>(
                 let index = index_for(vault, &r.root);
                 let here = index.notes.iter().any(|n| n.path == path)
                     || index.files.iter().any(|f| f.path == path);
-                here.then(|| (*r, index))
+                here.then_some((*r, index))
             });
             match found {
                 None if tool == "vault_links" => Err("There is no such note.".into()),

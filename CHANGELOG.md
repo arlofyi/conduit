@@ -5,6 +5,27 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — agents record what is worth keeping.** A coding session can record a decision,
+  a fact, an open question, a log line or a preference, and file a document. It stays in that
+  session's own memory until you accept it for the project.
+- **Added — a session's records reach its project as one proposal.** When a session ends or
+  you stop it, what it recorded waits under What changed in Docs; accept or reject it there.
+  Each project can accept routine proposals without asking (Settings → Memory).
+- **Added — Conduit writes pages of what each scope remembers.** A `_conduit` folder holds a
+  Home page, the decisions in force and those replaced, a timeline, sessions and documents,
+  each line linked to where it came from. Editing one of those pages asks you to keep your
+  change instead of being overwritten.
+- **Added — Settings → Memory.** Switch memory on or off per project, profile and your notes,
+  choose its folder and which projects may read it, and see how much space it takes.
+- **Added — promoting from a private session by hand.** What a sensitive or local-only
+  session recorded stays with it; under What changed you can share one of its records with
+  its project, in your own words.
+- **Added — Docs opens any memory folder.** The vault's name in Docs is a menu of the memory
+  folders you can browse, without changing which vault is yours.
+- **Changed — agents propose changes to your notes instead of making them.** A change an
+  agent asks for waits under What changed until you accept it, and is not made if the note
+  changed in the meantime. Conduit's own pages under `_conduit` are never an agent's to edit.
+- **Changed — a private session can read your notes.** It still cannot change them.
 - **Added — Conduit keeps a record of the work in each project.** Each session's start and
   end, the files it edits and the commits it makes are recorded per project on this
   computer, by Conduit itself. A sensitive or local-only session's work is kept in its own
