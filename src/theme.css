@@ -8514,3 +8514,15 @@ span.srch-twist {
 .gutter-deleted {
   cursor: pointer;
 }
+
+/* A remote image waiting for a click (`src/remoteImage.ts`): the alt text is the control,
+   so it is drawn as one. */
+img.remote-image {
+  display: inline-block;
+  padding: 4px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  color: var(--text-mid);
+  font-size: 12px;
+  cursor: pointer;
+}

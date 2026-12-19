@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { findFileRefs, imageMime, joinDocPath, wholeFileRef } from "./fileLinks";
 import { openFileToken } from "./fileOpen";
 import { schemeOf } from "./markdown";
+import { revealClicked } from "./remoteImage";
 import { renderMermaidIn } from "./mermaidRender";
 import { svgDataUrl, useLightbox } from "./lightbox";
 import { useStore } from "./store";
@@ -116,6 +117,7 @@ function panelBackground(el: Element): string {
  *  - a file link: open the file (resolved against `bases`);
  *  - a relative link in a document: open that file, or scroll to `#heading`;
  *  - http(s)/mailto: the system browser -- never navigate the app's own webview;
+ *  - a remote image still waiting for a click (`remoteImage.ts`): load it, nothing else;
  *  - an image or a diagram: the lightbox.
  */
 export function handleRichClick(
@@ -123,6 +125,10 @@ export function handleRichClick(
   ctx: { projectId?: string; bases?: string[]; docDir?: string; docName?: string },
 ): boolean {
   const target = e.target as Element;
+  if (revealClicked(target)) {
+    e.preventDefault();
+    return true;
+  }
   const fileEl = target.closest<HTMLElement>("[data-file]");
   if (fileEl && ctx.projectId && ctx.bases) {
     e.preventDefault();

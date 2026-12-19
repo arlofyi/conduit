@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { desktopOs, revealLabel } from "../platform";
 import { useDocsStore } from "./docsStore";
 import { renderNote, type ReadingContext } from "./reading";
+import { revealClicked } from "../remoteImage";
 import { drawnText, headingAbove, needleOf, pickBlock } from "./lineTarget";
 import { sectionOf } from "./section";
 import type { NoteRead, VaultAsset, VaultIndex } from "./types";
@@ -239,6 +240,11 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
   }, [html, hitLine, openTick]);
 
   const onClick = (e: MouseEvent) => {
+    // A remote image waits for a click, and that click only loads it.
+    if (revealClicked(e.target)) {
+      e.preventDefault();
+      return;
+    }
     const el = (e.target as HTMLElement).closest("a");
     if (!el) return;
     e.preventDefault();

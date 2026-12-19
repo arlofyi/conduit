@@ -6,7 +6,7 @@
 // parked form every renderer hands over, and the click that loads it.
 
 import { describe, expect, it } from "vitest";
-import { isRemoteImageSrc, parkRemoteImage, REMOTE_ATTR, revealRemoteImage } from "./remoteImage";
+import { isRemoteImageSrc, parkRemoteImage, REMOTE_ATTR, revealClicked, revealRemoteImage } from "./remoteImage";
 
 function el(html: string): Element {
   const d = document.createElement("div");
@@ -37,5 +37,16 @@ describe("remote images", () => {
     parkRemoteImage(img);
     expect(img.getAttribute("alt")).toBe("Remote image from elsewhere. Click to load.");
     expect(revealRemoteImage(el('<img src="https://example.com/p.png">'))).toBe(false);
+  });
+
+  it("a click on a parked image loads it, even inside a link; any other click is not its", () => {
+    const a = el('<a href="https://example.com/"><img src="https://example.com/p.png"></a>');
+    const img = a.querySelector("img")!;
+    parkRemoteImage(img);
+    expect(revealClicked(img)).toBe(true);
+    expect(img.getAttribute("src")).toBe("https://example.com/p.png");
+    expect(revealClicked(img)).toBe(false);
+    expect(revealClicked(a)).toBe(false);
+    expect(revealClicked(null)).toBe(false);
   });
 });

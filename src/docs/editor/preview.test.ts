@@ -200,6 +200,11 @@ describe("images", () => {
     expect(ms.filter((m) => m.kind === "image")).toHaveLength(1);
     expect(ms.filter((m) => m.kind === "link")).toHaveLength(2);
   });
+  it("never draws a remote image", () => {
+    for (const src of ["![a](https://example.com/p.png)", "![a](HTTPS://EXAMPLE.com/p.png)", "![[https://example.com/p.png]]"]) {
+      expect(marks(src).marks.some((m) => m.kind === "image")).toBe(false);
+    }
+  });
 });
 
 describe("cost", () => {

@@ -55,3 +55,12 @@ export function revealRemoteImage(img: Element): boolean {
   img.setAttribute("src", src);
   return true;
 }
+
+/** A click handler's first step: when the click landed on a parked image (or inside one),
+ *  load it and answer true, so the caller stops there. A parked image inside a link loads
+ *  rather than following the link. */
+export function revealClicked(target: EventTarget | null): boolean {
+  const el = target instanceof Element ? target : null;
+  const img = el?.closest(`img.${REMOTE_CLASS}`);
+  return img ? revealRemoteImage(img) : false;
+}

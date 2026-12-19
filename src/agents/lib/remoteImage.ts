@@ -6,7 +6,9 @@
 // Pure DOM helpers: no store, no Tauri, so the node-env and happy-dom tests can import it.
 //
 // A copy of `src/remoteImage.ts`, because `src/agents` imports nothing of Conduit's (its own
-// `markdown.ts` is a copy for the same reason). Change both together.
+// `markdown.ts` is a copy for the same reason). Change both together. There is no click to
+// load one here: these screens hide every image (`.prose img` in `agents.css`), but a hidden
+// `<img>` with a `src` is still fetched, so the sanitiser parks it all the same.
 
 /** Where a parked image keeps its address until it is clicked. */
 export const REMOTE_ATTR = "data-remote-src";
@@ -58,3 +60,4 @@ export function revealRemoteImage(img: Element): boolean {
   img.setAttribute("src", src);
   return true;
 }
+
