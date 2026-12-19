@@ -109,10 +109,10 @@ pub fn safe_name(s: &str, taken: &mut HashSet<String>) -> String {
         })
         .take(NAME_MAX)
         .collect();
+    // Leading dots and spaces in any mix, so no name is hidden or starts blank.
     let mut name = mapped
-        .trim_start_matches('.')
+        .trim_start_matches(['.', ' '])
         .trim_end_matches(['.', ' '])
-        .trim_start()
         .to_string();
     if name.is_empty() {
         name = "untitled".into();
@@ -121,8 +121,10 @@ pub fn safe_name(s: &str, taken: &mut HashSet<String>) -> String {
         Some(i) => (name[..i].to_string(), name[i..].to_string()),
         None => (name.clone(), String::new()),
     };
-    if RESERVED.contains(&stem.to_ascii_lowercase().as_str()) {
-        name = format!("{stem}-{ext}");
+    // Windows ignores trailing spaces and dots in a device name (`con .txt`).
+    let bare = stem.trim_end_matches(['.', ' ']);
+    if RESERVED.contains(&bare.to_ascii_lowercase().as_str()) {
+        name = format!("{bare}-{ext}");
     }
     let mut candidate = name.clone();
     let mut n = 2;
@@ -219,7 +221,13 @@ mod tests {
         assert_eq!(n("first line\nsecond"), "first line");
         let long = "x".repeat(200);
         assert_eq!(n(&long).chars().count(), 80);
-        for s in ["../x", "a/b", "C:", "", "con", "Nul.txt"] {
+        // Review: a dot after leading spaces survived the trims; a reserved stem with a space.
+        let n2 = safe_name("[ ] .env stays local", &mut HashSet::new());
+        assert!(!n2.starts_with('.') && !n2.starts_with(' '), "{n2:?}");
+        assert_eq!(safe_name("con .txt", &mut HashSet::new()), "con-.txt");
+        for s in [
+            "../x", "a/b", "C:", "", "con", "Nul.txt", " .hidden", ". .x",
+        ] {
             let name = safe_name(s, &mut HashSet::new());
             assert!(!name.contains('/') && !name.contains('\\') && !name.starts_with('.'));
         }

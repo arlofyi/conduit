@@ -438,21 +438,32 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(|v| v.as_str()).unwrap_or("").trim()
 }
 
-/// A path an agent may name: vault-relative, no segment starting with a dot, and never
-/// Conduit's generated pages (`_conduit/`, memory spec 6.9: only the renderer writes there).
+/// A path an agent may name: vault-relative, and no segment starting with a dot.
 fn agent_path(rel: &str) -> Result<String, String> {
     let rel = rel.trim().trim_matches('/');
     if rel.split('/').any(|seg| seg.starts_with('.')) {
         return Err("That path is not part of the notes.".into());
     }
-    if rel
-        .split('/')
-        .next()
-        .is_some_and(|first| first.eq_ignore_ascii_case(crate::memory_vault::PAGES_DIR))
+    Ok(rel.to_string())
+}
+
+/// Refused for a change: Conduit's generated pages (`_conduit/`, memory spec 6.9: only the
+/// renderer writes there). Reading them is allowed. The first segment is compared with its
+/// trailing dots and spaces dropped, as Windows drops them.
+fn not_pages(path: String) -> Result<String, String> {
+    let first = path.split('/').next().unwrap_or("");
+    if first
+        .trim_end_matches(['.', ' '])
+        .eq_ignore_ascii_case(crate::memory_vault::PAGES_DIR)
     {
         return Err("Conduit writes the pages under _conduit itself. Use memory_record to say what they should hold.".into());
     }
-    Ok(rel.to_string())
+    Ok(path)
+}
+
+/// A path a new note may be proposed at.
+fn new_note_path(rel: &str) -> Result<String, String> {
+    not_pages(agent_path(rel)?)
 }
 
 fn parent_of(path: &str) -> &str {
@@ -715,7 +726,7 @@ fn tags(index: &VaultIndex) -> String {
 
 /// A note an agent may change: a markdown note, named as any other agent path.
 fn note_path(rel: &str) -> Result<String, String> {
-    let path = agent_path(rel)?;
+    let path = not_pages(agent_path(rel)?)?;
     if !path.to_ascii_lowercase().ends_with(".md") {
         return Err("Only notes (.md) can be changed.".into());
     }
@@ -805,7 +816,7 @@ fn create(
     caller: &Caller,
     args: &Value,
 ) -> Result<(String, String), String> {
-    let path = agent_path(str_arg(args, "path"))?;
+    let path = new_note_path(str_arg(args, "path"))?;
     if path.is_empty() {
         return Err("Give the note a path.".into());
     }
@@ -2423,15 +2434,18 @@ mod tests {
     }
 
     #[test]
-    fn a_path_under_conduit_pages_is_refused() {
+    fn conduit_pages_can_be_read_but_never_written() {
+        // Spec 6.8, 6.9: pages are views to read; only the renderer writes them.
         for p in [
             "_conduit/Home.md",
             "_Conduit/x.md",
             "/_conduit/Decisions.md",
         ] {
-            assert!(agent_path(p).is_err(), "{p}");
+            assert!(agent_path(p).is_ok(), "{p}");
+            assert!(note_path(p).is_err(), "{p}");
+            assert!(new_note_path(p).is_err(), "{p}");
         }
-        assert!(agent_path("notes/_conduit.md").is_ok());
+        assert!(note_path("notes/_conduit.md").is_ok());
     }
 
     #[test]

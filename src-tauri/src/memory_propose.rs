@@ -292,15 +292,29 @@ pub fn open_proposal(
 
 /// Record the person's answer to a proposal.
 pub fn answer(l: &Ledger, id: &str, accepted: bool) -> Result<(), String> {
+    answer_as(l, id, accepted, false)
+}
+
+/// An answer: the person's, or Conduit's own when a project accepts routine proposals
+/// without asking (`auto`: `integrity: system`, origin `conduit`, `data.auto`).
+fn answer_as(l: &Ledger, id: &str, accepted: bool, auto: bool) -> Result<(), String> {
     let mut rec = event(
         if accepted {
             "promotion.accepted"
         } else {
             "promotion.rejected"
         },
-        json!({}),
-        Integrity::Human,
-        "person",
+        if auto {
+            json!({ "auto": true })
+        } else {
+            json!({})
+        },
+        if auto {
+            Integrity::System
+        } else {
+            Integrity::Human
+        },
+        if auto { "conduit" } else { "person" },
     );
     rec.links.push(("settles".into(), id.to_string()));
     l.append(&rec).map(|_| ())
@@ -319,11 +333,17 @@ pub fn items_of(r: &Record) -> Vec<NewRecord> {
 
 /// The person accepts a proposal.
 pub fn accept(memory: &Arc<Memory>, scope: &Scope, id: &str) -> Result<(), String> {
+    accept_by(memory, scope, id, false)
+}
+
+/// Accept a proposal. `auto`: no person looked (a project's auto-accept), so the items keep
+/// their own integrity and the answer is Conduit's, never a person's (spec 6.5).
+fn accept_by(memory: &Arc<Memory>, scope: &Scope, id: &str, auto: bool) -> Result<(), String> {
     let (l, r) = open_proposal(memory, scope, id)?;
     match r.data["kind"].as_str().unwrap_or("statements") {
         "statements" => {
             for mut item in items_of(&r) {
-                if item.integrity != Integrity::Human {
+                if !auto && item.integrity != Integrity::Human {
                     item.integrity = Integrity::Reviewed;
                 }
                 item.privacy = Privacy::Shared;
@@ -333,7 +353,7 @@ pub fn accept(memory: &Arc<Memory>, scope: &Scope, id: &str) -> Result<(), Strin
         }
         other => accept_other(memory, scope, &l, &r, other)?,
     }
-    answer(&l, id, true)?;
+    answer_as(&l, id, true, auto)?;
     memory.after_change(scope.clone());
     Ok(())
 }
@@ -582,7 +602,7 @@ pub fn bundle_on_end(memory: &Arc<Memory>, facts: &SessionFacts) {
         .get(&target.key())
         .is_some_and(|s| s.auto_accept);
     if auto {
-        let _ = accept(memory, &target, &id);
+        let _ = accept_by(memory, &target, &id, true);
     } else {
         memory.after_change(target);
     }
@@ -718,6 +738,22 @@ mod tests {
         bundle_on_end(&m, &facts("s1", false));
         assert!(open_proposals(&m, &everyone).is_empty());
         assert_eq!(decisions(&project(&m)), vec!["auto"]);
+        // Nobody looked: the record keeps the agent's label, and the answer is Conduit's.
+        let l = project(&m);
+        let landed = l.list(&Query {
+            types: vec!["decision".into()],
+            limit: 5,
+            ..Default::default()
+        });
+        assert_eq!(landed[0].integrity, Integrity::Agent);
+        let answer = l.list(&Query {
+            types: vec!["promotion.accepted".into()],
+            limit: 5,
+            ..Default::default()
+        });
+        assert_eq!(answer[0].origin.kind, "conduit");
+        assert_eq!(answer[0].integrity, Integrity::System);
+        assert_eq!(answer[0].data["auto"], true);
         let _ = std::fs::remove_dir_all(&d);
     }
 
