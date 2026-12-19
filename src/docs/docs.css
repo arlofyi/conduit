@@ -1486,3 +1486,21 @@ button.docs-mode:hover {
   border-radius: 3px;
   transition: background 0.4s ease-out;
 }
+
+/* ---------- What changed: private sessions ---------- */
+
+.docs-private-record {
+  margin: 8px 0 0 12px;
+}
+.docs-private-text {
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-bright);
+  font: inherit;
+  font-size: 12.5px;
+  resize: vertical;
+}

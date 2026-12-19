@@ -890,6 +890,140 @@ pub fn memory_proposal_texts(
     }
 }
 
+/// A private session with records the person may promote by hand.
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateSessionRow {
+    pub session_id: String,
+    pub name: String,
+    pub project: String,
+    pub count: usize,
+}
+
+/// A record in a private session's compartment, as the window shows it.
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateRecordRow {
+    pub id: String,
+    pub kind: String,
+    #[serde(rename = "type")]
+    pub type_: String,
+    pub body: String,
+    pub at: i64,
+    pub promoted: bool,
+}
+
+/// The sessions of the active profile with records in a private compartment.
+#[tauri::command(async)]
+pub fn memory_private_sessions(memory: MemoryState, store: StoreState) -> Vec<PrivateSessionRow> {
+    let mut out = Vec::new();
+    for p in store.list() {
+        for s in &p.sessions {
+            let scope = Scope::Session(s.id.clone());
+            if !in_active_profile(&store, &scope) {
+                continue;
+            }
+            if !memory
+                .data_dir
+                .join("memory/private")
+                .join(format!("session-{}", s.id))
+                .exists()
+            {
+                continue;
+            }
+            let count = crate::memory_propose::private_records(&memory, &s.id).len();
+            if count > 0 {
+                out.push(PrivateSessionRow {
+                    session_id: s.id.clone(),
+                    name: s.name.clone(),
+                    project: p.name.clone(),
+                    count,
+                });
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command(async)]
+pub fn memory_private_records(
+    session_id: String,
+    memory: MemoryState,
+    store: StoreState,
+) -> Vec<PrivateRecordRow> {
+    if !in_active_profile(&store, &Scope::Session(session_id.clone())) {
+        return Vec::new();
+    }
+    let promoted: std::collections::HashSet<String> = memory
+        .ledger(&Scope::Session(session_id.clone()), true)
+        .map(|l| {
+            l.list(&crate::memory_store::Query {
+                types: vec!["promotion.accepted".into()],
+                limit: usize::MAX,
+                ..Default::default()
+            })
+            .into_iter()
+            .flat_map(|r| r.links)
+            .filter(|(rel, _)| rel == "settles")
+            .map(|(_, to)| to)
+            .collect()
+        })
+        .unwrap_or_default();
+    crate::memory_propose::private_records(&memory, &session_id)
+        .into_iter()
+        .map(|r| PrivateRecordRow {
+            promoted: promoted.contains(&r.id),
+            id: r.id,
+            kind: r.kind,
+            type_: r.type_,
+            body: r.body,
+            at: r.recorded_at,
+        })
+        .collect()
+}
+
+/// The person promotes a private record, with the text they approved, into the session's
+/// project, that project's profile, or global.
+#[tauri::command(async)]
+pub fn memory_promote_private(
+    session_id: String,
+    record_id: String,
+    body: String,
+    target: String,
+    memory: MemoryState,
+    store: StoreState,
+) -> Result<String, String> {
+    let facts = store
+        .memory_facts(&session_id)
+        .ok_or("There is no such private session.")?;
+    let profile = store
+        .list()
+        .into_iter()
+        .find(|p| p.id == facts.project_id)
+        .and_then(|p| p.profile_id)
+        .unwrap_or_else(|| crate::memory_scope::DEFAULT_PROFILE.to_string());
+    let allowed = [
+        Scope::Project(facts.project_id.clone()),
+        Scope::Profile(profile),
+        Scope::Global,
+    ];
+    // In words (`project`, `profile`, `global`), meaning this session's own, or a key.
+    let target = match target.as_str() {
+        "project" => allowed[0].clone(),
+        "profile" => allowed[1].clone(),
+        "global" => Scope::Global,
+        key => Scope::parse(key).ok_or("There is no such place.")?,
+    };
+    crate::memory_propose::promote_by_hand(
+        &memory,
+        &session_id,
+        &record_id,
+        &body,
+        &target,
+        &allowed,
+    )
+}
+
 /// Render a scope's pages now (Settings and Docs offer it).
 #[tauri::command(async)]
 pub fn memory_render(scope: String, memory: MemoryState, store: StoreState) -> Result<(), String> {

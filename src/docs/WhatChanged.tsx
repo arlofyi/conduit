@@ -6,6 +6,7 @@ import { ago } from "./agentAccess";
 import { groupChanges, toolWords, type ChangeRow, type ChangeTexts } from "./changes";
 import { useDocsStore } from "./docsStore";
 import { lineDiff } from "./lineDiff";
+import { PrivateMemory } from "./PrivateMemory";
 
 interface ScopeUsage {
   scope: string;
@@ -56,6 +57,7 @@ export function WhatChanged() {
       )}
       {groups.routine.length > 0 && <Group title="Applied" rows={groups.routine} now={now} />}
       {settled.length > 0 && <Group title="Reviewed" rows={settled} now={now} />}
+      <PrivateMemory />
       {usage.length > 0 && (
         <footer className="docs-changes-foot">
           Memory on this computer: {usage.map((u) => `${scopeWords(u.scope)} ${formatBytes(u.bytes)}`).join(", ")}.

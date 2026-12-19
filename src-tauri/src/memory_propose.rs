@@ -472,6 +472,65 @@ pub fn reject(memory: &Arc<Memory>, scope: &Scope, id: &str) -> Result<(), Strin
     Ok(())
 }
 
+/// A private session's statements and documents, from its sealed ledger, newest first.
+/// Only the window asks, for the person to promote by hand.
+pub fn private_records(memory: &Memory, session_id: &str) -> Vec<Record> {
+    let Some(l) = memory.ledger(&Scope::Session(session_id.to_string()), true) else {
+        return Vec::new();
+    };
+    l.list(&Query {
+        limit: usize::MAX,
+        ..Default::default()
+    })
+    .into_iter()
+    .filter(|r| r.kind == "statement" || r.kind == "document")
+    .collect()
+}
+
+/// The person promotes a private session's record by hand (memory spec D8): the target gets
+/// a statement with the person's `body` only, `integrity: human`, with nothing that names
+/// the session (no origin id or agent, no cites, no links). `allowed`: the scopes this
+/// session's project may reach (its project, its profile, global).
+pub fn promote_by_hand(
+    memory: &Arc<Memory>,
+    session_id: &str,
+    record_id: &str,
+    body: &str,
+    target: &Scope,
+    allowed: &[Scope],
+) -> Result<String, String> {
+    if !allowed.contains(target) {
+        return Err(
+            "That record can go only to its own project, that project's profile, or your notes."
+                .into(),
+        );
+    }
+    let sealed = memory
+        .ledger(&Scope::Session(session_id.to_string()), true)
+        .ok_or("There is no such private session.")?;
+    let original = sealed
+        .get(record_id)
+        .filter(|r| r.kind == "statement" || r.kind == "document")
+        .ok_or("There is no such record.")?;
+    let body = body.trim();
+    if body.is_empty() || body.len() > crate::memory_statement::BODY_MAX_BYTES {
+        return Err("Give the text to promote (at most 8 KB).".into());
+    }
+    let l = memory.ledger(target, false).ok_or(SCOPE_OFF)?;
+    let type_ = if original.kind == "document" {
+        "fact".to_string()
+    } else {
+        original.type_.clone()
+    };
+    let mut rec = event(&type_, json!({}), Integrity::Human, "person");
+    rec.kind = "statement".into();
+    rec.body = body.to_string();
+    let id = l.append(&rec)?;
+    answer(&sealed, record_id, true)?;
+    memory.after_change(target.clone());
+    Ok(id)
+}
+
 /// A shared session ended: its statements and documents not yet carried by a proposal go
 /// to its project as one bundle (accepted at once when the project's `auto_accept` is on).
 pub fn bundle_on_end(memory: &Arc<Memory>, facts: &SessionFacts) {
@@ -728,6 +787,97 @@ mod tests {
         sealed.append(&s).unwrap();
         bundle_on_end(&m, &facts("s9", true));
         assert!(open_proposals(&m, &everyone).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn sealed_say(m: &Memory, body: &str) -> String {
+        let sealed = m.ledger(&Scope::Session("s9".into()), true).unwrap();
+        let mut s = statement(body);
+        s.privacy = Privacy::Sealed;
+        s.origin.id = Some("s9".into());
+        s.cites = vec![crate::memory_store::Cite {
+            file_path: Some("src/secret-plan.rs".into()),
+            ..Default::default()
+        }];
+        sealed.append(&s).unwrap()
+    }
+
+    #[test]
+    fn hand_promotion_carries_only_the_persons_text() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let id = sealed_say(&m, "Client Acme pays 40k for the private API");
+        assert_eq!(private_records(&m, "s9").len(), 1);
+        let target = Scope::Project("p1".into());
+        promote_by_hand(
+            &m,
+            "s9",
+            &id,
+            "We offer a private API",
+            &target,
+            &[target.clone()],
+        )
+        .unwrap();
+        let landed = decisions(&project(&m));
+        assert_eq!(landed, vec!["We offer a private API"]);
+        let all = serde_json::to_string(&project(&m).list(&Query {
+            limit: 100,
+            ..Default::default()
+        }))
+        .unwrap();
+        for leak in ["Acme", "40k", "secret-plan", "s9"] {
+            assert!(!all.contains(leak), "{leak} in {all}");
+        }
+        // The sealed ledger remembers it was promoted.
+        let sealed = m.ledger(&Scope::Session("s9".into()), true).unwrap();
+        assert_eq!(settled_in(&sealed).len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_promoted_record_names_no_private_session() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let id = sealed_say(&m, "x");
+        let target = Scope::Project("p1".into());
+        let new_id = promote_by_hand(&m, "s9", &id, "x", &target, &[target.clone()]).unwrap();
+        let r = project(&m).get(&new_id).unwrap();
+        assert_eq!(r.origin.kind, "person");
+        assert_eq!(r.origin.id, None);
+        assert_eq!(r.origin.agent, None);
+        assert!(r.cites.is_empty() && r.links.is_empty());
+        assert_eq!(r.integrity, Integrity::Human);
+        assert_eq!(r.privacy, Privacy::Shared);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn promotion_is_refused_into_another_project_or_an_off_scope() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let id = sealed_say(&m, "x");
+        let mine = Scope::Project("p1".into());
+        assert!(promote_by_hand(
+            &m,
+            "s9",
+            &id,
+            "x",
+            &Scope::Project("p2".into()),
+            &[mine.clone()]
+        )
+        .is_err());
+        assert!(
+            promote_by_hand(&m, "s9", &id, "x", &Scope::Global, &[mine, Scope::Global]).is_err()
+        );
+        assert!(promote_by_hand(
+            &m,
+            "s9",
+            "no-such",
+            "x",
+            &Scope::Project("p1".into()),
+            &[Scope::Project("p1".into())]
+        )
+        .is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
