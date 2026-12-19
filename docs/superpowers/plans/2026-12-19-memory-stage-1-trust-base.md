@@ -285,3 +285,68 @@ Read `CLAUDE.md` "Agents and the vault" (the server's rules, `NO_VAULT`, tool te
 - [ ] **Step 2: Add a `CLAUDE.md` section "Where memory lives"** stating: the files and folders; that the ledger is append-only by trigger and purge is the only removal; that `memory.json` follows the `mobile-devices.json` rules; that events are written only for admitted hook posts and never on the accept loop; that a private session writes only to its sealed ledger and leaves `private.worked` with times only; that the vault tools still use `docs_access` until stage 2; and the name of each test that pins these.
 - [ ] **Step 3: Run every pre-PR check** from Global Constraints. All must pass.
 - [ ] **Step 4: Commit** `docs: record where memory lives`.
+
+## As built
+
+**Commits** (`feat/memory-trust-base`, from `fix/private-session-gaps` `7028a7b`): `56a71ab` scopes; `7e15f41`
+settings; `d8f08a5` ledger; `ef5ab01` access rule; `b614eba` work record; `5a70792` note properties; `8b5b9ab` What
+changed; `efe7d9c` `memory_history`; `2664b30` docs. Review fix pass: `d7866e3` global follows `docs.json`;
+`707047c` no commit record from a folder a private session shares; `0b66724` test paths absolute on every OS;
+`ab16d89` commits at every boundary, heads kept across restarts; `b75bbef` earlier agent writes still restorable;
+`5314666` unproved hook posts are the agent's claim; `b0e7777` test helper.
+
+**Pre-PR checks after the fix pass** (2026-12-19): `cargo fmt --check` 0; `tsc --noEmit` 0; `cargo clippy -- -D
+warnings` 0; `cargo test` 0 (lib 2116 passed, 3 ignored); `pnpm test --maxWorkers=4` 0 (196 files, 2380 tests);
+`pnpm build` 0.
+
+**Final review** (fresh reviewer): 2 Critical, 6 Important, 13 Minor. Fixed, each with a test that failed first:
+"What changed" recorded nothing for a vault attached after first launch (global scope frozen by the one-time
+migration); a private session's commits reached the project ledger through a shared session in the same folder;
+commits lost at a compaction, a failed turn, a restart and for Antigravity; agent writes from before the ledger
+hidden by the upgrade; unproved hook posts stored as Conduit's own observation. Seven tests that would fail on
+Windows now build absolute paths per OS (not run on Windows).
+
+**Rulings**, with their cost if wrong:
+- Migration reads `docs.json` with serde, never through `DocsFile::load` (which renames an unparseable file). None.
+- `DELETE` on `source` always aborts; purge removes record, cites, links and the blobs named in `data.before/after`.
+  Stage 4 handles sources. An unused source row stays until then.
+- An unknown label word read from the database becomes the most cautious value. None.
+- Indexes added beside the verbatim schema; `IF NOT EXISTS` everywhere. None.
+- A caller with no project (root chat, hired agent) is not held to a scope's project list. Once global is on every
+  desktop chat reads it; stage 2 must keep the chat's own level in front.
+- `decide` lets a Person read any usable scope; the window must pass only the active profile's scopes.
+- A scope whose id names no folder is `Deny` like an off scope. None.
+- NotebookEdit's `notebook_path` is read; relative paths and `.`/`..` record nothing.
+- Commit baseline: kept per session in `memory/heads.json`; commits made while Conduit was closed are attributed to
+  the next session that looks.
+- A private session's commits go to its sealed ledger only; a shared session in a folder a private session also
+  runs in records no commits at all (it cannot tell whose they are).
+- `docs_mcp` writes go through `Log { journal, memory }`; `docs_journal.rs` unchanged.
+- An open `private.worked` with no `sessionend` stays open (after a crash).
+- Property links carry their frontmatter line, so a rename rewrites them; they come first in `links`.
+- What changed replaces the notes inside Docs while `NotePane` stays mounted; settled rows listed under "Reviewed";
+  the seen `seq` lives in `conduit.docs`; an undo writes `review.undone` only; the toast points to What changed.
+- Commits cite every file they changed (`--name-only --relative --no-renames`, 200 at most), so a file's history
+  finds them. Larger commit records.
+- `tools/list` for a session outside the vault but with history shows only `memory_history`.
+- In stage 1 the global scope follows `docs.json` at every read; stage 2 makes `memory.json` the owner.
+- Unkeyed hook posts are `integrity: agent` with `data.unproved`. Conduit Code's own posts (unkeyed today) rank as
+  agent.
+- Stage-2 APIs not yet called carry `#[allow(dead_code)]`.
+
+**Deferred minors:** no paging in What changed (and `groupChanges` is O(n²)); `INSERT OR REPLACE` would bypass the
+triggers (no caller); `memory_history` names a session that is private now; non-ASCII names in commit cites are
+git-quoted; pulled or rebased commits are attributed to the session and cut at 50; a project in a repo subfolder
+gets two spellings of one file; What changed rows are not tied to a vault; a failed blob write records
+`before: null`; Undo offered on a created note, missing earlier text drawn as all added, no diff context, footer
+repeats "a project"; open ledgers never closed and the `heads`/`worked` maps never pruned, one thread per scan;
+each event is a synchronous append on the hook worker (not measured); `session.started` on every compaction with no
+`source`.
+
+**Measurements:** none in this stage's scope.
+
+**Not verified:** the What changed screen in a running app (needs the owner); the Windows leg of the test paths.
+
+**Not compiled here:** no `#[cfg(windows)]` or macOS-only arm was added.
+
+**New dependencies:** none.

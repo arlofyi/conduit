@@ -19,7 +19,7 @@ Keep this table true. Change it in the same commit as the work it describes.
 | Stage | Plan | Branch | State |
 |---|---|---|---|
 | 0. Privacy gaps | `2026-12-19-memory-stage-0-privacy-gaps.md` | `fix/private-session-gaps` | Built and reviewed; fix pass `1a4789b..f362abe`, checks green 2026-12-19. Built, not verified live (see Needs the owner). |
-| 1. Trust base | `2026-12-19-memory-stage-1-trust-base.md` | `feat/memory-trust-base`, not created | Not started |
+| 1. Trust base | `2026-12-19-memory-stage-1-trust-base.md` | `feat/memory-trust-base` | Built and reviewed; fix pass `d7866e3..b0e7777`, checks green 2026-12-19. Built, not verified live. |
 | 2. Tiers and views | not written | | Not started |
 | 3. Every agent | not written | | Not started |
 | 4. Memory engine | not written | | Not started |
@@ -151,4 +151,6 @@ Each plan ends with `## As built`, written when its stage's final review is clea
 |---|---|---|
 | 0 | Live check: a private Claude session leaves the shared auto memory alone | Run `CONDUIT_DATA_DIR_NAME=ConduitTauri-dev pnpm tauri dev`. Mark a Claude session sensitive. Ask it to remember a made-up fact. Confirm no file under that account's `projects/<repo>/memory/` changed. |
 | 0 | Two builder's rulings not yet answered | See the last two rows of "Where the code differs" above. |
+| 1 | Live check: What changed | In the dev build, have an agent write a note through the vault tools; open Docs, What changed; check the row, the diff, Keep and Undo; then Settings → Docs → Earlier agent changes still lists older writes. |
+| all | Root disk | It filled during the stage 1 build (167 MB free); the build cache was trimmed. Keep an eye on free space. |
 | all | Not decided | Who else builds this, and whether Uzair has seen the design. |
