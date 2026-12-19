@@ -1,5 +1,6 @@
 import { OpenInApp } from "./viewers/OpenInApp";
 import { MediaView } from "./viewers/MediaView";
+import { PdfView } from "./viewers/PdfView";
 import { fileKind } from "./fileKind";
 import { renderMermaidIn } from "../mermaidRender";
 import { svgDataUrl, useLightbox } from "../lightbox";
@@ -317,6 +318,7 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
       {error && <p className="docs-notice">{error}</p>}
 
       {!isNote && isImage && image && <img className="docs-image-view" src={image} alt={displayName(path)} />}
+      {fileKind(path) === "pdf" && <PdfView path={path} page={pageOf(heading)} />}
       {(fileKind(path) === "audio" || fileKind(path) === "video") && (
         <MediaView path={path} kind={fileKind(path) as "audio" | "video"} />
       )}
@@ -378,4 +380,10 @@ function OtherFile({ path, reveal, revealText }: { path: string; reveal: () => v
       </div>
     </div>
   );
+}
+
+/** The page a `[[file.pdf#page=N]]` link asks for. */
+function pageOf(heading: string | null): number | null {
+  const m = /^page=(\d+)$/.exec(heading ?? "");
+  return m ? Number(m[1]) : null;
 }

@@ -57,6 +57,7 @@
     "marked": "^18.0.5",
     "mermaid": "^11.17.2",
     "monaco-editor": "^0.55.1",
+    "pdfjs-dist": "4.10.38",
     "prettier": "^3.4.2",
     "qrcode-generator": "1.4.4",
     "react": "^19.1.0",
