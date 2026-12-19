@@ -421,6 +421,37 @@ fn save_state(state_dir: &Path, state: &State) {
     }
 }
 
+/// A file's stat, then its bytes (in that order; see `render_at`).
+fn stat_then_read(path: &Path) -> (Option<crate::vault_ops::Expect>, Option<Vec<u8>>) {
+    let stat = std::fs::metadata(path)
+        .ok()
+        .map(|m| crate::vault_ops::Expect {
+            mtime_ms: crate::fsops::mtime_ms_of(&m),
+            size: m.len(),
+        });
+    (stat, std::fs::read(path).ok())
+}
+
+/// The last text Conduit wrote to a page, kept (0600) in the scope's own folder, one file
+/// per page, overwritten: a correction needs it, and nothing else does.
+fn written_path(state_dir: &Path, rel: &str) -> PathBuf {
+    state_dir
+        .join("rendered")
+        .join(format!("{}.md", sha256_hex(rel.as_bytes())))
+}
+
+fn keep_written(state_dir: &Path, rel: &str, text: &str) {
+    let p = written_path(state_dir, rel);
+    if let Some(dir) = p.parent() {
+        let _ = crate::memory_store::private_dir(dir);
+    }
+    let _ = crate::machines::write_private(&p, text.as_bytes(), 0o600);
+}
+
+fn written_text(state_dir: &Path, rel: &str) -> Option<String> {
+    std::fs::read_to_string(written_path(state_dir, rel)).ok()
+}
+
 /// A page's text without its `rendered:` line, which changes on every render.
 fn settled_text(text: &str) -> String {
     text.lines()
@@ -517,7 +548,9 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
     let produced: HashSet<&str> = pages.iter().map(|p| p.rel.as_str()).collect();
     for page in &pages {
         let path = root.join(&page.rel);
-        let current = std::fs::read(&path).ok();
+        // The stat is taken BEFORE the bytes: a save landing after the read changes the stat,
+        // so `write_note` refuses rather than overwrite it (review I1).
+        let (stat, current) = stat_then_read(&path);
         let mine = |bytes: &[u8]| {
             state
                 .get(&page.rel)
@@ -526,7 +559,7 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
         match current {
             None => {
                 if crate::vault_ops::create_note_with(root, &page.rel, &page.text).is_ok() {
-                    let _ = l.put_blob(page.text.as_bytes());
+                    keep_written(&v.state_dir, &page.rel, &page.text);
                     state.insert(
                         page.rel.clone(),
                         Written {
@@ -544,6 +577,9 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
             {
                 let cur_text = String::from_utf8_lossy(&cur).into_owned();
                 if settled_text(&cur_text) == settled_text(&page.text) {
+                    if !state.contains_key(&page.rel) {
+                        keep_written(&v.state_dir, &page.rel, &cur_text);
+                    }
                     state.insert(
                         page.rel.clone(),
                         Written {
@@ -552,17 +588,13 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
                     );
                     continue;
                 }
-                let Ok(meta) = std::fs::metadata(&path) else {
+                let Some(expect) = stat else {
                     continue;
-                };
-                let expect = crate::vault_ops::Expect {
-                    mtime_ms: crate::fsops::mtime_ms_of(&meta),
-                    size: meta.len(),
                 };
                 if let Ok(crate::vault_ops::WriteOutcome::Saved { .. }) =
                     crate::vault_ops::write_note(root, &page.rel, &page.text, Some(&expect))
                 {
-                    let _ = l.put_blob(page.text.as_bytes());
+                    keep_written(&v.state_dir, &page.rel, &page.text);
                     state.insert(
                         page.rel.clone(),
                         Written {
@@ -576,7 +608,9 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
                 if corrected.contains(&page.rel) {
                     continue;
                 }
-                let before = state.get(&page.rel).map(|w| w.hash.clone());
+                // Only now do the texts become blobs: Conduit's last text, and the person's.
+                let before = written_text(&v.state_dir, &page.rel)
+                    .and_then(|t| l.put_blob(t.as_bytes()).ok());
                 let Ok(after) = l.put_blob(&cur) else {
                     continue;
                 };
@@ -622,8 +656,13 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
         .collect();
     for rel in gone {
         let path = root.join(&rel);
-        if let Ok(cur) = std::fs::read(&path) {
-            if state.get(&rel).is_some_and(|w| w.hash == sha256_hex(&cur))
+        if let (Some(before), Some(cur)) = stat_then_read(&path) {
+            let unchanged = std::fs::metadata(&path).is_ok_and(|m| {
+                m.len() == before.size
+                    && (crate::fsops::mtime_ms_of(&m) - before.mtime_ms).abs() < 1.0
+            });
+            if unchanged
+                && state.get(&rel).is_some_and(|w| w.hash == sha256_hex(&cur))
                 && std::fs::remove_file(&path).is_ok()
             {
                 report.removed += 1;
@@ -924,6 +963,31 @@ mod tests {
         let v = m.vault(&s, false).unwrap();
         assert!(!v.pages_root.join("_conduit/Decisions/Alpha.md").exists());
         assert!(v.pages_root.join("_conduit/Decisions/Beta.md").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rendering_keeps_no_page_text_in_the_ledger() {
+        // Review I7: page texts are views, not records; keeping each render's text as a blob
+        // grew the append-only store forever and survived a purge.
+        let (d, m, s) = world();
+        put(&m, &s, rec("decision", "Ship Friday", NOW));
+        render_at(&m, &s, NOW);
+        put(&m, &s, rec("decision", "Ship Monday", NOW));
+        render_at(&m, &s, NOW + DAY_MS);
+        let blobs = d.join("memory/scopes/project-p1/blobs");
+        let n = std::fs::read_dir(&blobs).map(|r| r.count()).unwrap_or(0);
+        assert_eq!(n, 0, "no blob folder entries from rendering");
+        // A correction still carries both texts.
+        let v = m.vault(&s, false).unwrap();
+        std::fs::write(v.pages_root.join("_conduit/Decisions.md"), "mine").unwrap();
+        render_at(&m, &s, NOW + DAY_MS);
+        let p = crate::memory_propose::open_proposals(&m, &|_| true).remove(0);
+        let l = m.ledger(&s, false).unwrap();
+        let before = p.items[0]["data"]["before"].as_str().unwrap();
+        assert!(String::from_utf8(l.blob(before).unwrap())
+            .unwrap()
+            .contains("Ship Monday"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
