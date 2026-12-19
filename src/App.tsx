@@ -1203,6 +1203,27 @@ export default function App() {
     };
   }, []);
 
+  // An agent proposed a change to a note (memory spec D3): nothing is written until the person
+  // accepts it under What changed. Main window only, as for the write toast below.
+  useEffect(() => {
+    const un = listen<{ who: string; tool: string; path: string }>("docs-agent-proposed", ({ payload }) => {
+      const st = useStore.getState();
+      if (!st.windowProfile.isMain) return;
+      st.pushToast(`${payload.who} proposed a change to ${payload.path}.`, "info", {
+        label: "Open What changed",
+        run: () => {
+          void useDocsStore
+            .getState()
+            .openWhatChanged()
+            .then(() => useStore.getState().openGlobalView("docs"));
+        },
+      });
+    });
+    return () => {
+      void un.then((f) => f());
+    };
+  }, []);
+
   // An agent changed a note in the vault (docs_mcp.rs). Heard here, not on the Docs page:
   // an agent mostly writes while the person is in a project, and two of the three kinds of
   // caller write with nobody watching. The toast's button opens the note in Docs.

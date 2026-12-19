@@ -439,9 +439,9 @@ impl Memory {
         rel_path: &str,
         before: Option<&[u8]>,
         after: &[u8],
-    ) {
+    ) -> Option<String> {
         let Some(l) = self.ledger(&Scope::Global, false) else {
-            return;
+            return None;
         };
         let keep = |bytes: &[u8]| -> Option<String> {
             if bytes.len() <= BLOB_MAX_BYTES {
@@ -451,7 +451,7 @@ impl Memory {
             }
         };
         let before = before.and_then(keep);
-        let Some(after) = keep(after) else { return };
+        let after = keep(after)?;
         let r = NewRecord {
             kind: "event".into(),
             type_: "vault.wrote".into(),
@@ -474,7 +474,7 @@ impl Memory {
             }],
             links: Vec::new(),
         };
-        self.append(&l, &r);
+        self.append(&l, &r)
     }
 }
 
@@ -852,9 +852,16 @@ pub fn memory_proposal_accept(
     id: String,
     memory: MemoryState,
     store: StoreState,
+    vault: tauri::State<Arc<crate::vault_watch::VaultState>>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
+    use tauri::Emitter;
     let scope = scope_arg(&scope, &store)?;
-    crate::memory_propose::accept(&memory, &scope, &id)
+    crate::memory_propose::accept(&memory, &scope, &id)?;
+    // An accepted note was written: the index and an open note follow at once.
+    let diff = vault.refresh().unwrap_or_default();
+    let _ = app.emit("vault-changed", diff);
+    Ok(())
 }
 
 #[tauri::command(async)]

@@ -154,6 +154,45 @@ pub fn propose(
     l.append(&rec)
 }
 
+/// An agent's change to a note, as a proposal in the global ledger (memory spec D3).
+pub fn propose_note(
+    memory: &Memory,
+    who: &str,
+    tool: &str,
+    path: &str,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Result<String, String> {
+    let l = memory
+        .ledger(&Scope::Global, false)
+        .ok_or(crate::docs_mcp::NO_VAULT)?;
+    let before = before.map(|b| l.put_blob(b)).transpose()?;
+    let after = l.put_blob(after)?;
+    let item = NewRecord {
+        kind: "note".into(),
+        type_: tool.into(),
+        body: path.into(),
+        data: json!({ "tool": tool, "path": path, "who": who, "before": before, "after": after }),
+        privacy: Privacy::Shared,
+        class: Class::Model,
+        integrity: Integrity::Agent,
+        origin: Origin {
+            kind: "agent".into(),
+            ..Default::default()
+        },
+        recorded_at: now_ms(),
+        valid_from: None,
+        supersedes: None,
+        retracts: None,
+        cites: vec![crate::memory_store::Cite {
+            file_path: Some(path.to_string()),
+            ..Default::default()
+        }],
+        links: Vec::new(),
+    };
+    propose(memory, &Scope::Global, who, "note", vec![item], &[])
+}
+
 /// One proposal waiting for a person.
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -300,15 +339,76 @@ pub fn accept(memory: &Arc<Memory>, scope: &Scope, id: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// Kinds other than statements: notes (Task 5) and corrections (Task 6).
+/// Kinds other than statements: notes and corrections.
 fn accept_other(
-    _memory: &Arc<Memory>,
+    memory: &Arc<Memory>,
     _scope: &Scope,
-    _l: &Ledger,
-    _r: &Record,
-    _kind: &str,
+    l: &Ledger,
+    r: &Record,
+    kind: &str,
 ) -> Result<(), String> {
-    Err("This proposal cannot be answered here yet.".into())
+    match kind {
+        "note" => accept_note(memory, l, r),
+        _ => Err("This proposal cannot be answered here.".into()),
+    }
+}
+
+/// Write an agent's proposed note, only while the note still holds what the agent saw (or,
+/// for a new note, while nothing is there), then record the write as kept.
+fn accept_note(memory: &Arc<Memory>, l: &Ledger, r: &Record) -> Result<(), String> {
+    use crate::memory::CHANGED_AGAIN;
+    use crate::vault_ops::{
+        create_note_with, read_note, write_note, Expect, NoteRead, WriteOutcome,
+    };
+    let item = items_of(r)
+        .into_iter()
+        .next()
+        .ok_or("That proposal is empty.")?;
+    let d = &item.data;
+    let path = d["path"].as_str().ok_or("That proposal names no note.")?;
+    let tool = d["tool"].as_str().unwrap_or("vault_write");
+    let who = d["who"].as_str().unwrap_or("an agent");
+    let after = d["after"]
+        .as_str()
+        .and_then(|h| l.blob(h))
+        .ok_or("The proposed text was not kept.")?;
+    let after_text =
+        String::from_utf8(after.clone()).map_err(|_| "The proposed text is not text.")?;
+    let root = memory
+        .vault(&Scope::Global, false)
+        .ok_or(crate::docs_mcp::NO_VAULT)?
+        .root;
+    let before = match d["before"].as_str() {
+        None => {
+            if crate::vault_paths::resolve_existing(&root, path).is_ok() {
+                return Err(CHANGED_AGAIN.into());
+            }
+            create_note_with(&root, path, &after_text).map_err(|e| e.message())?;
+            None
+        }
+        Some(hash) => {
+            let (text, expect) = match read_note(&root, path) {
+                Ok(NoteRead::Text {
+                    text,
+                    mtime_ms,
+                    size,
+                }) => (text, Expect { mtime_ms, size }),
+                _ => return Err(CHANGED_AGAIN.into()),
+            };
+            if crate::memory_store::sha256_hex(text.as_bytes()) != hash {
+                return Err(CHANGED_AGAIN.into());
+            }
+            match write_note(&root, path, &after_text, Some(&expect)).map_err(|e| e.message())? {
+                WriteOutcome::Saved { .. } => {}
+                _ => return Err(CHANGED_AGAIN.into()),
+            }
+            Some(text.into_bytes())
+        }
+    };
+    if let Some(id) = memory.record_vault_write(who, tool, path, before.as_deref(), &after) {
+        let _ = memory.keep_change(&id);
+    }
+    Ok(())
 }
 
 /// The person rejects a proposal.

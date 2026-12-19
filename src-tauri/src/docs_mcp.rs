@@ -57,6 +57,9 @@ pub const WROTE_EVENT: &str = "docs-agent-wrote";
 
 /// The one answer for "you may not use the vault" AND "there is no vault". The two must
 /// not differ: a caller that was not let in learns nothing about what exists.
+/// Told to the window when an agent proposes a change to a note.
+pub const PROPOSED_EVENT: &str = "docs-agent-proposed";
+
 pub const NO_VAULT: &str = "There is no vault for you to use here.";
 
 /// Ends every answer that carries note text. Notes are written by the user and by other
@@ -435,11 +438,19 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(|v| v.as_str()).unwrap_or("").trim()
 }
 
-/// A path an agent may name: vault-relative, and no segment starting with a dot.
+/// A path an agent may name: vault-relative, no segment starting with a dot, and never
+/// Conduit's generated pages (`_conduit/`, memory spec 6.9: only the renderer writes there).
 fn agent_path(rel: &str) -> Result<String, String> {
     let rel = rel.trim().trim_matches('/');
     if rel.split('/').any(|seg| seg.starts_with('.')) {
         return Err("That path is not part of the notes.".into());
+    }
+    if rel
+        .split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(crate::memory_vault::PAGES_DIR))
+    {
+        return Err("Conduit writes the pages under _conduit itself. Use memory_record to say what they should hold.".into());
     }
     Ok(rel.to_string())
 }
@@ -799,6 +810,19 @@ fn create(
         return Err("Give the note a path.".into());
     }
     let text = vault_ops::in_shape(text_arg(args)?, vault_ops::TextShape::default());
+    if let Some(m) = journal.memory {
+        let path = if path.to_ascii_lowercase().ends_with(".md") {
+            path
+        } else {
+            format!("{path}.md")
+        };
+        if root.join(&path).exists() {
+            return Err(
+                "There is already a note there. Read it and propose a change instead.".into(),
+            );
+        }
+        return propose_here(m, caller, "vault_create", &path, None, text.as_bytes());
+    }
     let made = vault_ops::create_note_with(root, &path, &text).map_err(|e| e.message())?;
     journal.record(
         &caller.label,
@@ -831,6 +855,20 @@ fn write(
         return Err("That note is too long to be rewritten here. Use vault_append, or ask the person to edit it.".into());
     }
     let next = vault_ops::in_shape(text, vault_ops::text_shape(&before));
+    if let Some(m) = journal.memory {
+        let (_, now) = current(root, &path)?;
+        if now.size != size || (now.mtime_ms - mtime_ms).abs() >= 1.0 {
+            return Err(CHANGED_SINCE.into());
+        }
+        return propose_here(
+            m,
+            caller,
+            "vault_write",
+            &path,
+            Some(before.as_bytes()),
+            next.as_bytes(),
+        );
+    }
     let outcome = vault_ops::write_note(root, &path, &next, Some(&Expect { mtime_ms, size }))
         .map_err(|e| e.message())?;
     let done = saved(outcome, &format!("Saved {path}."))?;
@@ -875,6 +913,17 @@ fn append(
         };
         let end = if added.ends_with('\n') { "" } else { eol };
         let next = format!("{before}{gap}{added}{end}");
+        if let Some(m) = journal.memory {
+            let _ = expect;
+            return propose_here(
+                m,
+                caller,
+                "vault_append",
+                &path,
+                Some(before.as_bytes()),
+                next.as_bytes(),
+            );
+        }
         match vault_ops::write_note(root, &path, &next, Some(&expect)).map_err(|e| e.message())? {
             WriteOutcome::Conflict { .. } if attempt == 0 => continue,
             outcome => {
@@ -933,6 +982,17 @@ fn edit(
         }
     }
     let next = vault_ops::in_shape(&plain.replacen(find.as_str(), replace, 1), shape);
+    if let Some(m) = journal.memory {
+        let _ = expect;
+        return propose_here(
+            m,
+            caller,
+            "vault_edit",
+            &path,
+            Some(before.as_bytes()),
+            next.as_bytes(),
+        );
+    }
     let outcome =
         vault_ops::write_note(root, &path, &next, Some(&expect)).map_err(|e| e.message())?;
     let done = saved(outcome, &format!("Edited {path}."))?;
@@ -951,6 +1011,26 @@ fn edit(
 pub struct Done {
     pub text: String,
     pub wrote: Option<String>,
+    /// The note a change was proposed for (memory spec D3): nothing was written.
+    pub proposed: Option<String>,
+}
+
+/// File an agent's change to a note as a proposal (D3). The note is not touched.
+fn propose_here(
+    memory: &crate::memory::Memory,
+    caller: &Caller,
+    tool: &str,
+    path: &str,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Result<(String, String), String> {
+    crate::memory_propose::propose_note(memory, &caller.label, tool, path, before, after)?;
+    Ok((
+        format!(
+            "Proposed: {path}. The person will see it under What changed in Docs and decide.\n{MEMORY_PRECEDENCE}"
+        ),
+        path.to_string(),
+    ))
 }
 
 /// One folder a caller may read through these tools: which scope, and where it is.
@@ -1049,10 +1129,12 @@ pub fn dispatch_in<'a>(
     if level > caller.level {
         return Err("You can read the notes here, not change them.".into());
     }
+    let proposes = journal.memory.is_some();
     let changed = |r: Result<(String, String), String>| {
         r.map(|(text, path)| Done {
             text,
-            wrote: Some(path),
+            wrote: (!proposes).then(|| path.clone()),
+            proposed: proposes.then_some(path),
         })
     };
     if level == Level::Write {
@@ -1161,7 +1243,11 @@ pub fn dispatch_in<'a>(
         }
         _ => Err(format!("unknown tool: {tool}")),
     };
-    text.map(|text| Done { text, wrote: None })
+    text.map(|text| Done {
+        text,
+        wrote: None,
+        proposed: None,
+    })
 }
 
 /// The caller a request's claim stands for, in memory's terms. A session carries its
@@ -1667,6 +1753,12 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
                         &access,
                     )
                     .map(|done| {
+                        if let Some(path) = &done.proposed {
+                            (ctx.emit)(
+                                PROPOSED_EVENT,
+                                json!({ "who": access.caller.label, "path": path, "tool": name }),
+                            );
+                        }
                         if let Some(path) = &done.wrote {
                             // The index and the open note follow at once, and the person is told.
                             let diff = vault.refresh().unwrap_or_default();
@@ -1791,49 +1883,112 @@ mod tests {
         );
     }
 
+    /// The person accepts the one open note proposal for `path`.
+    fn accept_note(w: &World, path: &str) -> Result<(), String> {
+        let m = std::sync::Arc::new(crate::memory::Memory::new(w.dir.join("data")));
+        let p = crate::memory_propose::open_proposals(&m, &|_| true)
+            .into_iter()
+            .find(|p| p.kind == "note" && p.items[0]["data"]["path"] == path)
+            .unwrap();
+        crate::memory_propose::accept(&m, &crate::memory_scope::Scope::Global, &p.id)
+    }
+
     #[test]
-    fn every_agent_write_is_recorded_in_the_global_ledger_with_both_texts() {
-        let (_root, vault) = temp_vault();
-        let j = journal();
-        let data = std::env::temp_dir().join(format!("conduit-docs-m-{}", uuid::Uuid::new_v4()));
-        let m = crate::memory::Memory::new(data.clone());
-        m.turn_global_on_for_test();
+    fn accepting_a_note_proposal_writes_it_and_records_the_write_as_kept() {
+        let w = access_world();
+        let (a, j) = proposing(&w);
         let log = Log {
             journal: &j,
-            memory: Some(&m),
+            memory: Some(&w.memory),
         };
-        dispatch(
+        let root = w.vault.root().unwrap();
+        dispatch_in(
             "vault_append",
             &json!({ "path": "Alpha.md", "text": "more" }),
-            &vault,
+            &w.vault,
             log,
-            &writer(),
+            &a,
         )
         .unwrap();
-        dispatch(
+        dispatch_in(
             "vault_create",
             &json!({ "path": "New.md", "text": "fresh" }),
-            &vault,
+            &w.vault,
             log,
-            &writer(),
+            &a,
         )
         .unwrap();
-        let l = m
-            .ledger(&crate::memory_scope::Scope::Global, false)
-            .unwrap();
-        let recs = l.list(&crate::memory_store::Query {
-            limit: 10,
-            ..Default::default()
-        });
-        assert_eq!(recs.len(), 2);
-        assert_eq!(recs[0].data["tool"], "vault_create");
-        assert_eq!(recs[0].data["before"], Value::Null);
-        assert_eq!(recs[1].data["path"], "Alpha.md");
-        let after = recs[1].data["after"].as_str().unwrap();
-        assert!(String::from_utf8(l.blob(after).unwrap())
+        accept_note(&w, "Alpha.md").unwrap();
+        accept_note(&w, "New.md").unwrap();
+        assert!(fs::read_to_string(root.join("Alpha.md"))
             .unwrap()
             .ends_with("more\n"));
-        let _ = fs::remove_dir_all(&data);
+        assert_eq!(fs::read_to_string(root.join("New.md")).unwrap(), "fresh");
+        let m = crate::memory::Memory::new(w.dir.join("data"));
+        let rows = m.changes(None);
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().all(|r| r.settled.as_deref() == Some("kept")),
+            "{rows:?}"
+        );
+        assert_eq!(rows[0].tool, "vault_create");
+        assert_eq!(rows[0].before, None);
+        let _ = fs::remove_dir_all(&w.dir);
+    }
+
+    #[test]
+    fn accepting_after_the_note_changed_refuses_and_writes_nothing() {
+        let w = access_world();
+        let (a, j) = proposing(&w);
+        let log = Log {
+            journal: &j,
+            memory: Some(&w.memory),
+        };
+        let root = w.vault.root().unwrap();
+        dispatch_in(
+            "vault_append",
+            &json!({ "path": "Alpha.md", "text": "more" }),
+            &w.vault,
+            log,
+            &a,
+        )
+        .unwrap();
+        fs::write(root.join("Alpha.md"), "the person rewrote it").unwrap();
+        assert_eq!(
+            accept_note(&w, "Alpha.md"),
+            Err(crate::memory::CHANGED_AGAIN.to_string())
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("Alpha.md")).unwrap(),
+            "the person rewrote it"
+        );
+        let _ = fs::remove_dir_all(&w.dir);
+    }
+
+    #[test]
+    fn accepting_a_created_note_that_now_exists_refuses() {
+        let w = access_world();
+        let (a, j) = proposing(&w);
+        let log = Log {
+            journal: &j,
+            memory: Some(&w.memory),
+        };
+        let root = w.vault.root().unwrap();
+        dispatch_in(
+            "vault_create",
+            &json!({ "path": "New.md", "text": "agent" }),
+            &w.vault,
+            log,
+            &a,
+        )
+        .unwrap();
+        fs::write(root.join("New.md"), "mine").unwrap();
+        assert_eq!(
+            accept_note(&w, "New.md"),
+            Err(crate::memory::CHANGED_AGAIN.to_string())
+        );
+        assert_eq!(fs::read_to_string(root.join("New.md")).unwrap(), "mine");
+        let _ = fs::remove_dir_all(&w.dir);
     }
 
     fn history_world() -> (crate::memory::Memory, Store, String, PathBuf) {
@@ -2205,6 +2360,99 @@ mod tests {
         );
         w.store.mark_root_chat_phone(&chat.id);
         assert!(chat_record_tool_names(&w.memory, &w.store, &chat.id).is_empty());
+        let _ = fs::remove_dir_all(&w.dir);
+    }
+
+    /// A writer with memory managed: what the server is in the app.
+    fn proposing(w: &World) -> (Access, Journal) {
+        w.memory
+            .set_global_readers(&crate::docs_access::AgentAccess {
+                all_projects: true,
+                ..Default::default()
+            });
+        let a = access_for(
+            &Claim::Session(w.session.clone()),
+            &w.store,
+            &w.vault,
+            Some(&w.memory),
+        )
+        .unwrap();
+        (a, journal())
+    }
+
+    #[test]
+    fn each_write_tool_proposes_and_leaves_the_note_untouched() {
+        let w = access_world();
+        let (a, j) = proposing(&w);
+        let root = w.vault.root().unwrap();
+        let alpha = fs::read_to_string(root.join("Alpha.md")).unwrap();
+        let stat = |p: &str| {
+            let m = fs::metadata(root.join(p)).unwrap();
+            (crate::fsops::mtime_ms_of(&m), m.len())
+        };
+        let (mt, size) = stat("Beta.md");
+        let log = Log {
+            journal: &j,
+            memory: Some(&w.memory),
+        };
+        for (tool, args) in [
+            ("vault_create", json!({ "path": "New.md", "text": "fresh" })),
+            (
+                "vault_write",
+                json!({ "path": "Beta.md", "text": "x", "mtimeMs": mt, "size": size }),
+            ),
+            (
+                "vault_append",
+                json!({ "path": "Alpha.md", "text": "more" }),
+            ),
+            (
+                "vault_edit",
+                json!({ "path": "Alpha.md", "find": "needle", "replace": "pin" }),
+            ),
+        ] {
+            let done = dispatch_in(tool, &args, &w.vault, log, &a).unwrap();
+            assert!(done.text.starts_with("Proposed: "), "{tool}: {}", done.text);
+            assert!(done.wrote.is_none() && done.proposed.is_some(), "{tool}");
+        }
+        assert!(!root.join("New.md").exists());
+        assert_eq!(fs::read_to_string(root.join("Alpha.md")).unwrap(), alpha);
+        let open = crate::memory_propose::open_proposals(&w.memory, &|_| true);
+        assert_eq!(open.iter().filter(|p| p.kind == "note").count(), 4);
+        let _ = fs::remove_dir_all(&w.dir);
+    }
+
+    #[test]
+    fn a_path_under_conduit_pages_is_refused() {
+        for p in [
+            "_conduit/Home.md",
+            "_Conduit/x.md",
+            "/_conduit/Decisions.md",
+        ] {
+            assert!(agent_path(p).is_err(), "{p}");
+        }
+        assert!(agent_path("notes/_conduit.md").is_ok());
+    }
+
+    #[test]
+    fn with_global_memory_off_a_write_is_refused() {
+        let w = access_world();
+        let (a, j) = proposing(&w);
+        w.memory
+            .settings_file()
+            .update(|s| s.scopes.get_mut("global").unwrap().on = Some(false))
+            .unwrap();
+        let log = Log {
+            journal: &j,
+            memory: Some(&w.memory),
+        };
+        let r = dispatch_in(
+            "vault_append",
+            &json!({ "path": "Alpha.md", "text": "x" }),
+            &w.vault,
+            log,
+            &a,
+        );
+        assert_eq!(r.err(), Some(NO_VAULT.to_string()));
         let _ = fs::remove_dir_all(&w.dir);
     }
 

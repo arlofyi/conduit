@@ -142,6 +142,8 @@ interface DocsState {
   whatChanged: boolean;
   loadChanges(): Promise<void>;
   setWhatChanged(on: boolean): void;
+  /** From outside Docs (a toast): load the vault if needed and show What changed. */
+  openWhatChanged(): Promise<void>;
   /** Everything listed now has been seen. */
   markChangesSeen(): void;
 
@@ -269,6 +271,11 @@ export const useDocsStore = create<DocsState>((set, get) => {
 
     setWhatChanged(on: boolean) {
       set({ whatChanged: on });
+    },
+
+    async openWhatChanged() {
+      if (get().status === null) await get().load();
+      set({ whatChanged: true });
     },
 
     markChangesSeen() {

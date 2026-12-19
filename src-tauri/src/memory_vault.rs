@@ -81,6 +81,9 @@ pub fn scope_vault(
     })
 }
 
+/// The folder, at a vault's root, that holds Conduit's generated pages.
+pub const PAGES_DIR: &str = "_conduit";
+
 /// The most characters a file name made from a record keeps (before a ` 2` suffix).
 pub const NAME_MAX: usize = 80;
 
