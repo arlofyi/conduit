@@ -1553,3 +1553,17 @@ button.docs-mode:hover {
   padding-left: 18px;
   font-size: 12.5px;
 }
+
+.docs-gate-with-memory {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+.docs-gate-memory {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 24px;
+  border-top: 1px solid var(--border);
+}

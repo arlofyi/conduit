@@ -687,19 +687,20 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
 - **An agent may not name a path with a dot segment or under `_conduit/`** (`agent_path`):
   `.obsidian`, `.trash`, Conduit's pages. Every path still goes through `vault_paths`.
 - **Agents propose; they never write a note** (memory D3): the four write tools answer
-  `Proposed: …` and emit `docs-agent-proposed`; `docs-agent-wrote` follows only a person's
-  accept. Nothing writes the old journal any more; its list and restore stay in Settings.
+  `Proposed: …` and emit `docs-agent-proposed` (the toast with "Open What changed"). A
+  person's accept writes the note and refreshes the index (`vault-changed`); it emits no
+  `docs-agent-wrote`, which only the memory-less test path still sends. Nothing writes the
+  old journal any more; its list and restore stay in Settings.
 - **There is no delete and no rename tool, and a test says so.**
 - Every answer carrying note text ends with `NOTE_TEXT_NOTICE`; tool text takes its
   numbers from the constants and a test pins them.
 - The first call loads the saved vault (`root_or_load`), so an agent can use the vault in
   a run where Docs was never opened.
-- **An agent's write is the editor's save** (`vault_ops::write_note` with the stat the
-  agent's `vault_read` returned): a note that changed since is refused whole
-  (`CHANGED_SINCE`), never merged and never overwritten. `vault_append` retries one
-  conflict because it does not depend on what the note says. `vault_create` never
-  replaces. A note longer than `READ_MAX_BYTES` cannot be rewritten: the agent saw only
-  part of it.
+- **An agent's proposal is checked like the editor's save**: `vault_write` still needs the
+  stat the agent's `vault_read` returned (`CHANGED_SINCE` otherwise); `vault_create` is
+  refused when the note exists; the person's accept writes only while the note still
+  hashes to what the agent saw. A note longer than `READ_MAX_BYTES` cannot be rewritten:
+  the agent saw only part of it.
 - **The agent sends plain text; the server puts the note's own shape back**
   (`vault_ops::text_shape` / `in_shape`, the Rust twin of `textCodec.ts`, same cases).
 - **Before stage 2, every agent write was journalled** (`docs_journal.rs`); the files stay:
@@ -712,9 +713,8 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   (`docs_mcp::Log`, "Where memory lives"); Docs → What changed reads the ledger, and
   Settings → Docs keeps the journal's list ("Earlier agent changes") so writes from before
   the ledger can still be restored (`journalList.seam.test.ts`).
-- After a write the server refreshes the index and emits `vault-changed` (the open note
-  follows as for any outside change) and `docs-agent-wrote` (the toast).
-- **`docs-agent-wrote` is heard in `App.tsx`, main window only, never on the Docs page.**
+- **`docs-agent-proposed` (and, on the test-only direct path, `docs-agent-wrote`) is
+  heard in `App.tsx`, main window only, never on the Docs page.**
   An agent mostly writes while the person is elsewhere. The toast's Open goes through
   `docsStore.openFromOutside`, which loads the vault first: the first `load` puts the saved
   tabs in place and would replace a note opened before it. Settings → Docs listens for the

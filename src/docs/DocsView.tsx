@@ -8,6 +8,8 @@ import type { VaultDiff } from "./types";
 import { VaultGate } from "./VaultGate";
 import { VaultSidebar } from "./VaultSidebar";
 import { WhatChanged } from "./WhatChanged";
+import { docsScreen } from "./docsScreen";
+import { VaultPicker } from "./VaultPicker";
 import "./docs.css";
 
 /**
@@ -72,6 +74,15 @@ export function DocsView() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [attached]);
 
+  const screen = docsScreen(status?.state ?? null, whatChanged);
+  // What changed stands on its own when there is no vault to show beside it.
+  if (screen === "changes" && status?.state !== "attached") {
+    return (
+      <div className="docs-view">
+        <WhatChanged />
+      </div>
+    );
+  }
   if (status === null) {
     return (
       <div className="global-view docs-gate">
@@ -79,7 +90,19 @@ export function DocsView() {
       </div>
     );
   }
-  if (status.state !== "attached") return <VaultGate status={status} />;
+  if (status.state !== "attached") {
+    return (
+      <div className="docs-gate-with-memory">
+        <VaultGate status={status} />
+        <div className="docs-gate-memory">
+          <button className="docs-btn" onClick={() => useDocsStore.getState().setWhatChanged(true)}>
+            What changed in memory
+          </button>
+          <VaultPicker vaultName="Open a memory folder" />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="docs-view">

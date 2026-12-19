@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
-import { explain } from "../tell";
+import { explain, tellCouldNot } from "../tell";
 import { ago } from "./agentAccess";
 import { proposalRows, scopeWords, type ChangeTexts, type ProposalRow } from "./changes";
 import { useDocsStore } from "./docsStore";
@@ -168,7 +168,7 @@ export function RecentRecords() {
               onClick={() =>
                 invoke("memory_retract", { scope: r.scope, id: r.id })
                   .then(load)
-                  .catch((e) => explain("withdraw that", e, "memory-retract"))
+                  .catch((e) => tellCouldNot("withdraw that", e))
               }
             >
               Withdraw

@@ -4,7 +4,7 @@ import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { formatBytes } from "../conversationRepair";
 import { patchFor, readerSummary, scopeKind, type Change, type ScopeView } from "../memorySettings";
 import { useStore } from "../store";
-import { explain } from "../tell";
+import { explain, tellCouldNot } from "../tell";
 import { Button, Notice, SettingRow, SettingsSection, Switch } from "./ui";
 
 /**
@@ -145,7 +145,7 @@ function ScopeSection({
           trailing={
             <Button
               onClick={() =>
-                invoke("memory_render", { scope: view.scope }).catch((e) => explain("write the pages", e, "memory-render"))
+                invoke("memory_render", { scope: view.scope }).catch((e) => tellCouldNot("write the pages", e))
               }
             >
               Write them now
