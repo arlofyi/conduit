@@ -1,3 +1,4 @@
+import { OpenInApp } from "./viewers/OpenInApp";
 import { explain, tellError } from "../tell";
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -302,14 +303,7 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
       {error && <p className="docs-notice">{error}</p>}
 
       {!isNote && isImage && image && <img className="docs-image-view" src={image} alt={displayName(path)} />}
-      {!isNote && !isImage && (
-        <div className="docs-notice">
-          <p>Docs can't show this kind of file.</p>
-          <button className="docs-btn" onClick={() => void reveal()}>
-            {revealText}
-          </button>
-        </div>
-      )}
+      {!isNote && !isImage && <OtherFile path={path} reveal={() => void reveal()} revealText={revealText} />}
 
       {!given && read?.kind === "notDownloaded" && (
         <div className="docs-notice">
@@ -348,6 +342,21 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
           />
         </>
       )}
+    </div>
+  );
+}
+
+/** A file no viewer draws (yet): say so, and offer the system's app when it is allowed. */
+function OtherFile({ path, reveal, revealText }: { path: string; reveal: () => void; revealText: string }) {
+  return (
+    <div className="docs-notice">
+      <p>Docs can't show this kind of file.</p>
+      <div className="docs-change-actions">
+        <OpenInApp path={path} />
+        <button className="docs-btn" onClick={reveal}>
+          {revealText}
+        </button>
+      </div>
     </div>
   );
 }

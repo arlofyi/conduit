@@ -352,6 +352,43 @@ fn open_uri(uri: &str) -> Result<(), String> {
     }
 }
 
+/// Whether a vault file may be handed to the system's default app: the kinds Docs knows
+/// (`file_kinds.json`, shared with the window) except notes, which open in Obsidian. Never a
+/// script, a launcher or a web page: agents write into this folder.
+pub fn opens_in_system_app(path: &str) -> bool {
+    static KINDS: std::sync::OnceLock<std::collections::HashMap<String, Vec<String>>> =
+        std::sync::OnceLock::new();
+    let kinds = KINDS
+        .get_or_init(|| serde_json::from_str(include_str!("file_kinds.json")).unwrap_or_default());
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() {
+        return false;
+    }
+    let ext = ext.to_ascii_lowercase();
+    kinds
+        .iter()
+        .any(|(kind, exts)| kind != "note" && exts.iter().any(|e| *e == ext))
+}
+
+/// Open a vault file in the system's default app (Word, Excel, a PDF reader, a player).
+#[tauri::command(async)]
+pub fn vault_open_in_system_app(path: String, vault: Vault) -> Result<(), String> {
+    if !opens_in_system_app(&path) {
+        return Err(
+            "Conduit does not open that kind of file. Open it from your file manager.".into(),
+        );
+    }
+    let abs =
+        crate::vault_paths::resolve_existing(&vault.root()?, &path).map_err(|e| e.message())?;
+    if !abs.is_file() {
+        return Err("That is not a file.".into());
+    }
+    open_uri(&abs.to_string_lossy())
+}
+
 /// Open a vault entry (or, with an empty path, the vault itself) in Obsidian.
 #[tauri::command(async)]
 pub fn vault_open_in_obsidian(path: String, vault: Vault) -> Result<(), String> {
@@ -389,5 +426,32 @@ mod tests {
             "obsidian://open?path=C%3A%5Cv%5C%C3%A9.md"
         );
         assert_eq!(obsidian_uri("a-b_c.d~e"), "obsidian://open?path=a-b_c.d~e");
+    }
+
+    #[test]
+    fn only_known_kinds_and_office_files_open_in_the_system_app() {
+        for p in [
+            "d.pdf",
+            "w.DOCX",
+            "deck.pptx",
+            "v.mp4",
+            "t.csv",
+            "b.canvas",
+            "p.png",
+        ] {
+            assert!(opens_in_system_app(p), "{p}");
+        }
+        for p in [
+            "run.sh",
+            "x.desktop",
+            "page.html",
+            "a.command",
+            "tool.jar",
+            "Makefile",
+            "a.md",
+            "x.app",
+        ] {
+            assert!(!opens_in_system_app(p), "{p}");
+        }
     }
 }
