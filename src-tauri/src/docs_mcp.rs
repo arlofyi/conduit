@@ -1349,17 +1349,7 @@ mod tests {
         let j = journal();
         let data = std::env::temp_dir().join(format!("conduit-docs-m-{}", uuid::Uuid::new_v4()));
         let m = crate::memory::Memory::new(data.clone());
-        m.settings_file()
-            .update(|s| {
-                s.scopes.insert(
-                    "global".into(),
-                    crate::memory_settings::ScopeSettings {
-                        on: Some(true),
-                        ..Default::default()
-                    },
-                );
-            })
-            .unwrap();
+        m.turn_global_on_for_test();
         let log = Log {
             journal: &j,
             memory: Some(&m),

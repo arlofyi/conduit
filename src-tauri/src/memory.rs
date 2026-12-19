@@ -59,8 +59,20 @@ impl Memory {
         }
     }
 
+    /// The settings in force: `memory.json`, with the global scope following `docs.json`
+    /// (`MemorySettings::with_docs`).
     pub fn settings(&self) -> MemorySettings {
-        self.settings.get()
+        let docs = std::fs::read(self.data_dir.join("docs.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<crate::vault::DocsConfig>(&b).ok())
+            .unwrap_or_default();
+        self.settings.get().with_docs(&docs)
+    }
+
+    /// Point the global scope at a vault the way Docs does, through `docs.json`.
+    #[cfg(test)]
+    pub fn turn_global_on_for_test(&self) {
+        std::fs::write(self.data_dir.join("docs.json"), r#"{"vaultPath":"/v"}"#).unwrap();
     }
 
     #[allow(dead_code)] // Settings for memory arrive in stage 2; tests use it now.
@@ -83,7 +95,7 @@ impl Memory {
     /// The scope's ledger, opened once and kept. None when the scope is off, its id names no
     /// folder, or it cannot be opened.
     pub fn ledger(&self, scope: &Scope, sealed: bool) -> Option<Arc<Ledger>> {
-        if !self.settings.get().is_on(scope) {
+        if !self.settings().is_on(scope) {
             return None;
         }
         let dir = self.ledger_dir(scope, sealed)?;
@@ -685,6 +697,30 @@ mod tests {
     }
 
     #[test]
+    fn a_vault_attached_after_memory_json_exists_is_recorded() {
+        // Review C1: memory.json is written at first launch with no vault; the person
+        // attaches one later. The global scope follows docs.json, so writes are recorded.
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        assert!(d.join("memory.json").exists());
+        m.record_vault_write("chat: R", "vault_write", "a.md", Some(b"old"), b"new");
+        assert!(m.changes(None).is_empty());
+        std::fs::write(
+            d.join("docs.json"),
+            r#"{"vaultPath":"/v","agents":{"projectIds":["p1"]}}"#,
+        )
+        .unwrap();
+        m.record_vault_write("chat: R", "vault_write", "a.md", Some(b"old"), b"new");
+        assert_eq!(m.changes(None).len(), 1);
+        let s = m.settings();
+        assert!(s.project_may_read(&Scope::Global, "p1"));
+        // Switching a project off in docs.json reaches memory at once (review I5).
+        std::fs::write(d.join("docs.json"), r#"{"vaultPath":"/v"}"#).unwrap();
+        assert!(!m.settings().project_may_read(&Scope::Global, "p1"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_scope_switched_off_records_nothing() {
         let d = tmp();
         let m = Memory::new(d.clone());
@@ -737,17 +773,7 @@ mod tests {
     fn a_vault_write_keeps_both_texts_in_the_global_ledger() {
         let d = tmp();
         let m = Memory::new(d.clone());
-        m.settings_file()
-            .update(|s| {
-                s.scopes.insert(
-                    "global".into(),
-                    crate::memory_settings::ScopeSettings {
-                        on: Some(true),
-                        ..Default::default()
-                    },
-                );
-            })
-            .unwrap();
+        m.turn_global_on_for_test();
         m.record_vault_write("chat: R", "vault_write", "Notes/a.md", Some(b"old"), b"new");
         let l = m.ledger(&Scope::Global, false).unwrap();
         let recs = all(&l);
@@ -762,17 +788,7 @@ mod tests {
 
     fn with_global(d: &std::path::Path) -> Memory {
         let m = Memory::new(d.to_path_buf());
-        m.settings_file()
-            .update(|s| {
-                s.scopes.insert(
-                    "global".into(),
-                    crate::memory_settings::ScopeSettings {
-                        on: Some(true),
-                        ..Default::default()
-                    },
-                );
-            })
-            .unwrap();
+        m.turn_global_on_for_test();
         m
     }
 
