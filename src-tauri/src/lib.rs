@@ -590,7 +590,15 @@ fn pty_spawn(
     let docs_block = (!shell_only)
         .then(|| {
             let vault = app.try_state::<Arc<vault_watch::VaultState>>()?;
-            docs_access::session_caller(&store.list(), &vault.agent_access(), &session_id)?;
+            // Its project's memory being on is enough too: `memory_history` is on the same
+            // server (memory spec 6.8), and the server decides again on every call.
+            let in_vault =
+                docs_access::session_caller(&store.list(), &vault.agent_access(), &session_id)
+                    .is_some();
+            let history = app
+                .try_state::<Arc<memory::Memory>>()
+                .is_some_and(|m| docs_mcp::history_offered(&m, &store, &session_id));
+            (in_vault || history).then_some(())?;
             docs_mcp::session_config_json(&session_id)
         })
         .flatten();

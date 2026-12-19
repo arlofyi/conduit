@@ -146,7 +146,7 @@ impl SettingsFile {
         };
         if migrate {
             if let Err(e) = file.update(|_| {}) {
-                crate::diag::warn("memory", &format!("could not save memory.json: {e}"));
+                crate::diag::warn("memory", format!("could not save memory.json: {e}"));
             }
         }
         file

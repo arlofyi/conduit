@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use crate::memory_record::{event_from_hook, parse_commits, SessionFacts};
+use crate::memory_record::{event_from_hook, parse_commits_with_files, Commit, SessionFacts};
 use crate::memory_scope::Scope;
 use crate::memory_settings::{MemorySettings, SettingsFile};
 use crate::memory_store::{Cite, Class, Integrity, Ledger, NewRecord, Origin, Privacy};
@@ -63,6 +63,7 @@ impl Memory {
         self.settings.get()
     }
 
+    #[allow(dead_code)] // Settings for memory arrive in stage 2; tests use it now.
     pub fn settings_file(&self) -> &SettingsFile {
         &self.settings
     }
@@ -220,21 +221,32 @@ impl Memory {
         };
         let range = format!("{old}..{head}");
         let max = format!("-n{COMMITS_PER_TURN}");
-        let Some(out) = git_out(&dir, &["log", "--format=%H%x09%s", &max, &range]) else {
+        let Some(out) = git_out(
+            &dir,
+            &[
+                "log",
+                "--format=%H%x09%s",
+                "--name-only",
+                "--relative",
+                "--no-renames",
+                &max,
+                &range,
+            ],
+        ) else {
             return;
         };
-        let mut commits = parse_commits(&out);
+        let mut commits = parse_commits_with_files(&out);
         commits.reverse();
         self.record_commits(facts, &commits);
     }
 
     /// Append one `commit.made` per commit not already in the ledger, oldest first.
-    pub fn record_commits(&self, facts: &SessionFacts, commits: &[(String, String)]) {
+    pub fn record_commits(&self, facts: &SessionFacts, commits: &[Commit]) {
         let Some(l) = self.session_ledger(facts) else {
             return;
         };
         let _guard = self.commit_lock.lock().unwrap_or_else(|e| e.into_inner());
-        for (id, subject) in commits {
+        for Commit { id, subject, files } in commits {
             if l.cites_commit(id) {
                 continue;
             }
@@ -251,6 +263,11 @@ impl Memory {
                 commit_id: Some(id.clone()),
                 ..Default::default()
             });
+            // So a file's history finds the commits that changed it.
+            r.cites.extend(files.iter().map(|f| Cite {
+                file_path: Some(f.clone()),
+                ..Default::default()
+            }));
             r.links.push(("commit".into(), format!("commit:{id}")));
             self.append(&l, &r);
         }
@@ -582,6 +599,7 @@ fn git_out(dir: &str, args: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory_record::Commit;
     use crate::memory_store::{Query, Record};
     use serde_json::json;
 
@@ -695,7 +713,11 @@ mod tests {
     fn a_commit_seen_by_two_sessions_is_recorded_once() {
         let d = tmp();
         let m = Memory::new(d.clone());
-        let c = vec![("a".repeat(40), "first".to_string())];
+        let c = vec![Commit {
+            id: "a".repeat(40),
+            subject: "first".into(),
+            files: vec!["src/a.rs".into()],
+        }];
         m.record_commits(&facts("s1", false), &c);
         m.record_commits(&facts("s2", false), &c);
         let recs = all(&m.ledger(&Scope::Project("p1".into()), false).unwrap());
@@ -706,6 +728,7 @@ mod tests {
             recs[0].cites[0].commit_id.as_deref(),
             Some("a".repeat(40).as_str())
         );
+        assert_eq!(recs[0].cites[1].file_path.as_deref(), Some("src/a.rs"));
         assert_eq!(recs[0].data["sharedCheckout"], true);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -848,10 +871,20 @@ mod tests {
         let mut f = facts("s1", false);
         f.project_path = repo.to_string_lossy().into_owned();
         m.scan_commits(&f, true);
-        git(&["commit", "-q", "--allow-empty", "-m", "first change"]);
+        std::fs::write(repo.join("a.txt"), "1").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "first change"]);
         git(&["commit", "-q", "--allow-empty", "-m", "second change"]);
         m.scan_commits(&f, false);
-        let recs = all(&m.ledger(&Scope::Project("p1".into()), false).unwrap());
+        let l = m.ledger(&Scope::Project("p1".into()), false).unwrap();
+        let recs = all(&l);
+        let on_a = l.list(&Query {
+            file_path: Some("a.txt".into()),
+            limit: 10,
+            ..Default::default()
+        });
+        assert_eq!(on_a.len(), 1);
+        assert_eq!(on_a[0].body, "first change");
         let subjects: Vec<_> = recs.iter().map(|r| r.body.as_str()).collect();
         assert_eq!(subjects, vec!["second change", "first change"]);
         assert!(recs.iter().all(|r| r.type_ == "commit.made"));

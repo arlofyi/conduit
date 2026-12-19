@@ -141,16 +141,47 @@ pub fn event_from_hook(
     Some(rec)
 }
 
+/// One commit, with the files it changed (relative to where git ran, `--relative`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Commit {
+    pub id: String,
+    pub subject: String,
+    pub files: Vec<String>,
+}
+
+/// The most files one commit record cites.
+pub const FILES_PER_COMMIT: usize = 200;
+
+fn commit_line(l: &str) -> Option<(String, String)> {
+    let (id, subject) = l.split_once('\t')?;
+    (id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| (id.to_ascii_lowercase(), subject.to_string()))
+}
+
+/// The output of `git log --format=%H%x09%s --name-only`: each commit line, then the files
+/// it changed, one per line.
+pub fn parse_commits_with_files(out: &str) -> Vec<Commit> {
+    let mut commits: Vec<Commit> = Vec::new();
+    for l in out.lines() {
+        if let Some((id, subject)) = commit_line(l) {
+            commits.push(Commit {
+                id,
+                subject,
+                files: Vec::new(),
+            });
+        } else if let Some(c) = commits.last_mut() {
+            if !l.trim().is_empty() && c.files.len() < FILES_PER_COMMIT {
+                c.files.push(l.to_string());
+            }
+        }
+    }
+    commits
+}
+
 /// Lines of `git log --format=%H%x09%s`: (commit id, subject). Other lines are skipped.
+#[allow(dead_code)] // the work record reads `parse_commits_with_files`
 pub fn parse_commits(git_log_output: &str) -> Vec<(String, String)> {
-    git_log_output
-        .lines()
-        .filter_map(|l| {
-            let (id, subject) = l.split_once('\t')?;
-            (id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-                .then(|| (id.to_ascii_lowercase(), subject.to_string()))
-        })
-        .collect()
+    git_log_output.lines().filter_map(commit_line).collect()
 }
 
 #[cfg(test)]
@@ -258,6 +289,28 @@ mod tests {
         }
         let read = json!({"tool_name": "Read", "tool_input": {"file_path": "/home/u/app/x.rs"}});
         assert!(event_from_hook("tooluse", &read, &facts(), 1).is_none());
+    }
+
+    #[test]
+    fn git_log_with_names_parses_each_commits_files() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let out = format!("{a}\tfirst\n\nsrc/x.rs\nREADME.md\n{b}\tsecond\n\nsrc/y.rs\n");
+        assert_eq!(
+            parse_commits_with_files(&out),
+            vec![
+                Commit {
+                    id: a,
+                    subject: "first".into(),
+                    files: vec!["src/x.rs".into(), "README.md".into()]
+                },
+                Commit {
+                    id: b,
+                    subject: "second".into(),
+                    files: vec!["src/y.rs".into()]
+                },
+            ]
+        );
     }
 
     #[test]

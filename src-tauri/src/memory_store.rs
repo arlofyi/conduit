@@ -171,6 +171,7 @@ fn is_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+#[allow(dead_code)] // purge's clock
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -226,10 +227,6 @@ impl Ledger {
             dir: dir.to_path_buf(),
             conn: Mutex::new(conn),
         })
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -422,7 +419,8 @@ impl Ledger {
         .flatten()
     }
 
-    /// Whether a later record supersedes or retracts `id`.
+    /// Whether a later record supersedes or retracts `id`. Read by stage 2's views.
+    #[allow(dead_code)]
     pub fn is_closed(&self, id: &str) -> bool {
         self.conn()
             .query_row(
@@ -444,7 +442,9 @@ impl Ledger {
             .unwrap_or(false)
     }
 
-    /// Remove a record for good. `reason` is a class of reason, never content.
+    /// Remove a record for good. `reason` is a class of reason, never content. Offered to
+    /// the person in stage 4 (purge with its dialog).
+    #[allow(dead_code)]
     pub fn purge(&self, id: &str, by: &str, reason: &str) -> Result<(), String> {
         let mut conn = self.conn();
         let data: Option<String> = conn
@@ -494,21 +494,6 @@ impl Ledger {
         }
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
         Ok(())
-    }
-
-    /// Bytes on disk: the database and its blobs.
-    pub fn bytes_on_disk(&self) -> u64 {
-        fn walk(p: &Path) -> u64 {
-            let Ok(rd) = fs::read_dir(p) else { return 0 };
-            rd.filter_map(Result::ok)
-                .map(|e| match e.metadata() {
-                    Ok(m) if m.is_dir() => walk(&e.path()),
-                    Ok(m) => m.len(),
-                    Err(_) => 0,
-                })
-                .sum()
-        }
-        walk(&self.dir)
     }
 }
 

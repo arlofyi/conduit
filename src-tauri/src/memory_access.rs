@@ -6,6 +6,9 @@
 use crate::memory_scope::{chain, Place, Scope};
 use crate::memory_settings::MemorySettings;
 
+// Root chats, Leads, hired agents and promotion reach memory in stage 2; the rule for them
+// is here now so there is one rule from the start.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallerKind {
     /// The person, in Conduit's window.
@@ -29,6 +32,7 @@ pub struct Caller {
     pub peeked_private: bool,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Read,
