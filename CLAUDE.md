@@ -1964,7 +1964,12 @@ on the desktop and the phone. Design: `docs/superpowers/specs/2026-12-06-file-li
   `htmlLabels: false`: WebKit taints a canvas that drew a `foreignObject`, so PNG export would
   fail on macOS and Linux with HTML labels. `Lightbox.tsx` saves through the dialog plugin's
   `save()` + `write_file_base64`.
-- **A remote image waits for a click** (`src/remoteImage.ts`, pure, tested). Both sanitisers
+- **A remote image waits for a click** (`src/remoteImage.ts`, pure, tested). "Remote" is
+  decided by exclusion after control characters and spaces are dropped, as the browser drops
+  them (`isRemoteImageSrc`: any scheme but `data:`/`blob:`, or `//`); a test on the raw text
+  let `ht<TAB>tps:` load on draw. A Mermaid diagram with an image node (`A@{ img: ... }`)
+  naming another site is not drawn (`mermaidGuard.ts`): Mermaid fetches it while rendering,
+  whatever `securityLevel` says. Both sanitisers
   (`markdown.ts` and the hired agents' own copy, `src/agents/lib/markdown.ts`) park an
   `http(s)` `src`, in any letter case, in `data-remote-src` with the class `remote-image`,
   AFTER the allow-list pass so neither is filtered away; the `alt` names the host and the
@@ -3190,6 +3195,12 @@ for the active project. Conduit never writes that database — continuity owns e
   database is shared by every session that loads the plugin, so what a private session wrote
   there would be readable by the others. A session marked private after it started keeps
   the plugin until its next start.
+- **A private Claude session runs with Claude's auto memory off** (`pty::private_session_env`,
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`), because that memory is per repository and shared by
+  every session in it. It rides the export line; `cmd.env` gets it only when the spawn is
+  NOT under tmux (`private_client_env`), because a tmux server keeps the environment of the
+  client that started it and would hand the switch to every later session. Not yet checked
+  in a running session (owner's live check, memory build run file).
 - Design: `docs/superpowers/specs/2026-08-14-continuity-panels-design.md`.
 
 ## Where the Continuity view lives
@@ -4408,7 +4419,10 @@ change granting a worker MCP access must close (design doc §2.0). Short index:
   `store::inherited_trust` onto every new worker (the calling session's clearance, silo and
   local-only flags, plus the requested tier and effort) and records the Conductor in
   `Session.parent_session_id` (skipped when absent, so older builds read the file). A
-  Lead's worker has no parent and starts at the defaults.
+  Lead's worker has no parent and starts at the defaults. A sensitive Conductor's workers
+  are siloed from it too: `fleet_peek` refuses them and `fleet_results` hides theirs. That
+  is the design (memory spec 6.6: a parent reads a child only when neither is private), not
+  an oversight; do not add a parent exception without the owner.
 - **Silo and local-only apply with private mode on or off.** `store::may_read_session` is
   the read rule for `fleet_peek` and root chat's peek: a siloed session is never readable by
   another, and private mode switches only the clearance ceiling. A siloed session's phone
