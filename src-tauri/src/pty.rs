@@ -931,9 +931,9 @@ impl PtyManager {
             for (k, v) in self.preference_env(agent) {
                 cmd.env(k, v);
             }
-            // Under tmux this reaches only the client; the export line above carries it there.
-            // Windows has no tmux, so this is what reaches the agent.
-            for (k, v) in private_session_env(agent, private) {
+            // Never under tmux: see `private_client_env`. Windows has no tmux, so this is
+            // what reaches the agent there.
+            for (k, v) in private_client_env(agent, private, tmux_wrapped) {
                 cmd.env(k, v);
             }
             if adapter.id() == crate::agent::AgentId::Codex {
@@ -2401,6 +2401,22 @@ fn private_session_env(agent: crate::agent::AgentId, private: bool) -> Vec<(Stri
     }
 }
 
+/// `private_session_env` for `cmd.env`, which is the tmux CLIENT's environment when the
+/// spawn is wrapped. A tmux server keeps the environment of the client that started it, so
+/// a private session that happened to start the server would switch auto memory off for
+/// every later session on it. Under tmux the export line carries the switch; nothing here.
+fn private_client_env(
+    agent: crate::agent::AgentId,
+    private: bool,
+    tmux_wrapped: bool,
+) -> Vec<(String, String)> {
+    if tmux_wrapped {
+        Vec::new()
+    } else {
+        private_session_env(agent, private)
+    }
+}
+
 /// Continuity identity env for a spawn: empty unless continuity is on. Shared by the POSIX
 /// export line (the only channel that crosses the tmux server) and unit tests.
 #[cfg_attr(windows, allow(dead_code))]
@@ -2527,6 +2543,19 @@ mod tests {
         );
         assert!(private_session_env(AgentId::Claude, false).is_empty());
         assert!(private_session_env(AgentId::Codex, true).is_empty());
+    }
+
+    #[test]
+    fn under_tmux_the_auto_memory_switch_never_reaches_the_client() {
+        // A tmux server keeps the environment of the client that started it, so a switch
+        // set on the client would reach every later session (measured on tmux 3.6,
+        // stage 0 review). Under tmux only the export line carries it.
+        use crate::agent::AgentId;
+        assert!(private_client_env(AgentId::Claude, true, true).is_empty());
+        assert_eq!(
+            private_client_env(AgentId::Claude, true, false),
+            private_session_env(AgentId::Claude, true)
+        );
     }
     use std::sync::atomic::{AtomicU32, Ordering};
 
