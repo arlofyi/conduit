@@ -660,6 +660,35 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   creation time it is the modified time.
 - Design: `docs/superpowers/specs/2026-12-08-docs-obsidian-vault-design.md`.
 
+### Viewers (memory stage 5)
+
+`src/docs/fileKind.ts` routes a file by extension (`src-tauri/src/file_kinds.json`, shared
+with Rust); viewers live in `src/docs/viewers/` with their rules beside them.
+
+- **A file nobody edited is never written.** CSV and Canvas edit through the tab's own
+  `NoteEditor`: the viewer writes its whole text into the hidden CodeMirror document, so the
+  note's save, autosave, flushes, conflict bar and outside-change verdicts apply unchanged.
+  Opening never touches the document. A file that would not come back byte for byte
+  (`csv.canEdit`, `canvas.canEdit`), one over the size caps, or one under `_conduit/`
+  opens read-only (`viewers/editable.ts`). Tests: `round_trips_byte_for_byte`,
+  `unknown_fields_survive_an_edit`.
+- **Binary files are read through `vault_asset` (25 MB) and never written.** PDF.js 4.10.38
+  (legacy build) runs in its worker, `isEvalSupported: false`, with character maps and
+  standard fonts served from the app (`/pdfjs/`, an inline Vite plugin): no network. Its
+  worker carries a WebAssembly JPEG 2000 decoder; `'wasm-unsafe-eval'` is NOT in the CSP, so
+  such images do not draw (owner's call). Word files go through docx-preview into a detached
+  element, then `sanitizeHtml` (remote images parked); Excel through read-excel-file as text.
+  Both load lazily.
+- **"Open in default app" is allow-listed** (`opensInSystemApp`, `vault_open_in_system_app`):
+  the kinds Docs knows plus Office files, never a script, launcher or web page.
+- **The CSP has `media-src 'self' blob: data:`** for audio and video from bytes Rust read
+  (`media_src_names_nothing_remote`).
+- **Links in a viewer never navigate the window** (Word, Canvas text): http(s) goes through
+  `open_external`, a vault link through `followLink`.
+- **The note beside a file** (`sidecar.ts`) is `<name> (notes).md` with `annotates:
+  "[[name]]"`; made by `vault_create_note_with` (never replaces, never in `_conduit/`); a PDF
+  page's section goes through that note's own tab (`docsStore.pendingInsert`).
+
 ### Agents and the vault
 
 `docs_mcp.rs` (the `conduit-docs` MCP server) + `docs_access.rs` (who is let in, pure) +

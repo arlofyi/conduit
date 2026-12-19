@@ -370,7 +370,7 @@ pub fn opens_in_system_app(path: &str) -> bool {
     let ext = ext.to_ascii_lowercase();
     kinds
         .iter()
-        .any(|(kind, exts)| kind != "note" && exts.iter().any(|e| *e == ext))
+        .any(|(kind, exts)| kind != "note" && exts.contains(&ext))
 }
 
 /// Make a note with this text, never replacing one (the sidecar note beside a file). Never

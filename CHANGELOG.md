@@ -5,6 +5,16 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — PDF, Word and Excel files open in Docs.** Read them in place; "Open in default
+  app" hands them to your own app. Nothing in them is fetched from the internet.
+- **Added — CSV files open as a grid you can edit.** Only the cells you change are written,
+  and a file Conduit could not write back exactly as it was opens read-only.
+- **Added — JSON Canvas files open as a board.** Move cards and edit text cards; everything
+  else in the file is kept as it was.
+- **Added — audio and video play in Docs, and diagrams draw in Reading mode.**
+- **Added — a note beside any file.** "Notes on this file" makes `<file> (notes).md` next to
+  it, linked back to the file; in a PDF, "Add a note for this page" adds a section for the
+  page you are on.
 - **Added — agents record what is worth keeping.** A coding session can record a decision,
   a fact, an open question, a log line or a preference, and file a document. It stays in that
   session's own memory until you accept it for the project.
