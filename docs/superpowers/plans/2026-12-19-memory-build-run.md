@@ -20,7 +20,7 @@ Keep this table true. Change it in the same commit as the work it describes.
 |---|---|---|---|
 | 0. Privacy gaps | `2026-12-19-memory-stage-0-privacy-gaps.md` | `fix/private-session-gaps` | Built and reviewed; fix pass `1a4789b..f362abe`, checks green 2026-12-19. Built, not verified live (see Needs the owner). |
 | 1. Trust base | `2026-12-19-memory-stage-1-trust-base.md` | `feat/memory-trust-base` | Built and reviewed; fix pass `d7866e3..b0e7777`, checks green 2026-12-19. Built, not verified live. |
-| 2. Tiers and views | not written | | Not started |
+| 2. Tiers and views | `2026-12-19-memory-stage-2-tiers-and-views.md` | `feat/memory-tiers-views` | Plan written and checked by a builder; building |
 | 3. Every agent | not written | | Not started |
 | 4. Memory engine | not written | | Not started |
 | 5. Viewers | not written | | Not started |
