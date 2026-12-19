@@ -58,3 +58,58 @@ export function toolWords(tool: string): string {
       return "changed";
   }
 }
+
+/** One proposal waiting for the person (`memory_proposals`). */
+export interface Proposal {
+  scope: string;
+  id: string;
+  seq: number;
+  at: number;
+  from: string;
+  /** `statements`, `note` or `correction`. */
+  kind: string;
+  items: Record<string, unknown>[];
+}
+
+export interface ProposalRow extends Proposal {
+  title: string;
+}
+
+/** A scope key in words, with project names. */
+export function scopeWords(scope: string, projects: Record<string, string>): string {
+  if (scope === "global") return "your notes";
+  const [kind, id] = scope.split(":");
+  if (kind === "project") return projects[id] ?? "a project";
+  if (kind === "profile") return "a profile";
+  return "a session";
+}
+
+function itemData(item: Record<string, unknown> | undefined): Record<string, unknown> {
+  const d = item?.data;
+  return d && typeof d === "object" ? (d as Record<string, unknown>) : {};
+}
+
+/** Each proposal with its title, newest first. */
+export function proposalRows(proposals: Proposal[], projects: Record<string, string>): ProposalRow[] {
+  return [...proposals]
+    .sort((a, b) => b.at - a.at || b.seq - a.seq)
+    .map((p) => {
+      const where = scopeWords(p.scope, projects);
+      let title: string;
+      if (p.kind === "note") {
+        title = `${p.from} proposes a change to ${String(itemData(p.items[0]).path ?? "a note")} in ${where}`;
+      } else if (p.kind === "correction") {
+        title = `Your edit to ${String(itemData(p.items[0]).page ?? "a page")} in ${where}`;
+      } else {
+        const n = p.items.length;
+        const who = p.from.startsWith("session:") ? "a session" : p.from;
+        title = `${n === 1 ? "1 record" : `${n} records`} from ${who} for ${where}`;
+      }
+      return { ...p, title };
+    });
+}
+
+/** The badge beside "What changed": unseen agent writes plus every open proposal. */
+export function needsLookCount(rows: ChangeRow[], seenSeq: number, proposals: Proposal[]): number {
+  return unseenCount(rows, seenSeq) + proposals.length;
+}

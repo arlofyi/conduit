@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupChanges, unseenCount, type ChangeRow } from "./changes";
+import { groupChanges, needsLookCount, proposalRows, unseenCount, type ChangeRow, type Proposal } from "./changes";
 
 let seq = 0;
 function row(over: Partial<ChangeRow>): ChangeRow {
@@ -39,5 +39,33 @@ describe("unseenCount", () => {
     const rows = [row({}), row({ settled: "undone" }), row({})];
     expect(unseenCount(rows, rows[0].seq)).toBe(1);
     expect(unseenCount(rows, 0)).toBe(2);
+  });
+});
+
+function proposal(over: Partial<Proposal>): Proposal {
+  return { scope: "project:p1", id: "x", seq: 1, at: 1, from: "session:s1", kind: "statements", items: [], ...over };
+}
+
+describe("proposalRows", () => {
+  it("words each proposal by what it carries and where it would go, newest first", () => {
+    const rows = proposalRows(
+      [
+        proposal({ id: "a", at: 1, items: [{ type: "decision", body: "Use SQLite" }, { type: "fact", body: "x" }] }),
+        proposal({ id: "b", at: 2, scope: "global", kind: "note", from: "chat: R", items: [{ data: { path: "Plan.md", tool: "vault_edit" } }] }),
+        proposal({ id: "c", at: 3, kind: "correction", items: [{ data: { page: "_conduit/Decisions.md" } }] }),
+      ],
+      { p1: "App" },
+    );
+    expect(rows.map((r) => r.id)).toEqual(["c", "b", "a"]);
+    expect(rows[2].title).toBe("2 records from a session for App");
+    expect(rows[1].title).toBe("chat: R proposes a change to Plan.md in your notes");
+    expect(rows[0].title).toBe("Your edit to _conduit/Decisions.md in App");
+  });
+});
+
+describe("needsLookCount", () => {
+  it("adds open proposals to the unseen agent writes", () => {
+    const rows = [row({}), row({})];
+    expect(needsLookCount(rows, rows[0].seq, [proposal({})])).toBe(2);
   });
 });

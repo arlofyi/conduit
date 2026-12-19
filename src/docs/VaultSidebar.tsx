@@ -6,7 +6,8 @@ import type { SearchHit } from "./types";
 import { buildTagTree, displayName, folderOf, notesWithTag, type TagNode } from "./vaultTree";
 import { VaultTree } from "./VaultFiles";
 import { GRAPH_TAB } from "./tabs";
-import { unseenCount } from "./changes";
+import { needsLookCount } from "./changes";
+import { VaultPicker } from "./VaultPicker";
 
 const SEARCH_DEBOUNCE_MS = 200;
 const TABS: { id: LeftTab; label: string }[] = [
@@ -21,15 +22,13 @@ export function VaultSidebar({ vaultName }: { vaultName: string }) {
   const setLeftTab = useDocsStore((s) => s.setLeftTab);
   const indexing = useDocsStore((s) => s.indexing);
   const count = useDocsStore((s) => s.index?.notes.length ?? null);
-  const unseen = useDocsStore((s) => unseenCount(s.changes, s.changesSeen));
+  const unseen = useDocsStore((s) => needsLookCount(s.changes, s.changesSeen, s.proposals));
   const whatChanged = useDocsStore((s) => s.whatChanged);
 
   return (
     <aside className="docs-side">
       <div className="docs-side-head">
-        <span className="docs-vault-name" title={vaultName}>
-          {vaultName}
-        </span>
+        <VaultPicker vaultName={vaultName} />
         <span className="docs-vault-count">{indexing ? "reading…" : count === null ? "" : `${count} notes`}</span>
         <button
           className="docs-graph-open"

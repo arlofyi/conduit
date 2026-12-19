@@ -5121,6 +5121,7 @@ pub fn run() {
             memory::memory_change_undo,
             memory::memory_usage,
             memory::memory_proposals,
+            memory::memory_recent,
             memory::memory_vaults,
             memory::vault_show_scope,
             memory::memory_retract,

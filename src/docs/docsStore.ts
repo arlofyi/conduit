@@ -7,7 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import type { ObsidianSettings, VaultDiff, VaultIndex, VaultStatus } from "./types";
-import type { ChangeRow } from "./changes";
+import type { ChangeRow, Proposal } from "./changes";
 import { reportError } from "../reportError";
 import {
   activePath,
@@ -137,6 +137,8 @@ interface DocsState {
   lastDiff: VaultDiff | null;
   /** Agent writes the ledger recorded (`memory_changes`), newest first. */
   changes: ChangeRow[];
+  /** Proposals waiting for the person (`memory_proposals`). */
+  proposals: Proposal[];
   changesSeen: number;
   /** The "What changed" screen shows in place of the notes. */
   whatChanged: boolean;
@@ -258,12 +260,17 @@ export const useDocsStore = create<DocsState>((set, get) => {
     searchQuery: "",
     lastDiff: null,
     changes: [],
+    proposals: [],
     changesSeen: 0,
     whatChanged: false,
 
     async loadChanges() {
       try {
-        set({ changes: await invoke<ChangeRow[]>("memory_changes", { afterSeq: null }) });
+        const [changes, proposals] = await Promise.all([
+          invoke<ChangeRow[]>("memory_changes", { afterSeq: null }),
+          invoke<Proposal[]>("memory_proposals"),
+        ]);
+        set({ changes, proposals });
       } catch (e) {
         reportError("error", e, "docs-changes");
       }

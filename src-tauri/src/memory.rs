@@ -1256,13 +1256,84 @@ pub fn memory_render(scope: String, memory: MemoryState, store: StoreState) -> R
 #[tauri::command(async)]
 pub fn memory_record_person(
     scope: String,
-    type_: String,
+    statement_type: String,
     body: String,
     memory: MemoryState,
     store: StoreState,
 ) -> Result<String, String> {
     let scope = scope_arg(&scope, &store)?;
-    crate::memory_statement::record_person(&memory, &scope, &type_, &body)
+    crate::memory_statement::record_person(&memory, &scope, &statement_type, &body)
+}
+
+/// A statement or document recorded lately, for What changed's "Applied" list.
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentRow {
+    pub scope: String,
+    pub id: String,
+    #[serde(rename = "type")]
+    pub type_: String,
+    pub body: String,
+    pub at: i64,
+    pub who: String,
+}
+
+/// Statements and documents of the last 7 days in the active profile's project and session
+/// scopes and global, still in force, newest first (at most 100).
+#[tauri::command(async)]
+pub fn memory_recent(memory: MemoryState, store: StoreState) -> Vec<RecentRow> {
+    let since = now_ms() - 7 * 86_400_000;
+    let Ok(rd) = std::fs::read_dir(memory.data_dir.join("memory/scopes")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in rd.filter_map(Result::ok) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let scope = if name == "global" {
+            Scope::Global
+        } else {
+            match name.split_once('-') {
+                Some(("project", id)) => Scope::Project(id.into()),
+                Some(("session", id)) => Scope::Session(id.into()),
+                _ => continue,
+            }
+        };
+        if !in_active_profile(&store, &scope) {
+            continue;
+        }
+        let Some(l) = memory.ledger(&scope, false) else {
+            continue;
+        };
+        for r in l.list(&crate::memory_store::Query {
+            limit: 200,
+            ..Default::default()
+        }) {
+            if r.recorded_at < since {
+                break;
+            }
+            if (r.kind != "statement" && r.kind != "document") || l.is_closed(&r.id) {
+                continue;
+            }
+            let who = match (&r.origin.kind[..], r.origin.id.as_deref()) {
+                ("person", _) => "you".to_string(),
+                (_, Some(id)) => memory
+                    .session_name(id)
+                    .unwrap_or_else(|| "a session".into()),
+                _ => "an agent".into(),
+            };
+            out.push(RecentRow {
+                scope: scope.key(),
+                id: r.id.clone(),
+                type_: r.type_.clone(),
+                body: r.body.clone(),
+                at: r.recorded_at,
+                who,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out.truncate(100);
+    out
 }
 
 #[tauri::command(async)]

@@ -7,6 +7,7 @@ import { groupChanges, toolWords, type ChangeRow, type ChangeTexts } from "./cha
 import { useDocsStore } from "./docsStore";
 import { lineDiff } from "./lineDiff";
 import { PrivateMemory } from "./PrivateMemory";
+import { ProposalsGroup, RecentRecords, RecordForm } from "./MemoryProposals";
 
 interface ScopeUsage {
   scope: string;
@@ -51,12 +52,15 @@ export function WhatChanged() {
           Back to notes
         </button>
       </header>
+      <ProposalsGroup />
       {rows.length === 0 && <p className="docs-changes-empty">No agent has changed a note yet.</p>}
       {groups.needsLook.length > 0 && (
         <Group title="Needs a look" hint="An agent replaced text it did not write." rows={groups.needsLook} now={now} />
       )}
       {groups.routine.length > 0 && <Group title="Applied" rows={groups.routine} now={now} />}
       {settled.length > 0 && <Group title="Reviewed" rows={settled} now={now} />}
+      <RecentRecords />
+      <RecordForm />
       <PrivateMemory />
       {usage.length > 0 && (
         <footer className="docs-changes-foot">
