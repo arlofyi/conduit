@@ -1,4 +1,5 @@
-//! What one note says: its links, tags, headings and frontmatter aliases.
+//! What one note says: its links, tags, headings, frontmatter aliases and every frontmatter
+//! property (with the links stored as property values).
 //!
 //! A line scanner, not a markdown parser. It skips frontmatter, fenced code, inline code
 //! and HTML comments, then reads what is left. `src/docs/syntax.ts` implements the same
@@ -27,8 +28,17 @@ pub struct Heading {
     pub line: u32,
 }
 
+/// The most properties a note keeps in the index, and the most bytes they take as JSON.
+/// Past either, the longest values are dropped first.
+pub const MAX_PROPERTIES: usize = 64;
+pub const MAX_PROPERTY_BYTES: usize = 16 * 1024;
+
 #[derive(Default, Debug, PartialEq)]
 pub struct Scan {
+    /// Every frontmatter key, its YAML value as JSON (capped, see `MAX_PROPERTIES`).
+    pub properties: std::collections::BTreeMap<String, serde_json::Value>,
+    /// A property whose value (or a list item of it) is exactly one wikilink: (name, link).
+    pub property_links: Vec<(String, Link)>,
     pub aliases: Vec<String>,
     /// Without `#`, de-duplicated, first seen first (frontmatter before body).
     pub tags: Vec<String>,
@@ -65,11 +75,73 @@ fn yaml_strings(v: &serde_yaml::Value) -> Vec<String> {
     }
 }
 
+/// `value` when it is exactly one wikilink (`[[T]]`, `[[T|label]]`, `[[T#h]]`), read by the
+/// same scanner as the body so the two cannot disagree.
+fn one_wikilink(value: &str) -> Option<Link> {
+    let v = value.trim();
+    if !v.starts_with("[[") || !v.ends_with("]]") {
+        return None;
+    }
+    let mut found = scan(v).links;
+    if found.len() != 1 || found[0].raw != v || found[0].embed {
+        return None;
+    }
+    let mut link = found.remove(0);
+    link.line = 0;
+    Some(link)
+}
+
+/// Give each property link the frontmatter line that holds it, so a rename rewrites it in
+/// place like a body link. The same link written twice takes successive lines.
+fn place_property_links(frontmatter: &[&str], links: &mut [(String, Link)]) {
+    let mut from: std::collections::HashMap<String, usize> = Default::default();
+    for (_, link) in links.iter_mut() {
+        let start = *from.get(&link.raw).unwrap_or(&1);
+        if let Some(n) = (start..frontmatter.len()).find(|&n| frontmatter[n].contains(&link.raw)) {
+            link.line = n as u32;
+            from.insert(link.raw.clone(), n + 1);
+        }
+    }
+}
+
+/// Keep every property, then drop the longest values until both caps hold.
+fn read_properties(map: &serde_yaml::Mapping, out: &mut Scan) {
+    let mut props: Vec<(String, serde_json::Value, usize)> = Vec::new();
+    for (key, value) in map {
+        let Some(key) = key.as_str() else { continue };
+        let Ok(json) = serde_json::to_value(value) else {
+            continue;
+        };
+        let size = key.len() + serde_json::to_string(&json).map(|s| s.len()).unwrap_or(0);
+        props.push((key.to_string(), json, size));
+    }
+    // Longest last, so dropping from the end drops the longest first.
+    props.sort_by_key(|p| p.2);
+    while props.len() > MAX_PROPERTIES
+        || props.iter().map(|p| p.2 + 4).sum::<usize>() + 2 > MAX_PROPERTY_BYTES
+    {
+        props.pop();
+    }
+    for (key, json, _) in props {
+        let items: Vec<&serde_json::Value> = match &json {
+            serde_json::Value::Array(a) => a.iter().collect(),
+            v => vec![v],
+        };
+        for item in items {
+            if let Some(link) = item.as_str().and_then(one_wikilink) {
+                out.property_links.push((key.clone(), link));
+            }
+        }
+        out.properties.insert(key, json);
+    }
+}
+
 fn read_frontmatter(yaml: &str, out: &mut Scan) {
     let Ok(serde_yaml::Value::Mapping(map)) = serde_yaml::from_str::<serde_yaml::Value>(yaml)
     else {
         return;
     };
+    read_properties(&map, out);
     for (key, value) in &map {
         let Some(key) = key.as_str() else { continue };
         match key {
@@ -505,6 +577,7 @@ pub fn scan(text: &str) -> Scan {
     let mut first = 0;
     if let Some(end) = frontmatter_end(&lines) {
         read_frontmatter(&lines[1..end].join("\n"), &mut out);
+        place_property_links(&lines[..end], &mut out.property_links);
         first = end + 1;
     }
     let mut fence: Option<(char, usize)> = None;
@@ -568,6 +641,49 @@ mod tests {
                 assert_eq!(got.aliases, want, "aliases: {name}");
             }
         }
+    }
+
+    #[test]
+    fn properties_match_the_shared_fixture() {
+        let cases = cases();
+        let prop_cases = cases["properties"].as_array().unwrap();
+        assert!(prop_cases.len() >= 8);
+        for c in prop_cases {
+            let name = c["name"].as_str().unwrap();
+            let got = scan(c["text"].as_str().unwrap());
+            let want: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_value(c["properties"].clone()).unwrap();
+            assert_eq!(
+                got.properties
+                    .clone()
+                    .into_iter()
+                    .collect::<serde_json::Map<_, _>>(),
+                want,
+                "properties: {name}"
+            );
+            let want_links = c["propertyLinks"].as_array().unwrap();
+            assert_eq!(got.property_links.len(), want_links.len(), "links: {name}");
+            for ((prop, link), w) in got.property_links.iter().zip(want_links) {
+                assert_eq!(prop, w["property"].as_str().unwrap(), "{name}");
+                assert_eq!(link.target, w["target"].as_str().unwrap(), "{name}");
+                assert_eq!(link.heading.as_deref(), w["heading"].as_str(), "{name}");
+                assert_eq!(link.alias.as_deref(), w["alias"].as_str(), "{name}");
+                assert!(!link.embed);
+            }
+        }
+    }
+
+    #[test]
+    fn properties_are_capped_longest_values_first() {
+        let mut text = String::from("---\n");
+        for i in 0..70 {
+            text.push_str(&format!("k{i}: v\n"));
+        }
+        text.push_str(&format!("big: {}\n---\n", "x".repeat(20_000)));
+        let s = scan(&text);
+        assert_eq!(s.properties.len(), MAX_PROPERTIES);
+        assert!(!s.properties.contains_key("big"));
+        assert!(serde_json::to_string(&s.properties).unwrap().len() <= MAX_PROPERTY_BYTES);
     }
 
     #[test]

@@ -260,6 +260,23 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_rewrites_a_link_stored_as_a_property() {
+        let root = temp_vault("proplinks");
+        put(&root, "Old.md", "x");
+        put(&root, "a.md", "---\nrelated: \"[[Old]]\"\n---\nbody");
+        let before = index(&root);
+        fs::rename(root.join("Old.md"), root.join("New name.md")).unwrap();
+        let after: Vec<String> = vec!["New name.md".into(), "a.md".into()];
+        let report = update_links(&root, &before, &after, "Old.md", "New name.md");
+        assert_eq!(report.links, 1);
+        assert_eq!(
+            fs::read_to_string(root.join("a.md")).unwrap(),
+            "---\nrelated: \"[[New name]]\"\n---\nbody"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn link_text_keeps_each_links_own_style() {
         for (raw, target, want) in [
             ("[[Old]]", "New", "[[New]]"),

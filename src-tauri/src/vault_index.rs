@@ -25,6 +25,9 @@ pub struct ResolvedLink {
     pub link: Link,
     /// The vault path this link points at, or `None` for a note that does not exist yet.
     pub resolved: Option<String>,
+    /// The frontmatter property that holds this link; absent for a link in the body.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -45,6 +48,8 @@ pub struct NoteMeta {
     pub tags: Vec<String>,
     pub links: Vec<ResolvedLink>,
     pub headings: Vec<Heading>,
+    /// Every frontmatter property (`vault_scan::MAX_PROPERTIES` at most).
+    pub properties: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -394,6 +399,7 @@ fn read_note(root: &Path, stat: &Stat) -> NoteMeta {
         tags: Vec::new(),
         links: Vec::new(),
         headings: Vec::new(),
+        properties: Default::default(),
     };
     if !stat.downloaded || stat.size > MAX_NOTE_BYTES {
         return meta;
@@ -410,13 +416,21 @@ fn read_note(root: &Path, stat: &Stat) -> NoteMeta {
     meta.aliases = scanned.aliases;
     meta.tags = scanned.tags;
     meta.headings = scanned.headings;
+    meta.properties = scanned.properties;
+    // Property links first (frontmatter comes first in the note), then the body's.
     meta.links = scanned
-        .links
+        .property_links
         .into_iter()
-        .map(|link| ResolvedLink {
+        .map(|(via, link)| ResolvedLink {
             link,
             resolved: None,
+            via: Some(via),
         })
+        .chain(scanned.links.into_iter().map(|link| ResolvedLink {
+            link,
+            resolved: None,
+            via: None,
+        }))
         .collect();
     meta
 }
@@ -626,6 +640,33 @@ mod tests {
         std::os::unix::fs::symlink(&root, root.join("loop")).unwrap();
         let (stats, _) = walk(&root, &[]);
         assert_eq!(stats.len(), 1);
+    }
+
+    #[test]
+    fn a_property_link_is_a_link_with_its_property_name() {
+        let root = temp_vault("props");
+        put(&root, "Plan.md", b"# Plan");
+        put(
+            &root,
+            "a.md",
+            b"---\nrelated: \"[[Plan]]\"\nstatus: draft\n---\nSee [[Plan]].",
+        );
+        let i = index(&root);
+        let a = note(&i, "a.md");
+        assert_eq!(a.properties["status"], "draft");
+        let via: Vec<_> = a.links.iter().filter(|l| l.via.is_some()).collect();
+        assert_eq!(via.len(), 1);
+        assert_eq!(via[0].via.as_deref(), Some("related"));
+        assert_eq!(via[0].resolved.as_deref(), Some("Plan.md"));
+        assert_eq!(a.links.iter().filter(|l| l.via.is_none()).count(), 1);
+        let json = serde_json::to_value(&a.links[1]).unwrap();
+        assert!(
+            json.get("via").is_none(),
+            "absent when not a property link: {json}"
+        );
+        // Its line is the frontmatter line that holds it, so a rename can rewrite it there.
+        assert_eq!(via[0].link.line, 1);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
