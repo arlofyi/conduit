@@ -161,3 +161,9 @@ export function addColumn(csv: Csv): Csv {
   const pad = <T,>(r: T[], fill: T) => [...r, ...Array(w - r.length).fill(fill)];
   return { ...csv, rows: csv.rows.map((r) => pad(r, "")), quoted: csv.quoted.map((q) => pad(q, false)) };
 }
+
+/** An `<input>` drops line breaks from its value, so a cell holding one is edited in a
+ *  textarea, which keeps it. */
+export function cellEditor(value: string): "input" | "textarea" {
+  return /[\r\n]/.test(value) ? "textarea" : "input";
+}

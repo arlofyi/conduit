@@ -398,17 +398,31 @@ pub fn vault_create_note_with(
 /// Open a vault file in the system's default app (Word, Excel, a PDF reader, a player).
 #[tauri::command(async)]
 pub fn vault_open_in_system_app(path: String, vault: Vault) -> Result<(), String> {
-    if !opens_in_system_app(&path) {
-        return Err(
-            "Conduit does not open that kind of file. Open it from your file manager.".into(),
-        );
+    let abs = system_app_target(&vault.root()?, &path)?;
+    open_uri(&abs.to_string_lossy())
+}
+
+/// The file to hand to the system app: an allowed kind by its name AND by the name of what
+/// it leads to, so a link called `x.pdf` cannot hand the system a script.
+fn system_app_target(root: &std::path::Path, path: &str) -> Result<std::path::PathBuf, String> {
+    const REFUSED: &str =
+        "Conduit does not open that kind of file. Open it from your file manager.";
+    if !opens_in_system_app(path) {
+        return Err(REFUSED.into());
     }
-    let abs =
-        crate::vault_paths::resolve_existing(&vault.root()?, &path).map_err(|e| e.message())?;
-    if !abs.is_file() {
+    let abs = crate::vault_paths::resolve_existing(root, path).map_err(|e| e.message())?;
+    let real = std::fs::canonicalize(&abs).map_err(|_| "That file is not there.".to_string())?;
+    if !real.is_file() {
         return Err("That is not a file.".into());
     }
-    open_uri(&abs.to_string_lossy())
+    let real_name = real
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !opens_in_system_app(&real_name) {
+        return Err(REFUSED.into());
+    }
+    Ok(real)
 }
 
 /// Open a vault entry (or, with an empty path, the vault itself) in Obsidian.
@@ -436,6 +450,20 @@ pub fn vault_open_privacy_settings() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_named_like_a_pdf_to_a_script_is_not_opened() {
+        let root = std::env::temp_dir().join(format!("conduit-sysapp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        std::fs::write(root.join("tools/setup.command"), "#!/bin/sh\n").unwrap();
+        std::fs::write(root.join("Real.pdf"), "%PDF").unwrap();
+        std::os::unix::fs::symlink(root.join("tools/setup.command"), root.join("Invoice.pdf"))
+            .unwrap();
+        assert!(system_app_target(&root, "Invoice.pdf").is_err());
+        assert!(system_app_target(&root, "Real.pdf").is_ok());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn obsidian_uri_encodes_everything_that_is_not_plainly_safe() {

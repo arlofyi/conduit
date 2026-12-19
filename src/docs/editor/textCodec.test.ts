@@ -33,9 +33,21 @@ describe("text codec", () => {
     expect(decodeText("a\r\nb\nc").shape.eol).toBe("\r\n");
   });
 
-  it("keeps a lone carriage return out of the line count but not out of the text", () => {
-    // An old-Mac "\r" is not a line ending Conduit writes; it is dropped from the
-    // editor's view only as part of "\r\n".
-    expect(decodeText("a\rb").doc).toBe("a\rb");
+  it("reads a lone carriage return as the line break CodeMirror makes of it", () => {
+    // CodeMirror splits on an old-Mac "\r" and gives back "\n". Keeping "\r" here made an
+    // unedited buffer differ from the editor's text, so it was written on the next flush.
+    // Such a file is not one a text viewer edits (`survivesEditor`).
+    expect(decodeText("a\rb").doc).toBe("a\nb");
+  });
+});
+
+import { survivesEditor } from "./textCodec";
+
+describe("survivesEditor", () => {
+  it("a file whose line endings the editor would change does not survive it", () => {
+    expect(survivesEditor("a\nb\n")).toBe(true);
+    expect(survivesEditor("\uFEFFa\r\nb\r\n")).toBe(true);
+    expect(survivesEditor("a\rb")).toBe(false);
+    expect(survivesEditor('a,"x\ny"\r\nb,c\r\n')).toBe(false);
   });
 });

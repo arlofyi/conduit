@@ -27,3 +27,23 @@ describe("office", () => {
     expect(dates[0][0]).toBe("2026-12-19");
   });
 });
+
+describe("Word structure", () => {
+  it("keeps headings, emphasis, lists and merged cells", () => {
+    const raw =
+      '<p class="docx_Heading1">Terms</p>' +
+      '<p><span style="font-weight: bold">Bold</span> <span style="font-style: italic">it</span> <span style="text-decoration: underline">u</span></p>' +
+      '<p class="docx docx-num-1-0">first</p><p class="docx-num-1-0">second</p>' +
+      '<p class="docx-num-2-0">dot</p>' +
+      '<table><tr><td colspan="2">wide</td></tr></table>';
+    const style = 'p.docx-num-1-0:before { content: counter(docx-num-1-0, decimal)"."; }\np.docx-num-2-0:before { content: "•"; }';
+    const out = docxHtml(raw, style);
+    expect(out).toContain("<h1>Terms</h1>");
+    expect(out).toContain("<strong>Bold</strong>");
+    expect(out).toContain("<em>it</em>");
+    expect(out).toContain("<u>u</u>");
+    expect(out).toContain("<ol><li>first</li><li>second</li></ol>");
+    expect(out).toContain("<ul><li>dot</li></ul>");
+    expect(out).toContain('colspan="2"');
+  });
+});

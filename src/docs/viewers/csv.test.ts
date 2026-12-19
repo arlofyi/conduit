@@ -47,3 +47,13 @@ describe("csv", () => {
     expect(serializeCsv(c)).toBe("a,b,\nc,,\n,,\n");
   });
 });
+
+import { cellEditor } from "./csv";
+
+describe("cellEditor", () => {
+  it("a cell holding a line break is edited in a textarea, which keeps it", () => {
+    expect(cellEditor("plain")).toBe("input");
+    expect(cellEditor("1 High St\nLondon")).toBe("textarea");
+    expect(cellEditor("a\rb")).toBe("textarea");
+  });
+});

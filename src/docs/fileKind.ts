@@ -28,3 +28,13 @@ export function opensInSystemApp(path: string): boolean {
   const k = fileKind(path);
   return k !== "other" && k !== "note";
 }
+
+/** What the reader draws for a file. A CSV or canvas reaches the reader only when the editor
+ *  could not open it as text (not UTF-8, too large, in iCloud), and then it is "other": a
+ *  sentence and "Open in default app", never a blank pane. */
+export function readerView(path: string): "note" | "image" | "pdf" | "docx" | "xlsx" | "media" | "other" {
+  const k = fileKind(path);
+  if (k === "note" || k === "image" || k === "pdf" || k === "docx" || k === "xlsx") return k;
+  if (k === "audio" || k === "video") return "media";
+  return "other";
+}

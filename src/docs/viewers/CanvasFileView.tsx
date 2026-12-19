@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { hostOf } from "../../plainError";
 import { tellCouldNot } from "../../tell";
 import { useDocsStore } from "../docsStore";
 import { contextFor, followLink } from "../NoteReader";
 import { renderNote } from "../reading";
-import { colorOf, moveNode, parseCanvasFile, serializeCanvasFile, setText, type CanvasFile, type CanvasNode } from "./canvas";
+import { colorOf, moveNode, parseCanvasFile, pressStartsDrag, serializeCanvasFile, setText, shownText, type CanvasFile, type CanvasNode } from "./canvas";
 
 /**
  * A JSON Canvas file as a board (named apart from the app's orchestration canvas). Drag the
@@ -18,12 +18,15 @@ export function CanvasFileView({
   readOnly,
   readOnlyReason,
   onEdit,
+  pendingRef,
 }: {
   path: string;
   text: string;
   readOnly: boolean;
   readOnlyReason: string | null;
   onEdit: (next: string) => void;
+  /** Set to "commit the text box being edited", which the editor calls before a save. */
+  pendingRef?: MutableRefObject<(() => void) | null>;
 }) {
   const index = useDocsStore((s) => s.index);
   const [canvas, setCanvas] = useState<CanvasFile | null>(() => parseCanvasFile(text));
@@ -38,11 +41,28 @@ export function CanvasFileView({
     setCanvas(next);
     onEdit(serializeCanvasFile(next));
   };
+  // The text box open now and the text it opened with.
+  const box = useRef<{ el: HTMLTextAreaElement; id: string; at: string } | null>(null);
+  const canvasRef = useRef(canvas);
+  canvasRef.current = canvas;
+  const commitBox = () => {
+    const b = box.current;
+    if (!b || !canvasRef.current || b.el.value === b.at) return;
+    b.at = b.el.value;
+    commit(setText(canvasRef.current, b.id, b.el.value));
+  };
+  useEffect(() => {
+    if (!pendingRef) return;
+    pendingRef.current = commitBox;
+    return () => {
+      if (pendingRef.current === commitBox) pendingRef.current = null;
+    };
+  });
 
   const html = useMemo(() => {
     const out = new Map<string, string>();
     if (!canvas || !index) return out;
-    for (const n of canvas.nodes) if (n.type === "text") out.set(n.id, renderNote(n.text ?? "", contextFor(index, path)));
+    for (const n of canvas.nodes) if (n.type === "text") out.set(n.id, renderNote(shownText(n.text), contextFor(index, path)));
     return out;
   }, [canvas, index, path]);
 
@@ -52,7 +72,7 @@ export function CanvasFileView({
   const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
 
   const down = (e: PointerEvent, node?: CanvasNode) => {
-    if (e.button !== 0 || editing) return;
+    if (e.button !== 0 || editing || !pressStartsDrag(e.target as Element)) return;
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     drag.current = node && !readOnly
@@ -119,9 +139,9 @@ export function CanvasFileView({
               return (
                 <g key={e.id}>
                   <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={colorOf(e.color) ?? "var(--text-dim)"} strokeWidth={2} />
-                  {e.label && (
+                  {shownText(e.label) && (
                     <text x={(x1 + x2) / 2} y={(y1 + y2) / 2} className="docs-canvas-edge-label">
-                      {e.label}
+                      {shownText(e.label)}
                     </text>
                   )}
                 </g>
@@ -139,15 +159,19 @@ export function CanvasFileView({
                 onPointerDown={(e) => down(e, n)}
                 onDoubleClick={() => !readOnly && n.type === "text" && setEditing(n.id)}
               >
-                {n.type === "group" && <div className="docs-canvas-label">{n.label}</div>}
+                {n.type === "group" && <div className="docs-canvas-label">{shownText(n.label)}</div>}
                 {n.type === "text" && editing === n.id && (
                   <textarea
                     autoFocus
-                    defaultValue={n.text ?? ""}
+                    defaultValue={shownText(n.text)}
                     onPointerDown={(e) => e.stopPropagation()}
-                    onBlur={(e) => {
+                    onFocus={(e) => {
+                      box.current = { el: e.currentTarget, id: n.id, at: e.currentTarget.value };
+                    }}
+                    onBlur={() => {
+                      commitBox();
+                      box.current = null;
                       setEditing(null);
-                      if (e.target.value !== (n.text ?? "")) commit(setText(canvas, n.id, e.target.value));
                     }}
                   />
                 )}
@@ -155,16 +179,21 @@ export function CanvasFileView({
                   <div className="docs-canvas-text" dangerouslySetInnerHTML={{ __html: html.get(n.id) ?? "" }} />
                 )}
                 {n.type === "file" && (
-                  <button className="docs-canvas-open" onClick={() => n.file && useDocsStore.getState().open(n.file, null, { newTab: true })}>
-                    {n.file}
+                  <button
+                    className="docs-canvas-open"
+                    onClick={() => shownText(n.file) && useDocsStore.getState().open(shownText(n.file), null, { newTab: true })}
+                  >
+                    {shownText(n.file)}
                   </button>
                 )}
                 {n.type === "link" && (
                   <button
                     className="docs-canvas-open"
-                    onClick={() => n.url && invoke("open_external", { url: n.url }).catch((err) => tellCouldNot("open that link", err))}
+                    onClick={() =>
+                      shownText(n.url) && invoke("open_external", { url: shownText(n.url) }).catch((err) => tellCouldNot("open that link", err))
+                    }
                   >
-                    {n.url ? hostOf(n.url) : "link"}
+                    {shownText(n.url) ? hostOf(shownText(n.url)) : "link"}
                   </button>
                 )}
               </div>

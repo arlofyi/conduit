@@ -1738,3 +1738,31 @@ button.docs-mode:hover {
   padding: 3px 6px;
   white-space: nowrap;
 }
+
+/* A PDF, Word or Excel view scrolls itself: the reader gives it the whole height instead of
+   scrolling it, or its own scroller is as tall as its content and never moves. */
+.docs-reader-scroll.docs-reader-fill {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.docs-reader-scroll.docs-reader-fill > * {
+  max-width: none;
+  width: 100%;
+}
+.docs-reader-fill > .docs-pdf,
+.docs-reader-fill > .docs-office {
+  flex: 1;
+  min-height: 0;
+}
+.docs-office > .docs-csv {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.docs-csv-grid textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+}

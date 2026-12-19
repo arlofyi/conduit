@@ -29,6 +29,8 @@ import { CSV_EDIT_MAX_BYTES, CsvView } from "./viewers/CsvView";
 import { readOnlyReason } from "./viewers/editable";
 import { canEdit as canvasCanEdit } from "./viewers/canvas";
 import { CanvasFileView } from "./viewers/CanvasFileView";
+import { survivesEditor } from "./editor/textCodec";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 
 type WriteOutcome = { kind: "saved"; mtimeMs: number; size: number } | { kind: "conflict"; mtimeMs: number; size: number } | { kind: "missing" };
 
@@ -102,6 +104,19 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
   const kind = fileKind(path);
   const textViewer = kind === "csv" || kind === "canvas";
   const [readOnly, setReadOnly] = useState<string | null>(null);
+  // Moves on every reload from disk, so a viewer is drawn again from the new text even when
+  // that text equals the last one it was given (its own edits must not survive "Load theirs").
+  const [viewerKey, setViewerKey] = useState(0);
+  // A viewer's edit typed but not yet committed (a focused cell): committed before any save,
+  // since closing a tab fires no blur.
+  const commitPending = useRef<(() => void) | null>(null);
+  const viewerReadOnly = (p: string, fileText: string) =>
+    readOnlyReason(p, fileText, {
+      faithful:
+        survivesEditor(fileText) &&
+        (kind === "csv" ? csvCanEdit(fileText, /\.tsv$/i.test(p) ? "\t" : undefined) : canvasCanEdit(fileText)),
+      tooLarge: fileText.length > CSV_EDIT_MAX_BYTES,
+    });
 
   // Read at use, so decorations and completion always see the current index and note.
   const ctx = useRef<() => PreviewContext>(() => ({
@@ -167,6 +182,7 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
   }, [save]);
 
   const flush = useCallback(async () => {
+    commitPending.current?.();
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = null;
     await save();
@@ -197,14 +213,7 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
         }
         const buffer = openBuffer(path, read.text, { mtimeMs: read.mtimeMs, size: read.size });
         bufferRef.current = buffer;
-        if (textViewer) {
-          setReadOnly(
-            readOnlyReason(path, read.text, {
-              faithful: kind === "csv" ? csvCanEdit(read.text, /\.tsv$/i.test(path) ? "\t" : undefined) : canvasCanEdit(read.text),
-              tooLarge: read.text.length > CSV_EDIT_MAX_BYTES,
-            }),
-          );
-        }
+        if (textViewer) setReadOnly(viewerReadOnly(path, read.text));
         setReadingText(buffer.savedDoc);
         const view = viewRef.current;
         if (view) view.setState(makeState(buffer.savedDoc));
@@ -414,6 +423,8 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
     const target = view.state.doc.line(Math.min(line, view.state.doc.lines));
     view.dispatch({ selection: { anchor: target.from } });
     setReadingText(next.savedDoc);
+    if (textViewer) setReadOnly(viewerReadOnly(pathRef.current, fileText));
+    setViewerKey((k) => k + 1);
     setConflict(null);
   };
 
@@ -507,17 +518,30 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
       {load.state === "loading" && <p className="docs-notice docs-editor-note">Opening…</p>}
       {load.state === "error" && <p className="docs-notice docs-editor-note">{load.message}</p>}
       {load.state === "other" && <NoteReader path={path} />}
-      {editing && textViewer && kind === "csv" && (
-        <CsvView
-          text={readingText}
-          tsv={/\.tsv$/i.test(path)}
-          readOnly={readOnly !== null}
-          readOnlyReason={readOnly}
-          onEdit={replaceDoc}
-        />
-      )}
-      {editing && textViewer && kind === "canvas" && (
-        <CanvasFileView path={path} text={readingText} readOnly={readOnly !== null} readOnlyReason={readOnly} onEdit={replaceDoc} />
+      {editing && textViewer && (
+        <ErrorBoundary name="docs:viewer" variant="panel">
+          {kind === "csv" ? (
+            <CsvView
+              key={`${path}:${viewerKey}`}
+              text={readingText}
+              tsv={/\.tsv$/i.test(path)}
+              readOnly={readOnly !== null}
+              readOnlyReason={readOnly}
+              onEdit={replaceDoc}
+              pendingRef={commitPending}
+            />
+          ) : (
+            <CanvasFileView
+              key={`${path}:${viewerKey}`}
+              path={path}
+              text={readingText}
+              readOnly={readOnly !== null}
+              readOnlyReason={readOnly}
+              onEdit={replaceDoc}
+              pendingRef={commitPending}
+            />
+          )}
+        </ErrorBoundary>
       )}
       {editing && !textViewer && mode === "reading" && <NoteReader path={path} text={readingText} />}
       <div

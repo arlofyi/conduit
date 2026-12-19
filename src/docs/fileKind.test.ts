@@ -27,3 +27,17 @@ describe("fileKind", () => {
     }
   });
 });
+
+import { readerView } from "./fileKind";
+
+describe("readerView", () => {
+  it("a CSV or canvas the editor could not open as text gets a sentence and a button", () => {
+    expect(readerView("data.csv")).toBe("other");
+    expect(readerView("board.canvas")).toBe("other");
+    expect(readerView("old.doc")).toBe("other");
+    expect(readerView("a.pdf")).toBe("pdf");
+    expect(readerView("a.mp3")).toBe("media");
+    expect(readerView("a.png")).toBe("image");
+    expect(readerView("a.md")).toBe("note");
+  });
+});

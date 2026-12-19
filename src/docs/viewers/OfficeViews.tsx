@@ -64,14 +64,15 @@ export function DocxView({ path }: { path: string }) {
     void import("docx-preview")
       .then(async ({ renderAsync }) => {
         const body = document.createElement("div");
-        await renderAsync(blob, body, document.createElement("div"), {
+        const styles = document.createElement("div");
+        await renderAsync(blob, body, styles, {
           inWrapper: false,
           useBase64URL: true,
           renderHeaders: true,
           renderFooters: true,
           experimental: false,
         });
-        if (live) setHtml(docxHtml(body.innerHTML));
+        if (live) setHtml(docxHtml(body.innerHTML, styles.textContent ?? ""));
       })
       .catch(() => live && setFailed(true));
     return () => {

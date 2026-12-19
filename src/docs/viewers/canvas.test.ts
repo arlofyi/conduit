@@ -56,3 +56,37 @@ describe("canvas", () => {
     expect(colorOf(undefined)).toBeNull();
   });
 });
+
+import { pressStartsDrag, shownText } from "./canvas";
+
+// The layout Obsidian itself writes (one node per line, no spaces, no final line break).
+const written =
+  '{\n\t"nodes":[\n\t\t{"id":"754a8ef995f366bc","type":"group","x":-300,"y":-460,"width":610,"height":200,"label":"JSON Canvas"},\n\t\t{"id":"59e896bc8da20699","type":"text","text":"Learn more","x":40,"y":-440,"width":250,"height":160}\n\t],\n\t"edges":[\n\t\t{"id":"6fa11ab87f90b8af","fromNode":"754a8ef995f366bc","fromSide":"right","toNode":"59e896bc8da20699","toSide":"left"}\n\t]\n}';
+
+describe("canvas as Obsidian writes it", () => {
+  it("is editable and keeps its layout after an edit", () => {
+    expect(canEdit(written)).toBe(true);
+    const c = parseCanvasFile(written)!;
+    expect(serializeCanvasFile(c)).toBe(written);
+    const moved = serializeCanvasFile(moveNode(c, "59e896bc8da20699", 50, -440));
+    const diff = moved.split("\n").filter((l, i) => l !== written.split("\n")[i]);
+    expect(diff).toEqual(['\t\t{"id":"59e896bc8da20699","type":"text","text":"Learn more","x":50,"y":-440,"width":250,"height":160}']);
+    expect(canEdit('{\n\t"nodes":[],\n\t"edges":[]\n}')).toBe(true);
+  });
+
+  it("a wrong-typed field is drawn as text or nothing, never thrown", () => {
+    expect(shownText("hi")).toBe("hi");
+    expect(shownText(5)).toBe("5");
+    expect(shownText({ a: 1 })).toBe("");
+    expect(shownText(undefined)).toBe("");
+  });
+
+  it("a press on a button, link or text box does not start a drag", () => {
+    const at = (hit: string | null) => ({ closest: (sel: string) => (hit && sel.includes(hit) ? {} : null) });
+    expect(pressStartsDrag(at(null))).toBe(true);
+    expect(pressStartsDrag(at("button"))).toBe(false);
+    expect(pressStartsDrag(at("a"))).toBe(false);
+    expect(pressStartsDrag(at("textarea"))).toBe(false);
+    expect(pressStartsDrag(null)).toBe(true);
+  });
+});

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
-import { addColumn, addRow, parseCsv, serializeCsv, setCell, type Csv } from "./csv";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
+import { addColumn, addRow, cellEditor, parseCsv, serializeCsv, setCell, type Csv } from "./csv";
 
 /** The most a grid edits; past these it is shown read-only (decision 9). */
 export const CSV_EDIT_MAX_BYTES = 2 * 1024 * 1024;
@@ -17,12 +17,15 @@ export function CsvView({
   readOnly,
   readOnlyReason,
   onEdit,
+  pendingRef,
 }: {
   text: string;
   tsv: boolean;
   readOnly: boolean;
   readOnlyReason: string | null;
   onEdit: (next: string) => void;
+  /** Set to "commit what is typed in the focused cell", which the editor calls before a save. */
+  pendingRef?: MutableRefObject<(() => void) | null>;
 }) {
   const [csv, setCsv] = useState<Csv>(() => parseCsv(text, tsv ? "\t" : undefined));
   // A new text from disk (a reload) replaces the grid.
@@ -36,12 +39,33 @@ export function CsvView({
   const width = csv.rows.reduce((m, r) => Math.max(m, r.length), 0);
   const shown = csv.rows.slice(0, CSV_EDIT_MAX_ROWS);
 
-  const cellKeys = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+  // The focused cell and its text when focus arrived: a commit compares against that, never
+  // against the stored cell, which an <input> cannot hold exactly.
+  const focused = useRef<{ el: HTMLInputElement | HTMLTextAreaElement; r: number; c: number; at: string } | null>(null);
+  const csvRef = useRef(csv);
+  csvRef.current = csv;
+  const commitFocused = () => {
+    const f = focused.current;
+    if (!f || f.el.value === f.at) return;
+    const next = setCell(csvRef.current, f.r, f.c, f.el.value);
+    f.at = f.el.value;
+    commit(next);
+  };
+  useEffect(() => {
+    if (!pendingRef) return;
+    pendingRef.current = commitFocused;
+    return () => {
+      if (pendingRef.current === commitFocused) pendingRef.current = null;
+    };
+  });
+
+  const cellKeys = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    const el = e.target as HTMLInputElement | HTMLTextAreaElement;
+    // A textarea keeps Enter for a line break; ⌘/Ctrl+Enter commits it.
+    if (e.key === "Enter" && (el.tagName === "INPUT" || e.metaKey || e.ctrlKey)) el.blur();
     if (e.key === "Escape") {
-      const input = e.target as HTMLInputElement;
-      input.value = input.defaultValue;
-      input.blur();
+      if (focused.current?.el === el) el.value = focused.current.at;
+      el.blur();
     }
   };
 
@@ -57,16 +81,25 @@ export function CsvView({
                   {readOnly ? (
                     row[c] ?? ""
                   ) : (
-                    <input
-                      // Keyed by the cell's text, so a reload or another edit redraws it.
-                      key={`${r}:${c}:${row[c] ?? ""}`}
-                      defaultValue={row[c] ?? ""}
-                      aria-label={`Row ${r + 1}, column ${c + 1}`}
-                      onKeyDown={cellKeys}
-                      onBlur={(e) => {
-                        if (e.target.value !== (row[c] ?? "")) commit(setCell(csv, r, c, e.target.value));
-                      }}
-                    />
+                    (() => {
+                      const props = {
+                        defaultValue: row[c] ?? "",
+                        "aria-label": `Row ${r + 1}, column ${c + 1}`,
+                        onKeyDown: cellKeys,
+                        onFocus: (e: { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => {
+                          focused.current = { el: e.currentTarget, r, c, at: e.currentTarget.value };
+                        },
+                        onBlur: () => {
+                          commitFocused();
+                          focused.current = null;
+                        },
+                      };
+                      return cellEditor(row[c] ?? "") === "textarea" ? (
+                        <textarea rows={Math.min(6, (row[c] ?? "").split(/\r\n?|\n/).length)} {...props} />
+                      ) : (
+                        <input {...props} />
+                      );
+                    })()
                   )}
                 </td>
               ))}

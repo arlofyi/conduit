@@ -36,6 +36,8 @@ export interface CanvasFile {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   indent: string | number | undefined;
+  /** Which of the two layouts the file was in; an edit writes the same one. */
+  layout: "obsidian" | "indented";
   trailingEol: boolean;
 }
 
@@ -63,22 +65,57 @@ export function parseCanvasFile(text: string): CanvasFile | null {
   const nodes = d.nodes === undefined ? [] : d.nodes;
   const edges = d.edges === undefined ? [] : d.edges;
   if (!Array.isArray(nodes) || !Array.isArray(edges) || !nodes.every(isNode)) return null;
+  const trailingEol = text.endsWith("\n");
+  const body = trailingEol ? text.slice(0, -1) : text;
   return {
     doc: d,
     nodes: nodes as CanvasNode[],
     edges: (edges as CanvasEdge[]).filter((e) => e && typeof e.fromNode === "string" && typeof e.toNode === "string"),
     indent: detectIndent(text),
-    trailingEol: text.endsWith("\n"),
+    layout: body === obsidianLayout(d) ? "obsidian" : "indented",
+    trailingEol,
   };
 }
 
+/** The layout Obsidian writes: top-level keys one per line, each array of objects one
+ *  object per line, everything else without spaces. */
+function obsidianLayout(doc: Record<string, unknown>): string {
+  const keys = Object.keys(doc);
+  const lines = keys.map((k, i) => {
+    const v = doc[k];
+    const comma = i < keys.length - 1 ? "," : "";
+    if (Array.isArray(v) && v.length > 0) {
+      const items = v.map((x, j) => `\t\t${JSON.stringify(x)}${j < v.length - 1 ? "," : ""}`);
+      return `\t${JSON.stringify(k)}:[\n${items.join("\n")}\n\t]${comma}`;
+    }
+    return `\t${JSON.stringify(k)}:${JSON.stringify(v)}${comma}`;
+  });
+  return `{\n${lines.join("\n")}\n}`;
+}
+
 export function serializeCanvasFile(c: CanvasFile): string {
-  return JSON.stringify(c.doc, null, c.indent) + (c.trailingEol ? "\n" : "");
+  const body = c.layout === "obsidian" ? obsidianLayout(c.doc) : JSON.stringify(c.doc, null, c.indent);
+  return body + (c.trailingEol ? "\n" : "");
 }
 
 export function canEdit(text: string): boolean {
   const c = parseCanvasFile(text);
   return c !== null && serializeCanvasFile(c) === text;
+}
+
+/** A field as text to draw: a string as it is, a number as written, anything else nothing.
+ *  The file may have been written by an agent, and a wrong type must not break the page. */
+export function shownText(v: unknown): string {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return "";
+}
+
+/** A press on a control inside a node (a file or link button, a link, the text box) is a
+ *  click on that control, not the start of a drag. */
+export function pressStartsDrag(target: { closest(sel: string): unknown } | null): boolean {
+  if (!target || typeof target.closest !== "function") return true;
+  return !target.closest("button, a, textarea, input");
 }
 
 function withNode(c: CanvasFile, id: string, change: (n: Record<string, unknown>) => Record<string, unknown>): CanvasFile {
