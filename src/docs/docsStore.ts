@@ -140,6 +140,8 @@ interface DocsState {
   /** Proposals waiting for the person (`memory_proposals`). */
   proposals: Proposal[];
   changesSeen: number;
+  /** Text to add at the end of a note once its tab has loaded it (a PDF page's section). */
+  pendingInsert: { path: string; text: string } | null;
   /** The "What changed" screen shows in place of the notes. */
   whatChanged: boolean;
   loadChanges(): Promise<void>;
@@ -259,6 +261,7 @@ export const useDocsStore = create<DocsState>((set, get) => {
     localGraph: { ...DEFAULT_LOCAL },
     searchQuery: "",
     lastDiff: null,
+    pendingInsert: null,
     changes: [],
     proposals: [],
     changesSeen: 0,

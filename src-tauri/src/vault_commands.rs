@@ -373,6 +373,28 @@ pub fn opens_in_system_app(path: &str) -> bool {
         .any(|(kind, exts)| kind != "note" && exts.iter().any(|e| *e == ext))
 }
 
+/// Make a note with this text, never replacing one (the sidecar note beside a file). Never
+/// inside Conduit's generated pages.
+#[tauri::command(async)]
+pub fn vault_create_note_with(
+    path: String,
+    text: String,
+    vault: Vault,
+    app: AppHandle,
+) -> Result<String, String> {
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    if first
+        .trim_end_matches(['.', ' '])
+        .eq_ignore_ascii_case(crate::memory_vault::PAGES_DIR)
+    {
+        return Err("Conduit writes the pages under _conduit itself.".into());
+    }
+    let made =
+        vault_ops::create_note_with(&vault.root()?, &path, &text).map_err(|e| e.message())?;
+    changed(&app, &vault);
+    Ok(made)
+}
+
 /// Open a vault file in the system's default app (Word, Excel, a PDF reader, a player).
 #[tauri::command(async)]
 pub fn vault_open_in_system_app(path: String, vault: Vault) -> Result<(), String> {

@@ -27,3 +27,15 @@ export function fitWidthScale(pageWidth: number, paneWidth: number): number {
   if (pageWidth <= 0) return 1;
   return Math.min(4, Math.max(0.25, (paneWidth - 32) / pageWidth));
 }
+
+/** The page (0-based) at the top of the view: the last whose top is at or above it. */
+export function pageAt(scrollTop: number, heights: number[], gap: number): number {
+  let top = 0;
+  let at = 0;
+  for (let i = 0; i < heights.length; i++) {
+    if (top > scrollTop) break;
+    at = i;
+    top += heights[i] + gap;
+  }
+  return at;
+}

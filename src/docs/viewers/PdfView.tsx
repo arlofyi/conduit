@@ -4,7 +4,9 @@ import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import type { VaultAsset } from "../types";
 import { OpenInApp } from "./OpenInApp";
-import { fitWidthScale, pageTop, pagesToDraw } from "./pdf";
+import { fitWidthScale, pageAt, pageTop, pagesToDraw } from "./pdf";
+import { openSidecar } from "../sidecarOpen";
+import { sidecarPath } from "../sidecar";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -113,6 +115,14 @@ export function PdfView({ path, page, header }: { path: string; page: number | n
         <button className="docs-btn" onClick={() => setScale((s) => Math.min(4, s * 1.2))} aria-label="Zoom in">
           +
         </button>
+        {sidecarPath(path) && !/^_conduit\//i.test(path) && (
+          <button
+            className="docs-btn"
+            onClick={() => void openSidecar(path, pageAt(scrollRef.current?.scrollTop ?? 0, heights, GAP) + 1)}
+          >
+            Add a note for this page
+          </button>
+        )}
         <OpenInApp path={path} />
       </div>
       <div className="docs-pdf-scroll" ref={scrollRef} onScroll={update}>

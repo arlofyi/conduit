@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitWidthScale, pageTop, pagesToDraw } from "./pdf";
+import { fitWidthScale, pageAt, pageTop, pagesToDraw } from "./pdf";
 
 describe("pdf", () => {
   const heights = [800, 800, 800, 800, 800];
@@ -15,6 +15,12 @@ describe("pdf", () => {
     expect(pageTop(0, heights, 16)).toBe(0);
     expect(pageTop(2, heights, 16)).toBe(1632);
     expect(pageTop(99, heights, 16)).toBe(pageTop(4, heights, 16));
+  });
+
+  it("knows which page is at the top of the view", () => {
+    expect(pageAt(0, heights, 16)).toBe(0);
+    expect(pageAt(1700, heights, 16)).toBe(2);
+    expect(pageAt(99999, heights, 16)).toBe(4);
   });
 
   it("fits the page to the pane's width, within bounds", () => {

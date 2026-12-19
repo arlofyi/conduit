@@ -5142,6 +5142,7 @@ pub fn run() {
             memory::memory_proposal_reject,
             vault_commands::vault_status,
             vault_commands::vault_open_in_system_app,
+            vault_commands::vault_create_note_with,
             vault_commands::vault_registered,
             vault_commands::vault_attach,
             vault_commands::vault_create,

@@ -417,6 +417,16 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
     setConflict(null);
   };
 
+  // A PDF page's section asked for from its viewer (`openSidecar`): added at the end of this
+  // note through its own buffer, so the usual save writes it.
+  const pendingInsert = useDocsStore((s) => s.pendingInsert);
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || load.state !== "editing" || !pendingInsert || pendingInsert.path !== path || textViewer) return;
+    useDocsStore.setState({ pendingInsert: null });
+    view.dispatch({ changes: { from: view.state.doc.length, insert: pendingInsert.text }, userEvent: "input" });
+  }, [pendingInsert, load.state, path, textViewer]);
+
   /** A viewer's edit: its whole new text becomes the document, which schedules the save. */
   const replaceDoc = (next: string) => {
     const view = viewRef.current;
