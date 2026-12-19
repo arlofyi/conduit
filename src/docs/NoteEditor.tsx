@@ -23,6 +23,10 @@ import { renderNote } from "./reading";
 import { createResolver, type LinkResolver } from "./syntax";
 import type { Mode } from "./tabs";
 import type { NoteRead, VaultIndex } from "./types";
+import { fileKind } from "./fileKind";
+import { canEdit as csvCanEdit } from "./viewers/csv";
+import { CSV_EDIT_MAX_BYTES, CsvView } from "./viewers/CsvView";
+import { readOnlyReason } from "./viewers/editable";
 
 type WriteOutcome = { kind: "saved"; mtimeMs: number; size: number } | { kind: "conflict"; mtimeMs: number; size: number } | { kind: "missing" };
 
@@ -90,6 +94,12 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
   const hitLine = useDocsStore((s) => (s.tabs.active === tabId ? s.openLine : null));
   const openTick = useDocsStore((s) => s.openTick);
   const isNote = /\.md$/i.test(path);
+  // A file a viewer edits as text (CSV, Canvas): its text lives in this tab's buffer and
+  // hidden CodeMirror document, so saving, autosave, flushing, conflicts and outside
+  // changes work exactly as for a note (stage 5, decision 1).
+  const kind = fileKind(path);
+  const textViewer = kind === "csv" || kind === "canvas";
+  const [readOnly, setReadOnly] = useState<string | null>(null);
 
   // Read at use, so decorations and completion always see the current index and note.
   const ctx = useRef<() => PreviewContext>(() => ({
@@ -168,7 +178,7 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
     pathRef.current = path;
     setConflict(null);
     setMissing(false);
-    if (!isNote) {
+    if (!isNote && !textViewer) {
       bufferRef.current = null;
       setLoad({ state: "other" });
       return;
@@ -185,6 +195,14 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
         }
         const buffer = openBuffer(path, read.text, { mtimeMs: read.mtimeMs, size: read.size });
         bufferRef.current = buffer;
+        if (textViewer) {
+          setReadOnly(
+            readOnlyReason(path, read.text, {
+              faithful: kind === "csv" ? csvCanEdit(read.text, /\.tsv$/i.test(path) ? "\t" : undefined) : false,
+              tooLarge: read.text.length > CSV_EDIT_MAX_BYTES,
+            }),
+          );
+        }
         setReadingText(buffer.savedDoc);
         const view = viewRef.current;
         if (view) view.setState(makeState(buffer.savedDoc));
@@ -196,7 +214,7 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
     };
     // `makeState` and `flush` are stable for the life of the component.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, isNote]);
+  }, [path, isNote, textViewer]);
 
   const completions = (c: CompletionContext): CompletionResult | null => {
     const idx = useDocsStore.getState().index;
@@ -351,7 +369,7 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
   // Leaving the tab saves; coming back focuses.
   useEffect(() => {
     if (!visible) void flush();
-    else if (mode !== "reading" && load.state === "editing") {
+    else if (mode !== "reading" && load.state === "editing" && !textViewer) {
       // Never take the keyboard from a field someone is typing in: a new note opens here
       // while its name is being typed in the tree, and losing focus ends that rename.
       const active = document.activeElement;
@@ -395,6 +413,13 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
     view.dispatch({ selection: { anchor: target.from } });
     setReadingText(next.savedDoc);
     setConflict(null);
+  };
+
+  /** A viewer's edit: its whole new text becomes the document, which schedules the save. */
+  const replaceDoc = (next: string) => {
+    const view = viewRef.current;
+    if (!view || readOnly !== null) return;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: next }, userEvent: "input" });
   };
 
   const loadTheirs = async () => {
@@ -470,11 +495,20 @@ export function NoteEditor({ tabId, path, mode, visible }: { tabId: string; path
       {load.state === "loading" && <p className="docs-notice docs-editor-note">Opening…</p>}
       {load.state === "error" && <p className="docs-notice docs-editor-note">{load.message}</p>}
       {load.state === "other" && <NoteReader path={path} />}
-      {editing && mode === "reading" && <NoteReader path={path} text={readingText} />}
+      {editing && textViewer && kind === "csv" && (
+        <CsvView
+          text={readingText}
+          tsv={/\.tsv$/i.test(path)}
+          readOnly={readOnly !== null}
+          readOnlyReason={readOnly}
+          onEdit={replaceDoc}
+        />
+      )}
+      {editing && !textViewer && mode === "reading" && <NoteReader path={path} text={readingText} />}
       <div
         ref={hostRef}
         className={`docs-cm docs-cm-${mode}`}
-        style={editing && mode !== "reading" ? undefined : { display: "none" }}
+        style={editing && mode !== "reading" && !textViewer ? undefined : { display: "none" }}
       />
     </div>
   );

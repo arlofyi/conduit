@@ -46,7 +46,8 @@ export function NotePane() {
       const t = activeTab(useDocsStore.getState().tabs);
       if (!t) return;
       const key = e.key.toLowerCase();
-      if (key === "e" && graphOf(pathOf(t))) return; // a graph has no reading mode
+      // A graph, or any file that is not a note, has no reading mode.
+      if (key === "e" && (graphOf(pathOf(t)) || !/\.md$/i.test(pathOf(t)))) return;
       if (key === "e") {
         e.preventDefault();
         e.stopPropagation();

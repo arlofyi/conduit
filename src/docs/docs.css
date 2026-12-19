@@ -1573,3 +1573,33 @@ button.docs-mode:hover {
   max-width: 100%;
   margin: 24px auto;
 }
+
+/* ---------- CSV grid ---------- */
+
+.docs-csv {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 12px 16px;
+}
+.docs-csv-grid {
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.docs-csv-grid td {
+  min-width: 80px;
+  padding: 0;
+  border: 1px solid var(--border);
+}
+.docs-csv-grid input {
+  width: 100%;
+  padding: 3px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-bright);
+  font: inherit;
+}
+.docs-csv-head td,
+.docs-csv-head input {
+  font-weight: 600;
+}
