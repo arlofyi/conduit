@@ -222,9 +222,9 @@ export function Settings({
             {tab === "security" && (
               <>
                 <p className="settings-intro">
-                  Multi-agent trust boundaries. Turn on private mode to run sensitive work in a
-                  local silo that no other agent can read. Off by default; when off, every
-                  agent behaves normally.
+                  Multi-agent trust boundaries. A session marked sensitive runs in a silo no
+                  other agent can read, whether or not private mode is on. Private mode adds
+                  clearance levels; it is off by default.
                 </p>
                 <TrustPanel />
               </>

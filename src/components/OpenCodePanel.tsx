@@ -62,7 +62,6 @@ const fmtCtx = (n?: number | null) => (n ? `${Math.round(n / 1024)}k ctx` : "");
 export function OpenCodePanel() {
   const oc = useStore((s) => s.opencode);
   const keySet = useStore((s) => s.opencodeKeySet);
-  const privateMode = useStore((s) => s.privateMode);
   const loadSettings = useStore((s) => s.loadOpenCodeSettings);
   const setSettings = useStore((s) => s.setOpenCodeSettings);
   const setOpenCodeKey = useStore((s) => s.setOpenCodeKey);
@@ -475,7 +474,7 @@ export function OpenCodePanel() {
               Applied to new OpenCode sessions via an env-only config that outranks (but never
               edits) your <code>opencode.json</code>; the key lives in memory until Conduit
               quits. “Use only this endpoint” allowlists it so OpenCode can’t fall back to
-              another provider{privateMode ? " (sensitive sessions are pinned automatically, and only to a local endpoint)" : ""}.
+              another provider (sensitive sessions are pinned automatically, and only to a local endpoint).
             </p>
             {insecureRemote && (
               <p className="trust-note trust-warn">

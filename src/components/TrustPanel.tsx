@@ -28,10 +28,11 @@ export function TrustPanel() {
           onChange={(on) => void setPrivateMode(on)}
           status={
             <>
-              With private mode on, a session you mark <strong>sensitive</strong> runs in a silo: no
-              other agent can read its output (the Conductor&rsquo;s <code>fleet_peek</code> is
-              denied by design), and its terminal is never streamed to a paired phone. You read the
-              siloed session directly; only findings you explicitly share ever leave the silo.
+              A session you mark <strong>sensitive</strong> runs in a silo whether or not this is
+              on: no other agent can read its output (the Conductor&rsquo;s <code>fleet_peek</code>
+              is denied by design), and its terminal is never streamed to a paired phone. You read
+              the siloed session directly; only findings you explicitly share ever leave the silo.
+              Private mode adds clearance levels on top of that.
             </>
           }
         />

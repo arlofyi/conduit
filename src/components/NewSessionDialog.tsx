@@ -418,7 +418,7 @@ export function NewSessionDialog({
 
         <label
           className="dialog-toggle"
-          title="The same marks as the session menu's Mark sensitive, set before the session first starts: no other agent, room or phone reads it, and under private mode it stays on local endpoints."
+          title="The same marks as the session menu's Mark sensitive, set before the session first starts: no other agent, room or phone reads it, and it stays on local endpoints where its agent has one."
         >
           <input type="checkbox" checked={sensitive} onChange={(e) => setSensitive(e.target.checked)} />
           <span>Sensitive (no other agent or phone can read it)</span>

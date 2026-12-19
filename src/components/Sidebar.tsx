@@ -81,6 +81,7 @@ import { reportPluginError } from "../plugins/app/host";
 import { useRoute } from "../router/useRoute";
 import { ClaudeStatusWarning } from "./ClaudeStatusWarning";
 import { needsLabel, type NeedsKind } from "../statusRules";
+import { trustChipOf } from "../trustChip";
 
 // Collapsed projects persist as a list of project ids in localStorage — a pure
 // sidebar UI preference, mirroring conduit.sidebarWidth / conduit.topH (no backend
@@ -1617,13 +1618,12 @@ function ProjectRenameInput({
   );
 }
 
-/** Trust-boundary badge (Feature 4). Only shown while private mode is on, since the marking is
- *  inert otherwise: a lock for a siloed (confidential, unreadable-by-others) session, or a small
- *  clearance tag. */
+/** Trust-boundary badge (Feature 4): a lock for a siloed session in either mode, or a small
+ *  clearance tag while private mode is on (`trustChipOf`). */
 function TrustChip({ session }: { session: Session }) {
   const privateMode = useStore((s) => s.privateMode);
-  if (!privateMode) return null;
-  if (session.silo)
+  const kind = trustChipOf(session, privateMode);
+  if (kind === "silo")
     return (
       <span
         className="trust-chip silo"
@@ -1632,13 +1632,13 @@ function TrustChip({ session }: { session: Session }) {
         🔒
       </span>
     );
-  if (session.clearance === "confidential")
+  if (kind === "conf")
     return (
       <span className="trust-chip conf" title="Confidential clearance">
         conf
       </span>
     );
-  if (session.clearance === "internal")
+  if (kind === "internal")
     return (
       <span className="trust-chip internal" title="Internal clearance">
         int
@@ -1699,7 +1699,6 @@ function SessionContextMenu() {
   // The project whose panes are on screen -- the HOST for a cross-project split.
   const selectedProjectId = useStore((s) => s.selectedProjectId);
   const setSessionTrust = useStore((s) => s.setSessionTrust);
-  const privateMode = useStore((s) => s.privateMode);
   const accounts = useStore((s) => s.accounts);
   const setSessionAccount = useStore((s) => s.setSessionAccount);
   const missingAccounts = useStore((s) => s.missingAccounts);
@@ -1959,9 +1958,6 @@ function SessionContextMenu() {
               effort: menuSession.effort ?? null,
             },
       );
-      if (!privateMode && !siloed) {
-        pushToast("Marked sensitive. Turn on Private mode (Settings, Security) for the silo to take effect.");
-      }
     }
     closeMenu();
   };
