@@ -207,9 +207,20 @@ impl Memory {
 
     /// Record what an admitted hook post stands for. Called on the hook worker.
     pub fn record_hook(&self, facts: &SessionFacts, verb: &str, body: &Value) {
-        let Some(rec) = event_from_hook(verb, body, facts, now_ms()) else {
+        self.record_hook_as(facts, verb, body, true);
+    }
+
+    /// `record_hook`, saying whether the post proved the session's hook key. One that did
+    /// not (a session started by an older build, or an agent that posts for itself) is the
+    /// agent's claim, not Conduit's observation: `integrity: agent`, `data.unproved`.
+    pub fn record_hook_as(&self, facts: &SessionFacts, verb: &str, body: &Value, keyed: bool) {
+        let Some(mut rec) = event_from_hook(verb, body, facts, now_ms()) else {
             return;
         };
+        if !keyed {
+            rec.integrity = Integrity::Agent;
+            rec.data["unproved"] = json!(true);
+        }
         if let Some(l) = self.session_ledger(facts) {
             self.append(&l, &rec);
         }
@@ -220,8 +231,8 @@ impl Memory {
 
     /// `record_hook`, then a look for new commits at every turn and session boundary. Git
     /// runs on its own thread, never the hook worker.
-    pub fn on_hook(self: &Arc<Self>, facts: SessionFacts, verb: &str, body: &Value) {
-        self.record_hook(&facts, verb, body);
+    pub fn on_hook(self: &Arc<Self>, facts: SessionFacts, verb: &str, body: &Value, keyed: bool) {
+        self.record_hook_as(&facts, verb, body, keyed);
         if scans_for_commits(verb) {
             self.scan_soon(facts);
         }
@@ -666,7 +677,7 @@ mod tests {
     use super::*;
     use crate::memory_record::test_abs;
     use crate::memory_record::Commit;
-    use crate::memory_store::{Query, Record};
+    use crate::memory_store::{Integrity, Query, Record};
     use serde_json::json;
 
     fn tmp() -> PathBuf {
@@ -776,6 +787,22 @@ mod tests {
         // Switching a project off in docs.json reaches memory at once (review I5).
         std::fs::write(d.join("docs.json"), r#"{"vaultPath":"/v"}"#).unwrap();
         assert!(!m.settings().project_may_read(&Scope::Global, "p1"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_unkeyed_post_is_recorded_as_the_agents_claim() {
+        // Review I4: a post that did not prove the session's hook key is not Conduit's own
+        // observation; it ranks as an agent's word.
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let f = facts("s1", false);
+        m.record_hook_as(&f, "tooluse", &edit(&test_abs("/home/u/app/a.rs")), false);
+        m.record_hook_as(&f, "tooluse", &edit(&test_abs("/home/u/app/b.rs")), true);
+        let recs = all(&m.ledger(&Scope::Project("p1".into()), false).unwrap());
+        assert_eq!(recs[1].integrity, Integrity::Agent);
+        assert_eq!(recs[1].data["unproved"], true);
+        assert_eq!(recs[0].integrity, Integrity::System);
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -27,6 +27,19 @@ pub struct SessionFacts {
     pub private_shares_checkout: bool,
 }
 
+/// The most characters a string from a hook body keeps (a model name, a subagent id).
+pub const HOOK_TEXT_MAX: usize = 64;
+
+/// One short line: control characters become spaces, then cut to `HOOK_TEXT_MAX`.
+fn clamp(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(HOOK_TEXT_MAX)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 /// Tools whose call changes a file.
 const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
@@ -103,13 +116,13 @@ pub fn event_from_hook(
         .and_then(Value::as_str)
         .filter(|a| !a.is_empty())
     {
-        data["agentId"] = json!(a);
+        data["agentId"] = json!(clamp(a));
     }
     let mut rec = match verb {
         "sessionstart" => {
             data["worktree"] = json!(facts.worktree.is_some());
             if let Some(m) = body.get("model").and_then(Value::as_str) {
-                data["model"] = json!(m);
+                data["model"] = json!(clamp(m));
             }
             base("session.started", facts, now_ms, data)
         }
@@ -327,6 +340,17 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn strings_a_hook_body_carries_are_clamped_to_one_short_line() {
+        let long = format!("{}\nsecond line", "m".repeat(500));
+        let body = json!({"model": long, "agent_id": long});
+        let r = event_from_hook("sessionstart", &body, &facts(), 1).unwrap();
+        let model = r.data["model"].as_str().unwrap();
+        assert!(model.chars().count() <= HOOK_TEXT_MAX && !model.contains('\n'));
+        let agent = r.data["agentId"].as_str().unwrap();
+        assert!(agent.chars().count() <= HOOK_TEXT_MAX && !agent.contains('\n'));
     }
 
     #[test]

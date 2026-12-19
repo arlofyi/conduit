@@ -592,7 +592,7 @@ pub fn start(
                 app.try_state::<Arc<crate::memory::Memory>>(),
                 store.memory_facts(&session),
             ) {
-                memory.on_hook(facts, &event, &parsed);
+                memory.on_hook(facts, &event, &parsed, keyed);
             }
 
             // SPEC-A Tier 2 / SPEC-F (shared hook-channel infra): `result`/`note` are

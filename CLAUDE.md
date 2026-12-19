@@ -483,6 +483,23 @@ work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineD
   one wikilink is a link with `via` set, on the frontmatter line that holds it, so a rename
   rewrites it (`a_rename_rewrites_a_link_stored_as_a_property`). Cases are under
   `properties` in `vault_syntax_cases.json`.
+- **In stage 1 the global scope follows `docs.json` at every read** (`MemorySettings::with_docs`,
+  `a_vault_attached_after_memory_json_exists_is_recorded`): Docs and Settings write
+  `docs.json`, so its vault and project switches are the live source; `memory.json`'s copy
+  of `global` is overridden. Stage 2 makes `memory.json` the owner.
+- **A shared session records no commits when a private session of the project runs in the
+  same folder** (`SessionFacts::private_shares_checkout`): its branch head would carry the
+  private session's subjects and file names into the project ledger.
+- **The last head seen per session is kept in `memory/heads.json`**, and every turn end,
+  failure, session end and session start looks for new commits (`scans_for_commits`);
+  Antigravity's idle status ticks look too, throttled (`scan_soon`).
+- **A hook post that did not prove the session's key is recorded as the agent's claim**
+  (`integrity: agent`, `data.unproved`), and strings from a hook body are clamped to one
+  line of `HOOK_TEXT_MAX`.
+- Two access rulings stage 2 must keep in mind: a caller with no project (a root chat, a
+  hired agent) is not held to a global or profile scope's project list, which names
+  projects only; and `decide` lets a `Person` read any usable scope, so the window must
+  pass only the active profile's scopes.
 - Stage-2 APIs that nothing calls yet carry `#[allow(dead_code)]` with a note; remove the
   attribute when the caller lands.
 
