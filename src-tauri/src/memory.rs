@@ -51,6 +51,28 @@ pub struct Memory {
 impl Memory {
     pub fn new(data_dir: PathBuf) -> Memory {
         let settings = SettingsFile::at(data_dir.join("memory.json"));
+        // A memory.json written before it owned the global scope (stage 1) may name no vault
+        // while docs.json does: adopt docs.json's vault and project grants once.
+        if settings
+            .get()
+            .scopes
+            .get(&Scope::Global.key())
+            .and_then(|g| g.vault_path.as_ref())
+            .is_none()
+        {
+            let docs = std::fs::read(data_dir.join("docs.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<crate::vault::DocsConfig>(&b).ok())
+                .unwrap_or_default();
+            if let Some(global) = MemorySettings::from_docs(&docs)
+                .scopes
+                .remove(&Scope::Global.key())
+            {
+                let _ = settings.update(|s| {
+                    s.scopes.insert(Scope::Global.key(), global);
+                });
+            }
+        }
         let heads = std::fs::read(data_dir.join("memory").join("heads.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -66,20 +88,68 @@ impl Memory {
         }
     }
 
-    /// The settings in force: `memory.json`, with the global scope following `docs.json`
-    /// (`MemorySettings::with_docs`).
+    /// The settings in force (`memory.json`, which owns every scope from stage 2; Docs
+    /// keeps it in step through `set_global_vault` and `set_global_readers`).
     pub fn settings(&self) -> MemorySettings {
-        let docs = std::fs::read(self.data_dir.join("docs.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<crate::vault::DocsConfig>(&b).ok())
-            .unwrap_or_default();
-        self.settings.get().with_docs(&docs)
+        self.settings.get()
+    }
+
+    /// Docs attached or created the global vault: point the global scope at it. A person who
+    /// switched global memory off keeps it off.
+    pub fn set_global_vault(&self, path: &str, created: bool) {
+        let r = self.settings.update(|s| {
+            let g = s.scopes.entry(Scope::Global.key()).or_default();
+            g.vault_path = Some(path.to_string());
+            g.created = created;
+            if g.on != Some(false) {
+                g.on = Some(true);
+            }
+        });
+        if let Err(e) = r {
+            crate::diag::warn("memory", format!("could not record the vault: {e}"));
+        }
+    }
+
+    /// `set_global_vault` only when the global scope names no vault yet.
+    pub fn adopt_global_vault(&self, path: &str) {
+        let named = self
+            .settings()
+            .scopes
+            .get(&Scope::Global.key())
+            .and_then(|g| g.vault_path.clone());
+        if named.is_none() {
+            self.set_global_vault(path, false);
+        }
+    }
+
+    /// Settings → Docs changed which projects may read the notes: the global scope's readers.
+    pub fn set_global_readers(&self, access: &crate::docs_access::AgentAccess) {
+        let r = self.settings.update(|s| {
+            let g = s.scopes.entry(Scope::Global.key()).or_default();
+            g.readers.all_projects = access.all_projects;
+            g.readers.project_ids = access.project_ids.clone();
+        });
+        if let Err(e) = r {
+            crate::diag::warn("memory", format!("could not record the readers: {e}"));
+        }
+    }
+
+    /// A scope's vault and pages folders, created (0700) when Conduit owns them.
+    pub fn vault(&self, scope: &Scope, sealed: bool) -> Option<crate::memory_vault::ScopeVault> {
+        let v = crate::memory_vault::scope_vault(&self.data_dir, &self.settings(), scope, sealed)?;
+        if v.kind == crate::memory_vault::VaultKind::Created && v.root.starts_with(&self.data_dir) {
+            crate::memory_store::private_dir(&v.root).ok()?;
+        }
+        if v.pages_root.starts_with(&self.data_dir) {
+            crate::memory_store::private_dir(&v.pages_root).ok()?;
+        }
+        Some(v)
     }
 
     /// Point the global scope at a vault the way Docs does, through `docs.json`.
     #[cfg(test)]
     pub fn turn_global_on_for_test(&self) {
-        std::fs::write(self.data_dir.join("docs.json"), r#"{"vaultPath":"/v"}"#).unwrap();
+        self.set_global_vault("/v", false);
     }
 
     #[allow(dead_code)] // Settings for memory arrive in stage 2; tests use it now.
@@ -776,17 +846,17 @@ mod tests {
         assert!(d.join("memory.json").exists());
         m.record_vault_write("chat: R", "vault_write", "a.md", Some(b"old"), b"new");
         assert!(m.changes(None).is_empty());
-        std::fs::write(
-            d.join("docs.json"),
-            r#"{"vaultPath":"/v","agents":{"projectIds":["p1"]}}"#,
-        )
-        .unwrap();
+        // Docs attaches a vault (vault_attach calls this), then grants a project.
+        m.set_global_vault("/v", false);
+        m.set_global_readers(&crate::docs_access::AgentAccess {
+            project_ids: vec!["p1".into()],
+            ..Default::default()
+        });
         m.record_vault_write("chat: R", "vault_write", "a.md", Some(b"old"), b"new");
         assert_eq!(m.changes(None).len(), 1);
-        let s = m.settings();
-        assert!(s.project_may_read(&Scope::Global, "p1"));
-        // Switching a project off in docs.json reaches memory at once (review I5).
-        std::fs::write(d.join("docs.json"), r#"{"vaultPath":"/v"}"#).unwrap();
+        assert!(m.settings().project_may_read(&Scope::Global, "p1"));
+        // Switching the project off reaches memory at once (review I5).
+        m.set_global_readers(&Default::default());
         assert!(!m.settings().project_may_read(&Scope::Global, "p1"));
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -804,6 +874,30 @@ mod tests {
         assert_eq!(recs[1].integrity, Integrity::Agent);
         assert_eq!(recs[1].data["unproved"], true);
         assert_eq!(recs[0].integrity, Integrity::System);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn attaching_the_docs_vault_points_the_global_scope_at_it() {
+        let d = tmp();
+        // A docs.json from before memory.json existed is adopted at the first start.
+        std::fs::write(d.join("docs.json"), r#"{"vaultPath":"/old"}"#).unwrap();
+        let m = Memory::new(d.clone());
+        let v = m.vault(&Scope::Global, false).unwrap();
+        assert_eq!(v.root, std::path::Path::new("/old"));
+        m.set_global_vault("/notes", true);
+        let v = m.vault(&Scope::Global, false).unwrap();
+        assert_eq!(v.root, std::path::Path::new("/notes"));
+        assert_eq!(v.kind, crate::memory_vault::VaultKind::Created);
+        // A person who switched global memory off keeps it off.
+        m.settings_file()
+            .update(|s| s.scopes.get_mut("global").unwrap().on = Some(false))
+            .unwrap();
+        m.set_global_vault("/other", false);
+        assert!(!m.settings().is_on(&Scope::Global));
+        // A project's own vault is made in the data folder, 0700.
+        let p = m.vault(&Scope::Project("p1".into()), false).unwrap();
+        assert!(p.root.is_dir() && p.root.starts_with(&d));
         let _ = std::fs::remove_dir_all(&d);
     }
 

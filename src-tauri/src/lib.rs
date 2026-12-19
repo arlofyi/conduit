@@ -73,6 +73,7 @@ mod memory_record;
 mod memory_scope;
 mod memory_settings;
 mod memory_store;
+mod memory_vault;
 mod menu;
 mod mobile_devices;
 mod notify;

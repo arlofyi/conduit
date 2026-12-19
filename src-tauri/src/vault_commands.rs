@@ -24,8 +24,13 @@ fn changed(app: &AppHandle, vault: &VaultState) {
 }
 
 #[tauri::command(async)]
-pub fn vault_status(vault: Vault) -> VaultStatus {
-    vault.status()
+pub fn vault_status(vault: Vault, memory: State<Arc<crate::memory::Memory>>) -> VaultStatus {
+    let status = vault.status();
+    // `status` can adopt a registered vault for a person who had none: memory follows.
+    if let VaultStatus::Attached { path, .. } = &status {
+        memory.adopt_global_vault(path);
+    }
+    status
 }
 
 #[tauri::command(async)]
@@ -34,15 +39,31 @@ pub fn vault_registered() -> Vec<RegisteredVault> {
 }
 
 #[tauri::command(async)]
-pub fn vault_attach(path: String, vault: Vault, app: AppHandle) -> Result<VaultStatus, String> {
+pub fn vault_attach(
+    path: String,
+    vault: Vault,
+    memory: State<Arc<crate::memory::Memory>>,
+    app: AppHandle,
+) -> Result<VaultStatus, String> {
     let status = vault.attach(&path)?;
+    if let VaultStatus::Attached { path, .. } = &status {
+        memory.set_global_vault(path, false);
+    }
     let _ = app.emit("vault-changed", Diff::default());
     Ok(status)
 }
 
 #[tauri::command(async)]
-pub fn vault_create(path: String, vault: Vault, app: AppHandle) -> Result<VaultStatus, String> {
+pub fn vault_create(
+    path: String,
+    vault: Vault,
+    memory: State<Arc<crate::memory::Memory>>,
+    app: AppHandle,
+) -> Result<VaultStatus, String> {
     let status = vault.create(&path)?;
+    if let VaultStatus::Attached { path, .. } = &status {
+        memory.set_global_vault(path, true);
+    }
     let _ = app.emit("vault-changed", Diff::default());
     Ok(status)
 }
@@ -67,8 +88,10 @@ pub fn vault_agent_access(vault: Vault) -> crate::docs_access::AgentAccess {
 pub fn vault_set_agent_access(
     access: crate::docs_access::AgentAccess,
     vault: Vault,
+    memory: State<Arc<crate::memory::Memory>>,
 ) -> Result<(), String> {
     let hired = access.hired_agents;
+    memory.set_global_readers(&access);
     vault.set_agent_access(access)?;
     // The hired agents' engine reads what it may do from its endpoint file.
     crate::docs_mcp::publish_endpoint(&crate::store::data_dir(), hired);

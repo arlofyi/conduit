@@ -33,6 +33,10 @@ pub struct ScopeSettings {
     pub readers: Readers,
     /// Routine promotions into this scope are accepted without asking (stage 2).
     pub auto_accept: bool,
+    /// "Write Conduit's pages into this vault", for a folder the person attached.
+    pub write_pages: bool,
+    /// The vault folder was made by Conduit (Docs' "create"), so its pages go in at once.
+    pub created: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -62,23 +66,6 @@ impl MemorySettings {
         }
     }
 
-    /// These settings with the global scope taken from `docs.json` as it is now. In stage 1
-    /// `docs.json` is the live source for the global vault and its project switches (Docs
-    /// and Settings write it), so the global scope follows it at every read instead of the
-    /// one-time copy the migration made.
-    pub fn with_docs(mut self, docs: &DocsConfig) -> MemorySettings {
-        let key = Scope::Global.key();
-        match MemorySettings::from_docs(docs).scopes.remove(&key) {
-            Some(global) => {
-                self.scopes.insert(key, global);
-            }
-            None => {
-                self.scopes.remove(&key);
-            }
-        }
-        self
-    }
-
     /// Today's single vault becomes the global scope, switched on, and its per-project
     /// switches become the projects that may read it. Nobody gains or loses read access.
     pub fn from_docs(docs: &DocsConfig) -> MemorySettings {
@@ -94,6 +81,8 @@ impl MemorySettings {
                         project_ids: docs.agents.project_ids.clone(),
                     },
                     auto_accept: false,
+                    write_pages: false,
+                    created: docs.created,
                 },
             );
         }
