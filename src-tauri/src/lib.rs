@@ -68,6 +68,7 @@ mod local_ports;
 mod machines;
 mod machines_mcp;
 mod menu;
+mod memory_scope;
 mod mobile_devices;
 mod notify;
 mod openrouter_usage;
