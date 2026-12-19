@@ -19,6 +19,7 @@ export type SettingsTab =
   | "orchestration"
   | "formatting"
   | "docs"
+  | "memory"
   | "security"
   | "privacy"
   | "plugins"
@@ -127,6 +128,12 @@ export const SECTIONS: readonly SettingsSection[] = [
     label: "Docs",
     group: "Editor",
     keywords: "obsidian vault notes markdown folder wikilinks graph agents access tools read write hired agents rooms restore recent writes change vault",
+  },
+  {
+    id: "memory",
+    label: "Memory",
+    group: "Privacy & security",
+    keywords: "memory ledger scopes project profile global vault folder pages conduit promotion proposals auto accept readers size record",
   },
   {
     id: "security",

@@ -90,6 +90,43 @@ impl MemorySettings {
     }
 }
 
+/// A change to one scope's settings from Settings → Memory: only the fields given change.
+/// `clear_vault_path` goes back to Conduit's own folder (it cannot be said with an Option).
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ScopePatch {
+    pub on: Option<bool>,
+    pub vault_path: Option<String>,
+    pub clear_vault_path: bool,
+    pub write_pages: Option<bool>,
+    pub auto_accept: Option<bool>,
+    pub readers: Option<Readers>,
+}
+
+pub fn apply_patch(s: &mut ScopeSettings, p: &ScopePatch) {
+    if let Some(on) = p.on {
+        s.on = Some(on);
+    }
+    if p.clear_vault_path {
+        s.vault_path = None;
+        s.created = false;
+        s.write_pages = false;
+    }
+    if let Some(path) = p.vault_path.as_ref().filter(|v| !v.trim().is_empty()) {
+        s.vault_path = Some(path.clone());
+        s.created = false;
+    }
+    if let Some(w) = p.write_pages {
+        s.write_pages = w;
+    }
+    if let Some(a) = p.auto_accept {
+        s.auto_accept = a;
+    }
+    if let Some(r) = &p.readers {
+        s.readers = r.clone();
+    }
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -196,6 +233,69 @@ mod tests {
         let d = std::env::temp_dir().join(format!("memset-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn set_scope_changes_only_the_fields_given() {
+        let mut s = ScopeSettings {
+            on: Some(true),
+            vault_path: Some("/v".into()),
+            auto_accept: true,
+            ..Default::default()
+        };
+        apply_patch(
+            &mut s,
+            &ScopePatch {
+                write_pages: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(s.vault_path.as_deref(), Some("/v"));
+        assert!(s.auto_accept && s.write_pages && s.on == Some(true));
+        apply_patch(
+            &mut s,
+            &ScopePatch {
+                on: Some(false),
+                readers: Some(Readers {
+                    all_projects: false,
+                    project_ids: vec!["p".into()],
+                }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(s.on, Some(false));
+        assert_eq!(s.readers.project_ids, vec!["p".to_string()]);
+    }
+
+    #[test]
+    fn clearing_the_vault_path_clears_it() {
+        let mut s = ScopeSettings {
+            vault_path: Some("/v".into()),
+            created: true,
+            write_pages: true,
+            ..Default::default()
+        };
+        apply_patch(
+            &mut s,
+            &ScopePatch {
+                clear_vault_path: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(s.vault_path, None);
+        assert!(!s.created && !s.write_pages);
+        apply_patch(
+            &mut s,
+            &ScopePatch {
+                vault_path: Some("/new".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(s.vault_path.as_deref(), Some("/new"));
+        assert!(
+            !s.created,
+            "a folder the person picks is attached, not created"
+        );
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { MemorySettings } from "./MemorySettings";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { CloseIcon, SearchIcon } from "./Icons";
 import {
@@ -217,6 +218,16 @@ export function Settings({
                   Docs opens your Obsidian vault: a folder of plain markdown notes you own.
                 </p>
                 <DocsSettings />
+              </>
+            )}
+            {tab === "memory" && (
+              <>
+                <p className="settings-intro">
+                  What Conduit remembers, per scope: a session, its project, the project&rsquo;s
+                  profile, and your notes. Agents record into their own session; wider scopes
+                  receive only what you accept.
+                </p>
+                <MemorySettings />
               </>
             )}
             {tab === "security" && (

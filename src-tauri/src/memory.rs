@@ -890,6 +890,108 @@ pub fn memory_proposal_texts(
     }
 }
 
+/// One scope as Settings → Memory shows it.
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeView {
+    pub scope: String,
+    pub label: String,
+    pub on: bool,
+    pub vault_path: Option<String>,
+    pub write_pages: bool,
+    pub created: bool,
+    pub auto_accept: bool,
+    pub readers: crate::memory_settings::Readers,
+    pub bytes: u64,
+    /// Absolute: the folder that holds `_conduit/`.
+    pub pages_folder: Option<String>,
+    pub vault_folder: Option<String>,
+}
+
+/// Every scope the person has: global, each profile, each project.
+#[tauri::command(async)]
+pub fn memory_settings(memory: MemoryState, store: StoreState) -> Vec<ScopeView> {
+    let settings = memory.settings();
+    let mut scopes: Vec<(Scope, String)> = vec![(Scope::Global, "Your notes (global)".into())];
+    scopes.push((
+        Scope::Profile(crate::memory_scope::DEFAULT_PROFILE.into()),
+        "Default profile".into(),
+    ));
+    for p in store.list_profiles() {
+        scopes.push((Scope::Profile(p.id.clone()), format!("Profile {}", p.name)));
+    }
+    for p in store.list() {
+        scopes.push((Scope::Project(p.id.clone()), p.name.clone()));
+    }
+    scopes
+        .into_iter()
+        .map(|(scope, label)| {
+            let stored = settings
+                .scopes
+                .get(&scope.key())
+                .cloned()
+                .unwrap_or_default();
+            let v = crate::memory_vault::scope_vault(&memory.data_dir, &settings, &scope, false);
+            let bytes = scope
+                .dir_name()
+                .map(|d| dir_bytes(&memory.data_dir.join("memory/scopes").join(d)))
+                .unwrap_or(0);
+            ScopeView {
+                scope: scope.key(),
+                label,
+                on: settings.is_on(&scope),
+                vault_path: stored.vault_path,
+                write_pages: stored.write_pages,
+                created: stored.created,
+                auto_accept: stored.auto_accept,
+                readers: stored.readers,
+                bytes,
+                pages_folder: v
+                    .as_ref()
+                    .map(|v| v.pages_root.to_string_lossy().into_owned()),
+                vault_folder: v.as_ref().map(|v| v.root.to_string_lossy().into_owned()),
+            }
+        })
+        .collect()
+}
+
+/// Change one scope's settings. The global scope's folder is also the Docs vault, so
+/// changing it re-points Docs (and `docs.json`); its readers are Settings → Docs's project
+/// switches too, so they are written there as well.
+#[tauri::command(async)]
+pub fn memory_set_scope(
+    scope: String,
+    patch: crate::memory_settings::ScopePatch,
+    memory: MemoryState,
+    vault: tauri::State<Arc<crate::vault_watch::VaultState>>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    let scope = Scope::parse(&scope)
+        .filter(|s| s.dir_name().is_some() && !matches!(s, Scope::Session(_)))
+        .ok_or("There is no such memory.")?;
+    memory.settings.update(|s| {
+        let entry = s.scopes.entry(scope.key()).or_default();
+        crate::memory_settings::apply_patch(entry, &patch);
+    })?;
+    if scope == Scope::Global {
+        if patch.vault_path.is_some() || patch.clear_vault_path {
+            if let Some(v) = memory.vault(&Scope::Global, false) {
+                vault.attach(&v.root.to_string_lossy())?;
+                let _ = app.emit("vault-changed", crate::vault_index::Diff::default());
+            }
+        }
+        if let Some(r) = &patch.readers {
+            let mut access = vault.agent_access();
+            access.all_projects = r.all_projects;
+            access.project_ids = r.project_ids.clone();
+            vault.set_agent_access(access)?;
+        }
+    }
+    memory.after_change(scope);
+    Ok(())
+}
+
 /// A private session with records the person may promote by hand.
 #[derive(serde::Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]

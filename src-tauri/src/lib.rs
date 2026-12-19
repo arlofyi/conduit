@@ -5121,6 +5121,8 @@ pub fn run() {
             memory::memory_change_undo,
             memory::memory_usage,
             memory::memory_proposals,
+            memory::memory_settings,
+            memory::memory_set_scope,
             memory::memory_private_sessions,
             memory::memory_private_records,
             memory::memory_promote_private,
