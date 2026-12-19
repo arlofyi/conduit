@@ -205,7 +205,8 @@ impl Memory {
         }
     }
 
-    /// Record what an admitted hook post stands for. Called on the hook worker.
+    /// `record_hook_as` for a post that proved its key: what the tests call.
+    #[cfg(test)]
     pub fn record_hook(&self, facts: &SessionFacts, verb: &str, body: &Value) {
         self.record_hook_as(facts, verb, body, true);
     }
