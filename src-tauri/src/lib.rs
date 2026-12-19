@@ -398,12 +398,16 @@ fn pty_spawn(
     // The Node probe shells out, so it's only run once the cheap gates already hold.
     let board_enabled_raw = store.board_enabled_for_session(&session_id);
     let is_claude_session = agent == crate::agent::AgentId::Claude;
-    let continuity_precheck = !shell_only && is_claude_session && board_enabled_raw;
+    // A private session (silo or local-only) never gets Continuity, so its Node probe is
+    // skipped too.
+    let private = store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id);
+    let continuity_precheck = !shell_only && is_claude_session && board_enabled_raw && !private;
     let continuity_node = continuity_precheck.then(continuity::detect_node).flatten();
     let continuity_on = continuity::continuity_enabled(
         board_enabled_raw,
         is_claude_session,
         shell_only,
+        private,
         continuity_node,
     );
     let continuity_plugin_dir: Option<String> = if continuity_on {

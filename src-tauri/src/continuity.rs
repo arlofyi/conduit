@@ -99,14 +99,22 @@ pub fn node_supports_sqlite(v: (u32, u32)) -> bool {
 }
 
 /// Continuity is enabled for a spawn iff: a board-enabled project, a real (non-shell) Claude
-/// session, and Node supports node:sqlite. Pure so it's unit-testable.
+/// session that is not private (`silo || local_only`), and Node supports node:sqlite. A
+/// private session never gets it: Continuity's database is shared by every session that
+/// loads it, so what a private session wrote there would be readable by the others. Pure so
+/// it's unit-testable.
 pub fn continuity_enabled(
     board_enabled: bool,
     is_claude: bool,
     shell_only: bool,
+    private: bool,
     node: Option<(u32, u32)>,
 ) -> bool {
-    board_enabled && is_claude && !shell_only && node.map(node_supports_sqlite).unwrap_or(false)
+    board_enabled
+        && is_claude
+        && !shell_only
+        && !private
+        && node.map(node_supports_sqlite).unwrap_or(false)
 }
 
 /// Run `node --version` and parse it; None if node is missing/unparseable. Scrubs
@@ -139,12 +147,29 @@ mod probe_tests {
     }
     #[test]
     fn continuity_gate() {
-        assert!(continuity_enabled(true, true, false, Some((22, 5))));
-        assert!(!continuity_enabled(false, true, false, Some((24, 0)))); // board off
-        assert!(!continuity_enabled(true, false, false, Some((24, 0)))); // not claude
-        assert!(!continuity_enabled(true, true, true, Some((24, 0)))); // shell
-        assert!(!continuity_enabled(true, true, false, None)); // node absent
-        assert!(!continuity_enabled(true, true, false, Some((22, 4)))); // node too old
+        assert!(continuity_enabled(true, true, false, false, Some((22, 5))));
+        assert!(!continuity_enabled(
+            false,
+            true,
+            false,
+            false,
+            Some((24, 0))
+        )); // board off
+        assert!(!continuity_enabled(
+            true,
+            false,
+            false,
+            false,
+            Some((24, 0))
+        )); // not claude
+        assert!(!continuity_enabled(true, true, true, false, Some((24, 0)))); // shell
+        assert!(!continuity_enabled(true, true, false, false, None)); // node absent
+        assert!(!continuity_enabled(true, true, false, false, Some((22, 4)))); // node too old
+    }
+    #[test]
+    fn continuity_is_off_for_a_private_session() {
+        assert!(!continuity_enabled(true, true, false, true, Some((24, 0))));
+        assert!(continuity_enabled(true, true, false, false, Some((24, 0))));
     }
 }
 
