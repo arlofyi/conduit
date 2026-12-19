@@ -569,7 +569,10 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   prompt is the review. **A root chat is the opposite** (`-p` refuses what is not
   allowed), so `root_chat.rs` allows the tools BY NAME at the chat's level
   (`docs_mcp::allowed_tool_names`), never `mcp__conduit-docs` as a whole, which would
-  hand a read-only chat the write tools. A chat a phone can reach never gets above read.
+  hand a read-only chat the write tools. A chat a phone can reach never gets above read, and
+  nor does one that has read a private session (`RootChat.peeked_private`): what it wrote
+  into the shared vault could carry that session's content out (`docs_access::chat_caller`,
+  which both the server's per-call check and the allow list read).
 - **An agent may not name a path with a dot segment** (`agent_path`): `.obsidian`,
   `.trash`. Every path still goes through `vault_paths` like any other vault command.
 - **There is no delete and no rename tool, and a test says so.**
@@ -1755,8 +1758,10 @@ Design: `docs/superpowers/specs/2026-10-31-phone-sessions-files-general-chat-des
   `RootChat.scope` filters the charter roster and every root-MCP tool through
   `store.projects_for_chat`. File reads are narrowed by DENY rules on out-of-scope project
   paths -- an allow list cannot narrow Read/Glob/Grep (measured). `RootChat.phone` is sticky
-  and makes `chat_may_peek` refuse private sessions regardless of private mode.
-  **`RootChat.peeked_private` is the other half**: a desktop chat MAY peek a private session,
+  and makes `chat_may_peek` refuse private sessions regardless of private mode. A siloed
+  session is never readable by any root chat, private mode or not (`peek_allowed` goes
+  through `store::may_read_session`).
+  **`RootChat.peeked_private` is the other half**: a desktop chat MAY peek a local-only session,
   and once it has (`session_peek` on a silo/local-only session, reading a marked chat, or a
   fork seeded from one) it is marked for good and a REMOTE peer never sees it -- not listed
   in `rootchats`, refused for history/send/settings, its live events dropped. Loopback is
@@ -1959,6 +1964,18 @@ on the desktop and the phone. Design: `docs/superpowers/specs/2026-12-06-file-li
   `htmlLabels: false`: WebKit taints a canvas that drew a `foreignObject`, so PNG export would
   fail on macOS and Linux with HTML labels. `Lightbox.tsx` saves through the dialog plugin's
   `save()` + `write_file_base64`.
+- **A remote image waits for a click** (`src/remoteImage.ts`, pure, tested). Both sanitisers
+  (`markdown.ts` and the hired agents' own copy, `src/agents/lib/markdown.ts`) park an
+  `http(s)` `src`, in any letter case, in `data-remote-src` with the class `remote-image`,
+  AFTER the allow-list pass so neither is filtered away; the `alt` names the host and the
+  original `alt` waits in `title`. Raw HTML `<img>` goes through the same pass as markdown
+  images. `handleRichClick` and `NoteReader`'s click handler call `revealClicked` FIRST, so
+  a parked image inside a link loads instead of following the link. Opening a note must
+  never contact a server the note chose: its address can carry what the note says.
+  `src/agents/lib/remoteImage.ts` is a copy (`src/agents` imports nothing of Conduit's);
+  those screens hide every image (`.prose img`), so there is no click to load one there,
+  but the sanitiser still parks it because a hidden `<img>` is still fetched. Live
+  Preview draws only images that resolve in the vault (`preview.ts`), and a test says so.
 - **Phone documents are a WebView** (`DocView.tsx`, page from `logic/docHtml.ts`): markdown-it
   with `html: false`, CSP `default-src 'none'` (no network, `data:` images only), no navigation
   (`onShouldStartLoadWithRequest`), no file access. Remote images are never fetched. The page
@@ -3168,6 +3185,11 @@ for the active project. Conduit never writes that database — continuity owns e
   visible. `continuity::strip_verbatim_prefix` is the fix; it is deliberately not
   `#[cfg(windows)]` so both CI legs test it. Dev builds never reproduce this: the
   `CARGO_MANIFEST_DIR` fallback is not canonicalized.
+- **A private session never gets Continuity** (`continuity::continuity_enabled` takes
+  `private`, `silo || local_only`, and `lib.rs` skips the Node probe for one). Continuity's
+  database is shared by every session that loads the plugin, so what a private session wrote
+  there would be readable by the others. A session marked private after it started keeps
+  the plugin until its next start.
 - Design: `docs/superpowers/specs/2026-08-14-continuity-panels-design.md`.
 
 ## Where the Continuity view lives
@@ -3405,8 +3427,8 @@ as it serves Ollama.
 - **`pin_local` kept its wire name and lost its guarantee.** It emits
   `enabled_providers: ["conduit"]` -- "use only this endpoint", which under a local preset
   also means "nothing leaves the machine" and under OpenRouter does not. So it is NO LONGER
-  the trust-boundary test: `ProviderSettings::is_local()` is, and a private-mode
-  `local_only` session with a non-local endpoint has its routing DROPPED rather than
+  the trust-boundary test: `ProviderSettings::is_local()` is, and a `local_only` session
+  (private mode on or off) with a non-local endpoint has its routing DROPPED rather than
   honoured (both the Hermes and OpenCode spawn branches in `lib.rs`). Renaming the key
   would have silently reset the setting for everyone who had it on.
 - The same rules exist in TypeScript in `src/providers.ts` -- standalone because `store.ts`
@@ -3523,8 +3545,8 @@ away the context live switching exists to preserve.
   `providers:` entry NAMES its variable and is read with `get_secret_str`. A test pins the slug
   and env-var format, because a drift makes `/model --provider` silently reach nothing -- the
   switch is accepted and the endpoint does not change.
-- **The silo filters the POOL, not just the launch endpoint.** A local-only session under
-  private mode gets only local endpoints written into its config; otherwise the launch-time
+- **The silo filters the POOL, not just the launch endpoint.** A local-only session (private
+  mode on or off) gets only local endpoints written into its config; otherwise the launch-time
   `is_local()` check is decoration, because the agent is one slash command away from routing
   siloed work through OpenRouter.
 - **A live switch persists `Session.provider`.** `/model --provider` moves the running
@@ -4381,6 +4403,17 @@ confirmed, not-yet-fixed cross-project security leak in `fleet_peek`/`fleet_send
 documented there (SPEC-0), and a caller-role guardrail gap in `dispatch_tool` that any
 change granting a worker MCP access must close (design doc §2.0). Short index:
 `claude_docs/feature-6-orchestration-v2.md` (gitignored, not committed).
+
+- **A worker is never less private than its Conductor.** `fleet_spawn` writes
+  `store::inherited_trust` onto every new worker (the calling session's clearance, silo and
+  local-only flags, plus the requested tier and effort) and records the Conductor in
+  `Session.parent_session_id` (skipped when absent, so older builds read the file). A
+  Lead's worker has no parent and starts at the defaults.
+- **Silo and local-only apply with private mode on or off.** `store::may_read_session` is
+  the read rule for `fleet_peek` and root chat's peek: a siloed session is never readable by
+  another, and private mode switches only the clearance ceiling. A siloed session's phone
+  stream is always suppressed. Board reads (`readable_by`, `fleet_wait`) use `can_read`,
+  which applies silo and clearance in both modes.
 
 ## Where the project Lead lives
 

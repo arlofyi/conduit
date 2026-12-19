@@ -5,6 +5,26 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — private sessions no longer get Continuity.** A session marked sensitive or local
+  only starts without the Continuity plugin, so nothing it does lands in the database other
+  sessions read.
+- **Fixed — a chat that has read a private session can no longer write to the vault.** Once
+  a root chat has read a sensitive or local-only session, it can still read your notes but
+  not change them, whatever the chat's vault setting says.
+- **Fixed — remote images in notes and chats wait for a click.** An image from the web shows
+  which site it would load from, and loads only when you click it. Opening a note or a chat
+  no longer contacts that site by itself.
+- **Fixed — a worker inherits its Conductor's privacy.** A worker started by a sensitive or
+  local-only Conductor is sensitive or local only too, and Conduit records which session
+  started it.
+- **Changed — "sensitive" and "local only" now apply whether or not private mode is on.** A
+  sensitive session is never read by other agents and never streamed to your phone, and a
+  local-only session always needs a local model endpoint. Private mode now switches only
+  the clearance levels.
+- **Fixed — a private Claude session no longer shares Claude's own project memory.** A
+  sensitive or local-only Claude session runs with Claude's auto memory off, so it neither
+  reads nor adds to the memory other sessions in the same repository share.
+
 ## 0.63.2 — 2026-12-14
 
 - **Fixed — a sidebar that reordered itself on every turn.** Projects no longer jump up
