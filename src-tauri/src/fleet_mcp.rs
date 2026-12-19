@@ -439,6 +439,9 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
             if !ctx.fleet.spawn_rate_ok(&actor) {
                 return Err("spawn-rate-limited".into());
             }
+            // The worker's parent: the calling session (a Conductor). A Lead is not a
+            // session, so its workers have none. Looked up BEFORE the worker exists.
+            let parent = calling_session(&ctx.caller, &snap)?.cloned();
             let session = ctx
                 .store
                 .add_session(
@@ -449,9 +452,10 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
                     SessionRole::Worker,
                 )
                 .ok_or("spawn-failed")?;
-            // SPEC-B, §7.2/§7.5: model_tier + effort, written onto the fresh session. Both
-            // are optional; a freshly created session already has every trust field at its
-            // default, so this can never clobber anything real. `clamp_effort` keeps what
+            // SPEC-B, §7.2/§7.5: model_tier + effort, written onto the fresh session, with
+            // the parent's privacy (`inherited_trust`): a worker is never less private than
+            // the Conductor that started it. Always written, because the privacy part
+            // applies even when no tier or effort was asked for. `clamp_effort` keeps what
             // Conduit records in sync with Claude's Opus-only "xhigh" rule;
             // Codex keeps its supported effort across all tiers.
             let model_tier = args.get("modelTier").and_then(|v| v.as_str());
@@ -459,15 +463,16 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
                 .get("effort")
                 .and_then(|v| v.as_str())
                 .map(|e| crate::agent::clamp_effort(agent, e, model_tier));
-            if model_tier.is_some() || effort.is_some() {
-                ctx.store.set_session_trust(
-                    &session.id,
-                    crate::store::SessionTrust {
-                        model_tier: model_tier.map(str::to_string),
-                        effort: effort.map(str::to_string),
-                        ..Default::default()
-                    },
-                );
+            ctx.store.set_session_trust(
+                &session.id,
+                crate::store::inherited_trust(
+                    parent.as_ref(),
+                    model_tier.map(str::to_string),
+                    effort.map(str::to_string),
+                ),
+            );
+            if let Some(p) = &parent {
+                ctx.store.set_session_parent(&session.id, &p.id);
             }
             // An EXACT model id, separate from the coarse tier above and applied through
             // its own setter: `SessionTrust` carries no `model` field (it is pinned at

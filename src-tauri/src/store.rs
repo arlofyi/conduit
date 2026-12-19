@@ -223,6 +223,33 @@ pub struct Session {
     /// false so older state.json files stay byte-identical.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_teams: bool,
+    /// The session that started this one: a fleet worker's Conductor. Absent when there is
+    /// none (every session made by a person, and a worker a project Lead started). Skipped
+    /// when absent so a state.json without parents is what an older build writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+}
+
+/// The trust a new fleet worker starts with. A worker is never less private than the session
+/// that started it: with a parent it takes the parent's clearance, silo and local-only flags,
+/// so a private Conductor cannot hand private work to a shared worker. Without a parent (a
+/// Lead's worker) those stay at their defaults. The tier and effort are the caller's own.
+pub fn inherited_trust(
+    parent: Option<&Session>,
+    model_tier: Option<String>,
+    effort: Option<String>,
+) -> SessionTrust {
+    let mut trust = SessionTrust {
+        model_tier,
+        effort,
+        ..Default::default()
+    };
+    if let Some(p) = parent {
+        trust.clearance = p.clearance;
+        trust.silo = p.silo;
+        trust.local_only = p.local_only;
+    }
+    trust
 }
 
 /// Directed READ policy: may `caller` read `target`'s output? The single source of truth for
@@ -1966,6 +1993,25 @@ impl Store {
             .flat_map(|p| &p.sessions)
             .find(|s| s.id == session_id)
             .and_then(|s| s.provider.clone())
+    }
+
+    /// Record which session started this one (`Session::parent_session_id`).
+    pub fn set_session_parent(&self, session_id: &str, parent_id: &str) {
+        {
+            let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(s) = projects
+                .iter_mut()
+                .flat_map(|p| &mut p.sessions)
+                .find(|s| s.id == session_id)
+            else {
+                return;
+            };
+            if s.parent_session_id.as_deref() == Some(parent_id) {
+                return;
+            }
+            s.parent_session_id = Some(parent_id.to_string());
+        }
+        self.persist();
     }
 
     pub fn set_session_model(&self, session_id: &str, model: Option<String>) {
@@ -4368,6 +4414,43 @@ mod tests {
     fn clearance_orders_low_to_high() {
         assert!(Clearance::Public < Clearance::Internal);
         assert!(Clearance::Internal < Clearance::Confidential);
+    }
+
+    #[test]
+    fn a_worker_inherits_its_parents_privacy() {
+        let parent = Session {
+            silo: true,
+            local_only: true,
+            clearance: Clearance::Confidential,
+            ..mk("p")
+        };
+        let t = inherited_trust(Some(&parent), Some("cheap".into()), None);
+        assert!(t.silo && t.local_only);
+        assert_eq!(t.clearance, Clearance::Confidential);
+        assert_eq!(t.model_tier.as_deref(), Some("cheap"));
+    }
+
+    #[test]
+    fn a_worker_with_no_parent_session_gets_defaults() {
+        let t = inherited_trust(None, None, None);
+        assert!(!t.silo && !t.local_only);
+        assert_eq!(t.clearance, Clearance::Public);
+    }
+
+    #[test]
+    fn a_session_without_a_parent_writes_no_parent_key_and_old_state_loads() {
+        const OLD_SESSION_JSON: &str = r#"{"id":"x","name":"n","useWorktree":false}"#;
+        let s: Session = serde_json::from_str(OLD_SESSION_JSON).unwrap();
+        assert!(s.parent_session_id.is_none());
+        assert!(!serde_json::to_string(&s)
+            .unwrap()
+            .contains("parentSessionId"));
+        let child = Session {
+            parent_session_id: Some("p".into()),
+            ..mk("c")
+        };
+        let back: Session = serde_json::from_str(&serde_json::to_string(&child).unwrap()).unwrap();
+        assert_eq!(back.parent_session_id.as_deref(), Some("p"));
     }
 
     #[test]
