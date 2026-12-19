@@ -254,6 +254,11 @@ impl Memory {
 
     /// Append one `commit.made` per commit not already in the ledger, oldest first.
     pub fn record_commits(&self, facts: &SessionFacts, commits: &[Commit]) {
+        // A private session's commits would arrive through this session's view of the
+        // shared folder: their subjects and file names must not reach the project ledger.
+        if !facts.private && facts.private_shares_checkout {
+            return;
+        }
         let Some(l) = self.session_ledger(facts) else {
             return;
         };
@@ -630,6 +635,7 @@ mod tests {
             agent: "claude".into(),
             private,
             parent_session: None,
+            private_shares_checkout: false,
         }
     }
 
@@ -766,6 +772,27 @@ mod tests {
         );
         assert_eq!(recs[0].cites[1].file_path.as_deref(), Some("src/a.rs"));
         assert_eq!(recs[0].data["sharedCheckout"], true);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_shared_session_records_no_commit_from_a_checkout_a_private_session_shares() {
+        // Review C2: a private session and a shared one in the same folder. The shared
+        // session's scan would see the private session's commits; it records none.
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let mut f = facts("s1", false);
+        f.private_shares_checkout = true;
+        m.record_commits(
+            &f,
+            &[Commit {
+                id: "c".repeat(40),
+                subject: "secret plan".into(),
+                files: vec!["src/plan.rs".into()],
+            }],
+        );
+        let l = m.ledger(&Scope::Project("p1".into()), false).unwrap();
+        assert!(all(&l).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

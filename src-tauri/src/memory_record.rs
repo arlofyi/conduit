@@ -22,6 +22,9 @@ pub struct SessionFacts {
     pub agent: String,
     pub private: bool,
     pub parent_session: Option<String>,
+    /// A shared session whose folder a private session of the project also runs in. Its
+    /// branch head then moves with the private session's commits, so it records none.
+    pub private_shares_checkout: bool,
 }
 
 /// Tools whose call changes a file.
@@ -198,6 +201,7 @@ mod tests {
             agent: "claude".into(),
             private: false,
             parent_session: None,
+            private_shares_checkout: false,
         }
     }
 

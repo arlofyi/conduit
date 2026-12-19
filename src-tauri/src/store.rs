@@ -2956,6 +2956,17 @@ impl Store {
         let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
         projects.iter().find_map(|p| {
             let s = p.sessions.iter().find(|s| s.id == session_id)?;
+            let dir_of = |x: &Session| {
+                x.worktree_path
+                    .clone()
+                    .filter(|w| !w.is_empty())
+                    .unwrap_or_else(|| p.path.clone())
+            };
+            let private = s.silo || s.local_only;
+            let private_shares_checkout = !private
+                && p.sessions
+                    .iter()
+                    .any(|o| o.id != s.id && (o.silo || o.local_only) && dir_of(o) == dir_of(s));
             Some(crate::memory_record::SessionFacts {
                 session_id: s.id.clone(),
                 project_id: p.id.clone(),
@@ -2965,8 +2976,9 @@ impl Store {
                     .ok()
                     .and_then(|v| v.as_str().map(str::to_string))
                     .unwrap_or_default(),
-                private: s.silo || s.local_only,
+                private,
                 parent_session: s.parent_session_id.clone(),
+                private_shares_checkout,
             })
         })
     }
@@ -4440,6 +4452,23 @@ mod tests {
         );
         assert!(store.memory_facts(&s.id).unwrap().private);
         assert!(store.memory_facts("nobody").is_none());
+        // A shared session in the folder a private session also runs in knows it.
+        let other = store
+            .add_session(
+                &p.id,
+                "b".into(),
+                false,
+                AgentId::Claude,
+                SessionRole::Worker,
+            )
+            .unwrap();
+        assert!(
+            store
+                .memory_facts(&other.id)
+                .unwrap()
+                .private_shares_checkout
+        );
+        assert!(!store.memory_facts(&s.id).unwrap().private_shares_checkout);
     }
 
     #[test]
