@@ -246,6 +246,38 @@ impl Memory {
         });
     }
 
+    /// The person withdraws a record: a `retracts` record closes it (never deleted).
+    pub fn retract(self: &Arc<Self>, scope: &Scope, id: &str) -> Result<(), String> {
+        let l = self
+            .ledger(scope, false)
+            .ok_or(crate::memory_propose::SCOPE_OFF)?;
+        l.get(id).ok_or("There is no such record.")?;
+        if l.is_closed(id) {
+            return Err("That record was already replaced or withdrawn.".into());
+        }
+        l.append(&NewRecord {
+            kind: "event".into(),
+            type_: "retraction".into(),
+            body: String::new(),
+            data: json!({}),
+            privacy: Privacy::Shared,
+            class: Class::Found,
+            integrity: Integrity::Human,
+            origin: Origin {
+                kind: "person".into(),
+                ..Default::default()
+            },
+            recorded_at: now_ms(),
+            valid_from: None,
+            supersedes: None,
+            retracts: Some(id.to_string()),
+            cites: Vec::new(),
+            links: Vec::new(),
+        })?;
+        self.after_change(scope.clone());
+        Ok(())
+    }
+
     /// Where names come from (the store), set once when the app starts.
     pub fn set_namer(&self, namer: Namer) {
         *self.namer.lock().unwrap_or_else(|e| e.into_inner()) = Some(namer);
@@ -825,9 +857,11 @@ pub fn memory_change_undo(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     use tauri::Emitter;
-    let root = vault
-        .root_or_load()
-        .map_err(|_| "There is no vault open.".to_string())?;
+    // The saved vault, not whatever folder Docs shows now.
+    let root = memory
+        .vault(&Scope::Global, false)
+        .map(|v| v.root)
+        .ok_or_else(|| "There is no vault open.".to_string())?;
     memory.undo_change(&id, &root)?;
     let diff = vault.refresh().unwrap_or_default();
     let _ = app.emit("vault-changed", diff);
@@ -990,6 +1024,90 @@ pub fn memory_set_scope(
     }
     memory.after_change(scope);
     Ok(())
+}
+
+/// A scope key Docs may show, with `#pages` for its pages folder when that is not its vault.
+/// Session scopes (and so every private compartment) are never shown this way.
+pub fn showable(key: &str) -> Option<(Scope, bool)> {
+    let (key, pages) = match key.strip_suffix("#pages") {
+        Some(k) => (k, true),
+        None => (key, false),
+    };
+    let scope = Scope::parse(key).filter(|s| !matches!(s, Scope::Session(_)))?;
+    scope.dir_name()?;
+    Some((scope, pages))
+}
+
+/// A folder Docs can show.
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultChoice {
+    pub key: String,
+    pub label: String,
+    pub path: String,
+}
+
+/// The memory folders of the active profile and global, for Docs' picker.
+#[tauri::command(async)]
+pub fn memory_vaults(memory: MemoryState, store: StoreState) -> Vec<VaultChoice> {
+    let mut out = Vec::new();
+    for v in memory_settings(memory.clone(), store.clone()) {
+        let Some((scope, _)) = showable(&v.scope) else {
+            continue;
+        };
+        if !v.on || !in_active_profile(&store, &scope) {
+            continue;
+        }
+        if let Some(root) = &v.vault_folder {
+            out.push(VaultChoice {
+                key: v.scope.clone(),
+                label: v.label.clone(),
+                path: root.clone(),
+            });
+        }
+        if let (Some(pages), Some(root)) = (&v.pages_folder, &v.vault_folder) {
+            if pages != root {
+                out.push(VaultChoice {
+                    key: format!("{}#pages", v.scope),
+                    label: format!("{} — Conduit's pages", v.label),
+                    path: pages.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Show a memory folder in Docs (None: the saved vault again).
+#[tauri::command(async)]
+pub fn vault_show_scope(
+    scope: Option<String>,
+    memory: MemoryState,
+    store: StoreState,
+    vault: tauri::State<Arc<crate::vault_watch::VaultState>>,
+) -> Result<crate::vault::VaultStatus, String> {
+    let Some(key) = scope else {
+        return vault.show(None);
+    };
+    let (scope, pages) = showable(&key)
+        .filter(|(s, _)| in_active_profile(&store, s))
+        .ok_or("There is no such memory.")?;
+    let v = memory
+        .vault(&scope, false)
+        .ok_or(crate::memory_propose::SCOPE_OFF)?;
+    vault.show(Some(if pages { &v.pages_root } else { &v.root }))
+}
+
+/// Withdraw a record in a scope of the active profile.
+#[tauri::command(async)]
+pub fn memory_retract(
+    scope: String,
+    id: String,
+    memory: MemoryState,
+    store: StoreState,
+) -> Result<(), String> {
+    let scope = scope_arg(&scope, &store)?;
+    memory.retract(&scope, &id)
 }
 
 /// A private session with records the person may promote by hand.
@@ -1353,6 +1471,34 @@ mod tests {
         let p = m.vault(&Scope::Project("p1".into()), false).unwrap();
         assert!(p.root.is_dir() && p.root.starts_with(&d));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn retract_closes_a_record() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let id =
+            crate::memory_statement::record_person(&m, &Scope::Project("p1".into()), "fact", "x")
+                .unwrap();
+        m.retract(&Scope::Project("p1".into()), &id).unwrap();
+        let l = m.ledger(&Scope::Project("p1".into()), false).unwrap();
+        assert!(l.is_closed(&id));
+        assert!(
+            m.retract(&Scope::Project("p1".into()), &id).is_err(),
+            "only once"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_sealed_or_other_profile_scope_cannot_be_shown() {
+        assert!(showable("session:s1").is_none());
+        assert!(showable("nonsense").is_none());
+        assert_eq!(
+            showable("project:p1"),
+            Some((Scope::Project("p1".into()), false))
+        );
+        assert_eq!(showable("global#pages"), Some((Scope::Global, true)));
     }
 
     #[test]

@@ -104,7 +104,8 @@ pub fn vault_agent_log(
     vault: Vault,
     journal: State<Arc<crate::docs_journal::Journal>>,
 ) -> Vec<crate::docs_journal::Entry> {
-    match vault.root_or_load() {
+    let _ = vault.root_or_load();
+    match vault.saved_root() {
         Ok(root) => journal.list(&root),
         Err(_) => Vec::new(),
     }
@@ -119,7 +120,7 @@ pub fn vault_agent_restore(
     journal: State<Arc<crate::docs_journal::Journal>>,
     app: AppHandle,
 ) -> Result<String, String> {
-    let path = crate::docs_journal::restore(&vault.root()?, &journal, &id)?;
+    let path = crate::docs_journal::restore(&vault.saved_root()?, &journal, &id)?;
     changed(&app, &vault);
     Ok(path)
 }
