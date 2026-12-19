@@ -368,7 +368,13 @@ pub fn send_turn(
         let docs_tools: Vec<String> = match docs_level.zip(crate::docs_mcp::chat_entry(&chat_id)) {
             Some((level, entry)) => {
                 user.insert(crate::docs_mcp::SERVER_NAME.to_string(), entry);
-                crate::docs_mcp::allowed_tool_names(level)
+                let mut names = crate::docs_mcp::allowed_tool_names(level);
+                if let Some(memory) = app.try_state::<Arc<crate::memory::Memory>>() {
+                    names.extend(crate::docs_mcp::chat_record_tool_names(
+                        &memory, &store, &chat_id,
+                    ));
+                }
+                names
             }
             None => Vec::new(),
         };

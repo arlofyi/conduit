@@ -1273,6 +1273,123 @@ fn access_for(
     (!roots.is_empty()).then_some(Access { caller, roots })
 }
 
+/// The specs of `memory_record` and `memory_document`. Their numbers come from the
+/// constants in `memory_statement`.
+pub fn record_specs() -> Vec<Value> {
+    use crate::memory_statement::{BODY_MAX_BYTES, CITES_MAX, DOCUMENT_MAX_BYTES, STATEMENT_TYPES};
+    vec![
+        json!({
+            "name": "memory_record",
+            "description": format!("Record one thing worth keeping beyond this conversation: a decision, a fact, an open question, a log line or a preference. It goes into this session's own memory; the person decides when the session ends whether it reaches the project. Keep it to one statement (at most {} KB). Never record secrets, credentials or raw transcripts. `type` is one of: {}. Name the files it concerns, relative to the repository (at most {CITES_MAX} files and citations).", BODY_MAX_BYTES / 1024, STATEMENT_TYPES.join(", ")),
+            "inputSchema": { "type": "object", "required": ["type", "body"], "properties": {
+                "type": { "type": "string", "enum": STATEMENT_TYPES },
+                "body": { "type": "string" },
+                "files": { "type": "array", "items": { "type": "string" } },
+                "cites": { "type": "array", "items": { "type": "object", "properties": {
+                    "file": { "type": "string" }, "locator": { "type": "string" }, "commit": { "type": "string" }
+                }}}
+            }}
+        }),
+        json!({
+            "name": "memory_document",
+            "description": format!("File a document (markdown) in this session's memory: a write-up that should outlive the session, such as a design note or a summary of findings. At most {} KB. It is kept as a record; the person decides whether it reaches the project. It never changes the person's own notes.", DOCUMENT_MAX_BYTES / 1024),
+            "inputSchema": { "type": "object", "required": ["name", "text"], "properties": {
+                "name": { "type": "string" },
+                "text": { "type": "string" }
+            }}
+        }),
+    ]
+}
+
+fn names_of(specs: &[Value]) -> Vec<String> {
+    specs
+        .iter()
+        .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(str::to_string))
+        .collect()
+}
+
+/// The record tools a claim is offered: both, or none.
+fn record_tool_names(memory: &crate::memory::Memory, store: &Store, claim: &Claim) -> Vec<String> {
+    match docs_caller(claim, store) {
+        Some(who) if crate::memory_statement::may_record(memory, &who) => names_of(&record_specs()),
+        _ => Vec::new(),
+    }
+}
+
+/// The record tools a root chat's `--allowedTools` must name, by name, when it may record.
+pub fn chat_record_tool_names(
+    memory: &crate::memory::Memory,
+    store: &Store,
+    chat_id: &str,
+) -> Vec<String> {
+    record_tool_names(memory, store, &Claim::Chat(chat_id.to_string()))
+        .into_iter()
+        .map(|n| format!("mcp__{SERVER_NAME}__{n}"))
+        .collect()
+}
+
+/// `memory_record` or `memory_document` for a claim.
+fn call_record_tool(
+    memory: &std::sync::Arc<crate::memory::Memory>,
+    store: &Store,
+    claim: &Claim,
+    tool: &str,
+    args: &Value,
+) -> Result<String, String> {
+    use crate::memory_statement::{document, file, statement, CiteArg, Filed};
+    let who = docs_caller(claim, store).ok_or(NO_VAULT)?;
+    if !crate::memory_statement::may_record(memory, &who) {
+        return Err(NO_VAULT.into());
+    }
+    let facts = match claim {
+        Claim::Session(id) => store.memory_facts(id),
+        _ => None,
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let filed = if tool == "memory_record" {
+        let strings = |k: &str| -> Vec<String> {
+            args.get(k)
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let cites: Vec<CiteArg> = args
+            .get("cites")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let rec = statement(
+            &who,
+            facts.as_ref(),
+            str_arg(args, "type"),
+            args.get("body").and_then(Value::as_str).unwrap_or(""),
+            &strings("files"),
+            &cites,
+            now,
+        )?;
+        file(memory, &who, rec, None)?
+    } else {
+        let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+        let hash = crate::memory_store::sha256_hex(text.as_bytes());
+        let rec = document(&who, str_arg(args, "name"), &hash, text.len(), now)?;
+        file(memory, &who, rec, Some(text.as_bytes()))?
+    };
+    let said = match filed {
+        Filed::Recorded { .. } => "Recorded in this session's memory.".to_string(),
+        Filed::Proposed { scope, .. } => format!(
+            "Proposed to the {} memory. The person will see it under What changed in Docs and decide.",
+            scope_word(&scope)
+        ),
+    };
+    Ok(format!("{said}\n{MEMORY_PRECEDENCE}"))
+}
+
 /// Whether a session gets this server at spawn: it can read something through it.
 pub fn session_has_docs(
     store: &Store,
@@ -1478,12 +1595,17 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
             // that there is no vault, which is what a caller with no vault is told too.
             let level =
                 access_for(&claim, store, vault, ctx.memory.as_deref()).map(|a| a.caller.level);
-            let tools = match (&claim, &ctx.memory) {
+            let mut tools = match (&claim, &ctx.memory) {
                 (Claim::Session(sid), Some(memory)) => {
                     session_tools(level, history_offered(memory, store, sid))
                 }
                 _ => tool_specs(level.unwrap_or(Level::Read)),
             };
+            if let Some(memory) = &ctx.memory {
+                if !record_tool_names(memory, store, &claim).is_empty() {
+                    tools.extend(record_specs());
+                }
+            }
             result_envelope(id, json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -1497,7 +1619,15 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
                 }
                 _ => None,
             };
-            let outcome = if name == "memory_history" {
+            let outcome = if name == "memory_record" || name == "memory_document" {
+                match &ctx.memory {
+                    Some(_) if !limiter.allow(&who, CALLS_PER_MINUTE, Instant::now()) => Err(
+                        format!("Too many calls: at most {CALLS_PER_MINUTE} a minute. Wait, then go on."),
+                    ),
+                    Some(memory) => call_record_tool(memory, store, &claim, name, &args),
+                    None => Err(NO_VAULT.to_string()),
+                }
+            } else if name == "memory_history" {
                 match history {
                     Some(_) if !limiter.allow(&who, CALLS_PER_MINUTE, Instant::now()) => Err(
                         format!("Too many calls: at most {CALLS_PER_MINUTE} a minute. Wait, then go on."),
@@ -2033,6 +2163,48 @@ mod tests {
         .unwrap()
         .text;
         assert!(!only.contains("Plan.md"), "{only}");
+        let _ = fs::remove_dir_all(&w.dir);
+    }
+
+    #[test]
+    fn the_record_tools_are_offered_to_a_session_and_named_in_the_skill() {
+        let w = access_world();
+        let names = record_tool_names(&w.memory, &w.store, &Claim::Session(w.session.clone()));
+        assert_eq!(names, vec!["memory_record", "memory_document"]);
+        let skill = include_str!("../resources/conduit-plugin/skills/conduit/SKILL.md");
+        for n in &names {
+            assert!(skill.contains(n.as_str()), "{n}");
+        }
+        let m = std::sync::Arc::new(w.memory);
+        let text = call_record_tool(
+            &m,
+            &w.store,
+            &Claim::Session(w.session.clone()),
+            "memory_record",
+            &json!({ "type": "decision", "body": "Keep the ledger local" }),
+        )
+        .unwrap();
+        assert!(
+            text.starts_with("Recorded in this session's memory."),
+            "{text}"
+        );
+        assert!(text.ends_with(MEMORY_PRECEDENCE));
+        let _ = fs::remove_dir_all(&w.dir);
+    }
+
+    #[test]
+    fn the_root_chat_allow_list_names_the_record_tools_only_when_it_may_record() {
+        let w = access_world();
+        let chat = w.store.add_root_chat(None);
+        assert_eq!(
+            chat_record_tool_names(&w.memory, &w.store, &chat.id),
+            vec![
+                format!("mcp__{SERVER_NAME}__memory_record"),
+                format!("mcp__{SERVER_NAME}__memory_document")
+            ]
+        );
+        w.store.mark_root_chat_phone(&chat.id);
+        assert!(chat_record_tool_names(&w.memory, &w.store, &chat.id).is_empty());
         let _ = fs::remove_dir_all(&w.dir);
     }
 

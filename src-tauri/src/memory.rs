@@ -833,6 +833,19 @@ pub fn memory_proposal_texts(
     }
 }
 
+/// The person records a statement into a scope of the active profile, or global.
+#[tauri::command(async)]
+pub fn memory_record_person(
+    scope: String,
+    type_: String,
+    body: String,
+    memory: MemoryState,
+    store: StoreState,
+) -> Result<String, String> {
+    let scope = scope_arg(&scope, &store)?;
+    crate::memory_statement::record_person(&memory, &scope, &type_, &body)
+}
+
 #[tauri::command(async)]
 pub fn memory_proposal_accept(
     scope: String,

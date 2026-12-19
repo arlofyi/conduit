@@ -73,6 +73,7 @@ mod memory_propose;
 mod memory_record;
 mod memory_scope;
 mod memory_settings;
+mod memory_statement;
 mod memory_store;
 mod memory_vault;
 mod menu;
@@ -5098,6 +5099,7 @@ pub fn run() {
             memory::memory_change_undo,
             memory::memory_usage,
             memory::memory_proposals,
+            memory::memory_record_person,
             memory::memory_proposal_texts,
             memory::memory_proposal_accept,
             memory::memory_proposal_reject,
