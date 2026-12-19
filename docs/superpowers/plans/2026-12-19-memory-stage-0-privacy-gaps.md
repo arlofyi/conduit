@@ -281,3 +281,53 @@ fn only_a_private_claude_session_turns_auto_memory_off() {
 - [ ] **Step 2: Update `CLAUDE.md`** where it now states the old behaviour: the Continuity sections (the privacy gate), "Agents and the vault" (the capped chat), "Where file links and viewers live" (parked remote images and `src/remoteImage.ts`), the fleet section (inheritance and `parent_session_id`), and the two endpoint sections (private mode no longer gates local-only).
 - [ ] **Step 3: Run every pre-PR check** from Global Constraints. All must pass.
 - [ ] **Step 4: Commit** `docs: record the private-session fixes`.
+
+## As built
+
+**Commits** (`fix/private-session-gaps`, from `docs/memory-redesign` `d865d3b`): `f5d2261` Continuity off for
+private sessions; `b224ad8` peeked chat capped at read; `04b0589`, `905c351` remote images wait for a click;
+`0457872` workers inherit privacy; `716043b` silo and local-only in both modes; `bd47708` auto memory off for a
+private Claude session; `f762698` docs. Run file `f8bbb1a`. Review fix pass: `1a4789b` remote images by
+exclusion and the Mermaid image node; `a44d205` the auto-memory switch kept off the tmux client; `95d15ba` the
+screens say the silo applies in both modes; `f362abe` docs.
+
+**Pre-PR checks after the fix pass** (2026-12-19): `cargo fmt --check` exit 0; `pnpm exec tsc --noEmit` exit 0;
+`cargo clippy -- -D warnings` exit 0; `cargo test` exit 0 (lib 2054 passed, 3 ignored; integration green);
+`pnpm test --maxWorkers=4` exit 0 (193 files, 2370 tests); `pnpm build` exit 0. With 8 workers two file-scanning
+seam tests time out on this NTFS drive; they pass alone and with 4 workers.
+
+**Final review:** a fresh reviewer found 1 Critical and 5 Important. Fixed, each with a test that failed first: a
+remote image respelled with a tab or a control character loaded on draw (Critical); a Mermaid image node fetched
+its image while drawing; the auto-memory switch on the tmux client reached every later session; the screens still
+said the silo needed private mode and hid its lock.
+
+**Rulings**, each with its cost if wrong:
+- `src/agents/lib/remoteImage.ts` is a copy of `src/remoteImage.ts`, because `src/agents` imports nothing of
+  Conduit's. Cost: two copies to keep in step (both tested).
+- Hired-agent chats park remote images but offer no click to load: `agents.css` hides every `.prose img`. Cost: if
+  images are ever shown there, a reveal must be added.
+- Owner-approved: `fleet_peek` and `root_mcp::peek_allowed` use `may_read_session`; `readable_by` and `fleet_wait`
+  stay on `can_read`. A desktop root chat cannot read a siloed session in either mode.
+- A sensitive Conductor cannot read its sensitive workers; kept per spec 6.6 and documented. Cost: a small
+  exception later if the owner wants one.
+- Auto memory off is recorded as not checked live. Cost: none; the claim is honest.
+- Sessions started by other routes (`conduit --agent` from a private session, the Work tracker, `dispatch_work`,
+  Claude subagents) do not inherit privacy; a peeked chat's other outputs (dispatch briefs, its MCP servers,
+  forks) are not capped. Both are outside this plan. Cost: those paths stay open until stage 2 or 3.
+
+**Deferred minors:** stale comments (`store.rs:121`, `:255`, `:2917`, `fleet_mcp.rs:371`, `providers.ts:89`,
+`newSessionOptions.ts:60`); the changelog line that a local-only session "always needs a local model endpoint"
+overstates it; the `fleet-spawn` event carries the session before trust and parent are written (about 300 ms);
+no test of the `fleet_spawn` wiring or `Store::set_session_parent`; a parked image's own title is overwritten by
+its alt; the placeholder is not reachable by keyboard; `src/agents/README.md` lacks rows for the remote-image
+copy; the owner has not acknowledged dropping click-to-load in `useProseClicks`.
+
+**Measurements:** `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is in Claude Code's memory documentation (read twice, by the
+builder and by the reviewer). Not run against a live session.
+
+**Not verified:** the live private-session check (needs someone at the app's window); macOS and Windows webviews
+for the image parking (the reviewer tested WebKitGTK 4.1 only).
+
+**Not compiled here:** no `#[cfg(windows)]` or macOS-only arm was added.
+
+**New dependencies:** none.

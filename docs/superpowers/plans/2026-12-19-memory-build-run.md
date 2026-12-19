@@ -18,7 +18,7 @@ Keep this table true. Change it in the same commit as the work it describes.
 
 | Stage | Plan | Branch | State |
 |---|---|---|---|
-| 0. Privacy gaps | `2026-12-19-memory-stage-0-privacy-gaps.md` | `fix/private-session-gaps` | Built, 8 commits `f5d2261..f762698`. Pre-PR checks passed on 2026-12-19. Left: the whole-branch review and one live check. |
+| 0. Privacy gaps | `2026-12-19-memory-stage-0-privacy-gaps.md` | `fix/private-session-gaps` | Built and reviewed; fix pass `1a4789b..f362abe`, checks green 2026-12-19. Built, not verified live (see Needs the owner). |
 | 1. Trust base | `2026-12-19-memory-stage-1-trust-base.md` | `feat/memory-trust-base`, not created | Not started |
 | 2. Tiers and views | not written | | Not started |
 | 3. Every agent | not written | | Not started |
