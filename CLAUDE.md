@@ -3386,7 +3386,9 @@ for the active project. Conduit never writes that database — continuity owns e
   server died with `EISDIR … lstat 'C:'` before running a line, and only the `Stop` hook was
   visible. `continuity::strip_verbatim_prefix` is the fix; it is deliberately not
   `#[cfg(windows)]` so both CI legs test it. Dev builds never reproduce this: the
-  `CARGO_MANIFEST_DIR` fallback is not canonicalized.
+  `CARGO_MANIFEST_DIR` fallback is not canonicalized. A debug build takes that source tree FIRST
+  (`continuity::pick_plugin_dir`): unbundled, the resource folder can resolve to the installed
+  app's, and a dev build's sessions then got the installed version's skills.
 - **A private session never gets Continuity** (`continuity::continuity_enabled` takes
   `private`, `silo || local_only`, and `lib.rs` skips the Node probe for one). Continuity's
   database is shared by every session that loads the plugin, so what a private session wrote
