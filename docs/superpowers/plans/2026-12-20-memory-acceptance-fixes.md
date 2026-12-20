@@ -141,3 +141,71 @@ workspace).
 ### Closing checks
 
 The six pre-PR checks; a fresh review on `fable`; one fix pass; "As built".
+
+## As built
+
+Branch `fix/memory-acceptance`, cut from `feat/memory-every-agent` (`e132025`). Built 2026-12-20.
+
+**Commits.** Plan `530faa1`. Tasks: `8a7e190` scrollback, `12380a3` hook key, `02d86da` corrections, `f1470d3`
+memory_record words, `c0633fd` WAL, `e400e49` page modes, `93a8ae2` one end, `12899dd` start question, `18b250d`
+wrong key, `6ef0bab` debug plugins, `3dfcd48` experimental label and changelog, `1c3280c` run file, `4b5bff0` lint.
+Fix pass after the final review: `4099f5a`, `760a5b9`, `4e590fe`, `9f150a6`, `73a3145`, `339b4d9`, `2d71cab`.
+
+**Checks after the fix pass:** `cargo fmt --check` 0; `cargo clippy -- -D warnings` 0; `cargo test` 0 (lib 2,246
+passed, 3 ignored; every integration suite ok); `pnpm exec tsc --noEmit` 0; `pnpm test --maxWorkers=4` 0 (2,434
+passed); `pnpm build` 0.
+
+**Final review** (fresh reviewer, Fable): no Critical, seven Important. Fixed, each with a test that failed first:
+1. Root chats could still read `scrollback/`: the whole folder is now denied to every Claude session and every root
+   chat, and `memory/private` to every chat (`every_chat_is_denied_terminal_snapshots_and_sealed_memory`).
+3. Words typed after a decision's evidence link were dropped (`person_text_strips_page_syntax`).
+4. A heading-only edit on a decision's own page left both in force
+   (`a_correction_on_a_decisions_own_page_replaces_it`).
+5. Logs were bounded but never cut back, since ledgers stay open for the app's life: TRUNCATE at a session's end and
+   on every quit path (`open_ledgers_are_cut_back_on_request_and_at_a_session_end`).
+6. Pages an older build wrote kept 0664 (`pages_in_the_data_folder_are_0600_in_0700_folders`).
+7. The end dedupe dropped real ends for Antigravity: cleared at spawn (`one_stop_writes_one_session_end`).
+
+Not fixed, ruled:
+- Important 2: every hook post still passes the key to `curl` in its address, so it is in that `curl`'s arguments
+  for the moment of the post. Closing it changes every relay on three platforms (a header from a 0600 file), or needs
+  curl 8.3. Docs and changelog say exactly what was fixed; the run file asks the owner. Cost if wrong: another local
+  account polling the process list during a post can read a session's key and write keyed rows for it.
+
+**Rulings.**
+- No builder check for a fix list: the findings name each change. Cost if wrong: a misread fix, which the review would
+  catch.
+- Companion shells keep no hook key. Their `CONDUIT_SESSION_ID` is the shell id, which the hook gate does not know,
+  so `conduit report` typed in a companion shell never reached its session, before this change or after it. Cost if
+  wrong: a report typed in a shell stays unseen, as before.
+- Changed decision lines pair with new "In force" lines in page order. A removed line with no partner is withdrawn,
+  and an extra new line is a new ruling. Cost if wrong: a reorder plus rewrite in one edit may pair a ruling with the
+  wrong decision. Both stay visible on the page and can be corrected.
+- Old rulings ("Correction to …" bodies) are not rewritten; their titles are cleaned. Cost if wrong: they still close
+  nothing; a person can withdraw them.
+- The end dedupe is in memory: cleared by new work or by Conduit starting the session. Cost if wrong: after an app
+  restart, a late end hook can still write a second line.
+- Report finding 9 (wrong key) and finding 10 (debug plugins): both defects, both fixed. See the run file.
+
+**Deferred minors** (from the review):
+- A pair with no real change (a formatter turning `- ` into `* `) becomes a human ruling "X replaced by X".
+- Accepting a page that was emptied or scribbled over withdraws every decision. The accept screen does not count
+  them.
+- A correction with no kept `before` text turns every In force line into its own ruling.
+- `first_line` now applies `person_text` to commit subjects and document names. A decision with a first line over 120
+  characters gets a new page name.
+- `<id>.bin.tmp` is not swept. The folder deny now covers it.
+- Snapshot saves fsync under the session lock (`write_private` calls `sync_all`). Unmeasured.
+- A stray Enter or Space answers "Not now" at once, so the question can vanish unread.
+- A second queued question mounts while busy, so its autofocus lands on a disabled button.
+- A stale key left in an old tmux server, plus a failed env-file write, gets that session's posts refused.
+- The TRUNCATE at open runs under the ledgers-map lock with a 5 s busy timeout.
+- There is no test for two edits in one correction, or for an edit plus a delete.
+
+**Not verified.**
+- Everything that needs the window: the start dialog's focus, and the re-test rows P2, W10, R3, R7, P7, P8, P11 and
+  W4. These are the tester's.
+- The Windows and macOS arms. Not compiled here: `cmd.env`'s hook key outside tmux, `tighten`'s
+  `cfg(not(unix))` arm, and `scrollback::save_in` on Windows.
+
+**Dependencies:** none added.
