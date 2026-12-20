@@ -648,10 +648,21 @@ impl Memory {
         let gone = l.get(id).ok_or("There is no such record.")?;
         l.purge(id, "person", reason)?;
         let mut count = 1;
+        // A copy is the same text: a statement's type and body, a document's kept text (its
+        // hash), never a document's name alone (stage 4 review C1).
+        let gone_hash = gone.data["hash"].as_str().unwrap_or("").to_string();
+        let same_item = |kind: &str, type_: &str, body: &str, hash: &str| match gone.kind.as_str() {
+            "document" => kind == "document" && !gone_hash.is_empty() && hash == gone_hash,
+            "statement" => kind == "statement" && type_ == gone.type_ && body == gone.body,
+            _ => false,
+        };
         let same = |r: &Record| {
-            (r.kind == "statement" || r.kind == "document")
-                && r.type_ == gone.type_
-                && r.body == gone.body
+            same_item(
+                &r.kind,
+                &r.type_,
+                &r.body,
+                r.data["hash"].as_str().unwrap_or(""),
+            )
         };
         for (s, sealed_s) in self.ledgers_on_disk() {
             let Some(other) = self.ledger(&s, sealed_s) else {
@@ -665,7 +676,12 @@ impl Memory {
                 let carries = r.links.iter().any(|(rel, to)| rel == "carries" && to == id);
                 let holds = r.data["items"].as_array().is_some_and(|items| {
                     items.iter().any(|i| {
-                        i["type"] == gone.type_.as_str() && i["body"] == gone.body.as_str()
+                        same_item(
+                            i["kind"].as_str().unwrap_or(""),
+                            i["type"].as_str().unwrap_or(""),
+                            i["body"].as_str().unwrap_or(""),
+                            i["data"]["hash"].as_str().unwrap_or(""),
+                        )
                     })
                 });
                 if carries || holds || same(&r) {
@@ -2590,6 +2606,36 @@ mod tests {
                 assert!(!file_holds(&d.join(dir).join(f), secret), "{dir}/{f}");
             }
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn purging_a_document_takes_only_copies_of_its_own_text() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let doc = |scope: Scope, text: &str| {
+            let l = m.ledger(&scope, false).unwrap();
+            let hash = l.put_blob(text.as_bytes()).unwrap();
+            let mut r = statement_at("document", "Plan", NOW);
+            r.kind = "document".into();
+            r.data = json!({ "name": "Plan", "hash": hash });
+            l.append(&r).unwrap()
+        };
+        let bad = doc(Scope::Session("s1".into()), "the token is SECRET");
+        let other = doc(Scope::Session("s2".into()), "a clean plan");
+        let same_name_project = doc(Scope::Project("p1".into()), "another plan entirely");
+        m.purge(&Scope::Session("s1".into()), false, &bad, "secret")
+            .unwrap();
+        assert!(m
+            .ledger(&Scope::Session("s2".into()), false)
+            .unwrap()
+            .get(&other)
+            .is_some());
+        assert!(m
+            .ledger(&Scope::Project("p1".into()), false)
+            .unwrap()
+            .get(&same_name_project)
+            .is_some());
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -145,7 +145,9 @@ pub fn contradicts(l: &Ledger, item: &NewRecord) -> Vec<Value> {
         .map(|(r, _)| r)
         .filter(|r| r.kind == "statement" && matches!(r.type_.as_str(), "decision" | "ruling"))
         .filter(|r| !l.is_closed(&r.id) && conflicts(&item.body, &r.body))
-        .map(|r| json!({ "id": r.id, "title": crate::memory_render::decision_title(&r) }))
+        // The id only: the title is read when the proposal is shown, so a purged decision's
+        // words never live on inside the proposal (stage 4 review C2).
+        .map(|r| json!({ "id": r.id }))
         .collect()
 }
 
@@ -316,13 +318,34 @@ pub fn open_proposals(memory: &Memory, visible: &dyn Fn(&Scope) -> bool) -> Vec<
                 at: r.recorded_at,
                 from: r.data["from"].as_str().unwrap_or("").to_string(),
                 kind: r.data["kind"].as_str().unwrap_or("statements").to_string(),
-                items: r.data["items"].as_array().cloned().unwrap_or_default(),
+                items: with_conflict_titles(
+                    &l,
+                    r.data["items"].as_array().cloned().unwrap_or_default(),
+                ),
                 id: r.id,
             });
         }
     }
     out.sort_by(|a, b| b.at.cmp(&a.at).then(b.seq.cmp(&a.seq)));
     out
+}
+
+/// Each flagged item's conflicts named by the decision's title as it reads now; a decision
+/// that is gone (purged) is left out.
+fn with_conflict_titles(l: &Ledger, mut items: Vec<Value>) -> Vec<Value> {
+    for item in items.iter_mut() {
+        let Some(list) = item["data"]["contradicts"].as_array().cloned() else {
+            continue;
+        };
+        let named: Vec<Value> = list
+            .iter()
+            .filter_map(|c| c["id"].as_str())
+            .filter_map(|id| l.get(id))
+            .map(|r| json!({ "id": r.id, "title": crate::memory_render::decision_title(&r) }))
+            .collect();
+        item["data"]["contradicts"] = json!(named);
+    }
+    items
 }
 
 /// A proposal still waiting, from its own scope's ledger.
@@ -992,6 +1015,12 @@ mod tests {
             "a flagged bundle is never accepted by itself"
         );
         let items = &open[0].items;
+        // The stored proposal holds the id only: a purged decision's words never live on in it.
+        let stored = project(&m).get(&open[0].id).unwrap();
+        assert!(!stored
+            .data
+            .to_string()
+            .contains("Use SQLite for the ledger"));
         assert_eq!(items[0]["data"]["contradicts"][0]["id"], old.as_str());
         assert_eq!(
             items[0]["data"]["contradicts"][0]["title"],
