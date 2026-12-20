@@ -384,6 +384,7 @@ pub fn items_of(r: &Record) -> Vec<NewRecord> {
 }
 
 /// The person accepts a proposal.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn accept(memory: &Arc<Memory>, scope: &Scope, id: &str) -> Result<(), String> {
     accept_by(memory, scope, id, false, &[])
 }
