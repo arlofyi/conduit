@@ -3440,13 +3440,14 @@ fn claude_read_denies(
             .into_owned(),
     );
     let home = dirs::home_dir();
-    let mut private_codex = false;
-    let mut private_hermes = false;
-    for p in store.list() {
-        for s in p.sessions.iter().filter(|s| s.silo || s.local_only) {
-            if s.id == session_id {
-                continue;
-            }
+    // An isolated session is kept out of every other session's folders and of every stored
+    // conversation (memory addendum 1.4); any other session out of private sessions' only.
+    let isolated = store.is_session_isolated(session_id);
+    let mut private_codex = isolated;
+    let mut private_hermes = isolated;
+    let projects = store.list();
+    for (p, s) in sessions_to_deny(&projects, session_id, isolated) {
+        {
             match s.agent {
                 crate::agent::AgentId::Codex => private_codex = true,
                 crate::agent::AgentId::Hermes => private_hermes = true,
@@ -3511,6 +3512,20 @@ fn claude_read_denies(
         private_trees: trees,
         private_files: files,
     })
+}
+
+/// The sessions whose worktree, transcripts and files a Claude session's file tools are
+/// denied: every other private session, or, for an isolated session, every other session.
+fn sessions_to_deny<'a>(
+    projects: &'a [crate::store::Project],
+    me: &str,
+    isolated: bool,
+) -> Vec<(&'a crate::store::Project, &'a crate::store::Session)> {
+    projects
+        .iter()
+        .flat_map(|p| p.sessions.iter().map(move |s| (p, s)))
+        .filter(|(_, s)| s.id != me && (isolated || crate::store::is_private(s)))
+        .collect()
 }
 
 /// The reasons a private session asks before it starts, for the window's question.
@@ -5672,6 +5687,27 @@ mod endpoint_tests {
             spawn_start_reasons(&store, &id),
             vec![crate::store::StartReason::CloudModel]
         );
+    }
+
+    #[test]
+    fn an_isolated_session_is_denied_every_other_sessions_folders() {
+        let projects: Vec<crate::store::Project> = serde_json::from_value(serde_json::json!([
+            { "id": "p1", "name": "p", "path": "/p", "sessions": [
+                { "id": "me", "name": "a", "isolated": true },
+                { "id": "shared", "name": "b" },
+                { "id": "secret", "name": "c", "silo": true }
+            ]},
+            { "id": "p2", "name": "q", "path": "/q", "sessions": [ { "id": "far", "name": "d" } ] }
+        ]))
+        .unwrap();
+        let ids = |iso: bool| -> Vec<String> {
+            sessions_to_deny(&projects, "me", iso)
+                .into_iter()
+                .map(|(_, s)| s.id.clone())
+                .collect()
+        };
+        assert_eq!(ids(true), vec!["shared", "secret", "far"]);
+        assert_eq!(ids(false), vec!["secret"]);
     }
 
     #[test]

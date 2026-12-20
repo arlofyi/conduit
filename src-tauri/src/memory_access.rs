@@ -327,6 +327,24 @@ mod tests {
     }
 
     #[test]
+    fn an_isolated_session_is_denied_every_scope_but_its_own() {
+        // `readable` for an isolated session is its own scope alone.
+        let d = deny(false, vec![Scope::Session("s1".into())]);
+        for want in [
+            "/d/memory/scopes/global",
+            "/d/memory/scopes/project-p1",
+            "/d/memory/scopes/project-p2",
+            "/d/memory/scopes/session-s2",
+            "/d/memory/private",
+            "/vaults/global",
+        ] {
+            assert!(d.contains(&want.to_string()), "{want} in {d:?}");
+        }
+        assert!(!d.contains(&"/d/memory/scopes/session-s1".to_string()));
+        assert!(!d.iter().any(|p| p == "/repo/.claude/worktrees/s1"));
+    }
+
+    #[test]
     fn a_shared_session_is_denied_every_private_compartment_worktree_and_transcript() {
         let d = deny(false, chain_of_s1());
         assert!(d.contains(&"/d/memory/private".to_string()), "{d:?}");
