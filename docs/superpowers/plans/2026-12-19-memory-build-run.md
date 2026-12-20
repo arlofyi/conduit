@@ -22,6 +22,7 @@ Keep this table true. Change it in the same commit as the work it describes.
 | 1. Trust base | `2026-12-19-memory-stage-1-trust-base.md` | `feat/memory-trust-base` | Built and reviewed; fix pass `d7866e3..b0e7777`, checks green 2026-12-19. Built, not verified live. |
 | 2. Tiers and views | `2026-12-19-memory-stage-2-tiers-and-views.md` | `feat/memory-tiers-views` | Built and reviewed; fix pass `4d2911c..1507757`, checks green 2026-12-19. Built, not verified live. |
 | 3. Every agent | `2026-12-20-memory-stage-3-every-agent.md` | `feat/memory-every-agent` | Built and reviewed; fix pass `b2222a1..901ade0`, checks green 2026-12-20. Built, not verified live. Owner answered 2026-12-20: ask before a local-only session on a cloud-only agent starts (B); `seed_memory` removed (A). |
+| 3a. Acceptance fixes | `2026-12-20-memory-acceptance-fixes.md` | `fix/memory-acceptance` | Building. From the acceptance run of 2026-12-20. |
 | 4. Memory engine | not written | | Not started |
 | 5. Viewers | `2026-12-19-memory-stage-5-viewers.md` | `feat/memory-viewers` | Built and reviewed; fix pass `0051950`, checks green 2026-12-19. Built, not verified live. Built while stage 3 waits for the owner. |
 | 6. Ingestion | not written | | Not started |
@@ -41,8 +42,8 @@ Where the code differs from the stage 0 plan. Do not change these back.
 |---|---|
 | `fleet_peek` and `root_mcp::peek_allowed` go through `may_read_session`. `readable_by` and `fleet_wait` in `fleet_mcp.rs` stay on `can_read`. | Approved by the owner, 2026-12-19 |
 | A desktop root chat cannot read a siloed session, with private mode on or off. It can read a local-only one, which marks the chat. | Follows from the row above; the owner was told |
-| Hired-agent chats park remote images and offer no click to load, because `agents.css` hides every image there. | Builder's ruling; the owner was told and has not answered |
-| `src/agents/lib/remoteImage.ts` is a second copy of `src/remoteImage.ts`, because `src/agents` imports nothing of Conduit's. | Builder's ruling; the owner was told and has not answered |
+| Hired-agent chats park remote images and offer no click to load, because `agents.css` hides every image there. | Approved by the owner, 2026-12-20 |
+| `src/agents/lib/remoteImage.ts` is a second copy of `src/remoteImage.ts`, because `src/agents` imports nothing of Conduit's. | Approved by the owner, 2026-12-20 |
 
 ## Order of work
 
@@ -82,6 +83,39 @@ built yet, and say so in State.
 Questions the design defers are asked when their stage's plan is written, one at a time: whether a local-only session
 may start on an agent with no local model (section 9, stage 3); what happens to `Session.seed_memory` (section 11,
 stage 3); whether the vendored Open Graph Memory moves onto the ledger (section 11, stage 4).
+
+## The acceptance run and the owner's answers, 2026-12-20
+
+The acceptance run of stages 0, 1, 2, 3 and 5 is reported in
+`/mnt/Samsung_SSD/WORK/CODE Backup/CODE/Arlo.fyi/docs/reports/2026-12-20-conduit-memory-acceptance/results.md`. Its
+findings 1 to 8, and the start question's default button, are fixed on `fix/memory-acceptance` (stage 3a above). The
+owner answered on 2026-12-20:
+
+- a. The two stage 0 builder's rulings are approved: hired-agent chats do not load remote images, and the second copy
+  of `remoteImage.ts` stays.
+- b. Word files stay on docx-preview. PSF-2.0 is not added to the licence list.
+- c. Memory and privacy for every agent other than Claude are experimental. Settings, Memory and the changelog say
+  so. One row below covers testing each agent with its real program; the row about other private agents' own
+  transcripts sits under the same label, as a known limit.
+- d. The stand-in tests are accepted for now for Codex, OpenCode, Hermes and Command Code.
+- e. The acceptance run covered some live checks; they are marked below with the report row.
+- f. The window checks and a re-test of the fixed rows are the tester's, when the owner is at the laptop. Rows to run
+  again: P2, W10, R3, R7, P7, P8, P11, W4.
+- Stage 4's question is answered: Open Graph Memory does not stay separate. Hired agents' memory moves onto the ledger
+  as the last task of stage 4, with the fallback in Part 2 of the addendum
+  (`docs/superpowers/specs/2026-12-20-memory-addendum-isolation-and-hired-agent-memory.md`). The addendum also adds
+  stage 3b, isolation and the private group, built after the acceptance fixes and before stage 4.
+
+Rulings on two findings the owner left to the builder:
+
+- Report finding 9 (a wrong hook key on a session that has not yet shown its key was taken as an unproved claim):
+  a defect, fixed. A post carrying a well-formed key that is not the session's is refused (`hooks::wrong_key`). An
+  empty value or a relay's unexpanded `%CONDUIT_HOOK_KEY%` still reads as no key, so a session started by an older
+  build keeps its status. Cost if wrong: a session started by another data folder's build that posts here loses its
+  status, and it was never this app's.
+- Report finding 10 (a debug build handed its sessions the installed app's plugin folder): a defect, fixed. A debug
+  build takes its own checkout's `resources/<plugin>` first (`continuity::pick_plugin_dir`); a release build keeps its
+  resource folder first. Cost if wrong: none for a release build.
 
 ## Rules for the whole run
 
@@ -149,14 +183,13 @@ Each plan ends with `## As built`, written when its stage's final review is clea
 
 | Stage | What | Steps |
 |---|---|---|
-| 0 | Live check: a private Claude session leaves the shared auto memory alone | Run `CONDUIT_DATA_DIR_NAME=ConduitTauri-dev pnpm tauri dev`. Mark a Claude session sensitive. Ask it to remember a made-up fact. Confirm no file under that account's `projects/<repo>/memory/` changed. |
-| 0 | Two builder's rulings not yet answered | See the last two rows of "Where the code differs" above. |
+| 0 | Live check: a private Claude session leaves the shared auto memory alone | Covered by the acceptance run, row P7 (2026-12-20). Re-run P7 after the fixes. |
 | 1 | Live check: What changed | In the dev build, have an agent write a note through the vault tools; open Docs, What changed; check the row, the diff, Keep and Undo; then Settings → Docs → Earlier agent changes still lists older writes. |
 | 2 | Live check: memory review | In the dev build: have a Claude session record a decision (`memory_record`) and end it; in Docs → What changed accept the bundle; open the project's memory folder from the vault menu and read `_conduit/Decisions.md`; edit that page and see the correction; mark a session sensitive, record in it, and promote one record by hand; open Settings → Memory. |
 | 5 | Live check: Docs viewers | In the dev build, in a test vault: open a PDF (scroll, zoom, select text, `[[x.pdf#page=3]]`, "Add a note for this page"), a Word file (headings, numbered list, a table with merged cells), an Excel file (sheet tabs), audio and video, a Mermaid note in Reading mode (click a diagram; a diagram with a `click … href` link must not leave the app), a CSV (edit a cell, a multi-line cell, add a row, close the tab mid-edit, then check the file with `git diff`), an Obsidian-made `.canvas` (move a card, edit text, click a file card), an unedited CSV and canvas (must stay unchanged on disk), and "Open in default app". Then a PDF with a JPEG 2000 image: if it does not draw, decide whether to allow `'wasm-unsafe-eval'`. |
-| 5 | Word reading uses docx-preview, not mammoth | mammoth brings `argparse` (PSF-2.0), outside the run's licence list. Say if PSF-2.0 is acceptable; mammoth gives cleaner semantic HTML. |
-| 3 | Live check: memory for every agent | In the dev build: mark a Claude session sensitive and start it; the start question must appear once, and Start anyway must start it. Open Settings, Memory for the agents line. Start a Claude session in a project with memory on and ask it what its system prompt says about Conduit memory (the brief). In it, ask the Read tool for another project's `<data dir>/memory/scopes/project-<id>/ledger.db` (must be refused). With Codex, OpenCode, Hermes and Command Code installed, start one session each and ask it to call `memory_brief` and `memory_record`. Check Hermes picks up `mcp_servers` from its overlay. Check a Codex session starts with the `-c mcp_servers...` overrides (if Codex refuses them, the session falls back without them). |
+| 3 | Live check: memory for every agent | Covered by the acceptance run: the start question holds a private session and "Start anyway" starts it (P8, answered by the owner at the window); the brief reaches Claude and Claude's Read tool is refused on another scope's memory (A1, P9). Not covered: Settings, Memory's agents line (a window check). |
+| 3 | Experimental: memory and privacy for every agent other than Claude | The owner's answer c. With Codex, OpenCode, Hermes and Command Code installed, start one session each in the dev build and have it call `memory_brief` and `memory_record`; check Hermes picks up `mcp_servers` from its overlay; check a Codex session starts with the `-c mcp_servers...` overrides. Known limit under the same label: a private OpenCode, Command Code, Gemini or Conduit Code session's own transcript store is not denied to other Claude sessions (no measured location). |
+| 3a | Re-test after the acceptance fixes | The tester re-runs P2, W10, R3, R7, P7, P8, P11 and W4 with the owner at the laptop, plus the window checks the locked screen stopped. |
 | 3 | Claude sign-in | The installed `claude` warns its sign-in ends between 2026-12-25 and 2026-12-28. Run `claude auth login` before then. |
-| 3 | Transcripts of other private agents | A private OpenCode, Command Code, Gemini or Conduit Code session's own transcript store is not denied to other Claude sessions (no measured location). Say if it matters. |
 | all | Root disk | It filled during the stage 1 build (167 MB free); the build cache was trimmed. Keep an eye on free space. |
 | all | Not decided | Who else builds this, and whether Uzair has seen the design. |
