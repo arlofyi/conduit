@@ -536,6 +536,30 @@ fn save_state(state_dir: &Path, state: &State) {
     }
 }
 
+/// A page Conduit wrote inside its own data folder is private like the rest of that folder:
+/// the file 0600, every folder from the vault's root down to it 0700 (memory acceptance
+/// finding 7). A vault the person attached elsewhere keeps the modes they gave it.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn tighten(data_dir: &Path, root: &Path, rel: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !root.starts_with(data_dir) {
+            return;
+        }
+        let file = root.join(rel);
+        let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+        let mut dir = file.parent();
+        while let Some(d) = dir.filter(|d| d.starts_with(root)) {
+            let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
+            if d == root {
+                break;
+            }
+            dir = d.parent();
+        }
+    }
+}
+
 /// A file's stat, then its bytes (in that order; see `render_at`).
 fn stat_then_read(path: &Path) -> (Option<crate::vault_ops::Expect>, Option<Vec<u8>>) {
     let stat = std::fs::metadata(path)
@@ -674,6 +698,7 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
         match current {
             None => {
                 if crate::vault_ops::create_note_with(root, &page.rel, &page.text).is_ok() {
+                    tighten(memory.data_dir(), root, &page.rel);
                     keep_written(&v.state_dir, &page.rel, &page.text);
                     state.insert(
                         page.rel.clone(),
@@ -709,6 +734,7 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
                 if let Ok(crate::vault_ops::WriteOutcome::Saved { .. }) =
                     crate::vault_ops::write_note(root, &page.rel, &page.text, Some(&expect))
                 {
+                    tighten(memory.data_dir(), root, &page.rel);
                     keep_written(&v.state_dir, &page.rel, &page.text);
                     state.insert(
                         page.rel.clone(),
@@ -1212,6 +1238,33 @@ mod tests {
             "see Plan B and docs"
         );
         assert_eq!(person_text("  1. plain   words  "), "plain words");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pages_in_the_data_folder_are_0600_in_0700_folders() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, m, s) = world();
+        put(&m, &s, rec("decision", "Ship Friday", NOW));
+        put(&m, &s, rec("fact", "A fact", NOW));
+        let r = render_at(&m, &s, NOW);
+        assert!(r.written > 0);
+        let v = m.vault(&s, false).unwrap();
+        assert!(v.pages_root.starts_with(&d));
+        let mut stack = vec![v.pages_root.clone()];
+        let mut seen = 0;
+        while let Some(p) = stack.pop() {
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+            if p.is_dir() {
+                assert_eq!(mode, 0o700, "{}", p.display());
+                stack.extend(std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
+            } else {
+                assert_eq!(mode, 0o600, "{}", p.display());
+                seen += 1;
+            }
+        }
+        assert!(seen > 2);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
