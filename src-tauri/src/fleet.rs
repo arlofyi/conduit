@@ -308,6 +308,24 @@ start them with `conduit run --bg --name <name> -- <command>` and collect them w
 they end. You stay free to work and to be reached, the job shows in Conduit's Jobs tab, and \
 it keeps this session from being stopped as idle. `conduit --skill` prints the full manual.";
 
+/// The brief of an ISOLATED worker (memory addendum 1.4): it may only hand back its result
+/// (`fleet_caller::ISOLATED_ALLOWED`), and its Conductor's messages arrive typed.
+pub const ISOLATED_WORKER_BRIEF: &str = "\
+You are an isolated worker: you read nothing but your own work and what your Conductor \
+sends you, which arrives as a message in this conversation. Your one fleet tool is \
+fleet_result(status, summary, artifactPaths?, tokens?): call it once, right before you \
+finish, to report your outcome (status is \"success\", \"failure\", or \"partial\"). Other \
+sessions, Conduit's memory beyond your own and the project's notes are not yours to read.";
+
+/// The brief a worker with fleet tools gets: the isolated one or the usual one.
+pub fn worker_brief(isolated: bool) -> &'static str {
+    if isolated {
+        ISOLATED_WORKER_BRIEF
+    } else {
+        WORKER_BRIEF_SUFFIX
+    }
+}
+
 /// The `--mcp-config` JSON pointing the Conductor at the in-app fleet MCP server.
 /// The `conductor` query param scopes every tool call to this session's project.
 pub fn mcp_config_json(mcp_port: u16, conductor_id: &str) -> String {
@@ -1146,6 +1164,16 @@ mod tests {
         assert!(fleet.wait_changed(seen, Duration::from_secs(5)));
         assert!(started.elapsed() < Duration::from_secs(2));
         t.join().unwrap();
+    }
+
+    #[test]
+    fn an_isolated_worker_is_told_of_its_one_tool_only() {
+        let b = worker_brief(true);
+        assert!(b.contains("fleet_result"));
+        for other in ["fleet_note", "fleet_inbox", "task_"] {
+            assert!(!b.contains(other), "{other}");
+        }
+        assert_eq!(worker_brief(false), WORKER_BRIEF_SUFFIX);
     }
 
     #[test]

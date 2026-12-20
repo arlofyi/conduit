@@ -470,7 +470,7 @@ fn pty_spawn(
     let persona: &str = if is_conductor {
         crate::fleet::CONDUCTOR_PERSONA
     } else if wants_fleet_mcp {
-        crate::fleet::WORKER_BRIEF_SUFFIX
+        crate::fleet::worker_brief(store.is_session_isolated(&session_id))
     } else {
         ""
     };
@@ -935,7 +935,7 @@ fn pty_spawn(
                 }
                 // The tools are useless if the worker does not know it has them, and
                 // this adapter has no system-prompt flag to be told through.
-                hooks::write_worker_brief_context(&wt_path);
+                hooks::write_worker_brief_context(&wt_path, store.is_session_isolated(&session_id));
             }
         }
         // Memory (memory stage 3): an adapter that reads `<cwd>/.mcp.json` (Command Code)

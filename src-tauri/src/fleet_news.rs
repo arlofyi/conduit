@@ -230,6 +230,11 @@ pub fn for_lead(session: &crate::store::Session, driven: bool) -> bool {
     driven && !crate::fleet_caller::is_private(session)
 }
 
+/// Whether a session's news is this Conductor's to know: the session read rule.
+pub fn conductor_hears(conductor: &crate::store::Session, session: &crate::store::Session) -> bool {
+    crate::store::session_reads_board(conductor, session)
+}
+
 /// The hook server's entry point: one lifecycle event from `session`.
 ///
 /// A worker's wake-eligible event is queued for its project's Conductor and a delivery
@@ -237,6 +242,8 @@ pub fn for_lead(session: &crate::store::Session, driven: bool) -> bool {
 /// ended, or its dialog was answered -- so news held for it may go in now.
 ///
 /// Returns the Conductor a pass was requested for, if any (for tests).
+///
+/// `conductor_hears` decides whether a session's news is the Conductor's to know.
 pub fn on_hook_event(
     store: &crate::store::Store,
     pty: &Arc<PtyManager>,
@@ -257,8 +264,13 @@ pub fn on_hook_event(
     let me = snap.sessions.iter().find(|s| s.id == session)?;
     let conductor = match crate::fleet::resolve_wake_target(&snap, session) {
         Some(conductor) => {
-            let news = News::from_event(session, &me.name, event, body)?;
-            fleet.news.push(&conductor.id, news);
+            // Only news of a session it may read (memory addendum 1.2): a private session
+            // outside its group is not news to it. Held news is still released below.
+            if conductor_hears(conductor, me) {
+                if let Some(news) = News::from_event(session, &me.name, event, body) {
+                    fleet.news.push(&conductor.id, news);
+                }
+            }
             conductor.id.clone()
         }
         // No Conductor other than this session: either the project has none, or this IS it.
@@ -368,6 +380,40 @@ pub fn pass(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_conductor_hears_only_of_sessions_it_may_read() {
+        use crate::store::{Session, SessionRole};
+        let mut c = Session {
+            id: "c".into(),
+            role: SessionRole::Conductor,
+            ..Default::default()
+        };
+        let mut w = Session {
+            id: "w".into(),
+            parent_session_id: Some("c".into()),
+            ..Default::default()
+        };
+        assert!(
+            conductor_hears(&c, &w),
+            "a shared worker of a shared Conductor"
+        );
+        w.silo = true;
+        assert!(
+            !conductor_hears(&c, &w),
+            "a private session, to a shared Conductor"
+        );
+        c.silo = true;
+        assert!(
+            conductor_hears(&c, &w),
+            "its own private worker, to a private Conductor"
+        );
+        w.parent_session_id = None;
+        assert!(
+            !conductor_hears(&c, &w),
+            "a private session it did not start"
+        );
+    }
 
     #[test]
     fn only_a_driven_session_that_is_not_private_is_news_for_a_lead() {

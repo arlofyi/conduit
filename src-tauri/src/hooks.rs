@@ -1361,12 +1361,12 @@ pub fn write_mission_context(worktree_path: &str, mission: &Value) {
 /// call them -- the channel would exist and stay silent, which looks exactly like the
 /// missing channel it replaces. `authorize()` still enforces the restriction server-side,
 /// so this text informs, it does not grant.
-pub fn write_worker_brief_context(worktree_path: &str) {
+pub fn write_worker_brief_context(worktree_path: &str, isolated: bool) {
     append_agents_md(
         worktree_path,
         &format!(
             "\n## Fleet tools\n\n{}\n",
-            crate::fleet::WORKER_BRIEF_SUFFIX
+            crate::fleet::worker_brief(isolated)
         ),
     );
 }
