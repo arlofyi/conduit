@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { memoryReachSentence } from "../memoryAgents";
 import { invoke } from "@tauri-apps/api/core";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { formatBytes } from "../conversationRepair";
@@ -108,6 +109,7 @@ function ScopeSection({
           onChange={(on) => onChange({ kind: "pages", value: on })}
         />
       )}
+      {view.on && kind === "project" && <p className="settings-intro">{memoryReachSentence()}</p>}
       {view.on && kind === "project" && (
         <SettingRow
           title="Accept routine proposals without asking"
