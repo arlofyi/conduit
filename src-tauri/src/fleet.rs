@@ -395,10 +395,7 @@ pub fn write_project_mcp_config(dir: &str, rel_path: &str, mcp_port: u16, sessio
 /// only Windows hit the bug. A file path keeps the command line tiny and is
 /// persona-length-proof going forward. `session_id` scopes the filename so a Conductor and
 /// its workers never clobber each other's file.
-pub fn write_persona_file(session_id: &str, persona: &str) -> Option<String> {
-    write_prompt_file(session_id, &[persona])
-}
-
+///
 /// The session's `--append-system-prompt-file`: its non-empty parts (persona, then the
 /// memory brief) joined by a blank line, 0600 (the brief names files and decisions). None
 /// when every part is empty. One file, because the flag is given once.

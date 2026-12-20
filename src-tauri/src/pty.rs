@@ -1987,7 +1987,7 @@ pub(crate) fn cmd_caret_escape(s: &str) -> String {
 ///
 /// One file per session id, overwritten on each cold spawn, so the set is bounded by the
 /// session count rather than growing per launch (same convention as
-/// `fleet::write_persona_file`). Returns None on any I/O failure; the caller then falls
+/// `fleet::write_prompt_file`). Returns None on any I/O failure; the caller then falls
 /// back to the inline command, which is still correct for a quote-free invocation.
 #[cfg(windows)]
 fn write_spawn_script(session_id: &str, invocation: &str) -> Option<String> {
@@ -2008,7 +2008,7 @@ fn prompt_file_path_in(dir: &Path, session_id: &str) -> PathBuf {
 /// The prompt goes through a file because it can be 64 KB (`conduit --prompt-file`), and
 /// inlined into the spawn command -- twice, once per `||` branch -- it overruns cmd.exe's
 /// 8191-char line limit, tmux's command size and Linux's 128 KB per-argument cap. Same
-/// fix, same reason, as the Conductor persona (`fleet::write_persona_file`).
+/// fix, same reason, as the Conductor persona (`fleet::write_prompt_file`).
 ///
 /// The old file is removed first so the 0600 mode applies even when one was left behind
 /// with looser permissions. Returns None on any I/O failure; the caller then inlines the
@@ -2258,7 +2258,7 @@ fn build_script(
     for dir in extra_plugin_dirs {
         flags.push_str(&format!(" --plugin-dir {}", shell_quote(dir)));
     }
-    // File, not inline text: see `fleet::write_persona_file` for the Windows
+    // File, not inline text: see `fleet::write_prompt_file` for the Windows
     // command-line-length reason. `flags` is duplicated by build_invocation's `||`
     // fallback, so keeping the persona out of it is what stays under cmd.exe's 8191 limit.
     if let Some(path) = system_prompt_file {
@@ -2495,7 +2495,7 @@ fn build_script_win(
         flags.push_str(&format!(" --plugin-dir {}", quote_arg(dir)));
     }
     // File, not inline text -- this is the actual fix for the Windows "command line is too
-    // long" Conductor failure (see `fleet::write_persona_file`): the ~5 KB persona must not
+    // long" Conductor failure (see `fleet::write_prompt_file`): the ~5 KB persona must not
     // ride on the cmd.exe command line, doubly so because build_invocation repeats `flags`.
     if let Some(path) = system_prompt_file {
         flags.push_str(&format!(" --append-system-prompt-file {}", quote_arg(path)));
@@ -3239,7 +3239,7 @@ mod tests {
         );
         assert!(script.contains("--settings '/cfg/hooks.json'"), "{script}");
         assert!(script.contains("--mcp-config '/cfg/mcp.json'"), "{script}");
-        // The persona rides as a FILE path, never inline text (see write_persona_file):
+        // The persona rides as a FILE path, never inline text (see write_prompt_file):
         // the bare `--append-system-prompt` (no `-file`) must not appear.
         assert!(
             script.contains("--append-system-prompt-file '/cfg/persona.txt'"),

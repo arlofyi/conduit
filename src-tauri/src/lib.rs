@@ -462,7 +462,7 @@ fn pty_spawn(
     // `--append-system-prompt <~5KB persona>` overflowed cmd.exe's 8191-char command-line
     // limit on Windows once `build_invocation` doubled the flag string for its `||`
     // fallback -- the "command line is too long" Conductor-spawn failure. See
-    // `fleet::write_persona_file`.
+    // `fleet::write_prompt_file`.
     let fleet_mcp_port = fleet.mcp_port.load(Ordering::SeqCst);
     let wants_fleet_mcp =
         (is_conductor || gets_fleet_mcp) && agent == crate::agent::AgentId::Claude;
