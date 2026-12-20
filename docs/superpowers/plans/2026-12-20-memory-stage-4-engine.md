@@ -304,3 +304,102 @@ Fifteen gaps; each is settled here and the tasks read with these.
 15. **Smaller items.** Rank proposing archiving and "how often used" are deferred (not stored). The contradiction row
     shows the decision it conflicts with, by title. A purge inside a private compartment is the person's, from the
     same dialog. Fixture "secrets" use obviously fake shapes that GitHub's scanner ignores (`sk-test-FAKE…`).
+
+## As built
+
+Branch `feat/memory-engine`, cut from `feat/memory-isolation` (`e7d6f60`). Built 2026-12-20.
+
+**Commits.**
+- Plan: `893996c`.
+- Tasks: `52ee28b` index, `e09426a` rank, `4fe4753` `memory_search`, `d974437` and `b085572` contradiction flag,
+  `c15e90a` transcript mirror, `a2aaabb` extractor and consolidation, `1ade3a6` find and purge, then hired agents in
+  `1d58cbc`, `6db7787` and `a1e0473`.
+- Fix pass: `4ba9109`, `21c2e09`, `6001389`, `45f5917`.
+
+**Checks after the fix pass:**
+- `cargo fmt --check` 0; `cargo clippy -- -D warnings` 0; `cargo test` 0 (2,395 passed, 4 ignored: the real-model
+  measurement among them).
+- `pnpm exec tsc --noEmit` 0; `pnpm test --maxWorkers=4` 0 (2,442); `pnpm build` 0.
+- Engine: `pnpm test` 0 (605) and `pnpm run typecheck` 0 in `sidecars/agents`. Its locked dependencies were installed
+  there for this, git-ignored.
+
+**Measurements** (bars written before the runs):
+- **Probe of the extractor's flags** (`claude` 2.1.353). Asked to list its tools, it answered "NO TOOLS". Asked to
+  read `/etc/hostname`, it said it could not. No transcript was left under `~/.claude/projects`.
+- **Measurement 4, the extractor on 8 Conduit-shaped cases** (`memory_extract_cases.json`).
+  - Result: 8 of 8 expected statements found (1.00); worst unsupported per case 0; no secret kept.
+  - Bar: 0.75, at most 1 unsupported, no secret. Passed, so consolidation defaults on for shared sessions.
+  - It ran once, live, on Linux, with the default account.
+- **Recall over imported claims** (30-claim fixture, 10 questions, keyword search).
+  - Result: 10 of 10 in the top 5. Bar: 8. Passed, so a clean import switches hired agents to the ledger.
+  - The reviewer notes the fixture is easy: three claims per subject, and every question names its subject.
+
+**Final review** (fresh reviewer, Fable): two Critical findings and eleven Important ones.
+
+Fixed:
+- C1: a document was purged by its name, in every scope. It is now matched by its text (`data.hash`).
+- C2: a conflict flag kept the decision's words. It now keeps the id only, and the title is read when the proposal
+  is shown.
+- I3, mostly: purge now reaches rulings' diffs, corrections' page texts, switched-off scopes, `agent:` scopes and
+  kept page copies. Excerpts that look like secrets are dropped. A deleted transcript copy stays deleted, across a
+  restart.
+- I5: a decision whose closer was purged stays under Replaced on its page.
+- I6: rooms are denied `memory/scopes`.
+- I7: memory switched off copies and reads nothing.
+- I8: the cursor is written under a lock, and a reading is claimed under one lock.
+- I9: a failed reading is tried again at the next end. Stdin is written on its own thread. The default account gets
+  no `CLAUDE_CONFIG_DIR`.
+- I10: a session's own records are bundled before the reading starts.
+- I11: an index rebuild happens in one transaction.
+- I12: the person's search and purge keep no ledger open that was not open already.
+- A hired agent's recall reads global only while Settings, Docs lets hired agents read the notes.
+
+**Rulings.**
+- The ledger owns its index rather than a change hook.
+- A tombstone keeps `closes` (an id), so a stale decision stays closed when its correction is purged, whatever the
+  reason class. Cost: a person reopens one by hand.
+- `index.db` is written with `synchronous=NORMAL`, since it can be rebuilt.
+- A conflict is shared content words making up at least half of the shorter decision's. The plan's "2 words"
+  contradicted its own fixture. Cost: a short unrelated pair gets flagged (it only asks for a look).
+- "Never auto-accepted" keys on `data.contradicts` or `data.extractor`, not on class.
+- Consolidation is switched per project.
+- An accepted copy is found by its text: a statement's type and body, or a document's hash. Copies carry no link
+  back.
+- Find and purge lives in Settings, Memory.
+- Purge takes the whole proposal that carried the record. Its other items come back as a new proposal at the
+  session's next end.
+- Brief and persona files keep a purged title until the session's next start.
+- The extractor does not run on Windows: `cmd` would re-read its quoted flags. Windows gets no consolidation and no
+  learning by hired agents until a no-shell spawn is written.
+- On macOS, the extractor for a session on a non-default account is unmeasured (Keychain item).
+- The engine's Memory tab says "no_embedder" when Conduit cannot be reached.
+- A clean import switches hired agents at once, on the strength of the fixture measurement.
+- `memory_search` is offered to sessions; rooms do not get it in this stage.
+- TDD slips are recorded in the ledger for rank, the mirror, the extractor module and three fix-pass tests. Their RED
+  was a compile failure, not a failing assertion.
+
+**Deferred minors.**
+- `as_of` loses a day.
+- Two "Replaces it" ticks on one item close only the first.
+- `contradicts` prefilters on a top-20 search over every kind of record.
+- No surface says "replaced a purged record" (`is_purged` is used only in tests).
+- Recall and subject answers carry no quoted-data notice.
+- Auto-accept is nearly off for Claude sessions now that most bundles hold an extracted item.
+- The import drops `valid_to`.
+- There is no way back to Open Graph Memory in the window.
+- Purge reports success when a copy's purge fails, and purged copies stay listed in the results.
+- `showable` and the window's scope words do not know `agent:` scopes.
+- The mirror reads the whole remainder into memory and rewrites `mirror.json` on every stop.
+- The Memory tab gets no change signal in ledger mode.
+- An extracted subject is not scanned for secrets.
+- Not every copy is reached: a settled note proposal's blobs, and the old Open Graph Memory store (the dialog says
+  so).
+
+**Not verified.**
+- Everything in the window: the conflict row, Find and purge, and the consolidation switch.
+- A live hired agent recalling after the import, and `memory_ingest`. Ingest is skipped under test.
+- The engine's Bun test run: Bun is not installed here.
+- The extractor on macOS and on non-default accounts.
+- Windows: the extractor's refusal arm is not compiled here.
+
+**Dependencies:** none.
