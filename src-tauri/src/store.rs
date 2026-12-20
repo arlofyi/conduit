@@ -3047,6 +3047,20 @@ impl Store {
     /// editor). Overwrites the session's clearance / silo / local_only / channels / tier / seed.
     pub fn set_session_trust(&self, session_id: &str, trust: SessionTrust) -> Result<(), String> {
         let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        // A private group (addendum 1.3) keeps its Conductor private however it formed: by
+        // fleet_spawn (`kept_private`), by hand, or in a state.json older than the flag.
+        let (has_private_child, private_parent) = {
+            let all = || projects.iter().flat_map(|p| &p.sessions);
+            let parent = all()
+                .find(|x| x.id == session_id)
+                .and_then(|m| m.parent_session_id.clone());
+            (
+                all().any(|x| x.parent_session_id.as_deref() == Some(session_id) && is_private(x)),
+                parent.filter(|pid| {
+                    all().any(|x| &x.id == pid && is_private(x) && x.role == SessionRole::Conductor)
+                }),
+            )
+        };
         let Some(s) = projects
             .iter_mut()
             .flat_map(|p| p.sessions.iter_mut())
@@ -3064,8 +3078,12 @@ impl Store {
             }
         }
         let private_after = trust.silo || trust.local_only;
-        if s.kept_private && !private_after {
+        if !private_after && is_private(s) && (s.kept_private || has_private_child) {
             return Err(KEEPS_PRIVATE.into());
+        }
+        // The group forms now: remember it, so it outlives a worker's mark or the worker.
+        if private_after && s.role == SessionRole::Conductor && has_private_child {
+            s.kept_private = true;
         }
         let was_private = is_private(s);
         if (!was_private && private_after) || (!s.isolated && isolated) {
@@ -3078,6 +3096,16 @@ impl Store {
         s.model_tier = trust.model_tier;
         s.effort = trust.effort;
         s.isolated = isolated;
+        // A worker made private under a private Conductor joins its group.
+        if let Some(pid) = private_parent.filter(|_| private_after) {
+            if let Some(parent) = projects
+                .iter_mut()
+                .flat_map(|p| p.sessions.iter_mut())
+                .find(|x| x.id == pid)
+            {
+                parent.kept_private = true;
+            }
+        }
         self.save(&projects);
         Ok(())
     }
@@ -4957,6 +4985,60 @@ mod tests {
         assert_eq!(t.isolated, Some(true));
         let old: SessionTrust = serde_json::from_value(serde_json::json!({"silo": true})).unwrap();
         assert_eq!(old.isolated, None, "an older caller keeps the stored value");
+    }
+
+    #[test]
+    fn a_conductor_stays_private_however_its_group_formed() {
+        let dir = temp_dir("group3b");
+        let store = Store::for_test(&dir);
+        let p = store.add_project("/repo".into(), store.active_profile());
+        let add = |n: &str, role| {
+            store
+                .add_session(&p.id, n.into(), true, crate::agent::AgentId::Claude, role)
+                .unwrap()
+        };
+        let c = add("c", SessionRole::Conductor);
+        let w = add("w", SessionRole::Worker);
+        store.set_session_parent(&w.id, &c.id);
+        let private = SessionTrust {
+            silo: true,
+            ..Default::default()
+        };
+        // Worker marked by hand first, then the Conductor.
+        store.set_session_trust(&w.id, private.clone()).unwrap();
+        store.set_session_trust(&c.id, private.clone()).unwrap();
+        assert_eq!(
+            store.set_session_trust(&c.id, SessionTrust::default()),
+            Err(KEEPS_PRIVATE.to_string())
+        );
+        // The group formed, so it outlives the worker's privacy.
+        store
+            .set_session_trust(&w.id, SessionTrust::default())
+            .unwrap();
+        assert_eq!(
+            store.set_session_trust(&c.id, SessionTrust::default()),
+            Err(KEEPS_PRIVATE.to_string())
+        );
+        // An older state.json: a private Conductor and a private worker, no flag at all.
+        let c2 = add("c2", SessionRole::Worker);
+        {
+            let mut projects = store.projects.lock().unwrap();
+            for s in projects.iter_mut().flat_map(|p| p.sessions.iter_mut()) {
+                if s.id == c2.id {
+                    s.role = SessionRole::Conductor;
+                    s.silo = true;
+                }
+                if s.id == w.id {
+                    s.parent_session_id = Some(c2.id.clone());
+                    s.silo = true;
+                }
+            }
+        }
+        assert_eq!(
+            store.set_session_trust(&c2.id, SessionTrust::default()),
+            Err(KEEPS_PRIVATE.to_string())
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

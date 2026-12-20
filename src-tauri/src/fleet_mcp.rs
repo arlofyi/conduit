@@ -1750,20 +1750,15 @@ mod tests {
         };
         assert_eq!(readable_by(records(), Some(&c), &snap.sessions).len(), 1);
         assert!(readable_by(records(), Some(&sib), &snap.sessions).is_empty());
-        // The same Conductor made shared again is refused, so it stays a group.
-        assert!(
-            store
-                .set_session_trust(&c.id, crate::store::SessionTrust::default())
-                .is_ok(),
-            "not kept private: nothing marked it"
+        // Made shared again: refused, though fleet_spawn never marked it (its workers were
+        // marked by hand here). Clearing the mark cannot dissolve the group.
+        assert_eq!(
+            store.set_session_trust(&c.id, crate::store::SessionTrust::default()),
+            Err(crate::store::KEEPS_PRIVATE.to_string())
         );
-        let shared = store
-            .fleet_snapshot(&c.id)
-            .unwrap()
-            .sessions
-            .into_iter()
-            .find(|s| s.id == c.id)
-            .unwrap();
+        // A shared Conductor of the same workers (a cleared copy) reads nothing of theirs.
+        let mut shared = c.clone();
+        shared.silo = false;
         assert!(
             !may_peek(&store, &shared, &w),
             "a shared Conductor never reads a private worker"
