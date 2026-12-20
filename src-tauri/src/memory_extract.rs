@@ -223,6 +223,11 @@ impl Model for ClaudeHaiku {
     }
 
     fn complete(&self, prompt: &str) -> Result<String, String> {
+        // Not on Windows yet: `cmd /C` would re-read the quoted flags (CLAUDE.md, "Where the
+        // Windows spawn command lives"). The cautious default: no reading there.
+        if cfg!(windows) {
+            return Err("the extractor does not run on Windows yet".into());
+        }
         use crate::agent::UserPath;
         use crate::NoWindow;
         use std::io::{Read, Write};
@@ -258,8 +263,13 @@ impl Model for ClaudeHaiku {
             builder.env("CLAUDE_CONFIG_DIR", dir);
         }
         let mut child = builder.spawn().map_err(|e| e.to_string())?;
+        // Written on its own thread: a child that never reads a prompt larger than the pipe
+        // must not hold this one past the deadline.
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(prompt.as_bytes());
+            let text = prompt.to_string();
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(text.as_bytes());
+            });
         }
         let mut stdout = child.stdout.take().ok_or("no output")?;
         let reader = std::thread::spawn(move || {

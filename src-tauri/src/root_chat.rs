@@ -1064,6 +1064,9 @@ pub fn conduit_private_dirs(data_dir: &Path) -> Vec<String> {
     [
         data_dir.join("scrollback"),
         data_dir.join("memory").join("private"),
+        // Every scope's ledger and shared sessions' transcript copies (memory stage 4):
+        // a room reads memory through the docs tools only.
+        data_dir.join("memory").join("scopes"),
     ]
     .iter()
     .map(|p| p.to_string_lossy().into_owned())
@@ -1420,6 +1423,12 @@ mod tests {
         assert!(norm.contains(&"/data/scrollback".to_string()), "{norm:?}");
         assert!(
             norm.contains(&"/data/memory/private".to_string()),
+            "{norm:?}"
+        );
+        // Shared sessions' transcript copies and every scope's ledger: a room reads memory
+        // through the docs tools, never as files.
+        assert!(
+            norm.contains(&"/data/memory/scopes".to_string()),
             "{norm:?}"
         );
     }

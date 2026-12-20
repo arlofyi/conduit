@@ -1582,6 +1582,9 @@ fn iso_of(ms: i64) -> String {
 fn engine_memory(
     memory: &crate::memory::Memory,
     store: &Store,
+    // Hired agents may read the person's notes now (Settings, Docs): only then does recall
+    // reach the global scope beside the agent's own (stage 4 review).
+    global_ok: bool,
     claim: &Claim,
     name: &str,
     args: &Value,
@@ -1616,8 +1619,9 @@ fn engine_memory(
                 .get("as_of")
                 .and_then(|v| v.as_str())
                 .and_then(crate::memory_import::iso_ms);
+            let only_own = (!global_ok).then_some(&scope);
             let hits: Vec<String> = memory
-                .search(&who, q, None, RECALLED * 3)
+                .search(&who, q, only_own, RECALLED * 3)
                 .into_iter()
                 .filter(|h| !h.closed && h.record.kind == "statement")
                 .filter(|h| as_of.is_none_or(|t| h.record.recorded_at <= t))
@@ -2159,7 +2163,14 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
                 }
             } else if ENGINE_MEMORY_TOOLS.contains(&name) && matches!(claim, Claim::Engine { .. }) {
                 match &ctx.memory {
-                    Some(memory) => engine_memory(memory, store, &claim, name, &args),
+                    Some(memory) => engine_memory(
+                        memory,
+                        store,
+                        docs_access::engine_caller(&vault.agent_access(), "").is_some(),
+                        &claim,
+                        name,
+                        &args,
+                    ),
                     None => Err(NO_VAULT.to_string()),
                 }
             } else if name == "memory_search" {
@@ -2610,6 +2621,7 @@ mod tests {
         let recall = engine_memory(
             &m,
             &store,
+            true,
             &hired(Some("a1")),
             "memory_recall",
             &json!({"question": "Where did Ana move?"}),
@@ -2621,6 +2633,7 @@ mod tests {
             let r = engine_memory(
                 &m,
                 &store,
+                true,
                 &other,
                 "memory_recall",
                 &json!({"question": "Where did Ana move?"}),
@@ -2628,7 +2641,15 @@ mod tests {
             assert!(r.map(|t| !t.contains("Lisbon")).unwrap_or(true));
         }
         let claims: Value = serde_json::from_str(
-            &engine_memory(&m, &store, &hired(Some("a1")), "memory_claims", &json!({})).unwrap(),
+            &engine_memory(
+                &m,
+                &store,
+                true,
+                &hired(Some("a1")),
+                "memory_claims",
+                &json!({}),
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(claims["total"], 1);
@@ -2642,6 +2663,7 @@ mod tests {
             engine_memory(
                 &m,
                 &store,
+                true,
                 &hired(Some("a2")),
                 "memory_mark_wrong",
                 &json!({"id": id})
@@ -2651,6 +2673,7 @@ mod tests {
         engine_memory(
             &m,
             &store,
+            true,
             &hired(Some("a1")),
             "memory_mark_wrong",
             &json!({"id": id}),
@@ -2659,6 +2682,7 @@ mod tests {
         let after = engine_memory(
             &m,
             &store,
+            true,
             &hired(Some("a1")),
             "memory_recall",
             &json!({"question": "Where did Ana move?"}),
@@ -2671,12 +2695,56 @@ mod tests {
         let history = engine_memory(
             &m,
             &store,
+            true,
             &hired(Some("a1")),
             "memory_subject",
             &json!({"subject": "ana"}),
         )
         .unwrap();
         assert!(history.contains("no longer held"), "{history}");
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_hired_agents_recall_reads_global_only_while_hired_agents_may_read_the_notes() {
+        let (m, store, _sid, data) = history_world();
+        m.settings_file()
+            .update(|s| {
+                s.scopes.entry("global".into()).or_default().on = Some(true);
+            })
+            .unwrap();
+        m.ledger(&crate::memory_scope::Scope::Global, false)
+            .unwrap()
+            .append(&crate::memory_store::NewRecord {
+                kind: "statement".into(),
+                type_: "fact".into(),
+                body: "GLOBALFACT the office moved".into(),
+                data: json!({}),
+                privacy: crate::memory_store::Privacy::Shared,
+                class: crate::memory_store::Class::Found,
+                integrity: crate::memory_store::Integrity::Human,
+                origin: Default::default(),
+                recorded_at: 1,
+                valid_from: None,
+                supersedes: None,
+                retracts: None,
+                cites: vec![],
+                links: vec![],
+            })
+            .unwrap();
+        let ask = |global: bool| {
+            engine_memory(
+                &m,
+                &store,
+                global,
+                &hired(Some("a1")),
+                "memory_recall",
+                &json!({"question": "GLOBALFACT office"}),
+            )
+            .unwrap()
+        };
+        assert!(ask(true).contains("GLOBALFACT"), "{}", ask(true));
+        assert!(!ask(false).contains("GLOBALFACT"));
         let _ = fs::remove_dir_all(&data);
     }
 

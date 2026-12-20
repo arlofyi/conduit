@@ -372,14 +372,19 @@ impl Ledger {
             .query_row("SELECT COALESCE(MAX(seq), 0) FROM record", [], |r| r.get(0))
             .unwrap_or(0);
         if ix.seen() < newest {
-            let _ = ix.clear();
-            for r in self.list(&Query {
-                limit: usize::MAX,
-                ..Default::default()
-            }) {
-                let (body, files) = index_text(&r);
-                let _ = ix.put(r.seq, &r.id, &body, &files);
-            }
+            let rows: Vec<(i64, String, String, String)> = self
+                .list(&Query {
+                    limit: usize::MAX,
+                    ..Default::default()
+                })
+                .into_iter()
+                .rev()
+                .map(|r| {
+                    let (body, files) = index_text(&r);
+                    (r.seq, r.id, body, files)
+                })
+                .collect();
+            let _ = ix.rebuild(&rows);
         }
         *self.index() = Some(ix);
     }

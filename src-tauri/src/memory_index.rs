@@ -112,6 +112,29 @@ impl Index {
             .map_err(|e| e.to_string())
     }
 
+    /// Replace everything with `rows` (seq, id, body, files) in one transaction, the newest
+    /// seq written last: a rebuild cut short leaves the index as it was, never half done
+    /// with a `seen` that says it is whole (stage 4 review I11).
+    pub fn rebuild(&self, rows: &[(i64, String, String, String)]) -> Result<(), String> {
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| e.to_string())?;
+        let run = || -> Result<(), String> {
+            self.clear()?;
+            for (seq, id, body, files) in rows {
+                self.put(*seq, id, body, files)?;
+            }
+            Ok(())
+        };
+        match run() {
+            Ok(()) => self.conn.execute_batch("COMMIT").map_err(|e| e.to_string()),
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
     /// Empties the index, for a rebuild.
     pub fn clear(&self) -> Result<(), String> {
         self.conn

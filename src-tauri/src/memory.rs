@@ -77,6 +77,8 @@ pub struct Memory {
     /// Scopes with a render already on its way (`after_change`).
     render_pending: Mutex<std::collections::HashSet<Scope>>,
     namer: Mutex<Option<Namer>>,
+    /// Held while `memory/consolidated.json` is read and written back.
+    cursor_lock: Mutex<()>,
     /// Sessions being read into statements right now (`end_of_session`).
     consolidating: Mutex<std::collections::HashSet<String>>,
     /// Per session, how much of its transcript is copied (`memory/mirror.json`).
@@ -130,6 +132,7 @@ impl Memory {
             ended: Mutex::new(Default::default()),
             mirrors: Mutex::new(None),
             consolidating: Mutex::new(Default::default()),
+            cursor_lock: Mutex::new(()),
         }
     }
 
@@ -284,6 +287,13 @@ impl Memory {
         ) else {
             return;
         };
+        // Memory switched off for the session or its project: nothing is copied.
+        let settings = self.settings();
+        if !settings.is_on(&Scope::Session(facts.session_id.clone()))
+            || !settings.is_on(&Scope::Project(facts.project_id.clone()))
+        {
+            return;
+        }
         let file = self.data_dir.join("memory").join("mirror.json");
         let mut guard = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
         let cursors = guard.get_or_insert_with(|| {
@@ -499,6 +509,15 @@ impl Memory {
         hits
     }
 
+    /// Whether a session's end is read into statements: its project's memory is on and its
+    /// project did not switch reading off (stage 4 review I7).
+    fn reads_ended(&self, facts: &SessionFacts) -> bool {
+        let s = self.settings();
+        s.is_on(&Scope::Project(facts.project_id.clone()))
+            && s.is_on(&Scope::Session(facts.session_id.clone()))
+            && s.consolidates(&facts.project_id)
+    }
+
     /// Read what is new in a shared session's transcript copy into statements in its own
     /// scope, through `model` (memory stage 4, `memory_extract`). Never for a session that
     /// is or ever was private, nor where its project switched it off. Each statement is
@@ -510,10 +529,7 @@ impl Memory {
         model: &dyn crate::memory_extract::Model,
     ) -> usize {
         use crate::memory_extract::{chunks, lines_from_jsonl, parse, prompt};
-        if facts.private
-            || self.ever_private(&facts.session_id)
-            || !self.settings().consolidates(&facts.project_id)
-        {
+        if facts.private || self.ever_private(&facts.session_id) || !self.reads_ended(facts) {
             return 0;
         }
         let Some(path) = self.mirror_path(facts) else {
@@ -523,7 +539,7 @@ impl Memory {
             return 0;
         };
         let file = self.data_dir.join("memory").join("consolidated.json");
-        let mut done: HashMap<String, usize> = std::fs::read(&file)
+        let done: HashMap<String, usize> = std::fs::read(&file)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
@@ -536,9 +552,11 @@ impl Memory {
             return 0;
         };
         let mut kept = 0;
+        let mut answered = true;
         for chunk in chunks(&lines) {
             let Ok(answer) = model.complete(&prompt(&chunk)) else {
                 crate::diag::warn_once("memory-extract", "memory", "the extractor did not answer");
+                answered = false;
                 continue;
             };
             for e in parse(&answer, &chunk) {
@@ -579,10 +597,21 @@ impl Memory {
                 }
             }
         }
-        done.insert(facts.session_id.clone(), read);
-        if let Ok(bytes) = serde_json::to_vec(&done) {
-            let _ = crate::machines::write_private(&file, &bytes, 0o600);
+        // Only a reading that was answered moves the cursor: a rate-limited end is read
+        // again at the next one (stage 4 review I9). Written under a lock, re-read first, so
+        // two sessions ending together keep both cursors (I8).
+        if answered {
+            let _one = self.cursor_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut fresh: HashMap<String, usize> = std::fs::read(&file)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            fresh.insert(facts.session_id.clone(), read);
+            if let Ok(bytes) = serde_json::to_vec(&fresh) {
+                let _ = crate::machines::write_private(&file, &bytes, 0o600);
+            }
         }
+        drop(done);
         kept
     }
 
@@ -594,31 +623,28 @@ impl Memory {
             && !facts.private
             && facts.transcript.is_some()
             && !self.ever_private(&facts.session_id)
-            && self.settings().consolidates(&facts.project_id);
+            && self.reads_ended(&facts);
+        // What the session recorded itself is bundled now, whatever happens to the reading
+        // (stage 4 review I10: a quit during it must not lose them).
+        crate::memory_propose::bundle_on_end(self, &facts);
         // One stop can end a session twice (the app's stop, then the agent's own end hook):
-        // a reading under way bundles when it is done, and nothing reads the same lines twice.
-        if self
-            .consolidating
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&facts.session_id)
+        // one reading at a time, checked and claimed under one lock (I8).
         {
-            return;
+            let mut busy = self.consolidating.lock().unwrap_or_else(|e| e.into_inner());
+            if !reads || !busy.insert(facts.session_id.clone()) {
+                return;
+            }
         }
-        if !reads {
-            crate::memory_propose::bundle_on_end(self, &facts);
-            return;
-        }
-        self.consolidating
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(facts.session_id.clone());
         let me = self.clone();
         std::thread::spawn(move || {
+            // The session's account: its transcript's config folder, unless that is the
+            // default one (then no redirect at all, as the session itself ran).
+            let default_root = dirs::home_dir().map(|h| h.join(".claude"));
             let config_dir = facts.transcript.as_deref().and_then(|t| {
                 std::path::Path::new(t)
                     .ancestors()
                     .nth(3)
+                    .filter(|p| default_root.as_deref() != Some(*p))
                     .map(|p| p.to_string_lossy().into_owned())
             });
             let model = crate::memory_extract::ClaudeHaiku {
@@ -2598,6 +2624,54 @@ mod tests {
         assert_eq!(got[0].data["extractor"], "fake");
         assert_eq!(got[0].cites[0].locator.as_deref(), Some("transcript:1"));
         // Nothing new since: nothing read again.
+        assert_eq!(m.consolidate(&f, &FakeModel(ANSWER.into())), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    struct Failing;
+    impl crate::memory_extract::Model for Failing {
+        fn complete(&self, _prompt: &str) -> Result<String, String> {
+            Err("rate limited".into())
+        }
+        fn name(&self) -> &str {
+            "failing"
+        }
+    }
+
+    #[test]
+    fn a_failed_reading_is_tried_again_at_the_next_end() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let f = with_mirror(&m, &d, "s1", false);
+        assert_eq!(m.consolidate(&f, &Failing), 0);
+        assert_eq!(
+            m.consolidate(&f, &FakeModel(ANSWER.into())),
+            1,
+            "the lines were not lost"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn nothing_is_copied_or_read_where_memory_is_switched_off() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        m.settings_file()
+            .update(|s| {
+                s.scopes.insert(
+                    "project:p1".into(),
+                    crate::memory_settings::ScopeSettings {
+                        on: Some(false),
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+        let f = with_mirror(&m, &d, "s1", false);
+        assert!(
+            !d.join("memory/scopes/session-s1/transcript.jsonl").exists(),
+            "no copy"
+        );
         assert_eq!(m.consolidate(&f, &FakeModel(ANSWER.into())), 0);
         let _ = std::fs::remove_dir_all(&d);
     }
