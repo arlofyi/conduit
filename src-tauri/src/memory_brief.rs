@@ -5,6 +5,10 @@
 /// The most a brief may hold, about 1,500 tokens.
 pub const BRIEF_MAX_BYTES: usize = 6000;
 
+/// What an agent with no system-prompt channel is told in its worktree's `AGENTS.md` (no
+/// quote characters: it may also ride a command line).
+pub const BRIEF_POINTER: &str = "Conduit keeps memory for this project. Call the memory_brief tool on the conduit-docs server once at the start of a task, and memory_record for decisions worth keeping.";
+
 /// The most decisions, commits and files listed before any cut for size.
 pub const MAX_DECISIONS: usize = 12;
 pub const MAX_COMMITS: usize = 8;

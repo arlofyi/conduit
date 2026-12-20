@@ -1357,6 +1357,15 @@ pub fn write_worker_brief_context(worktree_path: &str) {
     );
 }
 
+/// Tell an agent with no system-prompt flag that it has memory tools (memory stage 3).
+/// Only ever called for a Conduit-made worktree: never the person's own checkout.
+pub fn write_memory_context(worktree_path: &str) {
+    append_agents_md(
+        worktree_path,
+        &format!("\n## Memory\n\n{}\n", crate::memory_brief::BRIEF_POINTER),
+    );
+}
+
 /// Append a block to the worktree's `AGENTS.md`, creating it if absent. The context file
 /// every non-Claude adapter reads (Claude uses `CLAUDE.md` and ignores this one).
 ///
@@ -2169,6 +2178,18 @@ fn is_conduit_entry(entry: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_memory_context_is_written_once() {
+        let d = settings_tmp();
+        let wt = d.to_str().unwrap();
+        write_memory_context(wt);
+        write_memory_context(wt);
+        let text = std::fs::read_to_string(d.join("AGENTS.md")).unwrap();
+        assert_eq!(text.matches("## Memory").count(), 1, "{text}");
+        assert!(text.contains(crate::memory_brief::BRIEF_POINTER), "{text}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn settings_tmp() -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("ssettings-{}", uuid::Uuid::new_v4().simple()));

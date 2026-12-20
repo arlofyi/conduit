@@ -785,6 +785,11 @@ fn pty_spawn(
             usable.then_some(&settings),
             store.provider_key(crate::agent::AgentId::Hermes).as_deref(),
             &pool,
+            docs_block
+                .is_some()
+                .then(|| docs_mcp::session_url(&session_id))
+                .flatten()
+                .as_deref(),
         )
     } else {
         None
@@ -932,6 +937,22 @@ fn pty_spawn(
                 // this adapter has no system-prompt flag to be told through.
                 hooks::write_worker_brief_context(&wt_path);
             }
+        }
+        // Memory (memory stage 3): an adapter that reads `<cwd>/.mcp.json` (Command Code)
+        // gets the docs server there even when it is no fleet worker, and is told in
+        // `AGENTS.md`. This worktree is the session's own folder.
+        if !gets_fleet_mcp {
+            if let (Some(block), Some(rel)) = (&docs_block, adapter.project_mcp_config_rel_path()) {
+                let file = std::path::Path::new(&wt_path).join(rel);
+                let existing = std::fs::read_to_string(&file).ok();
+                let _ = write_owner_only(
+                    &file,
+                    &crate::agent::add_mcp_block(existing.as_deref(), block),
+                );
+            }
+        }
+        if docs_block.is_some() && adapter.project_mcp_config_rel_path().is_some() {
+            hooks::write_memory_context(&wt_path);
         }
         // SPEC-A Tier 2: Codex has no MCP, so its structured result rides the hook
         // channel instead -- provision the schema (and, on Windows, the curl helper
