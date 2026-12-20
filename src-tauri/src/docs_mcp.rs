@@ -317,13 +317,15 @@ pub fn brief_for_session(
     session_id: &str,
 ) -> Option<String> {
     use crate::memory_scope::Scope;
-    if !history_offered(memory, store, session_id) {
+    if !brief_offered(memory, store, session_id) {
         return None;
     }
     let caller = memory_caller(store, session_id)?;
     let facts = store.memory_facts(session_id)?;
     let words: Vec<String> = crate::memory_access::readable(&memory.settings(), &caller)
         .into_iter()
+        // A child's scope is read, but it is not this session's chain.
+        .filter(|scope| !matches!(scope, Scope::Session(id) if *id != session_id))
         .map(|scope| match scope {
             Scope::Session(_) => "this session".to_string(),
             Scope::Project(id) => match memory.project_name(&id) {
@@ -346,7 +348,12 @@ pub fn brief_for_session(
 /// What a coding session is offered: the vault tools at its level (or, with no vault and no
 /// history, the read tools, which each answer that there is no vault), plus `memory_history`
 /// when its project's memory is on.
-pub fn session_tools(vault_level: Option<Level>, history: bool) -> Vec<Value> {
+pub fn session_tools(vault_level: Option<Level>, history: bool, isolated: bool) -> Vec<Value> {
+    // An isolated session: no vault tools and no project history, only its brief
+    // (memory addendum 1.4). The record tools are added by the caller, as for everyone.
+    if isolated {
+        return vec![brief_spec()];
+    }
     let mut tools = match (vault_level, history) {
         (Some(level), _) => tool_specs(level),
         (None, true) => Vec::new(),
@@ -378,9 +385,34 @@ pub(crate) fn memory_caller(
             profile_id,
         },
         private: facts.private,
-        phone: false,
-        peeked_private: false,
+        isolated: facts.isolated,
+        // The sessions it started that it may read now (memory addendum 1.2, 1.3); an
+        // isolated session reads none (`readable` ignores them).
+        children: store
+            .readable_children(session_id)
+            .into_iter()
+            .map(|(id, sealed)| crate::memory_access::Child { id, sealed })
+            .collect(),
+        ..Default::default()
     })
+}
+
+/// Whether a session gets the brief: it may read its project's history, or it is isolated and
+/// may read its own session scope (memory addendum 1.4: its brief holds only its own records).
+pub fn brief_offered(memory: &crate::memory::Memory, store: &Store, session_id: &str) -> bool {
+    use crate::memory_access::{decide, Op, Verdict};
+    if history_offered(memory, store, session_id) {
+        return true;
+    }
+    let Some(caller) = memory_caller(store, session_id).filter(|c| c.isolated) else {
+        return false;
+    };
+    decide(
+        &memory.settings(),
+        &caller,
+        Op::Read,
+        &crate::memory_scope::Scope::Session(session_id.to_string()),
+    ) == Verdict::Allow
 }
 
 /// Whether a session may read its project's history: not private, and the project's memory
@@ -1338,25 +1370,8 @@ fn docs_caller(claim: &Claim, store: &Store) -> Option<crate::memory_access::Cal
     use crate::memory_access::{Caller as MemCaller, CallerKind};
     use crate::memory_scope::Place;
     match claim {
-        Claim::Session(id) => {
-            let facts = store.memory_facts(id)?;
-            let profile_id = store
-                .list()
-                .into_iter()
-                .find(|p| p.id == facts.project_id)
-                .and_then(|p| p.profile_id);
-            Some(MemCaller {
-                kind: CallerKind::Session,
-                place: Place {
-                    session_id: Some(facts.session_id),
-                    project_id: Some(facts.project_id),
-                    profile_id,
-                },
-                private: facts.private,
-                phone: false,
-                peeked_private: false,
-            })
-        }
+        // One builder for a session, so the docs tools and the brief cannot disagree.
+        Claim::Session(id) => memory_caller(store, id),
         Claim::Chat(id) => {
             let chat = store.list_root_chats().into_iter().find(|c| &c.id == id)?;
             Some(MemCaller {
@@ -1368,14 +1383,13 @@ fn docs_caller(claim: &Claim, store: &Store) -> Option<crate::memory_access::Cal
                 private: false,
                 phone: chat.phone,
                 peeked_private: chat.peeked_private,
+                ..Default::default()
             })
         }
         Claim::Engine { .. } => Some(MemCaller {
             kind: CallerKind::Hired,
             place: Place::default(),
-            private: false,
-            phone: false,
-            peeked_private: false,
+            ..Default::default()
         }),
     }
 }
@@ -1402,6 +1416,11 @@ fn access_for(
         });
     };
     let who = docs_caller(claim, store)?;
+    // An isolated session has no vault tools (memory addendum 1.4): every one of them answers
+    // as a vault that does not exist.
+    if who.isolated {
+        return None;
+    }
     let access = vault.agent_access();
     let caller = match claim {
         Claim::Session(id) => {
@@ -1430,7 +1449,7 @@ fn access_for(
     let roots: Vec<ScopeRoot> = crate::memory_access::readable(&memory.settings(), &who)
         .into_iter()
         .filter_map(|scope| {
-            let sealed = who.private && matches!(scope, crate::memory_scope::Scope::Session(_));
+            let sealed = crate::memory_access::sealed_for(&who, &scope);
             let v = memory.vault(&scope, sealed)?;
             Some(ScopeRoot {
                 label: scope_word(&scope).to_string(),
@@ -1797,9 +1816,11 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
             let level =
                 access_for(&claim, store, vault, ctx.memory.as_deref()).map(|a| a.caller.level);
             let mut tools = match (&claim, &ctx.memory) {
-                (Claim::Session(sid), Some(memory)) => {
-                    session_tools(level, history_offered(memory, store, sid))
-                }
+                (Claim::Session(sid), Some(memory)) => session_tools(
+                    level,
+                    history_offered(memory, store, sid),
+                    store.is_session_isolated(sid),
+                ),
                 _ => tool_specs(level.unwrap_or(Level::Read)),
             };
             if let Some(memory) = &ctx.memory {
@@ -2246,14 +2267,14 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            names(session_tools(None, true)),
+            names(session_tools(None, true, false)),
             vec!["memory_history", "memory_brief"]
         );
-        let with_vault = names(session_tools(Some(Level::Write), true));
+        let with_vault = names(session_tools(Some(Level::Write), true, false));
         assert!(with_vault.contains(&"vault_read".to_string()));
         assert!(with_vault.contains(&"memory_history".to_string()));
         assert_eq!(
-            names(session_tools(None, false)),
+            names(session_tools(None, false, false)),
             names(tool_specs(Level::Read)),
             "unchanged for a caller with neither"
         );
@@ -2325,6 +2346,55 @@ mod tests {
 
     fn labels(a: &Access) -> Vec<String> {
         a.roots.iter().map(|r| r.label.clone()).collect()
+    }
+
+    #[test]
+    fn an_isolated_session_is_answered_as_if_there_were_no_vault() {
+        let w = access_world();
+        w.memory
+            .set_global_readers(&crate::docs_access::AgentAccess {
+                project_ids: vec![w.project.clone()],
+                ..Default::default()
+            });
+        let iso = w
+            .store
+            .add_session(
+                &w.project,
+                "Alone".into(),
+                true,
+                crate::agent::AgentId::Claude,
+                crate::store::SessionRole::Worker,
+            )
+            .unwrap();
+        w.store
+            .set_session_trust(
+                &iso.id,
+                crate::store::SessionTrust {
+                    isolated: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let claim = Claim::Session(iso.id.clone());
+        assert!(access_for(&claim, &w.store, &w.vault, Some(&w.memory)).is_none());
+        // Exactly what an unknown session is told.
+        assert!(access_for(
+            &Claim::Session("nobody".into()),
+            &w.store,
+            &w.vault,
+            Some(&w.memory)
+        )
+        .is_none());
+        assert!(!history_offered(&w.memory, &w.store, &iso.id));
+        assert!(brief_offered(&w.memory, &w.store, &iso.id));
+        let names: Vec<String> = session_tools(None, false, true)
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(names, vec!["memory_brief".to_string()]);
+        let b = brief_for_session(&w.memory, &w.store, &iso.id).unwrap();
+        assert!(b.contains("You can read: this session.\n"), "{b}");
+        let _ = fs::remove_dir_all(&w.dir);
     }
 
     #[test]

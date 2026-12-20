@@ -385,14 +385,21 @@ impl Memory {
                 .max()
         });
         let start = since.unwrap_or(now - 3 * 86_400_000);
-        // Shared project records, then the private session's own sealed ones.
+        // Shared project records, then the private session's own sealed ones. An isolated
+        // session reads its own session scope only (memory addendum 1.4).
         let mut sources: Vec<(Arc<Ledger>, bool)> = Vec::new();
-        if let Some(p) = &project {
-            sources.push((p.clone(), false));
-        }
-        if facts.private {
-            if let Some(o) = &own {
-                sources.push((o.clone(), true));
+        if facts.isolated {
+            if let Some(o) = self.ledger(&Scope::Session(facts.session_id.clone()), facts.private) {
+                sources.push((o, true));
+            }
+        } else {
+            if let Some(p) = &project {
+                sources.push((p.clone(), false));
+            }
+            if facts.private {
+                if let Some(o) = &own {
+                    sources.push((o.clone(), true));
+                }
             }
         }
         let usable = |r: &Record, sealed_own: bool| {
@@ -406,9 +413,9 @@ impl Memory {
         let mut commits: Vec<(i64, BriefLine)> = Vec::new();
         let mut files: Vec<(i64, String)> = Vec::new();
         for (l, sealed_own) in &sources {
-            if !sealed_own {
+            if !sealed_own || facts.isolated {
                 for r in list(l, &["decision", "ruling"]) {
-                    if r.kind == "statement" && usable(&r, false) && !l.is_closed(&r.id) {
+                    if r.kind == "statement" && usable(&r, *sealed_own) && !l.is_closed(&r.id) {
                         let title = crate::memory_render::decision_title(&r);
                         decisions.push((
                             r.recorded_at,
@@ -1686,6 +1693,7 @@ mod tests {
             private,
             parent_session: None,
             private_shares_checkout: false,
+            isolated: false,
         }
     }
 
@@ -1840,6 +1848,36 @@ mod tests {
             "a second stop with no start between is the same end"
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_isolated_sessions_brief_holds_only_its_own_records() {
+        for private in [false, true] {
+            let d = tmp();
+            let m = Memory::new(d.clone());
+            let mut f = facts("s1", private);
+            f.isolated = true;
+            let project = m.ledger(&Scope::Project("p1".into()), false).unwrap();
+            project
+                .append(&statement_at("decision", "SHARED-DECISION", NOW - DAY))
+                .unwrap();
+            project
+                .append(&event_at(
+                    &facts("s2", false),
+                    "commit.made",
+                    "SHARED-COMMIT",
+                    NOW - DAY,
+                ))
+                .unwrap();
+            let own = m.ledger(&Scope::Session("s1".into()), private).unwrap();
+            own.append(&statement_at("decision", "MY-DECISION", NOW - DAY))
+                .unwrap();
+            let b = m.brief_for(&f, &["this session".into()], true, NOW);
+            assert!(b.contains("MY-DECISION"), "{b}");
+            assert!(!b.contains("SHARED-DECISION"), "{b}");
+            assert!(!b.contains("SHARED-COMMIT"), "{b}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]
@@ -2079,6 +2117,7 @@ mod tests {
                 private: false,
                 phone: false,
                 peeked_private: false,
+                ..Default::default()
             },
             "Design",
             &hash,
@@ -2401,6 +2440,7 @@ mod tests {
             private: false,
             phone: false,
             peeked_private: false,
+            ..Default::default()
         };
         let f = facts("s1", false);
         let rec = crate::memory_statement::statement(

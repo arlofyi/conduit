@@ -325,6 +325,7 @@ mod tests {
             private,
             parent_session: None,
             private_shares_checkout: false,
+            isolated: false,
         }
     }
 
@@ -339,6 +340,7 @@ mod tests {
             private,
             phone: false,
             peeked_private: false,
+            ..Default::default()
         }
     }
 
@@ -349,6 +351,7 @@ mod tests {
             private: false,
             phone,
             peeked_private: peeked,
+            ..Default::default()
         }
     }
 

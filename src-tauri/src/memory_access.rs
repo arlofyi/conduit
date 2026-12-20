@@ -9,18 +9,27 @@ use crate::memory_settings::MemorySettings;
 // `Lead` reaches memory in stage 3 (it has no docs-server address yet); the rule for it is
 // here so there is one rule from the start.
 #[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CallerKind {
     /// The person, in Conduit's window.
     Person,
     /// A coding session (a fleet worker included).
+    #[default]
     Session,
     RootChat,
     Hired,
     Lead,
 }
 
+/// A session a caller started and may read now (`store::readable_children`): its scope is
+/// read after the caller's chain. `sealed`: it is private, so its memory is its compartment.
 #[derive(Clone, Debug, PartialEq)]
+pub struct Child {
+    pub id: String,
+    pub sealed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Caller {
     pub kind: CallerKind,
     pub place: Place,
@@ -30,6 +39,22 @@ pub struct Caller {
     pub phone: bool,
     /// A root chat that has read a private session.
     pub peeked_private: bool,
+    /// An isolated session (memory addendum 1.4): it reads its own session scope only.
+    pub isolated: bool,
+    /// The sessions it started that it may read (addendum 1.2, 1.3).
+    pub children: Vec<Child>,
+}
+
+/// Whether `scope` is opened as a sealed compartment for this caller: its own session scope
+/// when it is private, a child's when that child is private.
+pub fn sealed_for(caller: &Caller, scope: &Scope) -> bool {
+    match scope {
+        Scope::Session(id) if caller.place.session_id.as_deref() == Some(id.as_str()) => {
+            caller.private
+        }
+        Scope::Session(id) => caller.children.iter().any(|c| &c.id == id && c.sealed),
+        _ => false,
+    }
 }
 
 // `Promote` is decided by the window for now (a person's acts); kept in the one rule.
@@ -61,6 +86,16 @@ fn usable(settings: &MemorySettings, scope: &Scope) -> bool {
 pub fn readable(settings: &MemorySettings, caller: &Caller) -> Vec<Scope> {
     let scopes = match caller.kind {
         CallerKind::Hired => vec![Scope::Global],
+        CallerKind::Session if caller.isolated => caller
+            .place
+            .session_id
+            .iter()
+            .map(|id| Scope::Session(id.clone()))
+            .collect(),
+        CallerKind::Session => chain(&caller.place)
+            .into_iter()
+            .chain(caller.children.iter().map(|c| Scope::Session(c.id.clone())))
+            .collect(),
         _ => chain(&caller.place),
     };
     scopes
@@ -499,6 +534,7 @@ mod tests {
             private: false,
             phone: false,
             peeked_private: false,
+            ..Default::default()
         }
     }
 
@@ -512,11 +548,90 @@ mod tests {
             private: false,
             phone: false,
             peeked_private: false,
+            ..Default::default()
         }
     }
 
     fn sc(k: &str) -> Scope {
         Scope::parse(k).unwrap()
+    }
+
+    /// Every shared scope a T1 configuration can switch on, readable by p1.
+    fn everything_on() -> MemorySettings {
+        let mut s = global_on_for(&["p1"]);
+        for k in ["profile:default", "profile:work"] {
+            s.scopes.insert(
+                sc(k).key(),
+                ScopeSettings {
+                    on: Some(true),
+                    readers: Readers {
+                        all_projects: true,
+                        project_ids: vec![],
+                    },
+                    ..Default::default()
+                },
+            );
+        }
+        s
+    }
+
+    #[test]
+    fn an_isolated_session_reads_only_its_own_scope() {
+        for s in [
+            MemorySettings::default(),
+            global_on_for(&["p1"]),
+            everything_on(),
+        ] {
+            for private in [false, true] {
+                let mut c = session("s1", "p1", None);
+                c.isolated = true;
+                c.private = private;
+                c.children = vec![Child {
+                    id: "w1".into(),
+                    sealed: false,
+                }];
+                assert_eq!(readable(&s, &c), vec![sc("session:s1")]);
+                for t in ["project:p1", "profile:default", "global", "session:w1"] {
+                    assert_eq!(decide(&s, &c, Op::Read, &sc(t)), Verdict::Deny, "{t}");
+                }
+                assert_eq!(
+                    decide(&s, &c, Op::Record, &sc("session:s1")),
+                    Verdict::Allow
+                );
+                assert_eq!(decide(&s, &c, Op::Record, &sc("project:p1")), Verdict::Deny);
+            }
+        }
+    }
+
+    #[test]
+    fn a_parent_reads_the_children_it_was_given() {
+        let s = MemorySettings::default();
+        let mut c = session("c", "p1", None);
+        c.private = true;
+        c.children = vec![
+            Child {
+                id: "w1".into(),
+                sealed: true,
+            },
+            Child {
+                id: "w2".into(),
+                sealed: false,
+            },
+        ];
+        assert_eq!(
+            readable(&s, &c),
+            vec![
+                sc("session:c"),
+                sc("project:p1"),
+                sc("session:w1"),
+                sc("session:w2")
+            ]
+        );
+        assert!(sealed_for(&c, &sc("session:c")));
+        assert!(sealed_for(&c, &sc("session:w1")));
+        assert!(!sealed_for(&c, &sc("session:w2")));
+        assert!(!sealed_for(&c, &sc("project:p1")));
+        assert!(!sealed_for(&c, &sc("session:stranger")));
     }
 
     #[test]
@@ -639,6 +754,7 @@ mod tests {
             private: false,
             phone: false,
             peeked_private: false,
+            ..Default::default()
         };
         assert_eq!(readable(&s, &c), vec![Scope::Global]);
         assert_eq!(decide(&s, &c, Op::Read, &sc("project:p1")), Verdict::Deny);
@@ -657,6 +773,7 @@ mod tests {
             private: false,
             phone: false,
             peeked_private: false,
+            ..Default::default()
         };
         assert_eq!(decide(&s, &c, Op::Read, &sc("project:p1")), Verdict::Allow);
         assert_eq!(
@@ -690,6 +807,7 @@ mod tests {
             private: false,
             phone: false,
             peeked_private: false,
+            ..Default::default()
         };
         assert_eq!(
             decide(&s, &person, Op::Promote, &sc("project:p1")),
@@ -734,6 +852,7 @@ mod tests {
             private: false,
             phone: false,
             peeked_private: false,
+            ..Default::default()
         };
         for c in [session("s1", "p1", None), person] {
             for op in [Op::Read, Op::Record, Op::Promote] {

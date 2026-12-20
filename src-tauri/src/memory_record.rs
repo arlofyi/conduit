@@ -25,6 +25,8 @@ pub struct SessionFacts {
     /// A shared session whose folder a private session of the project also runs in. Its
     /// branch head then moves with the private session's commits, so it records none.
     pub private_shares_checkout: bool,
+    /// An isolated session (memory addendum 1.4): its brief reads its own scope only.
+    pub isolated: bool,
 }
 
 /// The most characters a string from a hook body keeps (a model name, a subagent id).
@@ -378,6 +380,7 @@ mod tests {
             private: false,
             parent_session: None,
             private_shares_checkout: false,
+            isolated: false,
         }
     }
 

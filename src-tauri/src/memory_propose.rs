@@ -741,6 +741,7 @@ mod tests {
             private,
             parent_session: None,
             private_shares_checkout: false,
+            isolated: false,
         }
     }
 

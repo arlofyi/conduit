@@ -3151,6 +3151,7 @@ impl Store {
                     .and_then(|v| v.as_str().map(str::to_string))
                     .unwrap_or_default(),
                 private,
+                isolated: s.isolated,
                 parent_session: s.parent_session_id.clone(),
                 private_shares_checkout,
             })
