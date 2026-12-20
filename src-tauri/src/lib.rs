@@ -108,6 +108,7 @@ mod root_chat_agy;
 mod root_chat_options;
 mod root_mcp;
 mod routing;
+mod session_doors;
 mod vault;
 mod vault_commands;
 mod vault_index;
@@ -308,6 +309,13 @@ fn pty_spawn(
         );
         return Err(crate::store::CLOUD_CONSENT_NEEDED.to_string());
     }
+    // Which of Conduit's doors this session gets (memory addendum 1.4). An isolated session
+    // never runs in the shared project folder.
+    let door_input = store.door_input(&session_id);
+    let doors = crate::session_doors::doors(&door_input);
+    if !shell_only {
+        crate::session_doors::may_start(&door_input)?;
+    }
 
     // Account selection: the session's registered Claude account (its own, else the global
     // default), resolved from the store; falls back to the CONDUIT_CLAUDE_CONFIG_DIR env
@@ -429,13 +437,16 @@ fn pty_spawn(
     // A private session (silo or local-only) never gets Continuity, so its Node probe is
     // skipped too.
     let private = store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id);
-    let continuity_precheck = !shell_only && is_claude_session && board_enabled_raw && !private;
+    // Nor does an isolated one (`session_doors`).
+    let no_continuity = private || !doors.continuity;
+    let continuity_precheck =
+        !shell_only && is_claude_session && board_enabled_raw && !no_continuity;
     let continuity_node = continuity_precheck.then(continuity::detect_node).flatten();
     let continuity_on = continuity::continuity_enabled(
         board_enabled_raw,
         is_claude_session,
         shell_only,
-        private,
+        no_continuity,
         continuity_node,
     );
     let continuity_plugin_dir: Option<String> = if continuity_on {
@@ -489,11 +500,19 @@ fn pty_spawn(
     // persisted names win and an unresolvable one is simply dropped.
     let denied_mcp = crate::agent::service_denies(
         !shell_only && agent == crate::agent::AgentId::Claude,
-        store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id),
+        !doors.services,
         &mcp_services.unwrap_or_default(),
     );
+    // An isolated Claude session loads none of the user's servers: a strict config holding
+    // only Conduit's own blocks, whatever its allowlist says (memory addendum 1.4).
     let allowlist = (!shell_only && agent == crate::agent::AgentId::Claude)
-        .then(|| store.session_mcp_servers(&session_id))
+        .then(|| {
+            if doors.user_mcp {
+                store.session_mcp_servers(&session_id)
+            } else {
+                Some(Vec::new())
+            }
+        })
         .flatten()
         .map(|names| {
             let defs = mcp_allowlist.unwrap_or_default();
@@ -622,9 +641,11 @@ fn pty_spawn(
                 memory.as_deref().map(|m| m.as_ref()),
                 &session_id,
             );
+            // Or its brief: an isolated session has no vault and no project history, but
+            // its own memory (`brief_offered`).
             let history = memory
                 .as_ref()
-                .is_some_and(|m| docs_mcp::history_offered(m, &store, &session_id));
+                .is_some_and(|m| docs_mcp::brief_offered(m, &store, &session_id));
             (reads || history).then_some(())?;
             docs_mcp::session_config_json(&session_id)
         })
@@ -688,6 +709,7 @@ fn pty_spawn(
     } = plugin_agent::spawn_plugins(&plugin_agent::SpawnInput {
         contributors: &plugin_contributors,
         private: store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id),
+        isolated: door_input.isolated,
         strict: strict_mcp,
         is_claude: is_claude_session,
         command_code_gets_block,
@@ -729,7 +751,10 @@ fn pty_spawn(
                 extra_plugin_dirs.push(dir.to_string_lossy().into_owned());
             }
         };
-        add("conduit-plugin");
+        // Not for an isolated session: its skills teach app control (`session_doors`).
+        if doors.conduit_skill {
+            add("conduit-plugin");
+        }
         if machines_block.is_some() {
             add("conduit-machines-plugin");
         }
@@ -1089,7 +1114,7 @@ fn pty_spawn(
         account_config_dir,
         agent,
         suppress_remote,
-        private,
+        doors.own_memory_off,
         docs_block.is_some(),
         opencode,
         hermes_cfg,
@@ -3325,8 +3350,8 @@ fn spawn_start_reasons(store: &Arc<Store>, session_id: &str) -> Vec<crate::store
     use crate::agent::AgentId;
     let agent = store.session_agent(session_id);
     let local_only = store.is_session_local_only(session_id);
-    let private = local_only || store.is_session_siloed(session_id);
-    if !private {
+    let doors = crate::session_doors::doors(&store.door_input(session_id));
+    if !doors.ask_for_own_memory {
         return Vec::new();
     }
     let local_endpoint = match agent {
@@ -3343,7 +3368,7 @@ fn spawn_start_reasons(store: &Arc<Store>, session_id: &str) -> Vec<crate::store
     crate::store::private_start_reasons(
         agent,
         local_only,
-        private,
+        doors.ask_for_own_memory,
         &store.session_start_consent(session_id),
         local_endpoint,
     )
@@ -5646,6 +5671,34 @@ mod endpoint_tests {
         assert_eq!(
             spawn_start_reasons(&store, &id),
             vec![crate::store::StartReason::CloudModel]
+        );
+    }
+
+    #[test]
+    fn an_isolated_session_on_an_agent_with_its_own_memory_asks_first() {
+        let store = store_with_pool();
+        let p = store.add_project("/tmp/consent-iso".into(), None).id;
+        let s = store
+            .add_session(
+                &p,
+                "iso".into(),
+                true,
+                AgentId::Hermes,
+                crate::store::SessionRole::Worker,
+            )
+            .unwrap();
+        store
+            .set_session_trust(
+                &s.id,
+                crate::store::SessionTrust {
+                    isolated: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            spawn_start_reasons(&store, &s.id),
+            vec![crate::store::StartReason::OwnMemory]
         );
     }
 

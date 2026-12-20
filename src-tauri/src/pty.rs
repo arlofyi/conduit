@@ -651,8 +651,10 @@ impl PtyManager {
         account_config_dir: Option<String>,
         agent: crate::agent::AgentId,
         suppress_remote: bool,
-        // A private (silo or local-only) session: see `private_session_env`.
-        private: bool,
+        // Switch off the agent's own shared memory: a private or an isolated session
+        // (`session_doors::Doors::own_memory_off`; see `private_session_env`). Not privacy:
+        // the phone and the work record decide that elsewhere.
+        own_memory_off: bool,
         // The session gets the docs server (memory stage 3). Codex takes it through `-c`
         // overrides and its key through the environment (`codex_memory_overrides`).
         memory_docs: bool,
@@ -718,7 +720,7 @@ impl PtyManager {
             let url = memory_docs
                 .then(|| crate::docs_mcp::session_url_without_key(&session_id))
                 .flatten();
-            crate::agent::codex_memory_overrides(url.as_deref(), private)
+            crate::agent::codex_memory_overrides(url.as_deref(), own_memory_off)
         } else {
             Vec::new()
         };
@@ -826,7 +828,7 @@ impl PtyManager {
                 // an unsalted cwd-hash label.
                 session_env.extend(continuity_env(&session_id, plugin_dir.is_some()));
                 session_env.extend(self.preference_env(agent));
-                session_env.extend(private_session_env(agent, private));
+                session_env.extend(private_session_env(agent, own_memory_off));
                 // Secrets and per-session config: a 0600 file the script sources, never the
                 // command line (which `ps` shows) and never the tmux server's environment.
                 let secrets = agent_secret_env(
@@ -965,7 +967,7 @@ impl PtyManager {
             }
             // Never under tmux: see `private_client_env`. Windows has no tmux, so this is
             // what reaches the agent there.
-            for (k, v) in private_client_env(agent, private, tmux_wrapped)
+            for (k, v) in private_client_env(agent, own_memory_off, tmux_wrapped)
                 .into_iter()
                 .chain(memory_client_env(
                     agent,

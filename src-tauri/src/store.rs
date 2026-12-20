@@ -401,12 +401,13 @@ impl StartReason {
 pub fn private_start_reasons(
     agent: crate::agent::AgentId,
     local_only: bool,
-    private: bool,
+    own_memory_off: bool,
     consented: &[String],
     local_endpoint: bool,
 ) -> Vec<StartReason> {
     use crate::agent::AgentId::*;
-    if !private {
+    // A private or isolated session (`session_doors::Doors::ask_for_own_memory`).
+    if !own_memory_off {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -3079,6 +3080,21 @@ impl Store {
         s.isolated = isolated;
         self.save(&projects);
         Ok(())
+    }
+
+    /// What `session_doors` decides a session's doors from. Unknown: a shared session.
+    pub fn door_input(&self, session_id: &str) -> crate::session_doors::DoorInput {
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        projects
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .find(|s| s.id == session_id)
+            .map(|s| crate::session_doors::DoorInput {
+                private: is_private(s),
+                isolated: s.isolated,
+                has_worktree: s.use_worktree,
+            })
+            .unwrap_or_default()
     }
 
     pub fn is_session_isolated(&self, session_id: &str) -> bool {
