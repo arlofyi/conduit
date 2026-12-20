@@ -813,6 +813,26 @@ fn pty_spawn(
         let pin = settings.pin_local || must_be_local;
         let base =
             crate::agent::build_opencode_config(&settings, store.opencode_key().as_deref(), pin);
+        // Memory (memory stage 3): the docs server, and the brief as an instructions file.
+        let base = match docs_block
+            .is_some()
+            .then(|| docs_mcp::session_url(&session_id))
+            .flatten()
+        {
+            Some(url) => {
+                let brief_file = app
+                    .try_state::<Arc<memory::Memory>>()
+                    .and_then(|m| docs_mcp::brief_for_session(&m, &store, &session_id))
+                    .and_then(|text| {
+                        let path = crate::store::data_dir().join(format!("brief-{session_id}.md"));
+                        write_owner_only(&path, &text)
+                            .ok()
+                            .map(|()| path.to_string_lossy().into_owned())
+                    });
+                Some(crate::agent::inject_docs(base, &url, brief_file.as_deref()))
+            }
+            None => base,
+        };
         if gets_fleet_mcp {
             // SPEC-A Tier 1 / SPEC-F: an OpenCode fleet worker (or a manual worker opted
             // into the mailbox) gets the SAME fleet MCP server a Claude worker does,
@@ -1037,6 +1057,7 @@ fn pty_spawn(
         agent,
         suppress_remote,
         private,
+        docs_block.is_some(),
         opencode,
         hermes_cfg,
         is_conductor,

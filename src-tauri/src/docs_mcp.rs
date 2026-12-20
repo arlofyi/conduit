@@ -91,6 +91,30 @@ fn block(port: u16, param: &str, id: &str, scope: &str) -> String {
     .to_string()
 }
 
+/// A session's address with no key in it, for an agent that sends the key as a bearer
+/// header from its environment (Codex): a key never rides a command's arguments.
+pub fn session_url_without_key(session_id: &str) -> Option<String> {
+    let port = port();
+    (port != 0).then(|| format!("http://127.0.0.1:{port}/mcp?session={session_id}"))
+}
+
+/// The key a session proves itself with, by address or bearer header.
+pub fn session_key(session_id: &str) -> String {
+    url_key::key(url_key::DOCS, session_id)
+}
+
+/// A session's keyed address, for a config that is not a command line (OpenCode's
+/// `OPENCODE_CONFIG_CONTENT`).
+pub fn session_url(session_id: &str) -> Option<String> {
+    let port = port();
+    (port != 0).then(|| {
+        format!(
+            "http://127.0.0.1:{port}/mcp?session={session_id}&key={}",
+            session_key(session_id)
+        )
+    })
+}
+
 /// A coding session's `--mcp-config` block. `None` while the server is not up.
 pub fn session_config_json(session_id: &str) -> Option<String> {
     let port = port();
@@ -1571,13 +1595,28 @@ pub const ENGINE_ID: &str = "engine";
 
 /// Every reason a request is turned away before a tool is looked at. `Origin` FIRST, so the
 /// route is not a key oracle; then exactly one kind of caller with the key of ITS scope.
+#[cfg(test)]
 fn admit(has_origin: bool, url: &str) -> Result<Claim, u16> {
+    admit_with(has_origin, url, None)
+}
+
+/// `admit`, also taking a session's key from an `Authorization: Bearer <key>` header when
+/// its address carries none (Codex sends it that way). Sessions only.
+fn admit_with(has_origin: bool, url: &str, authorization: Option<&str>) -> Result<Claim, u16> {
     if has_origin {
         return Err(403);
     }
     let key = query_param(url, "key");
+    let bearer = authorization
+        .and_then(|h| h.trim().strip_prefix("Bearer "))
+        .map(|k| k.trim().to_string());
     if let Some(id) = query_param(url, "session") {
-        url_key::admit(false, url_key::DOCS, &id, key.as_deref())?;
+        url_key::admit(
+            false,
+            url_key::DOCS,
+            &id,
+            key.as_deref().or(bearer.as_deref()),
+        )?;
         return Ok(Claim::Session(id));
     }
     if let Some(id) = query_param(url, "chat") {
@@ -1696,7 +1735,12 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
         return;
     }
     let url = request.url().to_string();
-    let claim = match admit(false, &url) {
+    let authorization = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Authorization"))
+        .map(|h| h.value.as_str().to_string());
+    let claim = match admit_with(false, &url, authorization.as_deref()) {
         Ok(c) => c,
         Err(code) => {
             let _ = request.respond(Response::from_string("").with_status_code(code));
@@ -3014,6 +3058,45 @@ mod tests {
         assert_eq!(
             admit(false, &format!("/mcp?session=s1&key={fleet}")),
             Err(401)
+        );
+    }
+
+    #[test]
+    fn a_session_key_in_the_bearer_header_is_admitted() {
+        let k = url_key::key(url_key::DOCS, "s1");
+        assert_eq!(
+            admit_with(false, "/mcp?session=s1", Some(&format!("Bearer {k}"))),
+            Ok(Claim::Session("s1".into()))
+        );
+        assert_eq!(session_key("s1"), k);
+        // The url built for Codex carries the session and no key.
+        if let Some(url) = session_url_without_key("s1") {
+            assert!(url.ends_with("/mcp?session=s1"), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_bearer_key_is_refused_like_a_wrong_url_key() {
+        let other = url_key::key(url_key::DOCS, "s2");
+        assert_eq!(
+            admit_with(false, "/mcp?session=s1", Some(&format!("Bearer {other}"))),
+            Err(401)
+        );
+        assert_eq!(
+            admit_with(false, "/mcp?session=s1", Some("Bearer ")),
+            Err(401)
+        );
+        // Only a session may use the header; a chat still needs its key in the address.
+        let chat = url_key::key(url_key::DOCS_CHAT, "c1");
+        assert_eq!(
+            admit_with(false, "/mcp?chat=c1", Some(&format!("Bearer {chat}"))),
+            Err(401)
+        );
+        // A web page is still refused first.
+        let k = url_key::key(url_key::DOCS, "s1");
+        assert_eq!(
+            admit_with(true, "/mcp?session=s1", Some(&format!("Bearer {k}"))),
+            Err(403)
         );
     }
 

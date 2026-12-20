@@ -13,13 +13,14 @@ use std::collections::HashSet;
 use std::fs;
 
 /// `(prefix, suffix)` of every per-session file name. The id is what lies between.
-const PATTERNS: [(&str, &str); 6] = [
+const PATTERNS: [(&str, &str); 7] = [
     ("spawn-", ".cmd"),
     ("conductor-persona-", ".txt"),
     ("conductor-mcp-", ".json"),
     ("session-mcp-", ".json"),
     ("session-settings-", ".json"),
     ("brief-", ".md"),
+    ("session-env-", ".sh"),
 ];
 
 /// The session id a data-dir file belongs to, or None if it is not a per-session file.
@@ -147,6 +148,7 @@ mod tests {
         assert_eq!(session_of("session-mcp-s1.json"), Some("s1"));
         assert_eq!(session_of("session-settings-s1.json"), Some("s1"));
         assert_eq!(session_of("brief-s1.md"), Some("s1"));
+        assert_eq!(session_of("session-env-s1.sh"), Some("s1"));
     }
 
     #[test]
