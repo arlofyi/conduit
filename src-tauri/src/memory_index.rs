@@ -96,8 +96,23 @@ impl Index {
 
     /// Removes a record's row and leaves none of its words behind: secure delete, then the
     /// FTS merge, a VACUUM and a checkpoint (memory spec 6.4, purge).
+    /// A document's page rows (`<id>#<n>`, memory stage 6) go with it.
     pub fn remove(&self, id: &str) -> Result<(), String> {
-        if let Some(n) = self.row_of(id) {
+        let rows: Vec<i64> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT n FROM doc WHERE id=?1 OR substr(id, 1, length(?1) + 1) = ?1 || '#'",
+                )
+                .map_err(|e| e.to_string())?;
+            let found = stmt
+                .query_map([id], |r| r.get(0))
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            found
+        };
+        for n in rows {
             self.conn
                 .execute("DELETE FROM fts WHERE rowid=?1", [n])
                 .map_err(|e| e.to_string())?;

@@ -73,6 +73,7 @@ mod memory_brief;
 mod memory_extract;
 mod memory_import;
 mod memory_index;
+mod memory_ingest;
 mod memory_mirror;
 mod memory_propose;
 mod memory_rank;
@@ -5203,6 +5204,31 @@ pub fn run() {
             // Hired agents' memory joins the ledger once (memory addendum 2.3).
             if let Some(memory) = memory::installed() {
                 std::thread::spawn(move || memory.import_hired_agents_once());
+            }
+            // Documents a person drops in a vault become records (memory stage 6).
+            if let Some(memory) = memory::installed() {
+                let s = store.clone();
+                memory_ingest::start_loop(memory, move || {
+                    let projects = s.list();
+                    let mut scopes = vec![memory_scope::Scope::Global];
+                    scopes.extend(
+                        s.list_profiles()
+                            .into_iter()
+                            .map(|p| memory_scope::Scope::Profile(p.id)),
+                    );
+                    scopes.extend(
+                        projects
+                            .iter()
+                            .map(|p| memory_scope::Scope::Project(p.id.clone())),
+                    );
+                    let private = projects
+                        .iter()
+                        .flat_map(|p| p.sessions.iter())
+                        .filter(|x| store::is_private(x))
+                        .filter_map(|x| x.worktree_path.clone().map(std::path::PathBuf::from))
+                        .collect();
+                    (scopes, private)
+                });
             }
             // Memory's pages name sessions and projects; the names come from the store.
             if let Some(memory) = memory::installed() {

@@ -363,7 +363,12 @@ impl Ledger {
                 .map(|it| it.filter_map(Result::ok).collect())
                 .unwrap_or_default()
         };
-        let indexed: std::collections::HashSet<String> = ix.ids().into_iter().collect();
+        // A page row (`<id>#<n>`) counts as its document.
+        let indexed: std::collections::HashSet<String> = ix
+            .ids()
+            .into_iter()
+            .map(|i| i.split('#').next().unwrap_or_default().to_string())
+            .collect();
         for id in purged.iter().filter(|id| indexed.contains(*id)) {
             let _ = ix.remove(id);
         }
@@ -379,9 +384,13 @@ impl Ledger {
                 })
                 .into_iter()
                 .rev()
-                .map(|r| {
+                .flat_map(|r| {
                     let (body, files) = index_text(&r);
-                    (r.seq, r.id, body, files)
+                    let mut out = vec![(r.seq, r.id.clone(), body, files)];
+                    for (n, text) in self.pages_of(&r).into_iter().enumerate() {
+                        out.push((r.seq, format!("{}#{}", r.id, n + 1), text, String::new()));
+                    }
+                    out
                 })
                 .collect();
             let _ = ix.rebuild(&rows);
@@ -391,13 +400,63 @@ impl Ledger {
 
     /// Records matching `query`, best first, with a relevance in 0..=1.
     pub fn search(&self, query: &str, limit: usize) -> Vec<(Record, f64)> {
+        self.search_pages(query, limit)
+            .into_iter()
+            .map(|(r, s, _)| (r, s))
+            .collect()
+    }
+
+    /// As `search`, with the page a document matched on (1-based). One answer per record:
+    /// its best row (memory stage 6).
+    pub fn search_pages(&self, query: &str, limit: usize) -> Vec<(Record, f64, Option<usize>)> {
         let hits = match self.index().as_ref() {
-            Some(ix) => ix.search(query, limit),
+            Some(ix) => ix.search(query, limit.saturating_mul(4).max(limit)),
             None => return Vec::new(),
         };
-        hits.into_iter()
-            .filter_map(|(id, score)| self.get(&id).map(|r| (r, score)))
-            .collect()
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for (row, score) in hits {
+            let (id, page) = match row.split_once('#') {
+                Some((id, n)) => (id.to_string(), n.parse::<usize>().ok()),
+                None => (row, None),
+            };
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Some(r) = self.get(&id) {
+                out.push((r, score, page));
+            }
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out
+    }
+
+    /// The page texts a source document keeps in its text blob (memory stage 6).
+    pub fn pages_of(&self, r: &Record) -> Vec<String> {
+        if r.kind != "document" || r.type_ != "source" {
+            return Vec::new();
+        }
+        r.data["text"]
+            .as_str()
+            .filter(|h| is_hash(h))
+            .and_then(|h| self.blob(h))
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// Index a source document's pages as `<id>#<n>` rows.
+    pub fn index_pages(&self, id: &str, pages: &[String]) -> Result<(), String> {
+        let Some(r) = self.get(id) else {
+            return Err("There is no such record.".into());
+        };
+        if let Some(ix) = self.index().as_ref() {
+            for (n, text) in pages.iter().enumerate() {
+                ix.put(r.seq, &format!("{id}#{}", n + 1), text, "")?;
+            }
+        }
+        Ok(())
     }
 
     /// What closed `id`: the record that supersedes or retracts it, or the tombstone of one
@@ -708,7 +767,7 @@ impl Ledger {
         // item a proposal carries.
         let mut named: Vec<String> = Vec::new();
         let mut collect = |d: &serde_json::Value| {
-            for key in ["before", "after", "hash"] {
+            for key in ["before", "after", "hash", "text"] {
                 if let Some(h) = d.get(key).and_then(|v| v.as_str()).filter(|h| is_hash(h)) {
                     named.push(h.to_string());
                 }
@@ -1064,6 +1123,45 @@ mod tests {
         l.purge(&new_id, "person", "wrong").unwrap();
         // The record it replaced is still closed, by a purged record.
         assert!(matches!(l.closed_by(&old), Some(Closer::Purged(_))));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_documents_pages_are_found_by_page_and_purged_with_it() {
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        let pages = vec![
+            "intro words".to_string(),
+            "the PAGETWOWORD lives here".to_string(),
+        ];
+        let text = l
+            .put_blob(serde_json::to_string(&pages).unwrap().as_bytes())
+            .unwrap();
+        let mut r = event("x");
+        r.kind = "document".into();
+        r.type_ = "source".into();
+        r.body = "Report.pdf".into();
+        r.data = serde_json::json!({ "hash": "f".repeat(64), "text": text, "pages": [] });
+        let id = l.append(&r).unwrap();
+        l.index_pages(&id, &pages).unwrap();
+        let hits = l.search_pages("PAGETWOWORD", 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0.id, id);
+        assert_eq!(hits[0].2, Some(2));
+        drop(l);
+        // A rebuild puts the page rows back from the text blob.
+        for f in ["index.db", "index.db-wal", "index.db-shm"] {
+            let _ = fs::remove_file(dir.join(f));
+        }
+        let l = Ledger::open(&dir).unwrap();
+        assert_eq!(l.search_pages("PAGETWOWORD", 5)[0].2, Some(2));
+        l.purge(&id, "person", "secret").unwrap();
+        assert!(l.search_pages("PAGETWOWORD", 5).is_empty());
+        assert!(!l.blob_path(&text).exists(), "the text blob goes");
+        for f in ["index.db", "index.db-wal", "ledger.db", "ledger.db-wal"] {
+            assert!(!bytes_contain(&dir.join(f), "PAGETWOWORD"), "{f}");
+        }
+        drop(l);
         let _ = fs::remove_dir_all(&dir);
     }
 
