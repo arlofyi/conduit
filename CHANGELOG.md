@@ -5,6 +5,31 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Changed — memory beyond Claude is marked experimental.** Settings, Memory now says that
+  memory and privacy for Codex, OpenCode, Hermes, Command Code and the other agents are
+  experimental: they were tested with stand-ins, not yet with each agent's own program.
+- **Fixed — a private session's terminal snapshot stays private.** The copy of its screen
+  Conduit keeps for a cold restart is now readable by you alone, and other Claude sessions'
+  file tools are refused it, as they are its transcript and worktree.
+- **Fixed — a session's hook key is no longer on its command line.** Other accounts on the
+  computer could read it there; it now reaches the agent in a private file that is removed
+  once read.
+- **Fixed — correcting a decision replaces it.** When you change a decision on a memory page
+  and accept the correction, the old decision moves to Replaced and only yours stays in force
+  and in the brief. Deleting a decision's line withdraws it. Your ruling reads as the words you
+  wrote, without link syntax or a cut-off word.
+- **Fixed — a private session is told the truth about its records.** `memory_record` now says
+  a private session's records stay sealed unless you promote one by hand.
+- **Fixed — memory's databases stay small.** Each ledger's log is now cut back regularly
+  instead of keeping a few megabytes per project.
+- **Fixed — memory pages inside Conduit's data folder are private.** They are now readable by
+  you alone, like the rest of that folder.
+- **Fixed — stopping a session records its end once.** A session's page no longer shows two
+  "ended" lines for one stop.
+- **Fixed — the private start question answers "Not now" by default.** A stray Enter or Space,
+  or a key pressed as the question opens, can no longer start a private session.
+- **Fixed — a status post carrying another session's key is refused.** It used to be kept as
+  an unconfirmed claim.
 - **Added — memory reaches more agents.** Codex, OpenCode, Hermes and Command Code sessions
   (Command Code in its own worktree) can now read and record memory as Claude sessions do.
   Settings, Memory says which agents are reached and which are not yet.

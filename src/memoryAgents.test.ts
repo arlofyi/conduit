@@ -21,4 +21,11 @@ describe("which agents reach memory", () => {
     expect(s).toContain("Not yet:");
     expect(s).toContain("Gemini CLI");
   });
+
+  it("says memory and privacy beyond Claude are experimental", () => {
+    const s = memoryReachSentence();
+    expect(s).toContain(
+      "Memory and privacy for every agent other than Claude Code are experimental: tested with stand-ins, not yet with each agent's own program.",
+    );
+  });
 });
