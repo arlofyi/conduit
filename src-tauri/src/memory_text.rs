@@ -21,7 +21,8 @@ pub enum IngestKind {
 /// CSV are the vault tools' to search).
 pub fn ingest_kind(name: &str) -> Option<IngestKind> {
     let lower = name.to_lowercase();
-    if lower.ends_with(".icloud") {
+    // An Office lock file (`~$Report.docx`) is not a document.
+    if lower.ends_with(".icloud") || lower.starts_with("~$") {
         return None;
     }
     match lower.rsplit_once('.')?.1 {
@@ -45,9 +46,11 @@ pub const ZIP_ENTRIES_MAX: usize = 10_000;
 /// The child's address space (unix), its time, and its answer's size.
 pub const CHILD_MEMORY_MAX: u64 = 1024 * 1024 * 1024;
 pub const CHILD_SECS: u64 = 30;
-pub const CHILD_OUTPUT_MAX: usize = 2 * 1024 * 1024;
+pub const CHILD_OUTPUT_MAX: usize = 8 * 1024 * 1024;
 
 pub const NO_TEXT: &str = "no text layer";
+/// The reader failed: it timed out, ran out of memory, crashed or could not start.
+pub const COULD_NOT_READ: &str = "could not be read";
 
 fn none(note: &str) -> Extracted {
     Extracted {
@@ -100,8 +103,25 @@ fn docx_text(bytes: &[u8]) -> Option<String> {
             Ok(Event::Start(e)) if e.local_name().into_inner() == "t" => in_text = true,
             Ok(Event::End(e)) if e.local_name().into_inner() == "t" => in_text = false,
             Ok(Event::End(e)) if e.local_name().into_inner() == "p" => out.push('\n'),
+            Ok(Event::Empty(e)) if e.local_name().into_inner() == "tab" => out.push('\t'),
+            Ok(Event::Empty(e)) if e.local_name().into_inner() == "br" => out.push('\n'),
             Ok(Event::Text(t)) if in_text => {
                 out.push_str(t.as_ref());
+            }
+            // `&amp;` and friends arrive as their own event (stage 6 review I14).
+            Ok(Event::GeneralRef(r)) if in_text => {
+                let name: &str = r.as_ref();
+                let ch = match name {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    _ => r.resolve_char_ref().ok().flatten(),
+                };
+                if let Some(c) = ch {
+                    out.push(c);
+                }
             }
             Ok(Event::Eof) => break,
             Err(_) => return None,
@@ -160,6 +180,11 @@ pub fn child_entry() -> Option<i32> {
     let Ok(kind) = serde_json::from_value::<IngestKind>(serde_json::json!(kind)) else {
         return Some(2);
     };
+    // Its own clock: a child whose app quit mid-read still ends.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(CHILD_SECS + 5));
+        std::process::exit(3);
+    });
     let Ok(bytes) = std::fs::read(path) else {
         return Some(1);
     };
@@ -169,12 +194,19 @@ pub fn child_entry() -> Option<i32> {
 }
 
 /// Extract in a child process: 1 GiB of address space (unix), `CHILD_SECS`, `CHILD_OUTPUT_MAX`
-/// of answer. Anything else is "no text layer".
+/// of answer. A child that fails says `COULD_NOT_READ`.
 pub fn extract_in_child(path: &Path, kind: IngestKind) -> Extracted {
+    match std::env::current_exe() {
+        Ok(exe) => run_child(&exe, path, kind, CHILD_SECS),
+        Err(_) => none(COULD_NOT_READ),
+    }
+}
+
+/// Run `program --extract-text <path> <kind>` under the caps, in its own process group (on
+/// unix), killed whole after `secs`.
+fn run_child(program: &Path, path: &Path, kind: IngestKind, secs: u64) -> Extracted {
     use std::process::{Command, Stdio};
-    let Ok(exe) = std::env::current_exe() else {
-        return none(NO_TEXT);
-    };
+    let exe = program;
     let kind_word = serde_json::to_value(kind)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
@@ -189,6 +221,7 @@ pub fn extract_in_child(path: &Path, kind: IngestKind) -> Extracted {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             cmd.pre_exec(|| {
@@ -196,13 +229,20 @@ pub fn extract_in_child(path: &Path, kind: IngestKind) -> Extracted {
                     rlim_cur: CHILD_MEMORY_MAX as libc::rlim_t,
                     rlim_max: CHILD_MEMORY_MAX as libc::rlim_t,
                 };
+                // Where the system refuses the cap (macOS may), the clock still holds.
                 libc::setrlimit(libc::RLIMIT_AS, &lim);
+                crate::jobs::close_inherited_fds();
                 Ok(())
             });
         }
     }
     let Ok(mut child) = cmd.spawn() else {
-        return none(NO_TEXT);
+        crate::diag::warn_once(
+            "memory-extract-child",
+            "memory",
+            "the text reader did not start",
+        );
+        return none(COULD_NOT_READ);
     };
     let mut stdout = child.stdout.take();
     let reader = std::thread::spawn(move || {
@@ -212,7 +252,7 @@ pub fn extract_in_child(path: &Path, kind: IngestKind) -> Extracted {
         }
         buf
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(CHILD_SECS);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -220,17 +260,27 @@ pub fn extract_in_child(path: &Path, kind: IngestKind) -> Extracted {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             _ => {
+                #[cfg(unix)]
+                // SAFETY: a plain signal to the group this child leads.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
                 let _ = child.kill();
                 let _ = child.wait();
-                return none(NO_TEXT);
+                crate::diag::warn_once(
+                    "memory-extract-time",
+                    "memory",
+                    "a document took too long to read",
+                );
+                return none(COULD_NOT_READ);
             }
         }
     }
     let out = reader.join().unwrap_or_default();
     if out.len() > CHILD_OUTPUT_MAX {
-        return none(NO_TEXT);
+        return none(COULD_NOT_READ);
     }
-    serde_json::from_slice(&out).unwrap_or_else(|_| none(NO_TEXT))
+    serde_json::from_slice(&out).unwrap_or_else(|_| none(COULD_NOT_READ))
 }
 
 #[cfg(test)]
@@ -335,7 +385,81 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_platform_gets_the_document_readers() {
+        let toml = include_str!("../Cargo.toml");
+        let target = toml.find("[target.").unwrap();
+        for dep in ["pdf-extract", "calamine", "zip =", "quick-xml"] {
+            let at = toml.find(&format!("\n{dep}")).unwrap_or(usize::MAX);
+            assert!(
+                at < target,
+                "{dep} must be under [dependencies], not a target section"
+            );
+        }
+    }
+
+    #[test]
+    fn word_text_keeps_entities_tabs_and_breaks() {
+        let xml = br#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>R&amp;D &lt;1&gt;</w:t><w:tab/><w:t>12</w:t><w:br/><w:t>next</w:t></w:r></w:p></w:body></w:document>"#;
+        let out = extract(IngestKind::Docx, &zip_of(&[("word/document.xml", xml)]));
+        assert_eq!(out.pages, vec!["R&D <1>\t12\nnext\n".to_string()]);
+    }
+
+    #[test]
+    fn a_spreadsheet_gives_one_page_per_sheet() {
+        let ct = br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
+        let rels = br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+        let wb = br#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+        let wbrels = br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
+        let sheet = br#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Rent</t></is></c><c r="B1"><v>1200</v></c></row></sheetData></worksheet>"#;
+        let x = zip_of(&[
+            ("[Content_Types].xml", ct),
+            ("_rels/.rels", rels),
+            ("xl/workbook.xml", wb),
+            ("xl/_rels/workbook.xml.rels", wbrels),
+            ("xl/worksheets/sheet1.xml", sheet),
+        ]);
+        let out = extract(IngestKind::Sheet, &x);
+        assert_eq!(
+            out.pages,
+            vec!["Budget\nRent\t1200\n".to_string()],
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_child_that_cannot_read_says_so_and_one_that_answers_is_believed() {
+        let dir = std::env::temp_dir().join(format!("child-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let slow = dir.join("slow.sh");
+        std::fs::write(&slow, "#!/bin/sh\nsleep 5\n").unwrap();
+        let good = dir.join("good.sh");
+        std::fs::write(
+            &good,
+            "#!/bin/sh\nprintf '{\"pages\":[\"hi\"],\"note\":null}'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        for f in [&slow, &good] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let p = dir.join("x.pdf");
+        let t = std::time::Instant::now();
+        let out = run_child(&slow, &p, IngestKind::Pdf, 1);
+        assert_eq!(out.note.as_deref(), Some(COULD_NOT_READ));
+        assert!(t.elapsed() < std::time::Duration::from_secs(4));
+        assert_eq!(
+            run_child(&good, &p, IngestKind::Pdf, 5).pages,
+            vec!["hi".to_string()]
+        );
+        let missing = run_child(&dir.join("none"), &p, IngestKind::Pdf, 5);
+        assert_eq!(missing.note.as_deref(), Some(COULD_NOT_READ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn only_documents_are_ingested() {
+        assert_eq!(ingest_kind("~$Report.docx"), None, "an Office lock file");
         assert_eq!(ingest_kind("Plan.PDF"), Some(IngestKind::Pdf));
         assert_eq!(ingest_kind("a.docx"), Some(IngestKind::Docx));
         assert_eq!(ingest_kind("b.ods"), Some(IngestKind::Sheet));

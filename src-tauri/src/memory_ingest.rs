@@ -25,8 +25,10 @@ pub const INGEST_FILE_MAX: u64 = 25 * 1024 * 1024;
 pub const INGEST_EVERY_SECS: u64 = 300;
 /// A page's excerpt on the source page and in search answers.
 pub const EXCERPT_CHARS: usize = 200;
-/// Documents read by the model per pass, at most.
-pub const ENRICH_PER_PASS: usize = 3;
+/// Model calls per scope per pass, at most (stage 6 review I11: calls, not documents).
+pub const ENRICH_CALLS_PER_PASS: usize = 3;
+/// The slack a modification time read back from JSON may be off by (as `fsops`).
+const MTIME_SLACK_MS: f64 = 0.01;
 
 pub const STATE_FILE: &str = "ingest-state.json";
 
@@ -57,6 +59,10 @@ struct State {
     files: BTreeMap<String, FileSeen>,
     /// Documents already read into proposed statements.
     enriched: BTreeSet<String>,
+    /// The `enrich_since` the baseline below was taken for.
+    enrich_baseline: Option<i64>,
+    /// File hashes that were in the vault when enrichment was switched on: never sent.
+    not_enriched: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -149,12 +155,28 @@ fn pass_with(
             never.push(data);
         }
     }
+    // A vault that cannot be listed says nothing about what is in it (stage 6 review I3).
+    if std::fs::read_dir(&root).is_err() {
+        return report;
+    }
     let state_file = v.state_dir.join(STATE_FILE);
     let mut state: State = std::fs::read(&state_file)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let before = state.clone();
+    let save = |state: &State| {
+        if let Ok(bytes) = serde_json::to_vec(state) {
+            let _ = std::fs::create_dir_all(&v.state_dir);
+            if crate::machines::write_private(&state_file, &bytes, 0o600).is_err() {
+                crate::diag::warn_once(
+                    "memory-ingest-state",
+                    "memory",
+                    "the ingest state could not be saved",
+                );
+            }
+        }
+    };
 
     // What is in the vault now: file hash -> paths.
     let ignore = crate::vault::read_obsidian_settings(&root).user_ignore_filters;
@@ -168,17 +190,26 @@ fn pass_with(
         let Some(kind) = crate::memory_text::ingest_kind(name) else {
             continue;
         };
-        if !st.downloaded || skipped(&rel) {
+        if skipped(&rel) {
             continue;
         }
         let abs = root.join(&rel);
-        match abs.canonicalize() {
+        // A placeholder's file is not on disk; its folder is what is checked.
+        let real = if st.downloaded {
+            abs.clone()
+        } else {
+            abs.parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| root.clone())
+        };
+        match real.canonicalize() {
             Ok(c) if !never.iter().any(|n| c.starts_with(n)) => {}
             _ => continue,
         }
         let seen = state.files.get(&rel);
-        if now_ms - (st.mtime_ms as i64) < SETTLE_SECS * 1000 {
-            // Still being written: it keeps whatever it held last time.
+        if !st.downloaded || now_ms - (st.mtime_ms as i64) < SETTLE_SECS * 1000 {
+            // Still being written, or taken off this computer by iCloud: it keeps whatever
+            // it held last time.
             if let Some(f) = seen {
                 current.entry(f.hash.clone()).or_default().push(rel.clone());
                 files.insert(rel, f.clone());
@@ -186,7 +217,9 @@ fn pass_with(
             continue;
         }
         let hash = match seen {
-            Some(f) if f.size == st.size && f.mtime_ms == st.mtime_ms => f.hash.clone(),
+            Some(f) if same_stat(f.size, f.mtime_ms, st.size, st.mtime_ms) => f.hash.clone(),
+            // Too large to read at all: known by its size and time, never read to be hashed.
+            _ if st.size > INGEST_FILE_MAX => format!("size:{}:{}", st.size, st.mtime_ms as i64),
             _ => match hash_file(&abs) {
                 Some(h) => h,
                 None => continue,
@@ -255,6 +288,18 @@ fn pass_with(
         if state.docs.contains_key(hash) || state.purged.contains(hash) {
             continue;
         }
+        // Already in the ledger (a state file lost or older than it): adopt, never twice.
+        if let Some(r) = ledger.find_source(hash) {
+            state.docs.insert(
+                hash.clone(),
+                DocState {
+                    id: r.id,
+                    paths: strings(&r.data["paths"]),
+                    gone: false,
+                },
+            );
+            continue;
+        }
         if taken >= limit {
             break;
         }
@@ -276,28 +321,34 @@ fn pass_with(
                 note: Some("too large to read".into()),
             }
         };
+        // A long document keeps its first pages (stage 6 review I13).
+        let (pages, cut) = kept_pages(&got.pages, crate::memory::BLOB_MAX_BYTES);
         let mut data = serde_json::json!({
             "name": name,
             "hash": hash,
             "bytes": size,
             "paths": paths,
-            "pages": got.pages.iter().enumerate().map(|(i, p)| serde_json::json!({
+            "pages": pages.iter().enumerate().map(|(i, p)| serde_json::json!({
                 "n": i + 1,
                 "excerpt": excerpt(p),
             })).collect::<Vec<_>>(),
         });
         if let Some(note) = &got.note {
             data["note"] = serde_json::json!(note);
+        } else if cut {
+            data["note"] = serde_json::json!(format!(
+                "only the first {} of {} pages kept",
+                pages.len(),
+                got.pages.len()
+            ));
         }
-        let text = serde_json::to_vec(&got.pages).unwrap_or_default();
-        let kept = !got.pages.is_empty() && text.len() <= crate::memory::BLOB_MAX_BYTES;
+        let kept = !pages.is_empty();
         if kept {
+            let text = serde_json::to_vec(&pages).unwrap_or_default();
             match ledger.put_blob(&text) {
                 Ok(h) => data["text"] = serde_json::json!(h),
                 Err(_) => continue,
             }
-        } else if !got.pages.is_empty() {
-            data["note"] = serde_json::json!("too long to keep its text");
         }
         let rec = NewRecord {
             kind: "document".into(),
@@ -322,7 +373,7 @@ fn pass_with(
             continue;
         };
         if kept {
-            let _ = ledger.index_pages(&id, &got.pages);
+            let _ = ledger.index_pages(&id, &pages);
         }
         report.added += 1;
         if let Some(old) = replaces.and_then(|h| state.docs.get_mut(&h)) {
@@ -338,6 +389,8 @@ fn pass_with(
                 gone: false,
             },
         );
+        // Saved after every document: a quit mid-pass loses none of them (I2).
+        save(&state);
     }
 
     // Known contents that moved, left or came back.
@@ -373,10 +426,7 @@ fn pass_with(
     }
 
     if state != before {
-        if let Ok(bytes) = serde_json::to_vec(&state) {
-            let _ = std::fs::create_dir_all(&v.state_dir);
-            let _ = crate::machines::write_private(&state_file, &bytes, 0o600);
-        }
+        save(&state);
     }
     if report.changed() {
         memory.after_change(scope.clone());
@@ -385,10 +435,12 @@ fn pass_with(
 }
 
 /// Read new documents into proposed statements, when the person switched it on for this
-/// scope: only documents read in since then, at most `ENRICH_PER_PASS`, each once. Every
-/// statement cites its pages and the document (`source_id`); the proposal carries the
-/// document, so purging it takes the proposal too, and waits for the person (an extracted
-/// item is never accepted by itself). Answers how many documents were read.
+/// scope. Nothing that was in the vault at the switch is ever sent: the first call after it
+/// takes every file hash known then as a baseline (stage 6 review C2). At most
+/// `ENRICH_CALLS_PER_PASS` model calls; a failed call ends the pass. Every statement cites
+/// its pages and the document (`source_id`); the proposal carries the document and is
+/// named for it, so purging it takes the proposal too, and it waits for the person (an
+/// extracted item is never accepted by itself). Answers how many documents were read.
 pub fn enrich(
     memory: &Arc<Memory>,
     scope: &Scope,
@@ -396,6 +448,10 @@ pub fn enrich(
 ) -> usize {
     use crate::memory_extract::{chunks_from_start, document_lines, parse, prompt_document};
     use crate::memory_store::{Cite, Class, Integrity, NewRecord, Origin, Privacy};
+    // The extractor does not run on Windows yet (memory_extract): nothing to try.
+    if cfg!(windows) {
+        return 0;
+    }
     let Some(since) = memory
         .settings()
         .scopes
@@ -412,17 +468,33 @@ pub fn enrich(
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    let waiting: Vec<String> = state
-        .docs
-        .values()
-        .filter(|d| !d.gone && !state.enriched.contains(&d.id))
-        .map(|d| d.id.clone())
-        .collect();
-    let mut read = 0;
-    for id in waiting {
-        if read >= ENRICH_PER_PASS {
-            break;
+    let save = |state: &State| {
+        if let Ok(bytes) = serde_json::to_vec(state) {
+            let _ = std::fs::create_dir_all(&v.state_dir);
+            let _ = crate::machines::write_private(&state_file, &bytes, 0o600);
         }
+    };
+    if state.enrich_baseline != Some(since) {
+        let known: BTreeSet<String> = state
+            .files
+            .values()
+            .map(|f| f.hash.clone())
+            .chain(state.docs.keys().cloned())
+            .collect();
+        state.not_enriched = known;
+        state.enrich_baseline = Some(since);
+        save(&state);
+    }
+    let waiting: Vec<(String, String)> = state
+        .docs
+        .iter()
+        .filter(|(h, d)| {
+            !d.gone && !state.enriched.contains(&d.id) && !state.not_enriched.contains(*h)
+        })
+        .map(|(h, d)| (h.clone(), d.id.clone()))
+        .collect();
+    let (mut calls, mut read, mut filed) = (0, 0, false);
+    'docs: for (_, id) in waiting {
         let Some(doc) = ledger.get(&id) else {
             continue;
         };
@@ -431,11 +503,18 @@ pub fn enrich(
         }
         let lines = document_lines(&ledger.pages_of(&doc));
         let mut items = Vec::new();
-        let mut answered = true;
         for chunk in chunks_from_start(&lines) {
+            if calls >= ENRICH_CALLS_PER_PASS {
+                break 'docs;
+            }
+            calls += 1;
             let Ok(answer) = model.complete(&prompt_document(&chunk)) else {
-                answered = false;
-                break;
+                crate::diag::warn_once(
+                    "memory-enrich",
+                    "memory",
+                    "a document could not be read by the model",
+                );
+                break 'docs;
             };
             for e in parse(&answer, &chunk) {
                 let mut data = serde_json::json!({ "extractor": model.name() });
@@ -475,27 +554,22 @@ pub fn enrich(
                 });
             }
         }
-        read += 1;
-        if !answered {
-            // Tried again at the next pass; it still counts against this one.
-            continue;
-        }
         if !items.is_empty() {
-            let _ = crate::memory_propose::propose(
+            filed |= crate::memory_propose::propose(
                 memory,
                 scope,
-                "vault",
+                &doc.body,
                 "statements",
                 items,
                 &[(ledger.clone(), id.clone())],
-            );
+            )
+            .is_ok();
         }
         state.enriched.insert(id);
+        read += 1;
+        save(&state);
     }
-    if read > 0 {
-        if let Ok(bytes) = serde_json::to_vec(&state) {
-            let _ = crate::machines::write_private(&state_file, &bytes, 0o600);
-        }
+    if filed {
         memory.after_change(scope.clone());
     }
     read
@@ -505,6 +579,11 @@ pub fn enrich(
 /// its own (an enclosing or unrelated one is not in the walk anyway; the same folder is
 /// shared) and every private session's worktree. Pure.
 pub fn excludes(roots: &[(Scope, PathBuf)], private: &[PathBuf]) -> Vec<(Scope, Vec<PathBuf>)> {
+    // Compared as real folders: a link and its target are one vault (stage 6 review I12).
+    let real = |p: &PathBuf| p.canonicalize().unwrap_or_else(|_| p.clone());
+    let roots: Vec<(Scope, PathBuf)> = roots.iter().map(|(s, r)| (s.clone(), real(r))).collect();
+    let roots = &roots;
+    let private: Vec<PathBuf> = private.iter().map(real).collect();
     roots
         .iter()
         .map(|(scope, root)| {
@@ -533,11 +612,32 @@ pub fn start_loop(
     }
     std::thread::spawn(move || loop {
         let (scopes, private) = gather();
-        let roots: Vec<(Scope, PathBuf)> = scopes
-            .into_iter()
-            .filter_map(|s| memory.vault(&s, false).map(|v| (s, v.root)))
-            .collect();
+        let settings = memory.settings();
+        let mut on: Vec<Scope> = Vec::new();
+        let mut roots: Vec<(Scope, PathBuf)> = Vec::new();
+        for s in scopes {
+            match memory.vault(&s, false) {
+                Some(v) => {
+                    on.push(s.clone());
+                    roots.push((s, v.root));
+                }
+                // A scope switched off still owns the folder it was given: an enclosing
+                // scope must not read it in (stage 6 review I12).
+                None => {
+                    if let Some(p) = settings
+                        .scopes
+                        .get(&s.key())
+                        .and_then(|x| x.vault_path.clone())
+                    {
+                        roots.push((s, PathBuf::from(p)));
+                    }
+                }
+            }
+        }
         for (scope, never) in excludes(&roots, &private) {
+            if !on.contains(&scope) {
+                continue;
+            }
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
@@ -562,6 +662,39 @@ pub fn start_loop(
         }
         std::thread::sleep(std::time::Duration::from_secs(INGEST_EVERY_SECS));
     });
+}
+
+/// The same file as last time: size equal, time equal within the slack JSON can add.
+fn same_stat(size_a: u64, mtime_a: f64, size_b: u64, mtime_b: f64) -> bool {
+    size_a == size_b && (mtime_a - mtime_b).abs() < MTIME_SLACK_MS
+}
+
+/// The first pages whose JSON fits `max` bytes, and whether any were left out.
+fn kept_pages(pages: &[String], max: usize) -> (Vec<String>, bool) {
+    let mut size = 2;
+    let mut out = Vec::new();
+    for p in pages {
+        let len = serde_json::to_string(p)
+            .map(|t| t.len())
+            .unwrap_or(usize::MAX)
+            + 1;
+        if size + len > max {
+            return (out, true);
+        }
+        size += len;
+        out.push(p.clone());
+    }
+    (out, false)
+}
+
+fn strings(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A page's start, on one line, without anything that looks like a secret.
@@ -796,14 +929,14 @@ mod tests {
             0,
             "a document from before the switch is not read"
         );
-        for i in 0..(ENRICH_PER_PASS + 1) {
+        for i in 0..(ENRICH_CALLS_PER_PASS + 1) {
             put(
                 &root.join(format!("New{i}.pdf")),
                 &pdf(&["intro", &format!("budget {i}")]),
             );
         }
         pass(&m, &scope, &[], &local, now() + 1);
-        assert_eq!(enrich(&m, &scope, &model), ENRICH_PER_PASS);
+        assert_eq!(enrich(&m, &scope, &model), ENRICH_CALLS_PER_PASS);
         assert_eq!(enrich(&m, &scope, &model), 1);
         assert_eq!(enrich(&m, &scope, &model), 0, "each document is read once");
         let l = m.ledger(&scope, false).unwrap();
@@ -812,7 +945,7 @@ mod tests {
             limit: usize::MAX,
             ..Default::default()
         });
-        assert_eq!(props.len(), ENRICH_PER_PASS + 1);
+        assert_eq!(props.len(), ENRICH_CALLS_PER_PASS + 1);
         let p = &props[0];
         let doc = &p.links[0];
         assert_eq!(doc.0, "carries");
@@ -822,6 +955,191 @@ mod tests {
         assert_eq!(item["data"]["extractor"], "fake");
         assert_eq!(item["integrity"], "external");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn switch_on(m: &Memory, scope: &Scope) {
+        m.set_scope(
+            scope,
+            &crate::memory_settings::ScopePatch {
+                enrich: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    const ONE_FACT: &str =
+        r#"{"statements":[{"type":"fact","body":"The budget is set per quarter.","lines":[1]}]}"#;
+
+    #[test]
+    fn nothing_already_in_the_vault_is_sent_when_enrichment_is_switched_on() {
+        let (d, m, scope, root) = setup();
+        for i in 0..5 {
+            put(
+                &root.join(format!("Old{i}.pdf")),
+                &pdf(&[&format!("old {i}")]),
+            );
+        }
+        // A backlog: only two are read in before the switch.
+        pass_with(&m, &scope, &[], &local, now(), 2);
+        switch_on(&m, &scope);
+        let model = Fake(ONE_FACT, Default::default());
+        assert_eq!(enrich(&m, &scope, &model), 0);
+        pass(&m, &scope, &[], &local, now());
+        assert_eq!(
+            enrich(&m, &scope, &model),
+            0,
+            "the backlog was in the vault at the switch"
+        );
+        put(&root.join("Fresh.pdf"), &pdf(&["fresh"]));
+        pass(&m, &scope, &[], &local, now());
+        assert_eq!(enrich(&m, &scope, &model), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn enrichment_counts_model_calls_stops_on_a_failure_and_names_the_document() {
+        struct Down;
+        impl crate::memory_extract::Model for Down {
+            fn complete(&self, _: &str) -> Result<String, String> {
+                Err("signed out".into())
+            }
+            fn name(&self) -> &str {
+                "down"
+            }
+        }
+        let (d, m, scope, root) = setup();
+        switch_on(&m, &scope);
+        enrich(&m, &scope, &Fake(ONE_FACT, Default::default()));
+        for i in 0..4 {
+            put(
+                &root.join(format!("New{i}.pdf")),
+                &pdf(&[&format!("new {i}")]),
+            );
+        }
+        pass(&m, &scope, &[], &local, now());
+        assert_eq!(
+            enrich(&m, &scope, &Down),
+            0,
+            "a failing model stops the pass"
+        );
+        let model = Fake(ONE_FACT, Default::default());
+        enrich(&m, &scope, &model);
+        assert_eq!(
+            model.1.load(std::sync::atomic::Ordering::SeqCst),
+            ENRICH_CALLS_PER_PASS
+        );
+        let props = m
+            .ledger(&scope, false)
+            .unwrap()
+            .list(&crate::memory_store::Query {
+                types: vec!["promotion.proposed".into()],
+                limit: usize::MAX,
+                ..Default::default()
+            });
+        assert!(
+            props[0].data["from"].as_str().unwrap().ends_with(".pdf"),
+            "{:?}",
+            props[0].data["from"]
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_lost_state_file_reads_nothing_in_twice() {
+        let (d, m, scope, root) = setup();
+        put(&root.join("Plan.pdf"), &pdf(&["plan"]));
+        pass(&m, &scope, &[], &local, now());
+        std::fs::remove_file(m.vault(&scope, false).unwrap().state_dir.join(STATE_FILE)).unwrap();
+        assert!(!pass(&m, &scope, &[], &local, now()).changed());
+        assert_eq!(sources(&m, &scope).len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_unreadable_vault_or_an_evicted_file_is_not_gone() {
+        let (d, m, scope, root) = setup();
+        put(&root.join("Plan.pdf"), &pdf(&["plan"]));
+        put(&root.join("Keep.pdf"), &pdf(&["keep"]));
+        pass(&m, &scope, &[], &local, now());
+        // iCloud took one off this computer.
+        std::fs::rename(root.join("Plan.pdf"), root.join(".Plan.pdf.icloud")).unwrap();
+        assert!(!pass(&m, &scope, &[], &local, now()).changed());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let r = pass(&m, &scope, &[], &local, now());
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(r, Report::default());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_stat_read_back_from_json_still_matches() {
+        assert!(same_stat(
+            10,
+            1_766_000_000_123.456_7,
+            10,
+            1_766_000_000_123.456_8
+        ));
+        assert!(!same_stat(10, 1.0, 11, 1.0));
+        assert!(!same_stat(10, 1.0, 10, 2.0));
+    }
+
+    #[test]
+    fn a_long_document_keeps_its_first_pages() {
+        let pages: Vec<String> = (0..10).map(|i| format!("{i}{}", "x".repeat(100))).collect();
+        let (kept, cut) = kept_pages(&pages, 450);
+        assert!(cut);
+        // Each page is 104 bytes of JSON with its comma: four fit in 450, five do not.
+        assert_eq!(kept.len(), 4);
+        assert!(serde_json::to_vec(&kept).unwrap().len() <= 450);
+        assert_eq!(kept_pages(&pages, 10_000), (pages.clone(), false));
+    }
+
+    #[test]
+    fn purging_a_document_takes_its_earlier_versions_events_and_statements() {
+        let (d, m, scope, root) = setup();
+        put(&root.join("Secret.pdf"), &pdf(&["SECRETONE"]));
+        pass(&m, &scope, &[], &local, now());
+        put(&root.join("Secret.pdf"), &pdf(&["SECRETTWO"]));
+        pass(&m, &scope, &[], &local, now());
+        std::fs::create_dir_all(root.join("moved")).unwrap();
+        std::fs::rename(root.join("Secret.pdf"), root.join("moved/Secret.pdf")).unwrap();
+        pass(&m, &scope, &[], &local, now());
+        let current = sources(&m, &scope)
+            .into_iter()
+            .find(|r| r.type_ == "source")
+            .unwrap();
+        m.purge(&scope, false, &current.id, "secret").unwrap();
+        assert!(sources(&m, &scope).is_empty(), "{:?}", sources(&m, &scope));
+        let l = m.ledger(&scope, false).unwrap();
+        for w in ["SECRETONE", "SECRETTWO", "Secret.pdf"] {
+            assert!(l.search_pages(w, 5).is_empty(), "{w}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn nested_vaults_are_compared_as_real_folders() {
+        let outer = tmp();
+        std::fs::create_dir_all(outer.join("real/proj")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outer.join("real"), outer.join("link")).unwrap();
+            let roots = vec![
+                (Scope::Global, outer.join("link")),
+                (Scope::Project("p1".into()), outer.join("real/proj")),
+            ];
+            let out = excludes(&roots, &[]);
+            assert_eq!(
+                out[0].1,
+                vec![outer.join("real/proj").canonicalize().unwrap()]
+            );
+        }
+        let _ = std::fs::remove_dir_all(&outer);
     }
 
     #[test]

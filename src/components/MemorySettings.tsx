@@ -122,8 +122,8 @@ function ScopeSection({
       )}
       {view.on && (
         <SettingRow
-          title="Read documents dropped in this vault"
-          detail="Conduit always reads the text of PDF, Word and spreadsheet files you put in this vault so search can find them, page by page. With this on, it also sends each new one to Claude Haiku, with no tools, to pick out its decisions, facts and questions, each citing its pages. They wait for you under What changed in Docs. Off by default: your documents leave this computer only when you turn this on, and only those added after."
+          title="Send new documents to Claude Haiku"
+          detail="Conduit reads the text of PDF, Word and spreadsheet files in this vault on this computer, so memory search can find them by page; agents that may read this memory see what search finds. With this on, documents added to the vault after you turn it on are also sent, the first 120,000 characters of each, to Claude Haiku with no tools, on this computer's Claude sign-in, to pick out decisions, facts and questions with their pages. A few model calls every five minutes at most. What it finds waits for you under What changed in Docs. Not on Windows yet."
           checked={view.enrich}
           onChange={(on) => onChange({ kind: "enrich", value: on })}
         />

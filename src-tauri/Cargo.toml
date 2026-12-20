@@ -60,17 +60,17 @@ dirs = "5"
 # lock file via tauri-plugin-updater — this only makes it a direct dependency.
 sha2 = "0.10"
 rusqlite = { version = "0.32", features = ["bundled"] }
-
-# Already in the tree through portable-pty and tauri; named here for one call in
-# `jobs.rs` (closing inherited file descriptors in a job before it execs).
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 # Memory stage 6: text out of documents a person drops in a vault (PDF, Word, Excel). All
 # MIT; every transitive crate checked against MIT/Apache-2.0/BSD/ISC/Zlib.
 pdf-extract = "0.12"
 calamine = "0.40"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 quick-xml = "0.42"
+
+# Already in the tree through portable-pty and tauri; named here for one call in
+# `jobs.rs` (closing inherited file descriptors in a job before it execs).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
 default = []

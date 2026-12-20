@@ -399,10 +399,15 @@ impl Ledger {
     }
 
     /// Records matching `query`, best first, with a relevance in 0..=1.
+    /// Page rows are left out: this is the search that compares records (the
+    /// contradiction check); `search_pages` is the one people and agents read.
     pub fn search(&self, query: &str, limit: usize) -> Vec<(Record, f64)> {
-        self.search_pages(query, limit)
-            .into_iter()
-            .map(|(r, s, _)| (r, s))
+        let hits = match self.index().as_ref() {
+            Some(ix) => ix.search_rows(query, limit, true),
+            None => return Vec::new(),
+        };
+        hits.into_iter()
+            .filter_map(|(id, score)| self.get(&id).map(|r| (r, score)))
             .collect()
     }
 
@@ -447,6 +452,20 @@ impl Ledger {
             )
             .map(|t| t == "source.gone")
             .unwrap_or(false)
+    }
+
+    /// The newest source document read in from a file with this hash (memory stage 6).
+    pub fn find_source(&self, hash: &str) -> Option<Record> {
+        let id: String = self
+            .conn()
+            .query_row(
+                "SELECT id FROM record WHERE type = 'source' AND json_extract(data, '$.hash') = ?1
+                 ORDER BY seq DESC LIMIT 1",
+                [hash],
+                |r| r.get(0),
+            )
+            .ok()?;
+        self.get(&id)
     }
 
     /// The page texts a source document keeps in its text blob (memory stage 6).
@@ -1177,6 +1196,34 @@ mod tests {
         for f in ["index.db", "index.db-wal", "ledger.db", "ledger.db-wal"] {
             assert!(!bytes_contain(&dir.join(f), "PAGETWOWORD"), "{f}");
         }
+        drop(l);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_documents_pages_do_not_hide_a_record_from_record_search() {
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        let mut dec = event("x");
+        dec.kind = "statement".into();
+        dec.type_ = "decision".into();
+        dec.body = "Use SQLite for the ledger store".into();
+        let id = l.append(&dec).unwrap();
+        let pages: Vec<String> = (0..120)
+            .map(|i| format!("use sqlite for the ledger store {i}"))
+            .collect();
+        let mut r = event("x");
+        r.kind = "document".into();
+        r.type_ = "source".into();
+        r.body = "Big.pdf".into();
+        let doc = l.append(&r).unwrap();
+        l.index_pages(&doc, &pages).unwrap();
+        let ids: Vec<String> = l
+            .search("Use SQLite for the ledger store", 20)
+            .into_iter()
+            .map(|(r, _)| r.id)
+            .collect();
+        assert!(ids.contains(&id), "{ids:?}");
         drop(l);
         let _ = fs::remove_dir_all(&dir);
     }

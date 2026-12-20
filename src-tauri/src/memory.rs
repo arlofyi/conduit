@@ -713,6 +713,28 @@ impl Memory {
         let gone = l.get(id).ok_or("There is no such record.")?;
         l.purge(id, "person", reason)?;
         let mut count = 1;
+        // A document read in from a vault: its other versions go too (each edit is one), and
+        // so do their move and gone events and statements cited from them (stage 6 review I1).
+        if gone.kind == "document" && gone.type_ == "source" {
+            let versions: Vec<String> = l
+                .list(&Query {
+                    types: vec!["source".into()],
+                    limit: usize::MAX,
+                    ..Default::default()
+                })
+                .into_iter()
+                .filter(|r| {
+                    r.supersedes.as_deref() == Some(id)
+                        || gone.supersedes.as_deref() == Some(r.id.as_str())
+                })
+                .map(|r| r.id)
+                .collect();
+            for v in versions {
+                if let Ok(n) = self.purge(scope, sealed, &v, reason) {
+                    count += n;
+                }
+            }
+        }
         // A copy is the same text: a statement's type and body, a document's kept text (its
         // hash), never a document's name alone (stage 4 review C1).
         let gone_hash = gone.data["hash"].as_str().unwrap_or("").to_string();
@@ -764,7 +786,11 @@ impl Memory {
                 limit: usize::MAX,
                 ..Default::default()
             }) {
-                let carries = r.links.iter().any(|(rel, to)| rel == "carries" && to == id);
+                let carries = r
+                    .links
+                    .iter()
+                    .any(|(rel, to)| (rel == "carries" || rel == "source") && to == id)
+                    || r.cites.iter().any(|c| c.source_id.as_deref() == Some(id));
                 let holds = r.data["items"].as_array().is_some_and(|items| {
                     items.iter().any(|i| {
                         same_item(
@@ -2262,6 +2288,12 @@ pub struct RecentRow {
     pub who: String,
 }
 
+/// What "Recorded lately" lists: statements and filed documents. A document a person
+/// dropped in a vault is theirs, not an agent's, and has its own Sources pages.
+fn shown_in_recent(r: &Record) -> bool {
+    r.kind == "statement" || (r.kind == "document" && r.type_ != "source")
+}
+
 /// Statements and documents of the last 7 days in the active profile's project and session
 /// scopes and global, still in force, newest first (at most 100).
 #[tauri::command(async)]
@@ -2295,7 +2327,7 @@ pub fn memory_recent(memory: MemoryState, store: StoreState) -> Vec<RecentRow> {
             if r.recorded_at < since {
                 break;
             }
-            if (r.kind != "statement" && r.kind != "document") || l.is_closed(&r.id) {
+            if !shown_in_recent(&r) || l.is_closed(&r.id) {
                 continue;
             }
             let who = match (&r.origin.kind[..], r.origin.id.as_deref()) {
@@ -2450,6 +2482,36 @@ mod tests {
     use crate::memory_record::Commit;
     use crate::memory_store::Integrity;
     use serde_json::json;
+
+    #[test]
+    fn a_source_document_is_not_listed_as_recorded_lately() {
+        let mut r = crate::memory_store::Record {
+            seq: 1,
+            id: "r".into(),
+            kind: "document".into(),
+            type_: "source".into(),
+            body: "Report.pdf".into(),
+            data: json!({}),
+            privacy: Privacy::Shared,
+            class: Class::Found,
+            integrity: Integrity::External,
+            origin: Origin {
+                kind: "vault".into(),
+                id: None,
+                agent: None,
+                parent_session: None,
+            },
+            recorded_at: 1,
+            valid_from: None,
+            supersedes: None,
+            retracts: None,
+            cites: vec![],
+            links: vec![],
+        };
+        assert!(!shown_in_recent(&r));
+        r.type_ = "document".into();
+        assert!(shown_in_recent(&r));
+    }
 
     fn tmp() -> PathBuf {
         let d = std::env::temp_dir().join(format!("memory-{}", uuid::Uuid::new_v4().simple()));

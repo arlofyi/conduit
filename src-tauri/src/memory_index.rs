@@ -161,13 +161,23 @@ impl Index {
     /// is 1). FTS5's `bm25` is negative and better when lower; it is turned around here so
     /// scopes can be merged (stage 4 builder check 10).
     pub fn search(&self, query: &str, limit: usize) -> Vec<(String, f64)> {
+        self.search_rows(query, limit, false)
+    }
+
+    /// As `search`; `records_only` leaves a document's page rows (`<id>#<n>`) out, so a
+    /// long document cannot crowd records out of a fixed window (stage 6 review I6).
+    pub fn search_rows(&self, query: &str, limit: usize, records_only: bool) -> Vec<(String, f64)> {
         let Some(q) = fts_query(query) else {
             return Vec::new();
         };
-        let Ok(mut stmt) = self.conn.prepare(
+        let sql = if records_only {
             "SELECT doc.id, bm25(fts) FROM fts JOIN doc ON doc.n = fts.rowid
-                 WHERE fts MATCH ?1 ORDER BY bm25(fts) LIMIT ?2",
-        ) else {
+                 WHERE fts MATCH ?1 AND instr(doc.id, '#') = 0 ORDER BY bm25(fts) LIMIT ?2"
+        } else {
+            "SELECT doc.id, bm25(fts) FROM fts JOIN doc ON doc.n = fts.rowid
+                 WHERE fts MATCH ?1 ORDER BY bm25(fts) LIMIT ?2"
+        };
+        let Ok(mut stmt) = self.conn.prepare(sql) else {
             return Vec::new();
         };
         let rows: Vec<(String, f64)> = stmt

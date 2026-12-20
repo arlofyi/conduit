@@ -387,14 +387,23 @@ pub fn pages(input: &RenderInput) -> Vec<Page> {
     index.push_str(&format!("# Sources — {}\n\n", input.scope_label));
     let mut any = false;
     for r in input.records.iter().filter(|r| is_source(r)) {
-        let name = r.data["name"].as_str().unwrap_or(&r.body);
-        let file = safe_name(name, &mut taken_sources);
         let paths: Vec<String> = match where_now.get(r.id.as_str()) {
             Some(e) if e.type_ == "source.gone" => Vec::new(),
             Some(e) => strings(&e.data["paths"]),
             None => strings(&r.data["paths"]),
         };
-        let replaced = input.closed.contains(&r.id);
+        // Named by where it is now: a rename shows (stage 6 review I9).
+        let first_path = paths
+            .first()
+            .map(|p| p.rsplit('/').next().unwrap_or(p).to_string());
+        let name = first_path
+            .as_deref()
+            .unwrap_or_else(|| r.data["name"].as_str().unwrap_or(&r.body));
+        let file = safe_name(name, &mut taken_sources);
+        // A replaced version whose bytes came back is the current one again (I16).
+        let came_back =
+            matches!(where_now.get(r.id.as_str()), Some(e) if e.type_ == "source.moved");
+        let replaced = input.closed.contains(&r.id) && !came_back;
         let place = if replaced {
             "Replaced by a newer version.".to_string()
         } else if paths.is_empty() {
@@ -1176,6 +1185,49 @@ mod tests {
             page.text.contains("No longer in the vault."),
             "{}",
             page.text
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_source_is_named_by_where_it_is_and_an_earlier_version_back_is_current() {
+        let (d, m, s) = world();
+        let mut v1 = rec("source", "Scan_0001.pdf", NOW);
+        v1.kind = "document".into();
+        v1.data = json!({ "name": "Scan_0001.pdf", "paths": ["Scan_0001.pdf"] });
+        let v1 = put(&m, &s, v1);
+        let mut v2 = rec("source", "Scan_0001.pdf", NOW);
+        v2.kind = "document".into();
+        v2.data = json!({ "name": "Scan_0001.pdf", "paths": ["Scan_0001.pdf"] });
+        v2.supersedes = Some(v1.clone());
+        put(&m, &s, v2);
+        // The earlier bytes came back, under a new name.
+        let mut back = rec("source.moved", "Scan_0001.pdf", NOW);
+        back.kind = "event".into();
+        back.data = json!({ "paths": ["Lease agreement.pdf"] });
+        back.links = vec![("source".into(), v1.clone())];
+        put(&m, &s, back);
+        let records = stored(&m, &s);
+        let closed: HashSet<String> = [v1].into_iter().collect();
+        let (names, docs) = (HashMap::new(), HashMap::new());
+        let all = pages(&input(&records, &closed, &names, &docs));
+        let page = all
+            .iter()
+            .find(|p| p.rel == "_conduit/Sources/Lease agreement.pdf.md")
+            .expect("named by where it is");
+        assert!(
+            page.text.contains("Where: Lease agreement.pdf"),
+            "{}",
+            page.text
+        );
+        let index = &all
+            .iter()
+            .find(|p| p.rel == "_conduit/Sources.md")
+            .unwrap()
+            .text;
+        assert!(
+            index.contains("Lease agreement.pdf|Lease agreement.pdf"),
+            "{index}"
         );
         let _ = std::fs::remove_dir_all(&d);
     }
