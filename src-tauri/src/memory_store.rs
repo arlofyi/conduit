@@ -182,6 +182,26 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// What the index holds of a record: its body with the names a person searches by
+/// (`data.name`, `data.subject`), and its cited file paths. Proposals' copied items are not
+/// indexed: the records they copy are.
+fn index_text(r: &Record) -> (String, String) {
+    let mut body = r.body.clone();
+    for key in ["name", "subject"] {
+        if let Some(v) = r.data.get(key).and_then(|v| v.as_str()) {
+            body.push(' ');
+            body.push_str(v);
+        }
+    }
+    let files = r
+        .cites
+        .iter()
+        .filter_map(|c| c.file_path.as_deref())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (body, files)
+}
+
 fn is_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -215,6 +235,26 @@ pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
 pub struct Ledger {
     dir: PathBuf,
     conn: Mutex<Connection>,
+    /// The scope's search index (`memory_index`), kept in step by `append` and `purge`. None
+    /// when it could not be opened: search then finds nothing, nothing else changes.
+    index: Mutex<Option<crate::memory_index::Index>>,
+}
+
+/// What closed a record (`Ledger::closed_by`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Closer {
+    Record(Record),
+    /// The record that closed it was purged; only its tombstone is left.
+    Purged(Tombstone),
+}
+
+/// What is left of a purged record: when, by whom, the class of reason. Never content.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tombstone {
+    pub record_id: String,
+    pub purged_at: i64,
+    pub by: String,
+    pub reason: String,
 }
 
 /// The most a ledger's write-ahead log may hold on disk between checkpoints (memory
@@ -271,14 +311,134 @@ impl Ledger {
         // A log left large by an older build, or by a crash, is cut back now.
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
-        Ok(Ledger {
+        // What a purged record had closed, so the record it closed stays closed (a stale
+        // decision must not come back when its correction is purged). An id, never content.
+        let has_closes: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('tombstone') WHERE name='closes')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(true);
+        if !has_closes {
+            conn.execute_batch("ALTER TABLE tombstone ADD COLUMN closes TEXT;")
+                .map_err(|e| e.to_string())?;
+        }
+        // Purged pages are overwritten, not only unlinked (memory spec 6.4).
+        let _ = conn.execute_batch("PRAGMA secure_delete=ON;");
+        let ledger = Ledger {
             dir: dir.to_path_buf(),
             conn: Mutex::new(conn),
-        })
+            index: Mutex::new(None),
+        };
+        ledger.open_index();
+        Ok(ledger)
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn index(&self) -> std::sync::MutexGuard<'_, Option<crate::memory_index::Index>> {
+        self.index.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Open the index and bring it in step: drop every id the ledger has a tombstone for (a
+    /// crash between a purge and its index), and rebuild when it is behind the ledger.
+    fn open_index(&self) {
+        let Ok(ix) = crate::memory_index::Index::open(&self.dir) else {
+            crate::diag::warn_once(
+                "memory-index",
+                "memory",
+                "a search index could not be opened",
+            );
+            return;
+        };
+        let purged: Vec<String> = {
+            let conn = self.conn();
+            let Ok(mut stmt) = conn.prepare("SELECT record_id FROM tombstone") else {
+                return;
+            };
+            stmt.query_map([], |r| r.get(0))
+                .map(|it| it.filter_map(Result::ok).collect())
+                .unwrap_or_default()
+        };
+        let indexed: std::collections::HashSet<String> = ix.ids().into_iter().collect();
+        for id in purged.iter().filter(|id| indexed.contains(*id)) {
+            let _ = ix.remove(id);
+        }
+        let newest: i64 = self
+            .conn()
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM record", [], |r| r.get(0))
+            .unwrap_or(0);
+        if ix.seen() < newest {
+            let _ = ix.clear();
+            for r in self.list(&Query {
+                limit: usize::MAX,
+                ..Default::default()
+            }) {
+                let (body, files) = index_text(&r);
+                let _ = ix.put(r.seq, &r.id, &body, &files);
+            }
+        }
+        *self.index() = Some(ix);
+    }
+
+    /// Records matching `query`, best first, with a relevance in 0..=1.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<(Record, f64)> {
+        let hits = match self.index().as_ref() {
+            Some(ix) => ix.search(query, limit),
+            None => return Vec::new(),
+        };
+        hits.into_iter()
+            .filter_map(|(id, score)| self.get(&id).map(|r| (r, score)))
+            .collect()
+    }
+
+    /// What closed `id`: the record that supersedes or retracts it, or the tombstone of one
+    /// that did and was purged. None while it is in force.
+    pub fn closed_by(&self, id: &str) -> Option<Closer> {
+        let closer: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT id FROM record WHERE supersedes=?1 OR retracts=?1 ORDER BY seq LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if let Some(c) = closer.and_then(|c| self.get(&c)) {
+            return Some(Closer::Record(c));
+        }
+        self.conn()
+            .query_row(
+                "SELECT record_id, purged_at, by, reason FROM tombstone WHERE closes=?1 LIMIT 1",
+                [id],
+                |r| {
+                    Ok(Tombstone {
+                        record_id: r.get(0)?,
+                        purged_at: r.get(1)?,
+                        by: r.get(2)?,
+                        reason: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .map(Closer::Purged)
+    }
+
+    /// Whether `id` names a purged record.
+    pub fn is_purged(&self, id: &str) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM tombstone WHERE record_id=?1)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
     }
 
     /// Append one record with its cites and links, in one transaction. Answers its new id.
@@ -327,6 +487,11 @@ impl Ledger {
             .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        drop(conn);
+        if let (Some(rec), Some(ix)) = (self.get(&id), self.index().as_ref()) {
+            let (body, files) = index_text(&rec);
+            let _ = ix.put(rec.seq, &rec.id, &body, &files);
+        }
         Ok(id)
     }
 
@@ -471,7 +636,8 @@ impl Ledger {
     pub fn is_closed(&self, id: &str) -> bool {
         self.conn()
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM record WHERE supersedes=?1 OR retracts=?1)",
+                "SELECT EXISTS (SELECT 1 FROM record WHERE supersedes=?1 OR retracts=?1)
+                   OR EXISTS (SELECT 1 FROM tombstone WHERE closes=?1)",
                 [id],
                 |r| r.get::<_, bool>(0),
             )
@@ -494,18 +660,37 @@ impl Ledger {
     #[allow(dead_code)]
     pub fn purge(&self, id: &str, by: &str, reason: &str) -> Result<(), String> {
         let mut conn = self.conn();
-        let data: Option<String> = conn
-            .query_row("SELECT data FROM record WHERE id=?1", [id], |r| r.get(0))
+        let row: Option<(String, Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT data, supersedes, retracts FROM record WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some(data) = data else {
+        let Some((data, supersedes, retracts)) = row else {
             return Err("There is no such record.".into());
         };
         let data: serde_json::Value = serde_json::from_str(&data).unwrap_or_default();
+        // Every blob it names: a write's two texts, a document's text, and the same in each
+        // item a proposal carries.
+        let mut named: Vec<String> = Vec::new();
+        let mut collect = |d: &serde_json::Value| {
+            for key in ["before", "after", "hash"] {
+                if let Some(h) = d.get(key).and_then(|v| v.as_str()).filter(|h| is_hash(h)) {
+                    named.push(h.to_string());
+                }
+            }
+        };
+        collect(&data);
+        for item in data["items"].as_array().into_iter().flatten() {
+            collect(&item["data"]);
+        }
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute(
-            "INSERT OR IGNORE INTO tombstone (record_id, purged_at, by, reason) VALUES (?1,?2,?3,?4)",
-            params![id, now_ms(), by, reason],
+            "INSERT OR IGNORE INTO tombstone (record_id, purged_at, by, reason, closes)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![id, now_ms(), by, reason, supersedes.or(retracts)],
         )
         .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM cite WHERE record_id=?1", [id])
@@ -515,31 +700,33 @@ impl Ledger {
         tx.execute("DELETE FROM record WHERE id=?1", [id])
             .map_err(|e| e.to_string())?;
         let mut orphans = Vec::new();
-        for key in ["before", "after"] {
-            let Some(hash) = data
-                .get(key)
-                .and_then(|v| v.as_str())
-                .filter(|h| is_hash(h))
-            else {
-                continue;
-            };
-            let named: bool = tx
+        for hash in named {
+            let still: bool = tx
                 .query_row(
                     "SELECT EXISTS (SELECT 1 FROM record WHERE json_extract(data,'$.before')=?1
-                       OR json_extract(data,'$.after')=?1)",
-                    [hash],
+                       OR json_extract(data,'$.after')=?1 OR json_extract(data,'$.hash')=?1
+                       OR instr(data, ?1) > 0)",
+                    [&hash],
                     |r| r.get(0),
                 )
                 .map_err(|e| e.to_string())?;
-            if !named {
-                orphans.push(hash.to_string());
+            if !still {
+                orphans.push(hash);
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
         for h in orphans {
             let _ = fs::remove_file(self.blob_path(&h));
         }
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+        // VACUUM writes the rewritten pages into the log; the checkpoint after it is what
+        // leaves none of the old pages in either file.
+        let _ = conn.execute_batch(
+            "PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
+        );
+        drop(conn);
+        if let Some(ix) = self.index().as_ref() {
+            ix.remove(id)?;
+        }
         Ok(())
     }
 }
@@ -740,6 +927,112 @@ mod tests {
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&dir.join("blobs").join(&h[..2]).join(&h)), 0o600);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn bytes_contain(path: &Path, needle: &str) -> bool {
+        fs::read(path)
+            .map(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn a_record_is_found_by_its_words_and_its_files() {
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        let mut r = event("x");
+        r.body = "Fix the login redirect".into();
+        r.cites = vec![Cite {
+            file_path: Some("src/auth/session.rs".into()),
+            ..Default::default()
+        }];
+        let id = l.append(&r).unwrap();
+        l.append(&event("unrelated")).unwrap();
+        let hit = |q: &str| {
+            l.search(q, 10)
+                .into_iter()
+                .map(|(r, _)| r.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hit("login"), vec![id.clone()]);
+        assert_eq!(hit("session"), vec![id.clone()]);
+        assert!(hit("NEAR( OR *").is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_leaves_nothing_in_the_ledger_its_blobs_or_the_index() {
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        let secret = "SECRETTOKENABC123";
+        let hash = l
+            .put_blob(format!("the key is {secret}").as_bytes())
+            .unwrap();
+        let mut r = event("x");
+        r.kind = "document".into();
+        r.type_ = "document".into();
+        r.body = format!("notes holding {secret}");
+        r.data = serde_json::json!({ "hash": hash, "name": "notes" });
+        let id = l.append(&r).unwrap();
+        let mut later = event("y");
+        later.supersedes = Some(id.clone());
+        later.body = "the rotated key lives elsewhere".into();
+        l.append(&later).unwrap();
+        assert_eq!(l.search(secret, 5).len(), 1);
+        l.purge(&id, "person", "secret").unwrap();
+        assert!(l.search(secret, 5).is_empty());
+        assert!(!l.blob_path(&hash).exists(), "the document's blob is gone");
+        for f in ["ledger.db", "ledger.db-wal", "index.db", "index.db-wal"] {
+            assert!(!bytes_contain(&dir.join(f), secret), "{f} still holds it");
+        }
+        assert!(l.is_purged(&id), "the purged record reads as purged");
+        drop(l);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deleted_index_is_rebuilt_and_a_purged_id_is_dropped_on_open() {
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        let mut r = event("x");
+        r.body = "rebuild me".into();
+        let keep = l.append(&r).unwrap();
+        let mut g = event("y");
+        g.body = "forget me".into();
+        let gone = l.append(&g).unwrap();
+        l.purge(&gone, "person", "wrong").unwrap();
+        drop(l);
+        // A crash between the purge and the index: the id is back in the index.
+        let ix = crate::memory_index::Index::open(&dir).unwrap();
+        ix.put(99, &gone, "forget me", "").unwrap();
+        drop(ix);
+        let l = Ledger::open(&dir).unwrap();
+        assert!(
+            l.search("forget", 5).is_empty(),
+            "a tombstoned id is dropped"
+        );
+        drop(l);
+        for f in ["index.db", "index.db-wal", "index.db-shm"] {
+            let _ = fs::remove_file(dir.join(f));
+        }
+        let l = Ledger::open(&dir).unwrap();
+        assert_eq!(l.search("rebuild", 5)[0].0.id, keep);
+        drop(l);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_later_record_reads_replaced_by_and_a_purged_one_reads_purged() {
+        let dir = tmp();
+        let l = Ledger::open(&dir).unwrap();
+        let old = l.append(&event("old")).unwrap();
+        let mut new = event("new");
+        new.supersedes = Some(old.clone());
+        let new_id = l.append(&new).unwrap();
+        assert!(matches!(l.closed_by(&old), Some(Closer::Record(r)) if r.id == new_id));
+        l.purge(&new_id, "person", "wrong").unwrap();
+        // The record it replaced is still closed, by a purged record.
+        assert!(matches!(l.closed_by(&old), Some(Closer::Purged(_))));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

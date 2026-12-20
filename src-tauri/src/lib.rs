@@ -70,6 +70,7 @@ mod machines_mcp;
 mod memory;
 mod memory_access;
 mod memory_brief;
+mod memory_index;
 mod memory_propose;
 mod memory_record;
 mod memory_render;
