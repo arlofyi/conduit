@@ -4455,7 +4455,9 @@ now wants proof that the caller can read this user's data directory.
   command line, which every user can list). The rule is `hooks::hook_post_admitted`: a keyed
   post is taken; an unkeyed one never carries `result` or `note` and never sets the
   conversation a session resumes; and once a session has shown its key in this run, an
-  unkeyed post for it is dropped. The middle state exists because a session started by an
+  unkeyed post for it is dropped. A post carrying a well-formed key that is not the session's is
+  refused at once (`hooks::wrong_key`): nothing Conduit started sends one. An empty value or a
+  relay's unexpanded `%CONDUIT_HOOK_KEY%` still counts as no key. The middle state exists because a session started by an
   older build lives on in tmux with no key, and Conduit Code posts from its own binary. A
   NEW sender of hook posts must add `&key=`, or its posts stop counting the moment the
   session's own hooks fire. Conduit's screen watcher uses its own scope (`HOOK_INTERNAL`),

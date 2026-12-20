@@ -443,7 +443,8 @@ pub fn start(
             if own_key {
                 keyed_sessions.insert(session.clone());
             }
-            if !hook_post_admitted(keyed, keyed_sessions.contains(&session), &event) {
+            let wrong = wrong_key(&session, supplied.as_deref());
+            if !hook_post_admitted(keyed, keyed_sessions.contains(&session), wrong, &event) {
                 if std::env::var("CONDUIT_HOOK_LOG").as_deref() == Ok("1") {
                     eprintln!("[hook] refused unkeyed {event} for session={session}");
                 }
@@ -710,8 +711,19 @@ const KEYED_ONLY_VERBS: &[&str] = &["result", "note"];
 ///   (it lives on in tmux across an update) or is an agent that posts for itself. Its
 ///   posts still move its status, as they always did, but never carry a `result` or a
 ///   `note`. The conversation captures check `keyed` themselves.
-fn hook_post_admitted(keyed: bool, proved: bool, event: &str) -> bool {
-    keyed || (!proved && !KEYED_ONLY_VERBS.contains(&event))
+/// - `wrong`: it carried a key that is a key but not this session's (`wrong_key`). Nothing
+///   Conduit started sends one, so it is refused outright (memory acceptance finding 9).
+fn hook_post_admitted(keyed: bool, proved: bool, wrong: bool, event: &str) -> bool {
+    !wrong && (keyed || (!proved && !KEYED_ONLY_VERBS.contains(&event)))
+}
+
+/// Whether `supplied` is a well-formed hook key that is not `session`'s own (nor the screen
+/// watcher's for it). An empty value, or a relay's unexpanded `%CONDUIT_HOOK_KEY%`, is no
+/// key at all: an older build's session sends those.
+fn wrong_key(session: &str, supplied: Option<&str>) -> bool {
+    supplied.is_some_and(crate::url_key::looks_like_key)
+        && !crate::url_key::matches(crate::url_key::HOOK, session, supplied)
+        && !crate::url_key::matches(crate::url_key::HOOK_INTERNAL, session, supplied)
 }
 
 /// Build the board record a `result`/`note` hook event should append, from the
@@ -2253,8 +2265,8 @@ mod tests {
     #[test]
     fn an_unkeyed_post_never_carries_a_result_or_a_note() {
         for verb in KEYED_ONLY_VERBS {
-            assert!(!hook_post_admitted(false, false, verb), "{verb}");
-            assert!(hook_post_admitted(true, false, verb), "{verb}");
+            assert!(!hook_post_admitted(false, false, false, verb), "{verb}");
+            assert!(hook_post_admitted(true, false, false, verb), "{verb}");
         }
     }
 
@@ -2262,11 +2274,35 @@ mod tests {
     fn a_session_that_proved_its_key_takes_no_unkeyed_post() {
         for verb in ["prompt", "stop", "sessionstart", "report", "tooluse"] {
             // Never keyed (an older build's session): status still moves.
-            assert!(hook_post_admitted(false, false, verb), "{verb}");
+            assert!(hook_post_admitted(false, false, false, verb), "{verb}");
             // Keyed once: the id alone buys nothing.
-            assert!(!hook_post_admitted(false, true, verb), "{verb}");
-            assert!(hook_post_admitted(true, true, verb), "{verb}");
+            assert!(!hook_post_admitted(false, true, false, verb), "{verb}");
+            assert!(hook_post_admitted(true, true, false, verb), "{verb}");
         }
+    }
+
+    #[test]
+    fn a_wrong_key_is_refused_even_before_the_session_shows_its_own() {
+        for verb in ["prompt", "stop", "sessionstart", "report", "tooluse"] {
+            assert!(!hook_post_admitted(false, false, true, verb), "{verb}");
+            assert!(!hook_post_admitted(false, true, true, verb), "{verb}");
+        }
+        let k = crate::url_key::key(crate::url_key::HOOK, "s1");
+        assert!(wrong_key(
+            "s1",
+            Some(&crate::url_key::key(crate::url_key::HOOK, "s2"))
+        ));
+        assert!(!wrong_key("s1", Some(&k)));
+        assert!(!wrong_key("s1", None));
+        assert!(!wrong_key("s1", Some("")));
+        // A relay whose variable was never set sends its own name: that is no key.
+        assert!(!wrong_key("s1", Some("%CONDUIT_HOOK_KEY%")));
+        assert!(!wrong_key("s1", Some("$CONDUIT_HOOK_KEY")));
+        // The screen watcher's own scope is not wrong.
+        assert!(!wrong_key(
+            "s1",
+            Some(&crate::url_key::key(crate::url_key::HOOK_INTERNAL, "s1"))
+        ));
     }
 
     #[test]
