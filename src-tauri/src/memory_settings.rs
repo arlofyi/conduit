@@ -49,6 +49,10 @@ pub struct MemorySettings {
     pub version: u32,
     /// Keyed by `Scope::key()`.
     pub scopes: BTreeMap<String, ScopeSettings>,
+    /// Where hired agents' memory lives: "ledger" after the one import of Open Graph
+    /// Memory, "ogm" when it missed its bar. None: not imported yet (memory addendum 2.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hired_agents: Option<String>,
 }
 
 impl MemorySettings {

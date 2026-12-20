@@ -159,8 +159,27 @@ pub fn endpoint_json(port: u16, level: Level) -> String {
             url_key::key(url_key::DOCS_ENGINE, ENGINE_ID)
         ),
         "level": level,
+        // Where hired agents' memory lives: "ledger" once Open Graph Memory was imported
+        // (memory addendum 2.3), "ogm" until then or when the import missed its bar.
+        "hiredMemory": crate::memory::installed()
+            .and_then(|m| m.settings().hired_agents)
+            .unwrap_or_else(|| "ogm".into()),
     })
     .to_string()
+}
+
+/// Rewrite the engine's endpoint file with what it says now (the hired agents' memory
+/// mode), keeping its level. Nothing when the file is not there.
+pub fn refresh_endpoint(data_dir: &std::path::Path) {
+    let path = data_dir.join(ENDPOINT_FILE);
+    let Some(level) = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| serde_json::from_value::<Level>(v["level"].clone()).ok())
+    else {
+        return;
+    };
+    publish_endpoint(data_dir, level);
 }
 
 /// Write the engine's endpoint file (0600), or remove it while the server is not up.
@@ -1454,9 +1473,10 @@ fn docs_caller(claim: &Claim, store: &Store) -> Option<crate::memory_access::Cal
                 ..Default::default()
             })
         }
-        Claim::Engine { .. } => Some(MemCaller {
+        Claim::Engine { agent_id, .. } => Some(MemCaller {
             kind: CallerKind::Hired,
             place: Place::default(),
+            agent_id: agent_id.clone(),
             ..Default::default()
         }),
     }
@@ -1512,10 +1532,12 @@ fn access_for(
             }
         }
         Claim::Chat(id) => docs_access::chat_caller(&store.list_root_chats(), &access, id)?,
-        Claim::Engine { agent } => docs_access::engine_caller(&access, agent)?,
+        Claim::Engine { agent, .. } => docs_access::engine_caller(&access, agent)?,
     };
     let roots: Vec<ScopeRoot> = crate::memory_access::readable(&memory.settings(), &who)
         .into_iter()
+        // A hired agent's own memory is read through the memory tools, never as a vault.
+        .filter(|scope| !matches!(scope, crate::memory_scope::Scope::Agent(_)))
         .filter_map(|scope| {
             let sealed = crate::memory_access::sealed_for(&who, &scope);
             let v = memory.vault(&scope, sealed)?;
@@ -1526,6 +1548,204 @@ fn access_for(
         })
         .collect();
     (!roots.is_empty()).then_some(Access { caller, roots })
+}
+
+/// The memory tools the engine's door answers for a hired agent (memory addendum 2.2).
+pub const ENGINE_MEMORY_TOOLS: [&str; 6] = [
+    "memory_mode",
+    "memory_recall",
+    "memory_subject",
+    "memory_claims",
+    "memory_mark_wrong",
+    "memory_ingest",
+];
+
+/// How many claims the Memory tab is shown, and how many a recall hands the agent.
+pub const CLAIMS_SHOWN: usize = 300;
+pub const RECALLED: usize = 8;
+
+fn iso_of(ms: i64) -> String {
+    let secs = ms.div_euclid(1000).rem_euclid(86_400);
+    format!(
+        "{}T{:02}:{:02}:{:02}.{:03}Z",
+        date_of(ms),
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60,
+        ms.rem_euclid(1000)
+    )
+}
+
+/// A hired agent's own memory, on the ledger (`agent:<id>`), through the engine's door.
+/// The agent is the one the engine names; any other gets `NO_VAULT`, as for a scope that
+/// does not exist.
+fn engine_memory(
+    memory: &crate::memory::Memory,
+    store: &Store,
+    claim: &Claim,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
+    use crate::memory_scope::Scope;
+    let who = docs_caller(claim, store).ok_or(NO_VAULT)?;
+    if name == "memory_mode" {
+        return Ok(memory
+            .settings()
+            .hired_agents
+            .unwrap_or_else(|| "ogm".into()));
+    }
+    let id = who.agent_id.clone().ok_or(NO_VAULT)?;
+    let scope = Scope::Agent(id.clone());
+    let l = memory.ledger(&scope, false).ok_or(NO_VAULT)?;
+    let day = |ms: i64| date_of(ms);
+    let line = |r: &crate::memory_store::Record| {
+        let from = r
+            .valid_from
+            .map(|v| format!("true from {}, ", day(v)))
+            .unwrap_or_default();
+        format!(
+            "- {} ({from}learned {})",
+            one_line(&r.body),
+            day(r.recorded_at)
+        )
+    };
+    match name {
+        "memory_recall" => {
+            let q = str_arg(args, "question");
+            let as_of = args
+                .get("as_of")
+                .and_then(|v| v.as_str())
+                .and_then(crate::memory_import::iso_ms);
+            let hits: Vec<String> = memory
+                .search(&who, q, None, RECALLED * 3)
+                .into_iter()
+                .filter(|h| !h.closed && h.record.kind == "statement")
+                .filter(|h| as_of.is_none_or(|t| h.record.recorded_at <= t))
+                .take(RECALLED)
+                .map(|h| line(&h.record))
+                .collect();
+            if hits.is_empty() {
+                return Ok(match as_of {
+                    Some(t) => format!("You have nothing in memory from before {}.", day(t)),
+                    None => "You have nothing in memory yet.".to_string(),
+                });
+            }
+            Ok(format!("{}\n{MEMORY_PRECEDENCE}", hits.join("\n")))
+        }
+        "memory_subject" => {
+            let subject = str_arg(args, "subject").trim().to_lowercase();
+            let mut rows: Vec<String> = l
+                .list(&crate::memory_store::Query {
+                    limit: usize::MAX,
+                    ..Default::default()
+                })
+                .into_iter()
+                .filter(|r| r.kind == "statement")
+                .filter(|r| {
+                    r.data["subject"]
+                        .as_str()
+                        .is_some_and(|s| s.to_lowercase() == subject)
+                })
+                .map(|r| {
+                    let gone = match l.closed_by(&r.id) {
+                        Some(crate::memory_store::Closer::Record(c)) => {
+                            format!(" [no longer held, since {}]", day(c.recorded_at))
+                        }
+                        Some(crate::memory_store::Closer::Purged(t)) => {
+                            format!(" [no longer held, since {}]", day(t.purged_at))
+                        }
+                        None => String::new(),
+                    };
+                    format!("{}{gone}", line(&r))
+                })
+                .collect();
+            rows.reverse();
+            if rows.is_empty() {
+                return Ok(format!(
+                    "You hold no claims whose subject is \"{}\". Subjects are names as they were said. Try recall with a question instead.",
+                    one_line(str_arg(args, "subject"))
+                ));
+            }
+            Ok(rows.join("\n"))
+        }
+        "memory_claims" => {
+            let live: Vec<crate::memory_store::Record> = l
+                .list(&crate::memory_store::Query {
+                    limit: usize::MAX,
+                    ..Default::default()
+                })
+                .into_iter()
+                .filter(|r| r.kind == "statement" && !l.is_closed(&r.id))
+                .collect();
+            let claims: Vec<Value> = live
+                .iter()
+                .take(CLAIMS_SHOWN)
+                .map(|r| {
+                    let sources: Vec<Value> = r.data["sources"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|s| {
+                            json!({
+                                "id": s["id"],
+                                "where": s.get("where").cloned().unwrap_or(json!("a conversation")),
+                                "at": s["at"],
+                                "excerpt": s["excerpt"],
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "id": r.id,
+                        "text": r.body,
+                        "subject": r.data["subject"].as_str().unwrap_or(""),
+                        "validFrom": r.valid_from.map(iso_of),
+                        "recordedAt": iso_of(r.recorded_at),
+                        "sources": sources,
+                    })
+                })
+                .collect();
+            Ok(json!({ "claims": claims, "total": live.len(), "unavailable": null }).to_string())
+        }
+        "memory_mark_wrong" => {
+            let target = str_arg(args, "id");
+            l.get(target).ok_or(NO_VAULT)?;
+            if !l.is_closed(target) {
+                l.append(&crate::memory_store::NewRecord {
+                    kind: "event".into(),
+                    type_: "retraction".into(),
+                    body: String::new(),
+                    data: json!({ "reason": "The owner marked this as wrong." }),
+                    privacy: crate::memory_store::Privacy::Shared,
+                    class: crate::memory_store::Class::Found,
+                    integrity: crate::memory_store::Integrity::Human,
+                    origin: crate::memory_store::Origin {
+                        kind: "person".into(),
+                        ..Default::default()
+                    },
+                    recorded_at: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0),
+                    valid_from: None,
+                    supersedes: None,
+                    retracts: Some(target.to_string()),
+                    cites: Vec::new(),
+                    links: Vec::new(),
+                })?;
+            }
+            Ok("Marked as wrong.".into())
+        }
+        "memory_ingest" => {
+            let sources: Vec<Value> = args
+                .get("sources")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            memory.ingest_for_agent(&id, sources);
+            Ok("Taken.".into())
+        }
+        _ => Err(NO_VAULT.to_string()),
+    }
 }
 
 /// The specs of `memory_record` and `memory_document`. Their numbers come from the
@@ -1679,7 +1899,13 @@ pub fn session_has_docs(
 enum Claim {
     Session(String),
     Chat(String),
-    Engine { agent: String },
+    /// `agent`: the engine's word for who is speaking, for the log. `agent_id`: the hired
+    /// agent a memory call is for (`?agentId=`), trusted as the engine's own process says
+    /// it (memory stage 4, builder check 4); a Lead's calls carry none.
+    Engine {
+        agent: String,
+        agent_id: Option<String>,
+    },
 }
 
 fn query_param(url: &str, key: &str) -> Option<String> {
@@ -1730,7 +1956,8 @@ fn admit_with(has_origin: bool, url: &str, authorization: Option<&str>) -> Resul
         url_key::admit(false, url_key::DOCS_ENGINE, &id, key.as_deref())?;
         // The agent's name is the engine's word, used for the log only.
         let agent = query_param(url, "agent").unwrap_or_default();
-        return Ok(Claim::Engine { agent });
+        let agent_id = query_param(url, "agentId").filter(|id| crate::memory_scope::valid_id(id));
+        return Ok(Claim::Engine { agent, agent_id });
     }
     Err(401)
 }
@@ -1741,7 +1968,7 @@ fn caller_of(claim: &Claim, store: &Store, vault: &VaultState) -> Option<Caller>
     match claim {
         Claim::Session(id) => docs_access::session_caller(&store.list(), &access, id),
         Claim::Chat(id) => docs_access::chat_caller(&store.list_root_chats(), &access, id),
-        Claim::Engine { agent } => docs_access::engine_caller(&access, agent),
+        Claim::Engine { agent, .. } => docs_access::engine_caller(&access, agent),
     }
 }
 
@@ -1928,6 +2155,11 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
                     Some((sid, memory)) => {
                         brief_for_session(memory, store, sid).ok_or_else(|| NO_VAULT.to_string())
                     }
+                    None => Err(NO_VAULT.to_string()),
+                }
+            } else if ENGINE_MEMORY_TOOLS.contains(&name) && matches!(claim, Claim::Engine { .. }) {
+                match &ctx.memory {
+                    Some(memory) => engine_memory(memory, store, &claim, name, &args),
                     None => Err(NO_VAULT.to_string()),
                 }
             } else if name == "memory_search" {
@@ -2346,6 +2578,105 @@ mod tests {
             memory_search(&m, &store, &Claim::Session("nobody".into()), "ledger", None),
             Err(NO_VAULT.to_string())
         );
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    fn hired(id: Option<&str>) -> Claim {
+        Claim::Engine {
+            agent: "Planner".into(),
+            agent_id: id.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_hired_agent_recalls_and_marks_wrong_only_its_own_memory() {
+        let (m, store, _sid, data) = history_world();
+        let d = data.join("ogm");
+        std::fs::create_dir_all(&d).unwrap();
+        let db = crate::memory_import::tests::store(
+            &d,
+            &[(
+                "a1",
+                "c1",
+                "assert",
+                "Ana",
+                "Ana moved to Lisbon",
+                None,
+                "ai",
+            )],
+        );
+        let copy = crate::memory_import::copy_store(&db, &d.join("copy")).unwrap();
+        crate::memory_import::import_ogm(&copy, &m).unwrap();
+        let recall = engine_memory(
+            &m,
+            &store,
+            &hired(Some("a1")),
+            "memory_recall",
+            &json!({"question": "Where did Ana move?"}),
+        )
+        .unwrap();
+        assert!(recall.contains("Ana moved to Lisbon"), "{recall}");
+        // Another hired agent, and the engine with no agent named, get nothing of it.
+        for other in [hired(Some("a2")), hired(None)] {
+            let r = engine_memory(
+                &m,
+                &store,
+                &other,
+                "memory_recall",
+                &json!({"question": "Where did Ana move?"}),
+            );
+            assert!(r.map(|t| !t.contains("Lisbon")).unwrap_or(true));
+        }
+        let claims: Value = serde_json::from_str(
+            &engine_memory(&m, &store, &hired(Some("a1")), "memory_claims", &json!({})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(claims["total"], 1);
+        assert_eq!(claims["claims"][0]["subject"], "Ana");
+        assert_eq!(
+            claims["claims"][0]["sources"][0]["excerpt"],
+            "The owner: Ana moved to Lisbon"
+        );
+        let id = claims["claims"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            engine_memory(
+                &m,
+                &store,
+                &hired(Some("a2")),
+                "memory_mark_wrong",
+                &json!({"id": id})
+            ),
+            Err(NO_VAULT.to_string())
+        );
+        engine_memory(
+            &m,
+            &store,
+            &hired(Some("a1")),
+            "memory_mark_wrong",
+            &json!({"id": id}),
+        )
+        .unwrap();
+        let after = engine_memory(
+            &m,
+            &store,
+            &hired(Some("a1")),
+            "memory_recall",
+            &json!({"question": "Where did Ana move?"}),
+        )
+        .unwrap();
+        assert!(
+            !after.contains("Ana moved to Lisbon"),
+            "marked wrong: out of recall: {after}"
+        );
+        let history = engine_memory(
+            &m,
+            &store,
+            &hired(Some("a1")),
+            "memory_subject",
+            &json!({"subject": "ana"}),
+        )
+        .unwrap();
+        assert!(history.contains("no longer held"), "{history}");
         let _ = fs::remove_dir_all(&data);
     }
 
@@ -3014,7 +3345,8 @@ mod tests {
         assert_eq!(
             admit(false, &url["http://127.0.0.1:8444".len()..]),
             Ok(Claim::Engine {
-                agent: String::new()
+                agent: String::new(),
+                agent_id: None,
             })
         );
         assert_eq!(
@@ -3250,7 +3582,26 @@ mod tests {
         assert_eq!(
             admit(false, &format!("/mcp?engine=engine&agent=Planner&key={e}")),
             Ok(Claim::Engine {
-                agent: "Planner".into()
+                agent: "Planner".into(),
+                agent_id: None,
+            })
+        );
+        // The engine names the hired agent a memory call is for; a bad id names nobody.
+        assert_eq!(
+            admit(
+                false,
+                &format!("/mcp?engine=engine&agent=Planner&agentId=a1&key={e}")
+            ),
+            Ok(Claim::Engine {
+                agent: "Planner".into(),
+                agent_id: Some("a1".into()),
+            })
+        );
+        assert_eq!(
+            admit(false, &format!("/mcp?engine=engine&agentId=..%2Fx&key={e}")),
+            Ok(Claim::Engine {
+                agent: String::new(),
+                agent_id: None,
             })
         );
         // A session's key is not a chat's, nor the engine's, and the other way round.

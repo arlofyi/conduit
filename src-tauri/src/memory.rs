@@ -703,6 +703,150 @@ impl Memory {
         }
     }
 
+    /// A hired agent's exchange, read into statements in its own scope on another thread
+    /// (the same extractor as sessions'; memory addendum 2.2). `sources` are the engine's
+    /// `{id, session, at, text, where}`. Nothing happens under `cfg(test)`.
+    pub fn ingest_for_agent(&self, agent_id: &str, sources: Vec<Value>) {
+        if cfg!(test) || !crate::memory_scope::valid_id(agent_id) || sources.is_empty() {
+            return;
+        }
+        let Some(me) = installed() else {
+            return;
+        };
+        let agent_id = agent_id.to_string();
+        std::thread::spawn(move || {
+            use crate::memory_extract::{chunks, parse, prompt, Line, Model};
+            let lines: Vec<Line> = sources
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| {
+                    let text = s["text"]
+                        .as_str()?
+                        .chars()
+                        .take(crate::memory_extract::LINE_MAX_CHARS)
+                        .collect();
+                    Some(Line {
+                        n: i + 1,
+                        who: "person",
+                        text,
+                    })
+                })
+                .collect();
+            let Some(l) = me.ledger(&Scope::Agent(agent_id.clone()), false) else {
+                return;
+            };
+            let model = crate::memory_extract::ClaudeHaiku {
+                scratch: me
+                    .data_dir
+                    .join("memory")
+                    .join("tmp")
+                    .join(uuid::Uuid::new_v4().simple().to_string()),
+                config_dir: None,
+            };
+            for chunk in chunks(&lines) {
+                let Ok(answer) = model.complete(&prompt(&chunk)) else {
+                    continue;
+                };
+                for e in parse(&answer, &chunk) {
+                    let cited: Vec<Value> = e
+                        .lines
+                        .iter()
+                        .filter_map(|n| sources.get(n - 1))
+                        .map(|s| {
+                            let excerpt: String = s["text"]
+                                .as_str()
+                                .unwrap_or("")
+                                .chars()
+                                .take(crate::memory_import::EXCERPT_CHARS)
+                                .collect();
+                            json!({ "id": s["id"], "session": s["session"], "at": s["at"],
+                                    "where": s["where"], "excerpt": excerpt })
+                        })
+                        .collect();
+                    let mut data = json!({ "extractor": model.name(), "sources": cited });
+                    if let Some(subj) = &e.subject {
+                        data["subject"] = json!(subj);
+                    }
+                    let _ = l.append(&NewRecord {
+                        kind: "statement".into(),
+                        type_: e.type_,
+                        body: e.body,
+                        data,
+                        privacy: Privacy::Shared,
+                        class: Class::Model,
+                        integrity: Integrity::Agent,
+                        origin: Origin {
+                            kind: "agent".into(),
+                            agent: Some(agent_id.clone()),
+                            ..Default::default()
+                        },
+                        recorded_at: now_ms(),
+                        valid_from: None,
+                        supersedes: None,
+                        retracts: None,
+                        cites: Vec::new(),
+                        links: Vec::new(),
+                    });
+                }
+            }
+            let _ = std::fs::remove_dir_all(&model.scratch);
+        });
+    }
+
+    /// Hired agents' memory joins the ledger, once (memory addendum 2.3): with no record of
+    /// it yet, the engine's Open Graph Memory store is copied and imported. A clean import
+    /// switches hired agents to the ledger; one with errors leaves them on Open Graph
+    /// Memory. With no store there is nothing to import and the ledger is used.
+    pub fn import_hired_agents_once(&self) {
+        if self.settings().hired_agents.is_some() {
+            return;
+        }
+        let db = self.data_dir.join("agents").join("memory.db");
+        let mode = if db.exists() {
+            let tmp = self
+                .data_dir
+                .join("memory")
+                .join("tmp")
+                .join(format!("import-{}", uuid::Uuid::new_v4().simple()));
+            let outcome = crate::memory_import::copy_store(&db, &tmp)
+                .map_err(|e| e.to_string())
+                .and_then(|copy| crate::memory_import::import_ogm(&copy, self));
+            let _ = std::fs::remove_dir_all(&tmp);
+            match outcome {
+                Ok(r) if r.errors == 0 => {
+                    crate::diag::info(
+                        "memory",
+                        format!("hired agents' memory imported: {} claims", r.imported),
+                    );
+                    "ledger"
+                }
+                Ok(r) => {
+                    crate::diag::warn(
+                        "memory",
+                        format!(
+                            "hired agents stay on their own memory: {} claims did not import",
+                            r.errors
+                        ),
+                    );
+                    "ogm"
+                }
+                Err(e) => {
+                    crate::diag::warn(
+                        "memory",
+                        format!("hired agents' memory was not imported: {e}"),
+                    );
+                    "ogm"
+                }
+            }
+        } else {
+            "ledger"
+        };
+        let _ = self
+            .settings
+            .update(|s| s.hired_agents = Some(mode.to_string()));
+        crate::docs_mcp::refresh_endpoint(&self.data_dir);
+    }
+
     /// Conduit started the session's program: whatever it does next is new work, so its next
     /// end is recorded. Agents that post no lifecycle hooks (Antigravity) need this.
     pub fn session_spawned(&self, session_id: &str) {
@@ -2458,6 +2602,47 @@ mod tests {
         assert!(copy.exists());
         m.delete_mirror("s1");
         assert!(!copy.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hired_agents_move_to_the_ledger_once_and_their_old_store_is_left_alone() {
+        let d = tmp();
+        std::fs::create_dir_all(d.join("agents")).unwrap();
+        let db = crate::memory_import::tests::store(
+            &d.join("agents"),
+            &[(
+                "a1",
+                "c1",
+                "assert",
+                "Ana",
+                "Ana moved to Lisbon",
+                None,
+                "ai",
+            )],
+        );
+        let before = std::fs::read(&db).unwrap();
+        let m = Memory::new(d.clone());
+        m.import_hired_agents_once();
+        assert_eq!(m.settings().hired_agents.as_deref(), Some("ledger"));
+        m.import_hired_agents_once();
+        let n = m
+            .ledger(&Scope::Agent("a1".into()), false)
+            .unwrap()
+            .list(&Query {
+                limit: 10,
+                ..Default::default()
+            })
+            .len();
+        assert_eq!(n, 1, "once");
+        assert_eq!(std::fs::read(&db).unwrap(), before);
+        assert!(
+            std::fs::read_dir(d.join("memory/tmp"))
+                .map(|r| r.count())
+                .unwrap_or(0)
+                == 0,
+            "the copy is removed"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

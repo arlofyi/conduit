@@ -5193,6 +5193,10 @@ pub fn run() {
                 machines_mcp::start(store.clone(), machines);
             }
 
+            // Hired agents' memory joins the ledger once (memory addendum 2.3).
+            if let Some(memory) = memory::installed() {
+                std::thread::spawn(move || memory.import_hired_agents_once());
+            }
             // Memory's pages name sessions and projects; the names come from the store.
             if let Some(memory) = memory::installed() {
                 let (s1, s2) = (store.clone(), store.clone());
