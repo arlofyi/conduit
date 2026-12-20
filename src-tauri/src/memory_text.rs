@@ -430,6 +430,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_child_that_cannot_read_says_so_and_one_that_answers_is_believed() {
+        // The stand-in children are shell scripts.
+        if cfg!(not(unix)) {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("child-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let slow = dir.join("slow.sh");

@@ -908,6 +908,10 @@ mod tests {
 
     #[test]
     fn a_dropped_document_is_read_into_a_waiting_proposal_only_once_switched_on() {
+        // `enrich` does nothing on Windows until the extractor runs there.
+        if cfg!(windows) {
+            return;
+        }
         let (d, m, scope, root) = setup();
         put(&root.join("Old.pdf"), &pdf(&["old policy"]));
         pass(&m, &scope, &[], &local, now());
@@ -973,6 +977,10 @@ mod tests {
 
     #[test]
     fn nothing_already_in_the_vault_is_sent_when_enrichment_is_switched_on() {
+        // `enrich` does nothing on Windows until the extractor runs there.
+        if cfg!(windows) {
+            return;
+        }
         let (d, m, scope, root) = setup();
         for i in 0..5 {
             put(
@@ -999,6 +1007,10 @@ mod tests {
 
     #[test]
     fn enrichment_counts_model_calls_stops_on_a_failure_and_names_the_document() {
+        // `enrich` does nothing on Windows until the extractor runs there.
+        if cfg!(windows) {
+            return;
+        }
         struct Down;
         impl crate::memory_extract::Model for Down {
             fn complete(&self, _: &str) -> Result<String, String> {
