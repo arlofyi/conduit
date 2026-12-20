@@ -181,3 +181,91 @@ Thirteen gaps; the tasks above read with these. Where this section and a task di
 12. **Types.** `source` (a document's type), `source.moved` and `source.gone` extend design 6.4's list for this stage.
 13. **Ruled:** an edit back to earlier bytes does not reopen the superseded document; it records the hash's return.
     Cost if wrong: the page shows the newer document as current while the file holds the older text.
+
+## As built
+
+Branch `feat/memory-ingestion`, cut from `feat/memory-engine` (`7c55e6f`). Built 2026-12-20.
+
+**Commits.**
+- Plan: `3c8800d`.
+- Tasks: `6645ea3` text, `f9e6711` pass, `ba8173e` search by page, `c796113` Sources pages and enrichment.
+- Fix pass: `abe5df1`.
+
+**Checks after the fix pass:**
+- `cargo fmt --check` 0; `cargo clippy -- -D warnings` 0; `cargo test` 0 (2,430 passed).
+- `pnpm exec tsc --noEmit` 0; `pnpm test --maxWorkers=4` 0 (2,443); `pnpm build` 0.
+
+**Measured with the built binary as `--extract-text`, on Linux:**
+- A hand-made PDF gave its text (0.02 s, 61 MB peak).
+- A broken PDF gave "no text layer".
+- A 204 KB `.docx` that inflates to 200 MB gave "no text layer" in 0.71 s at 167 MB peak: the inflate cap held.
+
+**Dependencies.**
+- Direct, under `[dependencies]` for every platform: `pdf-extract` 0.12, `calamine` 0.40, `zip` 9 (deflate only),
+  `quick-xml` 0.42.
+- Dev-dependency: `lopdf` 0.42, for the PDF fixture.
+- New in the lockfile: adobe-cmap-parser, aes, atoi_simd, block-padding, calamine, cbc, cfb, cff-parser, cipher,
+  codepage, core_detect, crossbeam-deque, crossbeam-epoch, debug_unsafe, ecb, either, encoding_rs, euclid,
+  fast-float2, inout, jiff, jiff-core, jiff-static, jiff-tzdb, jiff-tzdb-platform, lopdf, md-5, multiversion_no_op,
+  pdf-extract, pom, portable-atomic, portable-atomic-util, postscript, quick-xml, rangemap, rayon, rayon-core,
+  stringprep, ttf-parser, type1-encoding-parser, unicode-bidi, unicode-normalization, unicode-properties, zlib-rs,
+  zopfli.
+- Each was checked against MIT, Apache-2.0, BSD, ISC and Zlib through `cargo metadata`. All pass.
+
+**Final review** (fresh reviewer, Fable): 2 Critical, 16 Important, and minors.
+
+Fixed:
+- C1: the readers were listed under `cfg(unix)`, so Windows would not have compiled.
+- C2: documents already in the vault when enrichment is switched on are never sent. The first call after the switch
+  takes a baseline of every known hash.
+- I1: purge takes every version of the document, its move and gone events, and statements that cite it.
+- I2: a lost state file reads nothing in twice (the ledger is looked up by hash), and the state is saved after every
+  document.
+- I3: an unreadable vault, or a file iCloud took off this computer, changes nothing.
+- I4: a failed reading says "could not be read". The child is killed with its whole process group and runs its own
+  clock. Inherited file descriptors are closed, and the answer cap is 8 MiB.
+- I5: the mtime comparison has the JSON slack. A file over 25 MB is never read to hash it.
+- I6: page rows stay out of the record search, so the contradiction check still sees decisions.
+- I8: sources stay out of "Recorded lately".
+- I9: a source is named by where it is now.
+- I10: the switch's wording was rewritten to match the code.
+- I11: model calls are counted, a failure ends the pass, the proposal is named for the document, and enrichment does
+  not run on Windows.
+- I12: vault roots are compared as real folders, and the folders of scopes that are off are excluded.
+- I13: a long document keeps its first pages.
+- I14: Word text keeps `&`, `<` and `>`, tabs and line breaks.
+- I16: an earlier version that comes back is current again.
+- Office lock files are skipped.
+
+**Rulings.**
+- No `source` or `sighting` table: purge must be able to remove what the ledger knew.
+- Only documents are read in (PDF, DOCX, XLSX/XLS/ODS); notes stay the vault tools' to search.
+- The walk reuses `vault_index::walk`, so a linked file inside the vault is read.
+- A file must be settled by its own mtime before it is read.
+- A scope excludes the other scopes' vaults that sit inside it.
+- One search answer per document.
+- The switch is stored as `enrichSince`.
+- The model runs on this computer's Claude sign-in, which the switch's wording names.
+- Every edit is kept for ever (append only). A person purges a document with all its versions.
+- A lost `ingest-state.json` forgets which hashes were purged, so such a file is read in again.
+- `setrlimit`'s answer is not checked (macOS may refuse it); the clocks still bound the child.
+- `pdf-extract` returns the pages before the first page that fails.
+- Reading a cloud vault's online-only files downloads them.
+
+**Deferred minors** (in the ledger):
+- An edit while a backlog waits can leave the old version gone instead of superseded.
+- A future mtime never settles.
+- A linked file's target is not checked against `_conduit` and dot folders.
+- Empty trailing spreadsheet cells become tabs.
+- "Page N" is printed for a sheet and for a whole Word file.
+- Excerpts go into the pages unescaped, apart from brackets.
+- A ledger is opened for every project on every pass.
+- A rebuild reads every page under the ledger map's lock.
+- An accepted correction of a Sources page becomes a ruling made of excerpt text.
+
+**Not verified.**
+- The window: Sources pages in Obsidian, the switch, a proposal from a document.
+- A live enrichment call.
+- macOS: `RLIMIT_AS`, iCloud and cloud vaults.
+- Windows: compiled in CI only, and enrichment is off there.
+- No real vault of hundreds of files was tried (hashing cost on the first pass).
