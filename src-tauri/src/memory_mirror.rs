@@ -17,6 +17,9 @@ pub const SEPARATOR: &str = "{\"conduitMirror\":\"restarted\"}";
 pub struct Cursor {
     pub conversation: String,
     pub copied: u64,
+    /// The person deleted this session's copy: it is never made again (stage 4 review).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 /// Append what `src` holds beyond `cursor` to `dst`. Answers the new cursor.
@@ -36,6 +39,7 @@ pub fn save(
         return Ok(Cursor {
             conversation: conversation.to_string(),
             copied: len,
+            deleted: false,
         });
     }
     if let Some(dir) = dst.parent() {
@@ -62,6 +66,7 @@ pub fn save(
     Ok(Cursor {
         conversation: conversation.to_string(),
         copied: from + rest.len() as u64,
+        deleted: false,
     })
 }
 

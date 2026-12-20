@@ -643,10 +643,13 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
         ..Default::default()
     });
     records.reverse();
-    let closed: HashSet<String> = records
+    // Closed by a live record, or by one that was purged (its tombstone keeps `closes`), as
+    // `Ledger::is_closed` says everywhere else.
+    let mut closed: HashSet<String> = records
         .iter()
         .flat_map(|r| r.supersedes.iter().chain(r.retracts.iter()).cloned())
         .collect();
+    closed.extend(l.closed_by_purged());
     let mut names = HashMap::new();
     let mut documents = HashMap::new();
     for r in &records {
@@ -820,6 +823,8 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
             }
         }
         state.remove(&rel);
+        // Its kept copy holds the page's last text: it goes with the page.
+        let _ = std::fs::remove_file(written_path(&v.state_dir, &rel));
     }
     save_state(&v.state_dir, &state);
     report
@@ -1396,6 +1401,32 @@ mod tests {
         crate::memory_propose::reject(&m, &s, &p.id).unwrap();
         render_at(&m, &s, NOW);
         assert_eq!(page(&m, &s, "_conduit/Decisions.md"), "second");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_purged_closer_keeps_its_decision_replaced_and_old_page_copies_go() {
+        let (d, m, s) = world();
+        let old = put(&m, &s, rec("decision", "Ship Friday", NOW));
+        let mut new = rec("decision", "Ship Monday", NOW);
+        new.supersedes = Some(old.clone());
+        let new_id = put(&m, &s, new);
+        render_at(&m, &s, NOW);
+        let v = m.vault(&s, false).unwrap();
+        let kept = written_path(&v.state_dir, "_conduit/Decisions/Ship Monday.md");
+        assert!(kept.exists());
+        m.ledger(&s, false)
+            .unwrap()
+            .purge(&new_id, "person", "secret")
+            .unwrap();
+        render_at(&m, &s, NOW);
+        let page = page(&m, &s, "_conduit/Decisions.md");
+        let in_force = page.split("## Replaced").next().unwrap();
+        assert!(!in_force.contains("Ship Friday"), "{page}");
+        assert!(
+            !kept.exists(),
+            "the kept copy of a page that is gone goes too"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

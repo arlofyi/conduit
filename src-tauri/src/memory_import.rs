@@ -27,6 +27,17 @@ pub struct ImportReport {
     pub errors: usize,
 }
 
+/// The start of a source's text, kept beside a claim; nothing when it looks like it holds
+/// a secret (stage 4 review: an excerpt is neither indexed nor scanned elsewhere).
+pub fn safe_excerpt(text: &str) -> String {
+    let excerpt: String = text.chars().take(EXCERPT_CHARS).collect();
+    if crate::store::scan_sensitivity(&excerpt).is_empty() {
+        excerpt
+    } else {
+        String::new()
+    }
+}
+
 /// Milliseconds from an ISO 8601 time or date (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`,
 /// `YYYY-MM-DDTHH:MM:SS[.sss]Z`), UTC. None for anything else. Pure.
 pub fn iso_ms(s: &str) -> Option<i64> {
@@ -211,7 +222,7 @@ pub fn import_ogm(copy: &Path, memory: &Memory) -> Result<ImportReport, String> 
                 sources
                     .get(&(c.scope.clone(), sid.clone()))
                     .map(|(session, text, at)| {
-                        let excerpt: String = text.chars().take(EXCERPT_CHARS).collect();
+                        let excerpt = safe_excerpt(text);
                         json!({ "id": sid, "session": session, "at": at, "excerpt": excerpt })
                     })
             })
@@ -328,6 +339,33 @@ pub(crate) mod tests {
             .unwrap();
         }
         p
+    }
+
+    #[test]
+    fn a_secret_in_a_source_is_not_kept_as_an_excerpt() {
+        let d = tmp();
+        let db = store(
+            &d,
+            &[(
+                "a1",
+                "c1",
+                "assert",
+                "Ana",
+                "Ana's key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+                None,
+                "ai",
+            )],
+        );
+        let m = Memory::new(d.join("data"));
+        let copy = copy_store(&db, &d.join("data/memory/tmp/i")).unwrap();
+        import_ogm(&copy, &m).unwrap();
+        let l = m.ledger(&Scope::Agent("a1".into()), false).unwrap();
+        let r = &l.list(&Query {
+            limit: 5,
+            ..Default::default()
+        })[0];
+        assert_eq!(r.data["sources"][0]["excerpt"], "");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -292,6 +292,9 @@ impl Memory {
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default()
         });
+        if cursors.get(&facts.session_id).is_some_and(|c| c.deleted) {
+            return;
+        }
         match crate::memory_mirror::save(
             std::path::Path::new(src),
             &dst,
@@ -451,7 +454,12 @@ impl Memory {
         let mut hits: Vec<Hit> = Vec::new();
         for (s, sealed) in scopes {
             let s = s.clone();
-            let Some(l) = self.ledger(&s, *sealed) else {
+            // Scopes switched off are searched only by the person (`person_search` passes
+            // them); an agent's `readable` list never holds one.
+            let Some(l) = self
+                .ledger(&s, *sealed)
+                .or_else(|| self.ledger_any(&s, *sealed))
+            else {
                 continue;
             };
             for (record, relevance) in l.search(query, limit.saturating_mul(3).max(limit)) {
@@ -643,7 +651,7 @@ impl Memory {
         reason: &str,
     ) -> Result<usize, String> {
         let l = self
-            .ledger(scope, sealed)
+            .ledger_any(scope, sealed)
             .ok_or(crate::memory_propose::SCOPE_OFF)?;
         let gone = l.get(id).ok_or("There is no such record.")?;
         l.purge(id, "person", reason)?;
@@ -665,8 +673,34 @@ impl Memory {
             )
         };
         for (s, sealed_s) in self.ledgers_on_disk() {
-            let Some(other) = self.ledger(&s, sealed_s) else {
+            let Some(other) = self.ledger_any(&s, sealed_s) else {
                 continue;
+            };
+            // A line of the record quoted elsewhere: a ruling's diff, or a correction whose
+            // kept page texts hold it. Short texts are never matched this way.
+            let quoted = |r: &Record| {
+                if gone.body.chars().count() < 8 {
+                    return false;
+                }
+                if r.data["diff"]
+                    .as_str()
+                    .is_some_and(|d| d.contains(&gone.body))
+                {
+                    return true;
+                }
+                r.type_ == "correction.proposed"
+                    && r.data["items"].as_array().is_some_and(|items| {
+                        items.iter().any(|i| {
+                            ["before", "after"].iter().any(|k| {
+                                i["data"][*k]
+                                    .as_str()
+                                    .and_then(|h| other.blob(h))
+                                    .is_some_and(|b| {
+                                        String::from_utf8_lossy(&b).contains(&gone.body)
+                                    })
+                            })
+                        })
+                    })
             };
             let mut doomed: Vec<String> = Vec::new();
             for r in other.list(&Query {
@@ -684,7 +718,7 @@ impl Memory {
                         )
                     })
                 });
-                if carries || holds || same(&r) {
+                if carries || holds || same(&r) || quoted(&r) {
                     doomed.push(r.id);
                 }
             }
@@ -713,10 +747,44 @@ impl Memory {
         ] {
             let _ = std::fs::remove_file(p);
         }
+        // Remembered for good, so the next turn end does not copy it all back.
+        let file = mem.join("mirror.json");
         let mut guard = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = guard.as_mut() {
-            c.remove(session_id);
+        let cursors = guard.get_or_insert_with(|| {
+            std::fs::read(&file)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        });
+        cursors.insert(
+            session_id.to_string(),
+            crate::memory_mirror::Cursor {
+                deleted: true,
+                ..Default::default()
+            },
+        );
+        if let Ok(bytes) = serde_json::to_vec(&*cursors) {
+            let _ = crate::machines::write_private(&file, &bytes, 0o600);
         }
+    }
+
+    /// A scope's ledger whether or not its scope is switched on, and without keeping it open
+    /// when it was not open already: for the person's search and purge, which visit every
+    /// ledger on disk (stage 4 review: switched-off scopes, open descriptors).
+    fn ledger_any(&self, scope: &Scope, sealed: bool) -> Option<Arc<Ledger>> {
+        if let Some(l) = self
+            .ledgers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(scope.clone(), sealed))
+        {
+            return Some(l.clone());
+        }
+        let dir = self.ledger_dir(scope, sealed)?;
+        dir.join("ledger.db")
+            .exists()
+            .then(|| Ledger::open(&dir).ok().map(Arc::new))
+            .flatten()
     }
 
     /// A hired agent's exchange, read into statements in its own scope on another thread
@@ -769,12 +837,9 @@ impl Memory {
                         .iter()
                         .filter_map(|n| sources.get(n - 1))
                         .map(|s| {
-                            let excerpt: String = s["text"]
-                                .as_str()
-                                .unwrap_or("")
-                                .chars()
-                                .take(crate::memory_import::EXCERPT_CHARS)
-                                .collect();
+                            let excerpt = crate::memory_import::safe_excerpt(
+                                s["text"].as_str().unwrap_or(""),
+                            );
                             json!({ "id": s["id"], "session": s["session"], "at": s["at"],
                                     "where": s["where"], "excerpt": excerpt })
                         })
@@ -2640,6 +2705,72 @@ mod tests {
     }
 
     #[test]
+    fn a_purge_reaches_corrections_switched_off_scopes_and_agent_scopes() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let secret = "LEAKEDLINE9911";
+        let project = m.ledger(&Scope::Project("p1".into()), false).unwrap();
+        let id = project
+            .append(&statement_at(
+                "decision",
+                &format!("Deploy with {secret}"),
+                NOW,
+            ))
+            .unwrap();
+        // A ruling that quotes the changed line, and a correction holding the page text.
+        let mut ruling = statement_at("ruling", "Deploy from CI", NOW);
+        ruling.data = json!({ "diff": format!("- Deploy with {secret}\n+ Deploy from CI\n") });
+        project.append(&ruling).unwrap();
+        let page = project
+            .put_blob(format!("- Deploy with {secret}\n").as_bytes())
+            .unwrap();
+        let mut corr = statement_at("correction.proposed", "", NOW);
+        corr.kind = "event".into();
+        corr.data = json!({ "kind": "correction", "items": [{ "kind": "correction", "type": "correction", "body": "_conduit/Decisions.md", "data": { "before": page, "after": page } }] });
+        project.append(&corr).unwrap();
+        // A copy in a scope that is switched off now.
+        let other = m.ledger(&Scope::Project("p2".into()), false).unwrap();
+        other
+            .append(&statement_at(
+                "decision",
+                &format!("Deploy with {secret}"),
+                NOW,
+            ))
+            .unwrap();
+        drop(other);
+        m.settings_file()
+            .update(|s| {
+                s.scopes.insert(
+                    "project:p2".into(),
+                    crate::memory_settings::ScopeSettings {
+                        on: Some(false),
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+        m.purge(&Scope::Project("p1".into()), false, &id, "secret")
+            .unwrap();
+        for dir in ["memory/scopes/project-p1", "memory/scopes/project-p2"] {
+            for f in ["ledger.db", "ledger.db-wal", "index.db", "index.db-wal"] {
+                assert!(!file_holds(&d.join(dir).join(f), secret), "{dir}/{f}");
+            }
+        }
+        // An agent's own memory is purged like any other.
+        let agent = m.ledger(&Scope::Agent("a1".into()), false).unwrap();
+        let fact = agent
+            .append(&statement_at("fact", "AGENTSECRET77", NOW))
+            .unwrap();
+        m.purge(&Scope::Agent("a1".into()), false, &fact, "secret")
+            .unwrap();
+        assert!(!file_holds(
+            &d.join("memory/scopes/agent-a1/ledger.db"),
+            "AGENTSECRET77"
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn the_person_may_delete_a_sessions_transcript_copy() {
         let d = tmp();
         let m = Memory::new(d.clone());
@@ -2648,6 +2779,13 @@ mod tests {
         assert!(copy.exists());
         m.delete_mirror("s1");
         assert!(!copy.exists());
+        // The next turn end does not copy it back.
+        m.mirror(&f);
+        assert!(!copy.exists(), "a deleted copy stays deleted");
+        assert!(Memory::new(d.clone()).mirror_path(&f).is_some());
+        let again = Memory::new(d.clone());
+        again.mirror(&f);
+        assert!(!copy.exists(), "also after a restart");
         let _ = std::fs::remove_dir_all(&d);
     }
 

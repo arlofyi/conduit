@@ -44,7 +44,7 @@ export function purgeQuestion(h: PersonHit): { title: string; body: string; offe
   return {
     title: "Purge this record for good?",
     body:
-      "It is removed from memory, with the copies Conduit made of it: proposals that carried it, the same record accepted into a project, the search index and the pages. Only the date, who purged it and why are kept. This cannot be undone. It does not reach an agent's own transcripts, the Continuity database, a provider's logs or git history.",
+      "It is removed from memory, with the copies Conduit made of it: proposals that carried it, the same record accepted into a project, the search index and the pages. Only the date, who purged it and why are kept. This cannot be undone. It does not reach an agent's own transcripts, the Continuity database, a provider's logs, git history, or the store where a hired agent kept its memory before it moved here.",
     offerMirror: h.scope.startsWith("session:"),
   };
 }

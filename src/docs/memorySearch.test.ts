@@ -32,6 +32,7 @@ describe("finding and purging a record", () => {
     expect(q.body).toContain("cannot be undone");
     expect(q.body).toContain("copies Conduit made");
     expect(q.body).toContain("git history");
+    expect(q.body).toContain("where a hired agent kept its memory before");
     expect(q.offerMirror).toBe(true);
     expect(purgeQuestion(hit({ scope: "global" })).offerMirror).toBe(false);
   });

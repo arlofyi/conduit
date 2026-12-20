@@ -444,6 +444,18 @@ impl Ledger {
             .unwrap_or(0)
     }
 
+    /// Records whose closer was purged (`tombstone.closes`).
+    pub fn closed_by_purged(&self) -> Vec<String> {
+        let conn = self.conn();
+        let Ok(mut st) = conn.prepare("SELECT closes FROM tombstone WHERE closes IS NOT NULL")
+        else {
+            return Vec::new();
+        };
+        st.query_map([], |r| r.get(0))
+            .map(|it| it.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
     /// Whether `id` names a purged record (a `supersedes` that names one reads "purged").
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_purged(&self, id: &str) -> bool {
