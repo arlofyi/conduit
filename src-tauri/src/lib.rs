@@ -82,6 +82,7 @@ mod memory_scope;
 mod memory_settings;
 mod memory_statement;
 mod memory_store;
+mod memory_text;
 mod memory_vault;
 mod menu;
 mod mobile_devices;
@@ -4669,6 +4670,12 @@ fn reveal_path(path: String) -> Result<(), String> {
             Err(e) => Err(format!("failed to launch opener: {e}")),
         }
     }
+}
+
+/// The text-extraction child (`memory_text::extract_in_child`): this binary run with
+/// `--extract-text`, before anything of the app starts.
+pub fn extract_text_entry() -> Option<i32> {
+    memory_text::child_entry()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
