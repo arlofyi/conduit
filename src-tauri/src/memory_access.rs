@@ -180,6 +180,10 @@ pub fn private_session_denies(p: &PrivateSessionPaths) -> (Vec<String>, Vec<Stri
     let data = p.data_dir.trim_end_matches('/');
     files.push(format!("{data}/conductor-persona-{}.txt", p.id));
     files.push(format!("{data}/brief-{}.md", p.id));
+    // Its terminal snapshots: the agent's and its shells' (`scrollback::stem`).
+    let stem = crate::scrollback::stem(p.id);
+    files.push(format!("{data}/scrollback/{stem}.bin"));
+    files.push(format!("{data}/scrollback/{stem}__term*"));
     (trees, files)
 }
 
@@ -395,6 +399,26 @@ mod tests {
         assert!(
             !trees.iter().any(|t| t == "/repo"),
             "the project folder is never denied"
+        );
+    }
+
+    #[test]
+    fn a_private_sessions_scrollback_is_denied() {
+        let (_, files) = private_session_denies(&PrivateSessionPaths {
+            id: "s9",
+            worktree: None,
+            project_path: "/repo",
+            conversations: &[],
+            claude_roots: &[],
+            data_dir: "/data",
+        });
+        assert!(
+            files.contains(&"/data/scrollback/s9.bin".to_string()),
+            "{files:?}"
+        );
+        assert!(
+            files.contains(&"/data/scrollback/s9__term*".to_string()),
+            "{files:?}"
         );
     }
 

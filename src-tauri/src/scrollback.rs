@@ -31,7 +31,14 @@ pub fn dir() -> PathBuf {
 /// collision resistance of a digest -- and the sanitization is the same total mapping the
 /// tmux session name uses.
 pub fn path_for(session_id: &str) -> PathBuf {
-    let safe: String = session_id
+    dir().join(format!("{}.bin", stem(session_id)))
+}
+
+/// The file stem of a session's snapshot: its id with anything but `[A-Za-z0-9_-]` as `_`.
+/// A shell `<id>::term[-k]` is `<id>__term[-k]`. Pure; `memory_access` names a private
+/// session's snapshots with it.
+pub fn stem(session_id: &str) -> String {
+    session_id
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
@@ -40,8 +47,7 @@ pub fn path_for(session_id: &str) -> PathBuf {
                 '_'
             }
         })
-        .collect();
-    dir().join(format!("{safe}.bin"))
+        .collect()
 }
 
 /// Keep only the trailing `MAX_BYTES`, without splitting a UTF-8 sequence at the cut.
@@ -65,11 +71,15 @@ pub fn trailing(data: &[u8]) -> &[u8] {
 /// Write a session's snapshot. Best-effort: a failed write costs a cold restore its
 /// scrollback, which is a worse terminal, not a broken one.
 pub fn save(session_id: &str, data: &[u8]) {
-    let path = path_for(session_id);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::write(path, trailing(data));
+    save_in(&dir(), session_id, data);
+}
+
+/// `save` into `dir`. A snapshot is what a terminal showed, a private session's included, so
+/// the file is created 0600 and the folder kept 0700 (memory acceptance finding 1).
+pub fn save_in(dir: &std::path::Path, session_id: &str, data: &[u8]) {
+    let _ = crate::memory_store::private_dir(dir);
+    let path = dir.join(format!("{}.bin", stem(session_id)));
+    let _ = crate::machines::write_private(&path, trailing(data), 0o600);
 }
 
 /// Read a session's snapshot, if any.
@@ -136,6 +146,27 @@ mod tests {
                     .into_owned()
             })
             .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshots_are_0600_in_a_0700_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("sb-{}", uuid::Uuid::new_v4().simple()));
+        let dir = d.join("scrollback");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let f = dir.join(format!("{}.bin", stem("s1")));
+        std::fs::write(&f, b"old").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        save_in(&dir, "s1", b"x");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&f), 0o600);
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(std::fs::read(&f).unwrap(), b"x");
+        save_in(&dir, "s2::term", b"y");
+        assert_eq!(mode(&dir.join("s2__term.bin")), 0o600);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
