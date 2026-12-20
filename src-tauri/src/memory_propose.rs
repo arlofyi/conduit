@@ -459,12 +459,33 @@ fn accept_correction(
         .and_then(|n| n.strip_suffix(".md"))
         .and_then(open_id)
     {
-        let mine: Vec<String> = words(&added)
-            .into_iter()
-            .filter(|x| !x.starts_with("In force.") && !x.starts_with("Replaced."))
-            .collect();
-        if !mine.is_empty() {
-            rulings.push((Some(id), mine.join(" ")));
+        // The decision as the person left it: a changed body is the new text; a changed
+        // heading alone renames it and keeps the rest of its body.
+        use crate::memory_render::decision_page_text;
+        if let (Some((bh, bb)), Some((ah, ab))) =
+            (decision_page_text(&before), decision_page_text(&after))
+        {
+            let ah = person_text(&ah);
+            let text = if ab.trim() != bb.trim() {
+                ab
+            } else if ah != person_text(&bh) && !ah.is_empty() {
+                let mut rest = bb.lines();
+                let first = rest.clone().next().map(person_text);
+                if first.as_deref() == Some(person_text(&bh).as_str()) {
+                    rest.next();
+                }
+                let rest: Vec<&str> = rest.collect();
+                if rest.is_empty() {
+                    ah
+                } else {
+                    format!("{ah}\n{}", rest.join("\n"))
+                }
+            } else {
+                String::new()
+            };
+            if !text.trim().is_empty() {
+                rulings.push((Some(id), text));
+            }
         }
     } else {
         let mine = words(&added);

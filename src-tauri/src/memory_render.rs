@@ -879,6 +879,33 @@ pub fn changed_line_lists(before: &str, after: &str) -> (Vec<String>, Vec<String
     (removed, added)
 }
 
+/// A decision's own page read back: its heading's text and its body (the lines after the
+/// "In force." or "Replaced." line, without the `Files:` line), frontmatter left out.
+pub fn decision_page_text(text: &str) -> Option<(String, String)> {
+    let mut lines: Vec<&str> = text.lines().collect();
+    if lines.first() == Some(&"---") {
+        let end = lines.iter().skip(1).position(|l| *l == "---")?;
+        lines.drain(..end + 2);
+    }
+    let heading = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("# "))?
+        .trim()
+        .to_string();
+    let status = lines
+        .iter()
+        .position(|l| l.starts_with("In force.") || l.starts_with("Replaced."))?;
+    let body = lines[status + 1..]
+        .iter()
+        .filter(|l| !l.starts_with("Files: "))
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string();
+    Some((heading, body))
+}
+
 /// The lines of `Decisions.md`'s "In force" section.
 pub fn in_force_lines(text: &str) -> Vec<String> {
     text.lines()
@@ -1210,6 +1237,61 @@ mod tests {
                 .exists(),
             "{name}"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_correction_on_a_decisions_own_page_replaces_it() {
+        let (d, m, s) = world();
+        let old = put(
+            &m,
+            &s,
+            rec(
+                "decision",
+                "Ship Friday\nBecause QA is done.\nAnd docs.",
+                NOW,
+            ),
+        );
+        render_at(&m, &s, NOW);
+        let rel = "_conduit/Decisions/Ship Friday.md";
+        let ours = page(&m, &s, rel);
+        // Only the heading changes.
+        edit_page(&m, &s, rel, &ours.replace("# Ship Friday", "# Ship Monday"));
+        render_at(&m, &s, NOW);
+        accept_open_correction(&m, &s);
+        let l = m.ledger(&s, false).unwrap();
+        assert!(l.is_closed(&old));
+        let ruling = stored(&m, &s)
+            .into_iter()
+            .find(|r| r.type_ == "ruling")
+            .unwrap();
+        assert_eq!(ruling.supersedes.as_deref(), Some(old.as_str()));
+        assert_eq!(decision_title(&ruling), "Ship Monday");
+        // One line of a many-line body: the ruling is the whole new body.
+        render_at(&m, &s, NOW);
+        let rel2 = format!(
+            "_conduit/Decisions/{}.md",
+            safe_name("Ship Monday", &mut HashSet::new())
+        );
+        let ours = page(&m, &s, &rel2);
+        assert!(!ours.is_empty(), "the ruling has its page");
+        let (_, body) = decision_page_text(&ours).unwrap();
+        let edited = ours.replace(&body, &format!("{body}\nUnless the build is red."));
+        edit_page(&m, &s, &rel2, &edited);
+        render_at(&m, &s, NOW);
+        accept_open_correction(&m, &s);
+        let newest = stored(&m, &s)
+            .into_iter()
+            .filter(|r| r.type_ == "ruling")
+            .last()
+            .unwrap();
+        assert!(
+            newest.body.ends_with("Unless the build is red."),
+            "{}",
+            newest.body
+        );
+        assert!(newest.body.contains("Ship Monday"), "{}", newest.body);
+        assert_eq!(newest.supersedes.as_deref(), Some(ruling.id.as_str()));
         let _ = std::fs::remove_dir_all(&d);
     }
 
