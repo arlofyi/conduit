@@ -113,3 +113,21 @@ export function proposalRows(proposals: Proposal[], projects: Record<string, str
 export function needsLookCount(rows: ChangeRow[], seenSeq: number, proposals: Proposal[]): number {
   return unseenCount(rows, seenSeq) + proposals.length;
 }
+
+/** A decision in force that a proposed item may conflict with (Rust's `contradicts`). */
+export interface Conflict {
+  id: string;
+  title: string;
+}
+
+/** The decisions a proposed item was flagged against, read defensively from its data. */
+export function conflictsOf(item: Record<string, unknown>): Conflict[] {
+  const data = item.data as Record<string, unknown> | undefined;
+  const list = data && Array.isArray(data.contradicts) ? data.contradicts : [];
+  return list.flatMap((c: unknown) => {
+    const o = c as Record<string, unknown> | null;
+    return o && typeof o.id === "string" && typeof o.title === "string"
+      ? [{ id: o.id, title: o.title }]
+      : [];
+  });
+}

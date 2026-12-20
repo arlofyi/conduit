@@ -1691,6 +1691,8 @@ pub fn memory_recent(memory: MemoryState, store: StoreState) -> Vec<RecentRow> {
 pub fn memory_proposal_accept(
     scope: String,
     id: String,
+    // Decisions in force the person chose to replace (absent: keep both).
+    replaces: Option<Vec<String>>,
     memory: MemoryState,
     store: StoreState,
     vault: tauri::State<Arc<crate::vault_watch::VaultState>>,
@@ -1698,7 +1700,7 @@ pub fn memory_proposal_accept(
 ) -> Result<(), String> {
     use tauri::Emitter;
     let scope = scope_arg(&scope, &store)?;
-    crate::memory_propose::accept(&memory, &scope, &id)?;
+    crate::memory_propose::accept_replacing(&memory, &scope, &id, &replaces.unwrap_or_default())?;
     // An accepted note was written: the index and an open note follow at once.
     let diff = vault.refresh().unwrap_or_default();
     let _ = app.emit("vault-changed", diff);

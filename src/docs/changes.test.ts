@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupChanges, needsLookCount, proposalRows, unseenCount, type ChangeRow, type Proposal } from "./changes";
+import { groupChanges, needsLookCount, proposalRows, unseenCount, type ChangeRow, type Proposal, conflictsOf } from "./changes";
 
 let seq = 0;
 function row(over: Partial<ChangeRow>): ChangeRow {
@@ -67,5 +67,16 @@ describe("needsLookCount", () => {
   it("adds open proposals to the unseen agent writes", () => {
     const rows = [row({}), row({})];
     expect(needsLookCount(rows, rows[0].seq, [proposal({})])).toBe(2);
+  });
+});
+
+describe("a proposed decision that may conflict with one in force", () => {
+  it("names each decision it may replace", () => {
+    expect(
+      conflictsOf({ data: { contradicts: [{ id: "d1", title: "Use SQLite for the ledger" }] } }),
+    ).toEqual([{ id: "d1", title: "Use SQLite for the ledger" }]);
+    expect(conflictsOf({ data: {} })).toEqual([]);
+    expect(conflictsOf({})).toEqual([]);
+    expect(conflictsOf({ data: { contradicts: [{ id: 3 }, "x", null] } })).toEqual([]);
   });
 });

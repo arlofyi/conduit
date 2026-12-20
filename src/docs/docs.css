@@ -1766,3 +1766,13 @@ button.docs-mode:hover {
   resize: vertical;
   font: inherit;
 }
+
+/* A proposed decision that may conflict with one in force (memory stage 4). */
+.docs-proposal-conflict {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-mid);
+}

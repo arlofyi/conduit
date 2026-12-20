@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import { explain, tellCouldNot } from "../tell";
 import { ago } from "./agentAccess";
-import { proposalRows, scopeWords, type ChangeTexts, type ProposalRow } from "./changes";
+import { conflictsOf, proposalRows, scopeWords, type ChangeTexts, type ProposalRow } from "./changes";
 import { useDocsStore } from "./docsStore";
 import { lineDiff } from "./lineDiff";
 
@@ -48,7 +48,10 @@ function itemText(item: Record<string, unknown>): string {
 }
 
 function ProposalView({ row, now }: { row: ProposalRow; now: number }) {
-  const [open, setOpen] = useState(row.kind !== "statements");
+  const flagged = row.items.some((item) => conflictsOf(item).length > 0);
+  const [open, setOpen] = useState(row.kind !== "statements" || flagged);
+  // Decisions in force the person chose to replace with what is proposed (memory spec 6.10).
+  const [replaces, setReplaces] = useState<string[]>([]);
   const [texts, setTexts] = useState<ChangeTexts | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -64,7 +67,7 @@ function ProposalView({ row, now }: { row: ProposalRow; now: number }) {
   const answer = (cmd: string, what: string) => {
     setBusy(true);
     setNote(null);
-    invoke(cmd, { scope: row.scope, id: row.id })
+    invoke(cmd, cmd === "memory_proposal_accept" ? { scope: row.scope, id: row.id, replaces } : { scope: row.scope, id: row.id })
       .then(() => useDocsStore.getState().loadChanges())
       .catch((e) => setNote(explain(what, e, "memory-proposal")))
       .finally(() => setBusy(false));
@@ -82,6 +85,18 @@ function ProposalView({ row, now }: { row: ProposalRow; now: number }) {
             <li key={i}>
               {itemText(item)}
               {item.kind === "document" && <DocumentText scope={row.scope} id={row.id} index={i} />}
+              {conflictsOf(item).map((c) => (
+                <label key={c.id} className="docs-proposal-conflict">
+                  <input
+                    type="checkbox"
+                    checked={replaces.includes(c.id)}
+                    onChange={(e) =>
+                      setReplaces((r) => (e.target.checked ? [...r, c.id] : r.filter((x) => x !== c.id)))
+                    }
+                  />
+                  May conflict with “{c.title}”, in force. Replaces it
+                </label>
+              ))}
             </li>
           ))}
         </ul>

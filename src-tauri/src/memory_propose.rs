@@ -106,6 +106,49 @@ fn event(type_: &str, data: Value, integrity: Integrity, origin_kind: &str) -> N
     }
 }
 
+/// Words that never make two decisions about the same thing on their own.
+const STOP_WORDS: &[&str] = &[
+    "the", "and", "for", "with", "use", "uses", "used", "using", "not", "all", "any", "are", "was",
+    "were", "will", "should", "must", "can", "may", "our", "its", "this", "that", "these", "those",
+    "from", "into", "onto", "than", "then", "when", "where", "which", "who", "what", "why", "how",
+    "but", "nor", "yet", "also", "only", "just", "every", "each", "one", "two", "more", "most",
+    "less", "now", "out", "off", "over", "under", "about", "after", "before", "keep", "make",
+    "made", "have", "has", "had", "does", "did", "done", "get", "got", "set", "put", "per", "via",
+    "too", "very", "instead", "other", "same", "new",
+];
+
+/// A text's content words: three or more letters, lower case, no stop word.
+fn content_words(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|w| w.chars().count() >= 3 && !STOP_WORDS.contains(&w.as_str()))
+        .collect()
+}
+
+/// Whether two decisions are about the same thing: they share content words making up at
+/// least half of the shorter one's (stage 4 builder check 10, ruled). Pure.
+pub fn conflicts(a: &str, b: &str) -> bool {
+    let (x, y) = (content_words(a), content_words(b));
+    let smaller = x.len().min(y.len());
+    let shared = x.intersection(&y).count();
+    smaller > 0 && shared >= 1 && shared * 2 >= smaller
+}
+
+/// The decisions in force in `l` that a proposed decision may conflict with (memory spec
+/// 6.10): found through the index, kept when `conflicts` says so. Each as `{id, title}`.
+pub fn contradicts(l: &Ledger, item: &NewRecord) -> Vec<Value> {
+    if item.kind != "statement" || !matches!(item.type_.as_str(), "decision" | "ruling") {
+        return Vec::new();
+    }
+    l.search(&item.body, 20)
+        .into_iter()
+        .map(|(r, _)| r)
+        .filter(|r| r.kind == "statement" && matches!(r.type_.as_str(), "decision" | "ruling"))
+        .filter(|r| !l.is_closed(&r.id) && conflicts(&item.body, &r.body))
+        .map(|r| json!({ "id": r.id, "title": crate::memory_render::decision_title(&r) }))
+        .collect()
+}
+
 /// File a proposal into `target`. `kind`: `statements`, `note` or `correction`. `sources`:
 /// the ledgers the items came from with each source record's id.
 pub fn propose(
@@ -113,13 +156,22 @@ pub fn propose(
     target: &Scope,
     from: &str,
     kind: &str,
-    items: Vec<NewRecord>,
+    mut items: Vec<NewRecord>,
     sources: &[(Arc<Ledger>, String)],
 ) -> Result<String, String> {
     if items.is_empty() {
         return Err("There is nothing to propose.".into());
     }
     let l = memory.ledger(target, false).ok_or(SCOPE_OFF)?;
+    // A decision that may conflict with one in force says which (memory spec 6.10).
+    if kind == "statements" {
+        for item in items.iter_mut() {
+            let found = contradicts(&l, item);
+            if !found.is_empty() && item.data.is_object() {
+                item.data["contradicts"] = json!(found);
+            }
+        }
+    }
     for item in &items {
         for h in hashes_in(item) {
             if l.blob(&h).is_none() {
@@ -333,12 +385,29 @@ pub fn items_of(r: &Record) -> Vec<NewRecord> {
 
 /// The person accepts a proposal.
 pub fn accept(memory: &Arc<Memory>, scope: &Scope, id: &str) -> Result<(), String> {
-    accept_by(memory, scope, id, false)
+    accept_by(memory, scope, id, false, &[])
+}
+
+/// Accept a proposal, letting each flagged item replace the decisions in force the person
+/// named in `replaces` (the accepted copy `supersedes` it). Nothing named: keep both.
+pub fn accept_replacing(
+    memory: &Arc<Memory>,
+    scope: &Scope,
+    id: &str,
+    replaces: &[String],
+) -> Result<(), String> {
+    accept_by(memory, scope, id, false, replaces)
 }
 
 /// Accept a proposal. `auto`: no person looked (a project's auto-accept), so the items keep
 /// their own integrity and the answer is Conduit's, never a person's (spec 6.5).
-fn accept_by(memory: &Arc<Memory>, scope: &Scope, id: &str, auto: bool) -> Result<(), String> {
+fn accept_by(
+    memory: &Arc<Memory>,
+    scope: &Scope,
+    id: &str,
+    auto: bool,
+    replaces: &[String],
+) -> Result<(), String> {
     let (l, r) = open_proposal(memory, scope, id)?;
     match r.data["kind"].as_str().unwrap_or("statements") {
         "statements" => {
@@ -346,6 +415,15 @@ fn accept_by(memory: &Arc<Memory>, scope: &Scope, id: &str, auto: bool) -> Resul
                 if !auto && item.integrity != Integrity::Human {
                     item.integrity = Integrity::Reviewed;
                 }
+                // `as_new` dropped `supersedes`; the person's choice sets it here, only for
+                // a decision this item was flagged against that is still in force.
+                item.supersedes = item.data["contradicts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c["id"].as_str())
+                    .find(|old| replaces.iter().any(|r| r == old) && !l.is_closed(old))
+                    .map(str::to_string);
                 item.privacy = Privacy::Shared;
                 item.recorded_at = now_ms();
                 l.append(&item)?;
@@ -705,13 +783,21 @@ pub fn bundle_on_end(memory: &Arc<Memory>, facts: &SessionFacts) {
     let Ok(id) = propose(memory, &target, &from, "statements", items, &sources) else {
         return;
     };
-    let auto = memory
-        .settings()
-        .scopes
-        .get(&target.key())
-        .is_some_and(|s| s.auto_accept);
+    // Never accepted by itself: a bundle with an item that may conflict with a decision in
+    // force, or one a model read out of a transcript (stage 4).
+    let needs_look = project.get(&id).is_some_and(|r| {
+        items_of(&r)
+            .iter()
+            .any(|i| i.data.get("contradicts").is_some() || i.data.get("extractor").is_some())
+    });
+    let auto = !needs_look
+        && memory
+            .settings()
+            .scopes
+            .get(&target.key())
+            .is_some_and(|s| s.auto_accept);
     if auto {
-        let _ = accept_by(memory, &target, &id, true);
+        let _ = accept_by(memory, &target, &id, true, &[]);
     } else {
         memory.after_change(target);
     }
@@ -865,6 +951,103 @@ mod tests {
         assert_eq!(answer[0].integrity, Integrity::System);
         assert_eq!(answer[0].data["auto"], true);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn in_force(m: &Memory, body: &str) -> String {
+        let mut r = statement(body);
+        r.integrity = Integrity::Reviewed;
+        project(m).append(&r).unwrap()
+    }
+
+    fn auto_on(m: &Memory) {
+        m.settings_file()
+            .update(|s| {
+                s.scopes.insert(
+                    "project:p1".into(),
+                    crate::memory_settings::ScopeSettings {
+                        auto_accept: true,
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_decision_that_conflicts_with_one_in_force_is_flagged_and_waits() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let old = in_force(&m, "Use SQLite for the ledger");
+        auto_on(&m);
+        say(&m, "s1", "Use Postgres for the ledger");
+        say(&m, "s1", "Rename the settings button");
+        bundle_on_end(&m, &facts("s1", false));
+        let open = open_proposals(&m, &everyone);
+        assert_eq!(
+            open.len(),
+            1,
+            "a flagged bundle is never accepted by itself"
+        );
+        let items = &open[0].items;
+        assert_eq!(items[0]["data"]["contradicts"][0]["id"], old.as_str());
+        assert_eq!(
+            items[0]["data"]["contradicts"][0]["title"],
+            "Use SQLite for the ledger"
+        );
+        assert!(items[1]["data"].get("contradicts").is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn accepting_with_replaces_closes_the_old_decision_which_then_ranks_last() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let old = in_force(&m, "Use SQLite for the ledger");
+        say(&m, "s1", "Use Postgres for the ledger");
+        bundle_on_end(&m, &facts("s1", false));
+        let p = open_proposals(&m, &everyone).remove(0);
+        accept_replacing(&m, &Scope::Project("p1".into()), &p.id, &[old.clone()]).unwrap();
+        let l = project(&m);
+        assert!(l.is_closed(&old));
+        let caller = crate::memory_access::Caller {
+            place: crate::memory_scope::Place {
+                session_id: Some("s1".into()),
+                project_id: Some("p1".into()),
+                profile_id: None,
+            },
+            ..Default::default()
+        };
+        let hits = m.search(&caller, "ledger", None, 10);
+        assert_eq!(
+            hits.last().unwrap().record.id,
+            old,
+            "the stale decision ranks last"
+        );
+        assert!(hits.last().unwrap().closed);
+        // Keep both: nothing closes.
+        let old2 = in_force(&m, "Deploy on Fridays from the main branch");
+        say(&m, "s2", "Deploy on Mondays from the main branch");
+        bundle_on_end(&m, &facts("s2", false));
+        let p = open_proposals(&m, &everyone).remove(0);
+        accept_replacing(&m, &Scope::Project("p1".into()), &p.id, &[]).unwrap();
+        assert!(!project(&m).is_closed(&old2));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn conflict_needs_shared_content_words() {
+        assert!(conflicts(
+            "Use Postgres for the ledger",
+            "Use SQLite for the ledger"
+        ));
+        assert!(!conflicts(
+            "Rename the settings button",
+            "Use SQLite for the ledger"
+        ));
+        assert!(
+            !conflicts("Use it", "Use the other"),
+            "stop words alone never conflict"
+        );
     }
 
     #[test]
