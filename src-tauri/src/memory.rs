@@ -2523,7 +2523,7 @@ mod tests {
         SessionFacts {
             session_id: id.into(),
             project_id: "p1".into(),
-            project_path: test_abs("/home/u/app").into(),
+            project_path: test_abs("/home/u/app"),
             worktree: None,
             agent: "claude".into(),
             private,
@@ -3600,6 +3600,8 @@ mod tests {
         }
     }
 
+    // The tests that use these three fork git and run on unix only.
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn repo_with_git(d: &std::path::Path) -> (PathBuf, impl Fn(&[&str])) {
         let repo = d.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
@@ -3621,6 +3623,7 @@ mod tests {
         (repo, git)
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn edits(m: &Memory) -> Vec<String> {
         all(&m.ledger(&Scope::Project("p1".into()), false).unwrap())
             .into_iter()
@@ -3767,6 +3770,7 @@ mod tests {
     }
 
     /// Forks git; one at a time (the fork/descriptor race `tests/cli_jobs.rs` documents).
+    #[cfg_attr(not(unix), allow(dead_code))]
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     #[cfg(unix)]

@@ -1486,8 +1486,7 @@ mod tests {
         accept_open_correction(&m, &s);
         let newest = stored(&m, &s)
             .into_iter()
-            .filter(|r| r.type_ == "ruling")
-            .last()
+            .rfind(|r| r.type_ == "ruling")
             .unwrap();
         assert!(
             newest.body.ends_with("Unless the build is red."),

@@ -43,8 +43,10 @@ pub struct Extracted {
 /// Bytes a zip archive may inflate to in all, and entries it may hold.
 pub const ZIP_INFLATED_MAX: u64 = 100 * 1024 * 1024;
 pub const ZIP_ENTRIES_MAX: usize = 10_000;
-/// The child's address space (unix), its time, and its answer's size.
+/// The child's address space, where the system lets Conduit cap it.
+#[cfg(unix)]
 pub const CHILD_MEMORY_MAX: u64 = 1024 * 1024 * 1024;
+/// The child's time, and its answer's size.
 pub const CHILD_SECS: u64 = 30;
 pub const CHILD_OUTPUT_MAX: usize = 8 * 1024 * 1024;
 

@@ -2482,7 +2482,7 @@ mod tests {
         fs::create_dir_all(&data).unwrap();
         let m = crate::memory::Memory::new(data.join("data"));
         let store = Store::for_test(&data.join("state"));
-        let p = store.add_project(test_abs("/repo").into(), None);
+        let p = store.add_project(test_abs("/repo"), None);
         let s = store
             .add_session(
                 &p.id,

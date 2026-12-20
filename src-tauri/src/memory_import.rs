@@ -314,11 +314,29 @@ pub(crate) mod tests {
         d
     }
 
-    /// A store with `claims`: (scope, id, kind, subject, text, retracts, actor).
-    pub(crate) fn store(
-        dir: &Path,
-        claims: &[(&str, &str, &str, &str, &str, Option<&str>, &str)],
-    ) -> PathBuf {
+    /// One claim for [`store`]: (scope, id, kind, subject, text, retracts, actor).
+    pub(crate) type Claim<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        &'a str,
+    );
+    /// A claim whose scope and id are made in the test.
+    type OwnedClaim<'a> = (
+        String,
+        String,
+        &'a str,
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        &'a str,
+    );
+
+    /// A store with `claims`.
+    pub(crate) fn store(dir: &Path, claims: &[Claim<'_>]) -> PathBuf {
         let p = dir.join("memory.db");
         let c = Connection::open(&p).unwrap();
         c.execute_batch(OGM_SCHEMA).unwrap();
@@ -557,7 +575,7 @@ pub(crate) mod tests {
             ),
         ];
         let d = tmp();
-        let rows: Vec<(String, String, &str, &str, &str, Option<&str>, &str)> = facts
+        let rows: Vec<OwnedClaim<'_>> = facts
             .iter()
             .enumerate()
             .map(|(i, (subj, text))| {
@@ -572,7 +590,7 @@ pub(crate) mod tests {
                 )
             })
             .collect();
-        let refs: Vec<(&str, &str, &str, &str, &str, Option<&str>, &str)> = rows
+        let refs: Vec<Claim<'_>> = rows
             .iter()
             .map(|(a, b, c, d2, e, f, g)| (a.as_str(), b.as_str(), *c, *d2, *e, *f, *g))
             .collect();

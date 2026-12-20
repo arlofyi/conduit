@@ -379,7 +379,7 @@ mod tests {
         SessionFacts {
             session_id: "s1".into(),
             project_id: "p1".into(),
-            project_path: test_abs("/home/u/app").into(),
+            project_path: test_abs("/home/u/app"),
             worktree: None,
             agent: "claude".into(),
             private: false,
@@ -408,7 +408,7 @@ mod tests {
     #[test]
     fn an_edit_in_a_worktree_is_relative_to_the_worktree() {
         let mut f = facts();
-        f.worktree = Some(test_abs("/home/u/app/.claude/worktrees/w1").into());
+        f.worktree = Some(test_abs("/home/u/app/.claude/worktrees/w1"));
         assert_eq!(
             rel_path(&f, &test_abs("/home/u/app/.claude/worktrees/w1/src/a.rs")).as_deref(),
             Some("src/a.rs")

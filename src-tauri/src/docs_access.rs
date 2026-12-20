@@ -258,7 +258,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            chat_caller(&[chat.clone()], &write, "c1").unwrap().level,
+            chat_caller(std::slice::from_ref(&chat), &write, "c1")
+                .unwrap()
+                .level,
             Level::Read
         );
         let off = AgentAccess {

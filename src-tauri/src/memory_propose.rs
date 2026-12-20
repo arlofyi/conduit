@@ -1038,7 +1038,13 @@ mod tests {
         say(&m, "s1", "Use Postgres for the ledger");
         bundle_on_end(&m, &facts("s1", false));
         let p = open_proposals(&m, &everyone).remove(0);
-        accept_replacing(&m, &Scope::Project("p1".into()), &p.id, &[old.clone()]).unwrap();
+        accept_replacing(
+            &m,
+            &Scope::Project("p1".into()),
+            &p.id,
+            std::slice::from_ref(&old),
+        )
+        .unwrap();
         let l = project(&m);
         assert!(l.is_closed(&old));
         let caller = crate::memory_access::Caller {
@@ -1176,7 +1182,7 @@ mod tests {
             &id,
             "We offer a private API",
             &target,
-            &[target.clone()],
+            std::slice::from_ref(&target),
         )
         .unwrap();
         let landed = decisions(&project(&m));
@@ -1201,7 +1207,8 @@ mod tests {
         let m = Arc::new(Memory::new(d.clone()));
         let id = sealed_say(&m, "x");
         let target = Scope::Project("p1".into());
-        let new_id = promote_by_hand(&m, "s9", &id, "x", &target, &[target.clone()]).unwrap();
+        let new_id =
+            promote_by_hand(&m, "s9", &id, "x", &target, std::slice::from_ref(&target)).unwrap();
         let r = project(&m).get(&new_id).unwrap();
         assert_eq!(r.origin.kind, "person");
         assert_eq!(r.origin.id, None);
@@ -1224,7 +1231,7 @@ mod tests {
             &id,
             "x",
             &Scope::Project("p2".into()),
-            &[mine.clone()]
+            std::slice::from_ref(&mine)
         )
         .is_err());
         assert!(

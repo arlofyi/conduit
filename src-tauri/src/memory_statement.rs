@@ -416,7 +416,16 @@ mod tests {
             "./x/../../y".into(),
         ] {
             assert!(
-                statement(&c, Some(&f), "fact", "x", &[bad.clone()], &[], 1).is_err(),
+                statement(
+                    &c,
+                    Some(&f),
+                    "fact",
+                    "x",
+                    std::slice::from_ref(&bad),
+                    &[],
+                    1
+                )
+                .is_err(),
                 "{bad}"
             );
         }

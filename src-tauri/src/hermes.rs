@@ -569,6 +569,7 @@ mod tests {
             Some("http://x/mcp?session=s1&key=k"),
         )
         .unwrap();
+        assert!(dir.join("config.yaml").is_file());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
