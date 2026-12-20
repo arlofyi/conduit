@@ -5507,6 +5507,8 @@ pub fn run() {
             memory::memory_record_person,
             memory::memory_proposal_texts,
             memory::memory_proposal_accept,
+            memory::memory_search_person,
+            memory::memory_purge,
             memory::memory_proposal_reject,
             vault_commands::vault_status,
             vault_commands::vault_open_in_system_app,

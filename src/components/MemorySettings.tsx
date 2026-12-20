@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { memoryReachSentence } from "../memoryAgents";
+import { MemorySearch } from "./MemorySearch";
 import { invoke } from "@tauri-apps/api/core";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { formatBytes } from "../conversationRepair";
@@ -45,6 +46,7 @@ export function MemorySettings() {
       {scopes.map((s) => (
         <ScopeSection key={s.scope} view={s} names={names} projects={projects} onChange={(c) => change(s.scope, c)} />
       ))}
+      <MemorySearch />
     </>
   );
 }

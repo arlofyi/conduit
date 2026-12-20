@@ -8526,3 +8526,32 @@ img.remote-image {
   font-size: 12px;
   cursor: pointer;
 }
+
+/* Settings, Memory: find and purge (memory stage 4). */
+.memory-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.memory-search-input {
+  flex: 1;
+  min-width: 0;
+}
+.memory-search-hit {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+.memory-search-line {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.memory-purge-reasons {
+  border: none;
+  margin: 8px 0;
+  padding: 0;
+}

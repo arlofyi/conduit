@@ -50,6 +50,8 @@ pub type NameOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 #[derive(Clone, Debug)]
 pub struct Hit {
     pub scope: Scope,
+    /// Found in a private session's compartment.
+    pub sealed: bool,
     pub record: Record,
     pub closed: bool,
     /// When it was replaced or withdrawn, if it was.
@@ -387,14 +389,69 @@ impl Memory {
         scope: Option<&Scope>,
         limit: usize,
     ) -> Vec<Hit> {
+        let scopes: Vec<(Scope, bool)> = crate::memory_access::readable(&self.settings(), caller)
+            .into_iter()
+            .filter(|s| scope.is_none_or(|want| want == s))
+            .map(|s| {
+                let sealed = crate::memory_access::sealed_for(caller, &s);
+                (s, sealed)
+            })
+            .collect();
+        self.search_in(&scopes, query, limit)
+    }
+
+    /// Every ledger on disk: each scope folder, and each private compartment (sealed).
+    pub fn ledgers_on_disk(&self) -> Vec<(Scope, bool)> {
+        let mem = self.data_dir.join("memory");
+        let names = |dir: PathBuf| -> Vec<String> {
+            std::fs::read_dir(dir)
+                .map(|rd| {
+                    rd.filter_map(Result::ok)
+                        .filter(|e| e.path().is_dir())
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut out: Vec<(Scope, bool)> = names(mem.join("scopes"))
+            .iter()
+            .filter_map(|n| Scope::from_dir_name(n))
+            .map(|s| (s, false))
+            .collect();
+        out.extend(
+            names(mem.join("private"))
+                .iter()
+                .filter_map(|n| Scope::from_dir_name(n))
+                .filter(|s| matches!(s, Scope::Session(_)))
+                .map(|s| (s, true)),
+        );
+        out
+    }
+
+    /// The person's search (Settings, Memory): every ledger on disk that `keep` lets through
+    /// (the window passes the active profile's), private compartments included. The person
+    /// reads any scope (design 6.6); nothing here reaches an agent.
+    pub fn person_search(
+        &self,
+        keep: &dyn Fn(&Scope) -> bool,
+        query: &str,
+        limit: usize,
+    ) -> Vec<Hit> {
+        let scopes: Vec<(Scope, bool)> = self
+            .ledgers_on_disk()
+            .into_iter()
+            .filter(|(s, _)| keep(s))
+            .collect();
+        self.search_in(&scopes, query, limit)
+    }
+
+    /// Search the given ledgers, rank, best first.
+    fn search_in(&self, scopes: &[(Scope, bool)], query: &str, limit: usize) -> Vec<Hit> {
         let now = now_ms();
         let mut hits: Vec<Hit> = Vec::new();
-        for s in crate::memory_access::readable(&self.settings(), caller) {
-            if scope.is_some_and(|want| *want != s) {
-                continue;
-            }
-            let sealed = crate::memory_access::sealed_for(caller, &s);
-            let Some(l) = self.ledger(&s, sealed) else {
+        for (s, sealed) in scopes {
+            let s = s.clone();
+            let Some(l) = self.ledger(&s, *sealed) else {
                 continue;
             };
             for (record, relevance) in l.search(query, limit.saturating_mul(3).max(limit)) {
@@ -421,6 +478,7 @@ impl Memory {
                 };
                 hits.push(Hit {
                     scope: s.clone(),
+                    sealed: *sealed,
                     record,
                     closed,
                     replaced_at,
@@ -571,6 +629,78 @@ impl Memory {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&facts.session_id);
         });
+    }
+
+    /// The person purges a record for good (memory spec 6.4), and with it every copy Conduit
+    /// made: proposals that carry it or hold it as an item, and the same statement or
+    /// document accepted into another scope. Each scope with pages renders again, which
+    /// rewrites them. Answers how many records went.
+    pub fn purge(
+        self: &Arc<Self>,
+        scope: &Scope,
+        sealed: bool,
+        id: &str,
+        reason: &str,
+    ) -> Result<usize, String> {
+        let l = self
+            .ledger(scope, sealed)
+            .ok_or(crate::memory_propose::SCOPE_OFF)?;
+        let gone = l.get(id).ok_or("There is no such record.")?;
+        l.purge(id, "person", reason)?;
+        let mut count = 1;
+        let same = |r: &Record| {
+            (r.kind == "statement" || r.kind == "document")
+                && r.type_ == gone.type_
+                && r.body == gone.body
+        };
+        for (s, sealed_s) in self.ledgers_on_disk() {
+            let Some(other) = self.ledger(&s, sealed_s) else {
+                continue;
+            };
+            let mut doomed: Vec<String> = Vec::new();
+            for r in other.list(&Query {
+                limit: usize::MAX,
+                ..Default::default()
+            }) {
+                let carries = r.links.iter().any(|(rel, to)| rel == "carries" && to == id);
+                let holds = r.data["items"].as_array().is_some_and(|items| {
+                    items.iter().any(|i| {
+                        i["type"] == gone.type_.as_str() && i["body"] == gone.body.as_str()
+                    })
+                });
+                if carries || holds || same(&r) {
+                    doomed.push(r.id);
+                }
+            }
+            for d in &doomed {
+                if other.purge(d, "person", reason).is_ok() {
+                    count += 1;
+                }
+            }
+            if !doomed.is_empty() {
+                self.after_change(s);
+            }
+        }
+        self.after_change(scope.clone());
+        Ok(count)
+    }
+
+    /// Delete a session's transcript copy (the purge dialog offers it).
+    pub fn delete_mirror(&self, session_id: &str) {
+        let Some(dir) = Scope::Session(session_id.to_string()).dir_name() else {
+            return;
+        };
+        let mem = self.data_dir.join("memory");
+        for p in [
+            mem.join("scopes").join(&dir).join("transcript.jsonl"),
+            mem.join("private").join(&dir).join("transcript.jsonl"),
+        ] {
+            let _ = std::fs::remove_file(p);
+        }
+        let mut guard = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = guard.as_mut() {
+            c.remove(session_id);
+        }
     }
 
     /// Conduit started the session's program: whatever it does next is new work, so its next
@@ -1906,6 +2036,71 @@ pub fn memory_recent(memory: MemoryState, store: StoreState) -> Vec<RecentRow> {
     out
 }
 
+/// A purge's class of reason; the ledger keeps the class, never the content.
+pub const PURGE_REASONS: [&str; 4] = ["secret", "private", "wrong", "other"];
+
+/// One hit of the person's search.
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonHit {
+    pub scope: String,
+    pub sealed: bool,
+    pub id: String,
+    pub kind: String,
+    #[serde(rename = "type")]
+    pub type_: String,
+    pub title: String,
+    pub at: i64,
+    pub closed: bool,
+}
+
+/// The person searches what Conduit remembers, in the active profile's scopes and global,
+/// private compartments included (Settings, Memory).
+#[tauri::command(async)]
+pub fn memory_search_person(
+    query: String,
+    memory: MemoryState,
+    store: StoreState,
+) -> Vec<PersonHit> {
+    memory
+        .person_search(&|s| in_active_profile(&store, s), &query, 50)
+        .into_iter()
+        .map(|h| PersonHit {
+            scope: h.scope.key(),
+            sealed: h.sealed,
+            id: h.record.id.clone(),
+            kind: h.record.kind.clone(),
+            type_: h.record.type_.clone(),
+            title: crate::memory_render::decision_title(&h.record),
+            at: h.record.recorded_at,
+            closed: h.closed,
+        })
+        .collect()
+}
+
+/// The person purges a record and every copy of it (`Memory::purge`); for a session's
+/// record, optionally its transcript copy too.
+#[tauri::command(async)]
+pub fn memory_purge(
+    scope: String,
+    sealed: bool,
+    id: String,
+    reason: String,
+    delete_mirror: bool,
+    memory: MemoryState,
+    store: StoreState,
+) -> Result<usize, String> {
+    if !PURGE_REASONS.contains(&reason.as_str()) {
+        return Err("Choose why it goes.".into());
+    }
+    let scope = scope_arg(&scope, &store)?;
+    let n = memory.purge(&scope, sealed, &id, &reason)?;
+    if let (true, Scope::Session(sid)) = (delete_mirror, &scope) {
+        memory.delete_mirror(sid);
+    }
+    Ok(n)
+}
+
 #[tauri::command(async)]
 pub fn memory_proposal_accept(
     scope: String,
@@ -2203,6 +2398,64 @@ mod tests {
             })
             .unwrap();
         assert_eq!(m.consolidate(&f, &FakeModel(ANSWER.into())), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn file_holds(path: &std::path::Path, needle: &str) -> bool {
+        std::fs::read(path)
+            .map(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn a_purge_reaches_every_copy_conduit_made() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let secret = "PLANTEDSECRET4242";
+        let session = m.ledger(&Scope::Session("s1".into()), false).unwrap();
+        let id = session
+            .append(&statement_at(
+                "fact",
+                &format!("The deploy token is {secret}"),
+                NOW,
+            ))
+            .unwrap();
+        crate::memory_propose::bundle_on_end(&m, &facts("s1", false));
+        let p = crate::memory_propose::open_proposals(&m, &|_| true).remove(0);
+        crate::memory_propose::accept_replacing(&m, &Scope::Project("p1".into()), &p.id, &[])
+            .unwrap();
+        // The person finds it in both scopes.
+        let found = m.person_search(&|_| true, secret, 10);
+        assert_eq!(
+            found.len(),
+            2,
+            "the session's record and the project's copy"
+        );
+        let n = m
+            .purge(&Scope::Session("s1".into()), false, &id, "secret")
+            .unwrap();
+        assert!(
+            n >= 3,
+            "the record, its proposal and its accepted copy: {n}"
+        );
+        assert!(m.person_search(&|_| true, secret, 10).is_empty());
+        for dir in ["memory/scopes/session-s1", "memory/scopes/project-p1"] {
+            for f in ["ledger.db", "ledger.db-wal", "index.db", "index.db-wal"] {
+                assert!(!file_holds(&d.join(dir).join(f), secret), "{dir}/{f}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_person_may_delete_a_sessions_transcript_copy() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let f = with_mirror(&m, &d, "s1", false);
+        let copy = m.mirror_path(&f).unwrap();
+        assert!(copy.exists());
+        m.delete_mirror("s1");
+        assert!(!copy.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 
