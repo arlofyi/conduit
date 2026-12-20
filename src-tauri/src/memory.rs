@@ -292,6 +292,22 @@ impl Memory {
         Ok(())
     }
 
+    /// Cut back the write-ahead log of every ledger open in this run. Ledgers stay open for
+    /// the app's life, so quitting closes none of them: the quit paths call this (memory
+    /// acceptance finding 6).
+    pub fn checkpoint_all(&self) {
+        let open: Vec<Arc<Ledger>> = self
+            .ledgers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for l in open {
+            l.checkpoint();
+        }
+    }
+
     /// Where names come from (the store), set once when the app starts.
     pub fn set_namer(&self, namer: Namer) {
         *self.namer.lock().unwrap_or_else(|e| e.into_inner()) = Some(namer);
@@ -532,6 +548,9 @@ impl Memory {
         }
         if let Some(l) = self.session_ledger(facts) {
             self.append(&l, &rec);
+            if verb == "sessionend" {
+                l.checkpoint();
+            }
         }
         if facts.private {
             self.note_private_work(facts, verb);
@@ -1741,6 +1760,35 @@ mod tests {
         );
         assert!(!b.contains("SECRET-SUBJECT"), "{b}");
         assert!(!b.contains("secret.rs"), "{b}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn open_ledgers_are_cut_back_on_request_and_at_a_session_end() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let f = facts("s1", false);
+        let wal = d.join("memory/scopes/project-p1/ledger.db-wal");
+        for i in 0..400 {
+            m.record_hook(
+                &f,
+                "tooluse",
+                &edit(&test_abs(&format!("/home/u/app/src/f{i}.rs"))),
+            );
+        }
+        let size = || std::fs::metadata(&wal).map(|x| x.len()).unwrap_or(0);
+        assert!(size() > 0, "the log holds the appends");
+        m.checkpoint_all();
+        assert_eq!(size(), 0, "checkpoint_all empties every open ledger's log");
+        for i in 0..50 {
+            m.record_hook(
+                &f,
+                "tooluse",
+                &edit(&test_abs(&format!("/home/u/app/src/g{i}.rs"))),
+            );
+        }
+        m.record_hook(&f, "sessionend", &json!({}));
+        assert_eq!(size(), 0, "a session's end empties its ledger's log");
         let _ = std::fs::remove_dir_all(&d);
     }
 

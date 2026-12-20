@@ -227,6 +227,15 @@ const WAL_AUTOCHECKPOINT_PAGES: i64 = 200;
 /// What the log is cut back to after a checkpoint.
 const WAL_KEEP_BYTES: i64 = 256 * 1024;
 
+impl Ledger {
+    /// Move the write-ahead log into the database and cut the log to nothing.
+    pub fn checkpoint(&self) {
+        let _ = self
+            .conn()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
 impl Drop for Ledger {
     fn drop(&mut self) {
         let _ = self

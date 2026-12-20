@@ -4280,6 +4280,12 @@ fn quit_app(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     plugin_service::stop_all_for_quit(&app);
     app.state::<Arc<lsp_host::LspHost>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
+    if let Some(m) = app.try_state::<Arc<memory::Memory>>() {
+        m.checkpoint_all();
+    }
+    if let Some(m) = app.try_state::<Arc<memory::Memory>>() {
+        m.checkpoint_all();
+    }
     app.exit(0);
 }
 
@@ -5583,6 +5589,9 @@ pub fn run() {
                 plugin_service::stop_all_for_quit(app_handle);
                 app_handle.state::<Arc<lsp_host::LspHost>>().kill_all();
                 app_handle.state::<Arc<machines::Machines>>().shut_down();
+                if let Some(m) = app_handle.try_state::<Arc<memory::Memory>>() {
+                    m.checkpoint_all();
+                }
                 app_handle.state::<Arc<agents_host::AgentsHost>>().stop();
                 app_handle
                     .state::<Arc<root_chat::RootChatState>>()
