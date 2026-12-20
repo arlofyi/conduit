@@ -725,6 +725,8 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
             {
                 let cur_text = String::from_utf8_lossy(&cur).into_owned();
                 if settled_text(&cur_text) == settled_text(&page.text) {
+                    // Unchanged, but perhaps written by a build that left it 0644.
+                    tighten(memory.data_dir(), root, &page.rel);
                     if !state.contains_key(&page.rel) {
                         keep_written(&v.state_dir, &page.rel, &cur_text);
                     }
@@ -1359,6 +1361,18 @@ mod tests {
             }
         }
         assert!(seen > 2);
+        // A page an older build wrote 0644, which this render leaves unchanged, is tightened too.
+        let home = v.pages_root.join("_conduit/Home.md");
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o664)).unwrap();
+        std::fs::set_permissions(
+            v.pages_root.join("_conduit"),
+            std::fs::Permissions::from_mode(0o775),
+        )
+        .unwrap();
+        render_at(&m, &s, NOW);
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&home), 0o600);
+        assert_eq!(mode(&v.pages_root.join("_conduit")), 0o700);
         let _ = std::fs::remove_dir_all(&d);
     }
 
