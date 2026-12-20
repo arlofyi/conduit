@@ -21,7 +21,7 @@ Keep this table true. Change it in the same commit as the work it describes.
 | 0. Privacy gaps | `2026-12-19-memory-stage-0-privacy-gaps.md` | `fix/private-session-gaps` | Built and reviewed; fix pass `1a4789b..f362abe`, checks green 2026-12-19. Built, not verified live (see Needs the owner). |
 | 1. Trust base | `2026-12-19-memory-stage-1-trust-base.md` | `feat/memory-trust-base` | Built and reviewed; fix pass `d7866e3..b0e7777`, checks green 2026-12-19. Built, not verified live. |
 | 2. Tiers and views | `2026-12-19-memory-stage-2-tiers-and-views.md` | `feat/memory-tiers-views` | Built and reviewed; fix pass `4d2911c..1507757`, checks green 2026-12-19. Built, not verified live. |
-| 3. Every agent | not written | | Waiting for the owner: local-only on an agent with no local model (asked 2026-12-19) |
+| 3. Every agent | `2026-12-20-memory-stage-3-every-agent.md` | `feat/memory-every-agent` | Building. Owner answered 2026-12-20: local-only on a cloud-only agent asks first (B); `seed_memory` removed (A). |
 | 4. Memory engine | not written | | Not started |
 | 5. Viewers | `2026-12-19-memory-stage-5-viewers.md` | `feat/memory-viewers` | Built and reviewed; fix pass `0051950`, checks green 2026-12-19. Built, not verified live. Built while stage 3 waits for the owner. |
 | 6. Ingestion | not written | | Not started |
