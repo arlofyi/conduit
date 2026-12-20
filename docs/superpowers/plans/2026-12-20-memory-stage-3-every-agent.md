@@ -288,3 +288,64 @@ Run all six pre-PR checks (run file); every one exit 0. Then the final review an
 ## Builder check (2026-12-20)
 
 A fresh reader of the design and this plan reported 14 gaps; each was settled from the design and folded into the task it touches: the docs key never rides Codex's command line (bearer header from the environment); Codex `-c` values carry no quote; no `developer_instructions` override; Claude's read denies take scope and compartment folders from disk, deny all of `memory/private` for a shared session, cover attached vaults of unreadable scopes, every conversation of a private Claude worktree, `history.jsonl`, and private Codex/Hermes/agy transcripts; the persona file keeps its name and every new per-session file joins `session_files::PATTERNS`; the Hermes overlay is written 0600; the brief's inputs are built by one `brief_for_session`; worktree capture takes its baseline at spawn, leaves Command Code to its hooks and skips Conduit's own folders; the private start question also covers an agent whose own memory cannot be switched off (design 6.12).
+
+## As built
+
+Branch `feat/memory-every-agent` from `feat/memory-viewers` (`85094d8`). Commits `8a50736..901ade0`: plan; 13 task commits; fix pass `b2222a1`, `77c2c87`, `901ade0`.
+
+**Pre-PR checks after the fix pass (2026-12-20):** `cargo fmt --check` 0; `cargo clippy -D warnings` 0; `cargo test` 0 (lib 2230 passed, 3 ignored; 10 suites ok); `pnpm exec tsc --noEmit` 0; `pnpm test --maxWorkers=4` 0 (2431 passed); `pnpm build` 0.
+
+**Final review** (fresh reviewer, Fable): no Critical; five Important, all fixed: an endpoint key left on disk after a warm tmux attach; the Windows clippy leg (dead code); one yes covering every later reason; a private no-worktree Claude session's transcript readable; a vault inside the session's own project denied. Two of its minors regraded Important and fixed: secrets falling back to the command line, and a private session's brief file readable by other sessions.
+
+**Measurements (section 8):**
+- Claude 2.1.353, `-p`, haiku, scratch folder: a `Read(//dir/**)` deny refuses the Read tool; a plain `cat` of the file through Bash is refused too, with or without `sandbox.enabled` (with it, the path is also in the sandbox's read deny list). `Glob(path)`/`Grep(path)` deny rules are not matched (Claude warns); only `Read` rules are written. Disguised reads (a script opening the file) not probed.
+- Codex (source, not run): `[mcp_servers.<n>] url` is streamable HTTP; `bearer_token_env_var`; top-level `developer_instructions`; `features.memories` (default off) and `memories.use_memories` / `generate_memories`.
+- Hermes: `mcp_servers` is the key its own config uses (`agent_profile.rs`); whether the managed overlay reaches its MCP loader is unmeasured.
+- OpenCode: `mcp.<n>` remote and `instructions` from its config schema; not run.
+
+**Rulings** (cost if wrong):
+- A private session on Hermes, Gemini, Antigravity or Command Code is also asked before it starts, because their own memory cannot be switched off. Cost: one extra question per such session.
+- The person's yes is kept per reason (`start_consent`, strings) and cleared when the session is marked private again. Cost: none known.
+- A session kept alive in tmux is not gated. Cost: a private session started by an older build keeps running unasked until its next real start.
+- The dialog shows in the window that raised the hold. Cost: a profile window asks there.
+- Codex gets no `developer_instructions`, because that would replace the user's own. Cost: Codex may not call `memory_brief` unprompted.
+- The docs server takes a session's key as `Authorization: Bearer` (sessions only, Origin refused first), so Codex's key rides `CONDUIT_DOCS_KEY`, never argv. Cost: a Codex build without `bearer_token_env_var` gets no tools.
+- Per-session agent settings (the docs key, OpenCode config and key, Hermes overlay folder and keys) ride a 0600 `session-env-<id>.sh`.
+  - The script sources it, then removes it. No file is written on a warm attach, and every leftover is removed at start.
+  - If the file cannot be written, the values are left out.
+  - `cmd.env` carries them only without tmux. This fixes a pre-existing bug: under tmux a later session got the first session's values.
+  - Cost: a provider key sits on disk, 0600, for the moment between the write and the shell's start.
+- Only `Read(...)` deny rules are written (measured).
+  - Also denied: `room-transcripts`, `history.jsonl`, agy conversations, Codex and Hermes session stores (when such a private session exists), and to-dos as `todos/<conv>*`.
+  - Claude's sandbox stays off.
+  - Cost: denies are a spawn-time snapshot.
+- A vault inside the session's own project is not denied: the memory rule keeps it out of the docs tools, but denying it would deny part of the repository. Cost: a Claude session can Read a global vault that lives in its own repo.
+- Not denied: private OpenCode, Command Code, Gemini and Conduit Code transcript stores (no measured location). Cost: another Claude session could Read them.
+- Worktree capture:
+  - Paths are repository-relative; files over 4 MiB, or not regular files, are compared by size and mtime.
+  - It shares the commit scan's 5 s gap, and the baseline is taken at spawn.
+  - Claude and Command Code are left to their hooks.
+  - Cost: two turn ends within 5 s count as one, and a same-size, same-mtime rewrite is missed.
+- `Memory::brief_for` takes scope words and `can_record`; `brief_for_session` decides readability. Cost: none.
+- Tests that need a folder take one (`write_prompt_file_in`, `write_session_settings_in`, `write_env_file_in`, `write_managed_config_in`), because `store::data_dir()` is the real folder under test.
+- TDD order slipped in Task 2 (verified by mutation) and Task 8 (red was a compile failure).
+
+**Deferred minors:**
+- Consent clears on not-private → private, not on local_only false → true.
+- The dialog dismisses during render, and with empty reasons it shows a question that gives no reason.
+- A Conductor's repeated `fleet_send` re-raises the question after each "Not now".
+- The folder map is not refreshed while a private session shares the checkout.
+- With more than 200 changed files the scan window can shift; `file_maps` is never pruned.
+- On-screen wording claims Codex, OpenCode, Hermes and Command Code "read and record memory", though none has had a real run; the consent text says Command Code and Antigravity "keep a memory", which is unknown.
+- A stray doc comment; the `#[cfg(windows)]` Codex script test was not written; `session_allow_cloud` is a sync command that saves `state.json`.
+
+**Pre-existing, not fixed:** `hermes.rs` tests that call `build_spawn_config` write test overlays into the real data folder (`<data dir>/hermes/s-*`).
+
+**Not compiled here (Windows):**
+- `build_script_win`'s Codex loop.
+- `memory_client_env`'s use on Windows.
+- `cfg_attr(windows, allow(dead_code))` on the env-file helpers.
+
+**Not verified live:** every screen (the start question, the Settings line); every agent but Claude (not installed); Hermes reading `mcp_servers` from the overlay; Codex accepting the overrides; a real Claude session receiving the brief and the read denies. Listed under Needs the owner.
+
+**New dependencies:** none.
