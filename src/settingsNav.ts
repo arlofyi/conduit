@@ -133,7 +133,7 @@ export const SECTIONS: readonly SettingsSection[] = [
     id: "memory",
     label: "Memory",
     group: "Privacy & security",
-    keywords: "memory ledger scopes project profile global vault folder pages conduit promotion proposals auto accept readers size record",
+    keywords: "memory ledger scopes project profile global vault folder pages conduit promotion proposals auto accept readers size record read sessions extract consolidate transcript",
   },
   {
     id: "security",

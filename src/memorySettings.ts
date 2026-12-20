@@ -14,6 +14,8 @@ export interface ScopeView {
   writePages: boolean;
   created: boolean;
   autoAccept: boolean;
+  /** Ended sessions are read into proposed statements (projects only). */
+  consolidate: boolean;
   readers: Readers;
   bytes: number;
   pagesFolder: string | null;
@@ -28,6 +30,7 @@ export interface ScopePatch {
   writePages?: boolean;
   autoAccept?: boolean;
   readers?: Readers;
+  consolidate?: boolean;
 }
 
 export type ScopeKind = "global" | "profile" | "project";
@@ -54,6 +57,7 @@ export type Change =
   | { kind: "folder"; path: string | null }
   | { kind: "pages"; value: boolean }
   | { kind: "autoAccept"; value: boolean }
+  | { kind: "consolidate"; value: boolean }
   | { kind: "reader"; readers: Readers; projectId: string; on: boolean };
 
 export function patchFor(change: Change): ScopePatch {
@@ -66,6 +70,8 @@ export function patchFor(change: Change): ScopePatch {
       return { writePages: change.value };
     case "autoAccept":
       return { autoAccept: change.value };
+    case "consolidate":
+      return { consolidate: change.value };
     case "reader": {
       const ids = change.readers.projectIds.filter((id) => id !== change.projectId);
       if (change.on) ids.push(change.projectId);

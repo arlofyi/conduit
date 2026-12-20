@@ -112,6 +112,14 @@ function ScopeSection({
       {view.on && kind === "project" && <p className="settings-intro">{memoryReachSentence()}</p>}
       {view.on && kind === "project" && (
         <SettingRow
+          title="Read ended sessions for what is worth keeping"
+          detail="When a session ends, Conduit asks Claude Haiku, with no tools, to pick out its decisions, facts, open questions and preferences from its transcript, each citing the lines it came from. They wait for you under What changed in Docs. Never for a private session."
+          checked={view.consolidate}
+          onChange={(on) => onChange({ kind: "consolidate", value: on })}
+        />
+      )}
+      {view.on && kind === "project" && (
+        <SettingRow
           title="Accept routine proposals without asking"
           detail="A session's records reach the project when it ends. Off, you accept or reject them under What changed in Docs."
           checked={view.autoAccept}

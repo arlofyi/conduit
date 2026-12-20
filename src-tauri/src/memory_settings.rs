@@ -37,6 +37,10 @@ pub struct ScopeSettings {
     pub write_pages: bool,
     /// The vault folder was made by Conduit (Docs' "create"), so its pages go in at once.
     pub created: bool,
+    /// A project's ended sessions are read into proposed statements (memory stage 4).
+    /// None: on (measurement 4 passed, 2026-12-20).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consolidate: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -48,6 +52,14 @@ pub struct MemorySettings {
 }
 
 impl MemorySettings {
+    /// Whether a project's ended sessions are read into proposed statements.
+    pub fn consolidates(&self, project_id: &str) -> bool {
+        self.scopes
+            .get(&Scope::Project(project_id.to_string()).key())
+            .and_then(|s| s.consolidate)
+            .unwrap_or(true)
+    }
+
     pub fn is_on(&self, scope: &Scope) -> bool {
         match self.scopes.get(&scope.key()).and_then(|s| s.on) {
             Some(on) => on,
@@ -81,6 +93,7 @@ impl MemorySettings {
                         project_ids: docs.agents.project_ids.clone(),
                     },
                     auto_accept: false,
+                    consolidate: None,
                     write_pages: false,
                     created: docs.created,
                 },
@@ -101,6 +114,7 @@ pub struct ScopePatch {
     pub write_pages: Option<bool>,
     pub auto_accept: Option<bool>,
     pub readers: Option<Readers>,
+    pub consolidate: Option<bool>,
 }
 
 pub fn apply_patch(s: &mut ScopeSettings, p: &ScopePatch) {
@@ -118,6 +132,9 @@ pub fn apply_patch(s: &mut ScopeSettings, p: &ScopePatch) {
     }
     if let Some(w) = p.write_pages {
         s.write_pages = w;
+    }
+    if let Some(c) = p.consolidate {
+        s.consolidate = Some(c);
     }
     if let Some(a) = p.auto_accept {
         s.auto_accept = a;

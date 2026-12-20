@@ -75,6 +75,8 @@ pub struct Memory {
     /// Scopes with a render already on its way (`after_change`).
     render_pending: Mutex<std::collections::HashSet<Scope>>,
     namer: Mutex<Option<Namer>>,
+    /// Sessions being read into statements right now (`end_of_session`).
+    consolidating: Mutex<std::collections::HashSet<String>>,
     /// Per session, how much of its transcript is copied (`memory/mirror.json`).
     mirrors: Mutex<Option<HashMap<String, crate::memory_mirror::Cursor>>>,
     /// Sessions whose end is recorded and which have done nothing since: a stop in the app
@@ -125,6 +127,7 @@ impl Memory {
             namer: Mutex::new(None),
             ended: Mutex::new(Default::default()),
             mirrors: Mutex::new(None),
+            consolidating: Mutex::new(Default::default()),
         }
     }
 
@@ -312,7 +315,7 @@ impl Memory {
     pub fn session_stopped(self: &Arc<Self>, facts: SessionFacts) {
         self.mirror(&facts);
         self.record_hook_as(&facts, "sessionend", &json!({}), true);
-        crate::memory_propose::bundle_on_end(self, &facts);
+        self.end_of_session(facts.clone());
         self.scan_soon(facts);
     }
 
@@ -428,6 +431,146 @@ impl Memory {
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
         hits.truncate(limit);
         hits
+    }
+
+    /// Read what is new in a shared session's transcript copy into statements in its own
+    /// scope, through `model` (memory stage 4, `memory_extract`). Never for a session that
+    /// is or ever was private, nor where its project switched it off. Each statement is
+    /// `class: model`, `integrity: agent`, cites its transcript lines, and carries
+    /// `data.extractor`, so its bundle always waits for a look. Answers how many it kept.
+    pub fn consolidate(
+        &self,
+        facts: &SessionFacts,
+        model: &dyn crate::memory_extract::Model,
+    ) -> usize {
+        use crate::memory_extract::{chunks, lines_from_jsonl, parse, prompt};
+        if facts.private
+            || self.ever_private(&facts.session_id)
+            || !self.settings().consolidates(&facts.project_id)
+        {
+            return 0;
+        }
+        let Some(path) = self.mirror_path(facts) else {
+            return 0;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return 0;
+        };
+        let file = self.data_dir.join("memory").join("consolidated.json");
+        let mut done: HashMap<String, usize> = std::fs::read(&file)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let from = done.get(&facts.session_id).copied().unwrap_or(0);
+        let (lines, read) = lines_from_jsonl(&text, from);
+        if read == from {
+            return 0;
+        }
+        let Some(l) = self.ledger(&Scope::Session(facts.session_id.clone()), false) else {
+            return 0;
+        };
+        let mut kept = 0;
+        for chunk in chunks(&lines) {
+            let Ok(answer) = model.complete(&prompt(&chunk)) else {
+                crate::diag::warn_once("memory-extract", "memory", "the extractor did not answer");
+                continue;
+            };
+            for e in parse(&answer, &chunk) {
+                let mut data = json!({ "extractor": model.name() });
+                if let Some(s) = &e.subject {
+                    data["subject"] = json!(s);
+                }
+                let rec = NewRecord {
+                    kind: "statement".into(),
+                    type_: e.type_,
+                    body: e.body,
+                    data,
+                    privacy: Privacy::Shared,
+                    class: Class::Model,
+                    integrity: Integrity::Agent,
+                    origin: Origin {
+                        kind: "conduit".into(),
+                        id: Some(facts.session_id.clone()),
+                        agent: Some(facts.agent.clone()),
+                        parent_session: facts.parent_session.clone(),
+                    },
+                    recorded_at: now_ms(),
+                    valid_from: None,
+                    supersedes: None,
+                    retracts: None,
+                    cites: e
+                        .lines
+                        .iter()
+                        .map(|n| crate::memory_store::Cite {
+                            locator: Some(format!("transcript:{n}")),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    links: vec![("session".into(), format!("session:{}", facts.session_id))],
+                };
+                if self.append(&l, &rec).is_some() {
+                    kept += 1;
+                }
+            }
+        }
+        done.insert(facts.session_id.clone(), read);
+        if let Ok(bytes) = serde_json::to_vec(&done) {
+            let _ = crate::machines::write_private(&file, &bytes, 0o600);
+        }
+        kept
+    }
+
+    /// A session ended: read it into statements (on its own thread, a model call can take
+    /// up to two minutes), then bundle its records for its project. The bundle waits for
+    /// the reading, so what the extractor found rides it (stage 4 builder check 7).
+    pub fn end_of_session(self: &Arc<Self>, facts: SessionFacts) {
+        let reads = !cfg!(test)
+            && !facts.private
+            && facts.transcript.is_some()
+            && !self.ever_private(&facts.session_id)
+            && self.settings().consolidates(&facts.project_id);
+        // One stop can end a session twice (the app's stop, then the agent's own end hook):
+        // a reading under way bundles when it is done, and nothing reads the same lines twice.
+        if self
+            .consolidating
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&facts.session_id)
+        {
+            return;
+        }
+        if !reads {
+            crate::memory_propose::bundle_on_end(self, &facts);
+            return;
+        }
+        self.consolidating
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(facts.session_id.clone());
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let config_dir = facts.transcript.as_deref().and_then(|t| {
+                std::path::Path::new(t)
+                    .ancestors()
+                    .nth(3)
+                    .map(|p| p.to_string_lossy().into_owned())
+            });
+            let model = crate::memory_extract::ClaudeHaiku {
+                scratch: me
+                    .data_dir
+                    .join("memory")
+                    .join("tmp")
+                    .join(uuid::Uuid::new_v4().simple().to_string()),
+                config_dir,
+            };
+            me.consolidate(&facts, &model);
+            let _ = std::fs::remove_dir_all(&model.scratch);
+            crate::memory_propose::bundle_on_end(&me, &facts);
+            me.consolidating
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&facts.session_id);
+        });
     }
 
     /// Conduit started the session's program: whatever it does next is new work, so its next
@@ -719,7 +862,7 @@ impl Memory {
             self.mirror(&facts);
         }
         if verb == "sessionend" {
-            crate::memory_propose::bundle_on_end(self, &facts);
+            self.end_of_session(facts.clone());
         }
         if scans_for_commits(verb) {
             self.scan_soon(facts);
@@ -1351,6 +1494,8 @@ pub struct ScopeView {
     pub write_pages: bool,
     pub created: bool,
     pub auto_accept: bool,
+    /// Ended sessions are read into proposed statements (projects only).
+    pub consolidate: bool,
     pub readers: crate::memory_settings::Readers,
     pub bytes: u64,
     /// Absolute: the folder that holds `_conduit/`.
@@ -1394,6 +1539,7 @@ pub fn memory_settings(memory: MemoryState, store: StoreState) -> Vec<ScopeView>
                 write_pages: stored.write_pages,
                 created: stored.created,
                 auto_accept: stored.auto_accept,
+                consolidate: stored.consolidate.unwrap_or(true),
                 readers: stored.readers,
                 bytes,
                 pages_folder: v
@@ -1982,6 +2128,81 @@ mod tests {
         m.on_hook(p, "stop", &json!({}), true);
         assert!(!d.join("memory/scopes/session-s2/transcript.jsonl").exists());
         assert!(m.ever_private("s2"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    struct FakeModel(String);
+    impl crate::memory_extract::Model for FakeModel {
+        fn complete(&self, _prompt: &str) -> Result<String, String> {
+            Ok(self.0.clone())
+        }
+        fn name(&self) -> &str {
+            "fake"
+        }
+    }
+
+    fn with_mirror(m: &Memory, d: &std::path::Path, id: &str, private: bool) -> SessionFacts {
+        let src = d.join(format!("{id}.jsonl"));
+        std::fs::write(
+            &src,
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Use SQLite for the ledger\"}}\n",
+        )
+        .unwrap();
+        let mut f = facts(id, private);
+        f.transcript = Some(src.to_string_lossy().into_owned());
+        f.conversation_id = Some(id.into());
+        m.mirror(&f);
+        f
+    }
+
+    const ANSWER: &str =
+        r#"{"statements":[{"type":"decision","body":"The ledger uses SQLite.","lines":[1]}]}"#;
+
+    #[test]
+    fn consolidation_records_cited_statements_in_the_sessions_own_scope_once() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let f = with_mirror(&m, &d, "s1", false);
+        assert_eq!(m.consolidate(&f, &FakeModel(ANSWER.into())), 1);
+        let l = m.ledger(&Scope::Session("s1".into()), false).unwrap();
+        let got: Vec<Record> = all(&l)
+            .into_iter()
+            .filter(|r| r.kind == "statement")
+            .collect();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].body, "The ledger uses SQLite.");
+        assert_eq!(got[0].class, crate::memory_store::Class::Model);
+        assert_eq!(got[0].integrity, Integrity::Agent);
+        assert_eq!(got[0].data["extractor"], "fake");
+        assert_eq!(got[0].cites[0].locator.as_deref(), Some("transcript:1"));
+        // Nothing new since: nothing read again.
+        assert_eq!(m.consolidate(&f, &FakeModel(ANSWER.into())), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_private_or_once_private_session_is_never_consolidated() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let p = with_mirror(&m, &d, "s2", true);
+        assert_eq!(m.consolidate(&p, &FakeModel(ANSWER.into())), 0);
+        let mut later = p.clone();
+        later.private = false;
+        assert_eq!(m.consolidate(&later, &FakeModel(ANSWER.into())), 0);
+        // Switched off for the project: nothing either.
+        let f = with_mirror(&m, &d, "s3", false);
+        m.settings_file()
+            .update(|s| {
+                s.scopes.insert(
+                    "project:p1".into(),
+                    crate::memory_settings::ScopeSettings {
+                        consolidate: Some(false),
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+        assert_eq!(m.consolidate(&f, &FakeModel(ANSWER.into())), 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 

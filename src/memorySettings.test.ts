@@ -31,3 +31,10 @@ describe("memory settings", () => {
     });
   });
 });
+
+describe("reading ended sessions into proposals", () => {
+  it("is one switch per project", () => {
+    expect(patchFor({ kind: "consolidate", value: false })).toEqual({ consolidate: false });
+    expect(patchFor({ kind: "consolidate", value: true })).toEqual({ consolidate: true });
+  });
+});
