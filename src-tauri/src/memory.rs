@@ -292,6 +292,15 @@ impl Memory {
         Ok(())
     }
 
+    /// Conduit started the session's program: whatever it does next is new work, so its next
+    /// end is recorded. Agents that post no lifecycle hooks (Antigravity) need this.
+    pub fn session_spawned(&self, session_id: &str) {
+        self.ended
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+    }
+
     /// Cut back the write-ahead log of every ledger open in this run. Ledgers stay open for
     /// the app's life, so quitting closes none of them: the quit paths call this (memory
     /// acceptance finding 6).
@@ -1816,6 +1825,20 @@ mod tests {
         m.record_hook(&f, "prompt", &json!({}));
         m.record_hook(&f, "sessionend", &json!({}));
         assert_eq!(ended(&m), 3);
+        // An agent with no lifecycle hooks (Antigravity): stopped, started, stopped again.
+        // The start is a cold spawn, which Conduit itself reports.
+        m.session_spawned(&f.session_id);
+        m.session_stopped(f.clone());
+        assert_eq!(ended(&m), 4);
+        m.session_spawned(&f.session_id);
+        m.session_stopped(f.clone());
+        assert_eq!(ended(&m), 5);
+        m.session_stopped(f.clone());
+        assert_eq!(
+            ended(&m),
+            5,
+            "a second stop with no start between is the same end"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

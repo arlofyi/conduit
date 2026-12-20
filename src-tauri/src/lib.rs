@@ -1068,6 +1068,7 @@ fn pty_spawn(
                 .map(|m| m.inner().clone()),
             store.memory_facts(&session_id),
         ) {
+            m.session_spawned(&facts.session_id);
             std::thread::spawn(move || m.scan_files_baseline(&facts));
         }
     }
