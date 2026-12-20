@@ -507,7 +507,7 @@ work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineD
   only over a file that still hashes to what Conduit wrote (`render-state.json` in the
   scope's own folder); a person's edit becomes one correction and is left alone
   (`an_edited_page_becomes_one_correction_and_is_not_overwritten`); accepting makes a `ruling`
-  shown under "In force" without looping. Renders run one at a time, on a thread
+  in the person's words that replaces what it corrects, without looping. Renders run one at a time, on a thread
   (`after_change`), and never under `cfg(test)`.
 - **Docs can show any memory folder for the run** (`VaultState::show`, `vault_show_scope`)
   without writing `docs.json`; the journal's restore and What changed's Undo always use the
@@ -551,7 +551,7 @@ work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineD
 - **The brief** (`memory_brief.rs`, pure; `Memory::brief_for`; `docs_mcp::brief_for_session`):
   at most `BRIEF_MAX_BYTES`, dated, decisions in force, what changed since the session last
   ended (else the last 3 days), how to use memory, then the quoting line and
-  `MEMORY_PRECEDENCE`. Shared records only, plus a private session's own sealed ones
+  `MEMORY_PRECEDENCE`. Decisions are listed by `memory_render::decision_title`. Shared records only, plus a private session's own sealed ones
   (`a_shared_sessions_brief_holds_nothing_sealed`). Claude gets it after its persona in its
   one `--append-system-prompt-file` (`fleet::write_prompt_file`, 0600); OpenCode as an
   `instructions` file (`brief-<id>.md`); every agent with the server as `memory_brief`.
@@ -562,6 +562,18 @@ work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineD
   (`src/cloudConsent.ts`, `CloudConsentDialog`); the yes is `Session.cloud_consent`, cleared
   when the session is marked private again. A process kept alive in tmux is not gated. The
   headless starter does not retry it (`sessionStart.retriesAfter`).
+- **Acceptance fixes (2026-12-20,** `2026-12-20-memory-acceptance-fixes.md`**).** Terminal
+  snapshots (`scrollback/`) are 0600 in a 0700 folder and the whole folder is denied to every
+  Claude session and every root chat (`root_chat::conduit_private_dirs`, which also denies
+  `memory/private`). A person's correction on `Decisions.md` pairs each changed decision line
+  with a new line in "In force": the ruling `supersedes` it, in the person's words
+  (`memory_render::person_text`; raw diff in `data.diff`); a removed line alone is withdrawn
+  (`retracts`); on a decision's own page a changed body, or a changed heading alone, replaces
+  that decision. Ledgers checkpoint (`wal_autocheckpoint` 200 pages, `journal_size_limit`
+  256 KB), TRUNCATE when opened, at a session's end and on every quit path
+  (`Memory::checkpoint_all`). Pages Conduit writes inside the data folder are tightened to
+  0600/0700 on every render (`memory_render::tighten`). One `session.ended` per end
+  (`Memory::ended`, cleared by new work or `session_spawned`).
 - **Claude's read denies** (`memory_access::read_denies`, pure; `lib.rs claude_read_denies`
   reads the folder lists from disk): other scopes' memory, every private compartment but its
   own (all of `memory/private` for a shared session), attached vaults it may not read,
@@ -4453,7 +4465,10 @@ now wants proof that the caller can read this user's data directory.
   a session proves its posts with a key: `CONDUIT_HOOK_KEY` =
   `url_key::key(HOOK, session id)`, delivered in the session's 0600 env file
   (`pty::agent_secret_env`, sourced then removed by the script; `cmd.env` only without tmux),
-  never on the export line, which `ps` shows to every account, and sent as `&key=`. A session id is not a secret (it is in the agent's
+  never on the export line, which `ps` shows to every account, and sent as `&key=`. Known
+  limit: each hook post passes the key to `curl` in its address, so it is in that `curl`'s
+  arguments for the moment of the post (acceptance review, 2026-12-20; a header from a
+  0600 file would close it, and needs every relay changed). A session id is not a secret (it is in the agent's
   command line, which every user can list). The rule is `hooks::hook_post_admitted`: a keyed
   post is taken; an unkeyed one never carries `result` or `note` and never sets the
   conversation a session resumes; and once a session has shown its key in this run, an

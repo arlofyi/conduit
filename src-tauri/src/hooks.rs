@@ -446,7 +446,9 @@ pub fn start(
             let wrong = wrong_key(&session, supplied.as_deref());
             if !hook_post_admitted(keyed, keyed_sessions.contains(&session), wrong, &event) {
                 if std::env::var("CONDUIT_HOOK_LOG").as_deref() == Ok("1") {
-                    eprintln!("[hook] refused unkeyed {event} for session={session}");
+                    eprintln!(
+                        "[hook] refused {event} for session={session} (no key, or another's)"
+                    );
                 }
                 continue;
             }

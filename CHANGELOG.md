@@ -10,10 +10,12 @@ All notable changes to Conduit are documented here. This project uses
   experimental: they were tested with stand-ins, not yet with each agent's own program.
 - **Fixed — a private session's terminal snapshot stays private.** The copy of its screen
   Conduit keeps for a cold restart is now readable by you alone, and other Claude sessions'
-  file tools are refused it, as they are its transcript and worktree.
-- **Fixed — a session's hook key is no longer on its command line.** Other accounts on the
-  computer could read it there; it now reaches the agent in a private file that is removed
-  once read.
+  file tools, and every room's, are refused the folder of snapshots, as they are its
+  transcript and worktree.
+- **Fixed — a session's hook key is no longer on the session's own command line.** Other
+  accounts on the computer could read it there for the session's whole life; it now reaches
+  the agent in a private file that is removed once read. Each status post still names it to
+  `curl` for the moment the post takes.
 - **Fixed — correcting a decision replaces it.** When you change a decision on a memory page
   and accept the correction, the old decision moves to Replaced and only yours stays in force
   and in the brief. Deleting a decision's line withdraws it. Your ruling reads as the words you
