@@ -12,11 +12,13 @@ All notable changes to Conduit are documented here. This project uses
   "sensitive", which says who may read the session. It is not a sandbox: it keeps the session
   out of Conduit's tools and out of Claude's file tools, not out of the files themselves. For
   agents other than Claude it is only what Conduit withholds. It takes effect at the
-  session's next start.
+  session's next start. A session started after it is not on its list of refused folders
+  until its own next start, and the project folder cannot be refused to it.
 - **Added — a private Conductor can run private workers.** A sensitive Conductor now reads
   the results, terminal and memory of the sensitive workers it started, and hears when one
   finishes or needs you. Nothing outside that group reads inside it, and the workers do not
-  read each other. Such a Conductor stays sensitive: clearing the mark is refused.
+  read each other. Such a Conductor stays sensitive, however the group formed: clearing the mark is
+  refused.
 - **Fixed — a Conductor no longer hears of private sessions it may not read.** News that a
   session finished or needs input reached the project's Conductor for every session,
   sensitive ones included.

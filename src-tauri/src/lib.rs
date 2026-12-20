@@ -3445,6 +3445,9 @@ fn claude_read_denies(
     let isolated = store.is_session_isolated(session_id);
     let mut private_codex = isolated;
     let mut private_hermes = isolated;
+    if isolated {
+        trees.extend(isolated_transcript_trees(&claude_roots));
+    }
     let projects = store.list();
     for (p, s) in sessions_to_deny(&projects, session_id, isolated) {
         {
@@ -3512,6 +3515,18 @@ fn claude_read_denies(
         private_trees: trees,
         private_files: files,
     })
+}
+
+/// Every Claude transcript store, whole: an isolated session reads none of them, and its deny
+/// list is written once, at its spawn, so naming today's sessions one by one would leave
+/// every session started after it readable (stage 3b review I1). Its own conversation is
+/// Claude's to read internally; the Read tool never needs it.
+fn isolated_transcript_trees(claude_roots: &[std::path::PathBuf]) -> Vec<String> {
+    claude_roots
+        .iter()
+        .flat_map(|r| ["projects", "file-history", "todos"].map(|d| r.join(d)))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// The sessions whose worktree, transcripts and files a Claude session's file tools are
@@ -5687,6 +5702,26 @@ mod endpoint_tests {
             spawn_start_reasons(&store, &id),
             vec![crate::store::StartReason::CloudModel]
         );
+    }
+
+    #[test]
+    fn an_isolated_session_is_denied_every_transcript_store_not_only_todays() {
+        let roots = vec![
+            std::path::PathBuf::from("/h/.claude"),
+            std::path::PathBuf::from("/a/acct/.claude"),
+        ];
+        let t = isolated_transcript_trees(&roots);
+        for want in [
+            "/h/.claude/projects",
+            "/h/.claude/file-history",
+            "/h/.claude/todos",
+            "/a/acct/.claude/projects",
+        ] {
+            assert!(
+                t.iter().any(|p| p.replace('\\', "/") == want),
+                "{want} in {t:?}"
+            );
+        }
     }
 
     #[test]

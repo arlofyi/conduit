@@ -581,8 +581,10 @@ work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineD
   `set_session_trust` returns `Result`: `ISOLATED_CONDUCTOR`, `ISOLATED_NEEDS_WORKTREE`,
   `KEEPS_PRIVATE` (`Session.kept_private`, set when a Conductor starts a private worker).
   Claude's denies for an isolated session cover every other session (`sessions_to_deny`) and
-  the Codex and Hermes stores. Known limit: the project folder holds its worktree, so a
-  session that runs in the project root cannot be denied to it.
+  the Codex and Hermes stores, and every Claude transcript store whole
+  (`isolated_transcript_trees`). Known limits: the list is written at its spawn, so the
+  worktree of a session started after it is not on it; and the project folder holds its own
+  worktree, so a session that runs in the project root cannot be denied to it.
 - **Acceptance fixes (2026-12-20,** `2026-12-20-memory-acceptance-fixes.md`**).** Terminal
   snapshots (`scrollback/`) are 0600 in a 0700 folder and the whole folder is denied to every
   Claude session and every root chat (`root_chat::conduit_private_dirs`, which also denies
@@ -4665,11 +4667,11 @@ change granting a worker MCP access must close (design doc §2.0). Short index:
   Conductor may read its workers (`fleet_peek`, `fleet_results`, their session scopes, their
   news); a worker does not read the Conductor or another worker, and nothing outside the
   group reads inside it (`store::session_reads`, stage 3b).
-- **Silo and local-only apply with private mode on or off.** `store::may_read_session` is
-  the read rule for `fleet_peek` and root chat's peek: a siloed session is never readable by
+- **Silo and local-only apply with private mode on or off.** `store::session_reads` is the
+  read rule for one session reading another (`fleet_peek`; board reads through
+  `session_reads_board`), `store::may_read_session` for root chat's peek: a siloed session is never readable by
   another, and private mode switches only the clearance ceiling. A siloed session's phone
-  stream is always suppressed. Board reads (`readable_by`, `fleet_wait`) use `can_read`,
-  which applies silo and clearance in both modes.
+  stream is always suppressed. Board reads keep the clearance ceiling in both modes.
 
 ## Where the project Lead lives
 
