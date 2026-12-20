@@ -2,6 +2,9 @@
 
 Date: 19 December 2026. Status: design agreed in conversation with the owner; build not started.
 
+Amended by addendum 1 (2026-12-20), `2026-12-20-memory-addendum-isolation-and-hired-agent-memory.md`: private and
+isolated sessions, the private group, and hired agents' memory on the ledger. Where the two disagree, the addendum wins.
+
 Research behind it (nineteen papers, two rounds, nothing run):
 `Arlo.fyi/docs/reports/2026-12-19-conduit-memory/README.md` and `round2-conduit-graph/README.md` in the workspace
 that holds this repository. Report numbers below (R01 to R10, S01 to S09) refer to those files.
@@ -202,8 +205,10 @@ ranks or counts.
 | Hired agent | global only | proposes only (`Review`) | no |
 | Project Lead | its project, that project's profile, global | proposes only (`Review`) | no |
 
-A parent session may read its children's session scopes when neither is private. A child is created with its parent's
-privacy and can never be less private. The parent is stored as `Session.parent_session_id`, a new optional field
+Who reads another session is decided by two facts, whether the reader is isolated and whether the target is private
+(addendum 1, section 1.2): a parent session reads its shared children's session scopes; a private Conductor also reads
+the private workers it started, and nothing outside that group reads inside it (1.3); an isolated session reads
+nothing but its own work (1.4). A child is created with its parent's privacy and can never be less private. The parent is stored as `Session.parent_session_id`, a new optional field
 added in stage 0 (absent when there is none, so an older build still reads the file). Claude subagents share their parent's identity and are not a boundary.
 Instruction files (`CLAUDE.md`, `AGENTS.md`, skills) are never written by this system.
 
@@ -299,6 +304,7 @@ plans now. A later stage's plan is written when the stage before it is in use, f
 | **1. Trust base** | `memory.json`, scopes and the chain, the ledger, the access function (used by `memory_history`; the vault tools move onto it in stage 2), the work record, the index of all note properties, the "What changed" screen, `memory_history` | A session's edits and commits appear in its project's ledger; a private session leaves one content-free line; "What changed" shows a diff and undoes it; no cap on history |
 | **2. Tiers and views** | Vault folders per scope (several vaults at once), Settings for memory, `_conduit/` pages and the renderer, `memory_record` and `memory_document`, promotion bundles, the private compartment's folder and hand promotion | A decision recorded in one session is proposed, approved, and appears on the project's `Decisions.md`; editing that page yields a correction, not an overwrite |
 | **3. Every agent** | Delivery, brief and skill per agent; capture per agent; each agent's own memory handled for private sessions; Claude's per-session read-deny rules | Each agent in tiers A to C records and reads its chain in a real run; the measurements in section 8 are written down |
+| **3b. Isolation and the private group** (addendum 1) | The isolated switch beside private and local only; what an isolated session gets (its own scope, its own worktree, no other door); a private Conductor reads the private workers it started; a Conductor with private workers stays private | The ten checks in addendum 1, section 1.7, each with a test that failed first |
 | **4. Memory engine** | Transcript mirror per session; consolidation that proposes statements with citations; contradiction flag; ranking; `memory_search`; purge with its dialog | A stale decision is closed by a new one and ranks last; purge removes a planted secret from ledger, blobs and index |
 | **5. Viewers** (independent; may start any time) | Mermaid in Reading mode, CSV grid with editing, Canvas, PDF, docx and xlsx read-only, media, sidecar annotation notes | Each format opens from Docs; an unedited file is never written |
 | **6. Ingestion** | Hash manifest, text extraction in Rust, a rendered source page per document, moved and deleted files handled, enrichment proposals | A PDF dropped in the person's zone is searchable with page citations and its file is byte-identical |

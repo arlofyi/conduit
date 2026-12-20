@@ -4637,10 +4637,14 @@ change granting a worker MCP access must close (design doc §2.0). Short index:
   `store::inherited_trust` onto every new worker (the calling session's clearance, silo and
   local-only flags, plus the requested tier and effort) and records the Conductor in
   `Session.parent_session_id` (skipped when absent, so older builds read the file). A
-  Lead's worker has no parent and starts at the defaults. A sensitive Conductor's workers
-  are siloed from it too: `fleet_peek` refuses them and `fleet_results` hides theirs. That
-  is the design (memory spec 6.6: a parent reads a child only when neither is private), not
-  an oversight; do not add a parent exception without the owner.
+  Lead's worker has no parent and starts at the defaults. The read rule is addendum 1's
+  (`2026-12-20-memory-addendum-isolation-and-hired-agent-memory.md`, 1.2 and 1.3, which
+  replaced the memory spec's "a parent reads a child only when neither is private"): a
+  private Conductor and the private workers it started are one private group, and the
+  Conductor may read its workers (`fleet_peek`, `fleet_results`, their session scopes, their
+  news); a worker does not read the Conductor or another worker, and nothing outside the
+  group reads inside it. Stage 3b builds it; until then a sensitive Conductor's workers are
+  siloed from it too.
 - **Silo and local-only apply with private mode on or off.** `store::may_read_session` is
   the read rule for `fleet_peek` and root chat's peek: a siloed session is never readable by
   another, and private mode switches only the clearance ceiling. A siloed session's phone
