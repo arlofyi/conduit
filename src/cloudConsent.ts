@@ -42,3 +42,15 @@ export function consentQuestion(
     later: "Not now",
   };
 }
+
+/**
+ * For this long after the question is drawn, a key press is not a yes: a stray Enter or
+ * Space meant for the terminal underneath must never start a private session.
+ */
+export const YES_GUARD_MS = 1000;
+
+/** Whether "Start anyway" pressed at `now` counts. `openedAt` null: not drawn yet. */
+export function yesCounts(openedAt: number | null, now: number, fromKeyboard: boolean): boolean {
+  if (openedAt === null) return false;
+  return !fromKeyboard || now - openedAt >= YES_GUARD_MS;
+}

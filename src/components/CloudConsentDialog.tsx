@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import { agentMeta } from "../agents";
-import { consentQuestion, type StartReason } from "../cloudConsent";
+import { consentQuestion, yesCounts, type StartReason } from "../cloudConsent";
 import { tellCouldNot } from "../tell";
 
 /**
@@ -21,7 +21,13 @@ export function CloudConsentDialog() {
   const dismiss = useStore((s) => s.dismissCloudConsent);
   const [reasons, setReasons] = useState<StartReason[] | null>(null);
   const [busy, setBusy] = useState(false);
+  // When the question was drawn: a key press right after it is not a yes (`yesCounts`).
+  const [openedAt, setOpenedAt] = useState<number | null>(null);
   const id = ask?.sessionId;
+
+  useEffect(() => {
+    setOpenedAt(reasons === null ? null : Date.now());
+  }, [reasons]);
 
   useEffect(() => {
     setReasons(null);
@@ -44,7 +50,9 @@ export function CloudConsentDialog() {
   if (reasons === null) return null;
   const q = consentQuestion(session.name, agentMeta(session.agent ?? "claude").label, reasons);
   const later = () => dismiss(ask.sessionId);
-  const yes = () => {
+  const yes = (e: React.MouseEvent) => {
+    // `detail` is 0 for a click made with Enter or Space.
+    if (!yesCounts(openedAt, Date.now(), e.detail === 0)) return;
     setBusy(true);
     allow(ask.sessionId)
       .catch((e) => tellCouldNot("start this session", e))
@@ -61,10 +69,11 @@ export function CloudConsentDialog() {
         <div className="dialog-title">{q.title}</div>
         <div className="dialog-note">{q.body}</div>
         <div className="dialog-actions">
-          <button onClick={later} disabled={busy}>
+          {/* The default is the safe answer: a stray Enter or Space says Not now. */}
+          <button onClick={later} disabled={busy} autoFocus>
             {q.later}
           </button>
-          <button className="primary" onClick={yes} disabled={busy} autoFocus>
+          <button className="primary" onClick={yes} disabled={busy}>
             {q.allow}
           </button>
         </div>
