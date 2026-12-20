@@ -112,8 +112,193 @@ pub fn decide(settings: &MemorySettings, caller: &Caller, op: Op, target: &Scope
     }
 }
 
+/// What a Claude session's read denies are made from (memory stage 3). The folder lists are
+/// read from disk by the caller, so a scope or a compartment nobody lists any more is still
+/// found. Paths are absolute.
+#[derive(Clone, Debug, Default)]
+pub struct DenyInput {
+    /// `<dataDir>/memory`.
+    pub memory_root: String,
+    /// What the session may read (`readable`).
+    pub readable: Vec<Scope>,
+    /// Folder names under `<memory_root>/scopes`.
+    pub scope_dirs: Vec<String>,
+    /// Folder names under `<memory_root>/private`.
+    pub compartments: Vec<String>,
+    /// Vault folders attached to scopes the session may not read.
+    pub unreadable_vaults: Vec<String>,
+    pub own_session: String,
+    pub own_private: bool,
+    /// The session's worktree and its project folder: never denied, nor anything holding them.
+    pub own_folders: Vec<String>,
+    /// Private sessions' worktrees and transcript folders (other than this session's own).
+    pub private_trees: Vec<String>,
+    /// Single files that hold other sessions' text (`history.jsonl`).
+    pub private_files: Vec<String>,
+}
+
+/// The trees and files a Claude session's file tools may not read: other scopes' memory,
+/// private compartments that are not its own, and other private sessions' worktrees and
+/// transcripts. Never the session's own folders or anything that contains them.
+/// Denied folders (read with everything under them) and single files.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Denied {
+    pub trees: Vec<String>,
+    pub files: Vec<String>,
+}
+
+pub fn read_denies(i: &DenyInput) -> Denied {
+    let join = |a: &str, b: &str, c: &str| format!("{}/{}/{}", a.trim_end_matches('/'), b, c);
+    let mut out: Vec<String> = Vec::new();
+    for dir in &i.scope_dirs {
+        let readable = Scope::from_dir_name(dir).is_some_and(|s| i.readable.contains(&s));
+        if !readable {
+            out.push(join(&i.memory_root, "scopes", dir));
+        }
+    }
+    if i.own_private {
+        let own = format!("session-{}", i.own_session);
+        out.extend(
+            i.compartments
+                .iter()
+                .filter(|c| **c != own)
+                .map(|c| join(&i.memory_root, "private", c)),
+        );
+    } else {
+        out.push(format!("{}/private", i.memory_root.trim_end_matches('/')));
+    }
+    out.extend(i.unreadable_vaults.iter().cloned());
+    out.extend(i.private_trees.iter().cloned());
+    let mut seen = std::collections::HashSet::new();
+    let mut keep = |list: Vec<String>| -> Vec<String> {
+        list.into_iter()
+            .filter(|p| !p.trim().is_empty())
+            .filter(|p| {
+                !i.own_folders
+                    .iter()
+                    .any(|own| crate::root_chat::contains_path(p, own))
+            })
+            .filter(|p| seen.insert(p.replace('\\', "/").trim_end_matches('/').to_lowercase()))
+            .collect()
+    };
+    let trees = keep(out);
+    let files = keep(i.private_files.clone());
+    Denied { trees, files }
+}
+
 #[cfg(test)]
 mod tests {
+
+    fn deny(own_private: bool, readable: Vec<Scope>) -> Vec<String> {
+        let d = read_denies(&DenyInput {
+            memory_root: "/d/memory".into(),
+            readable,
+            scope_dirs: vec![
+                "global".into(),
+                "project-p1".into(),
+                "project-p2".into(),
+                "session-s1".into(),
+                "session-s2".into(),
+                "not a scope".into(),
+            ],
+            compartments: vec![
+                "session-s1".into(),
+                "session-s9".into(),
+                "session-gone".into(),
+            ],
+            unreadable_vaults: vec!["/vaults/global".into()],
+            own_session: "s1".into(),
+            own_private,
+            own_folders: vec!["/repo".into(), "/repo/.claude/worktrees/s1".into()],
+            private_trees: vec![
+                "/repo/.claude/worktrees/s9".into(),
+                "/home/u/.claude/projects/-repo--claude-worktrees-s9".into(),
+                "/".into(),
+            ],
+            private_files: vec!["/home/u/.claude/history.jsonl".into()],
+        });
+        [d.trees, d.files].concat()
+    }
+
+    fn chain_of_s1() -> Vec<Scope> {
+        vec![Scope::Session("s1".into()), Scope::Project("p1".into())]
+    }
+
+    #[test]
+    fn a_shared_session_is_denied_every_private_compartment_worktree_and_transcript() {
+        let d = deny(false, chain_of_s1());
+        assert!(d.contains(&"/d/memory/private".to_string()), "{d:?}");
+        assert!(
+            d.contains(&"/repo/.claude/worktrees/s9".to_string()),
+            "{d:?}"
+        );
+        assert!(d.contains(&"/home/u/.claude/projects/-repo--claude-worktrees-s9".to_string()));
+        assert!(d.contains(&"/home/u/.claude/history.jsonl".to_string()));
+    }
+
+    #[test]
+    fn a_private_session_is_not_denied_its_own_worktree_or_compartment_but_is_denied_the_others() {
+        let d = deny(true, chain_of_s1());
+        assert!(!d.contains(&"/d/memory/private".to_string()), "{d:?}");
+        assert!(
+            !d.iter().any(|p| p == "/d/memory/private/session-s1"),
+            "{d:?}"
+        );
+        assert!(
+            d.contains(&"/d/memory/private/session-s9".to_string()),
+            "{d:?}"
+        );
+        assert!(
+            d.contains(&"/repo/.claude/worktrees/s9".to_string()),
+            "{d:?}"
+        );
+        assert!(!d.iter().any(|p| p.ends_with("worktrees/s1")), "{d:?}");
+    }
+
+    #[test]
+    fn a_scope_the_session_cannot_read_is_denied_and_its_chain_is_not() {
+        let d = deny(false, chain_of_s1());
+        assert!(d.contains(&"/d/memory/scopes/global".to_string()), "{d:?}");
+        assert!(d.contains(&"/vaults/global".to_string()), "{d:?}");
+        assert!(
+            d.contains(&"/d/memory/scopes/project-p2".to_string()),
+            "{d:?}"
+        );
+        assert!(
+            d.contains(&"/d/memory/scopes/session-s2".to_string()),
+            "{d:?}"
+        );
+        assert!(
+            d.contains(&"/d/memory/scopes/not a scope".to_string()),
+            "{d:?}"
+        );
+        assert!(
+            !d.contains(&"/d/memory/scopes/project-p1".to_string()),
+            "{d:?}"
+        );
+        assert!(
+            !d.contains(&"/d/memory/scopes/session-s1".to_string()),
+            "{d:?}"
+        );
+    }
+
+    #[test]
+    fn a_deleted_sessions_compartment_is_still_denied() {
+        let d = deny(true, chain_of_s1());
+        assert!(
+            d.contains(&"/d/memory/private/session-gone".to_string()),
+            "{d:?}"
+        );
+    }
+
+    #[test]
+    fn nothing_denied_contains_the_sessions_own_folder() {
+        let d = deny(false, chain_of_s1());
+        assert!(!d.contains(&"/".to_string()), "{d:?}");
+        let mut sorted = d.clone();
+        sorted.dedup();
+        assert_eq!(sorted.len(), d.len());
+    }
     use super::*;
     use crate::memory_settings::{Readers, ScopeSettings};
 

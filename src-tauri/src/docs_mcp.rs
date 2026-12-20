@@ -336,7 +336,10 @@ pub fn session_tools(vault_level: Option<Level>, history: bool) -> Vec<Value> {
 }
 
 /// The memory caller a coding session is, or None for an unknown or private session.
-fn memory_caller(store: &Store, session_id: &str) -> Option<crate::memory_access::Caller> {
+pub(crate) fn memory_caller(
+    store: &Store,
+    session_id: &str,
+) -> Option<crate::memory_access::Caller> {
     let facts = store.memory_facts(session_id)?;
     let profile_id = store
         .list()

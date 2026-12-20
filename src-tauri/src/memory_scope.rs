@@ -52,6 +52,24 @@ impl Scope {
         }
     }
 
+    /// The scope a folder name (`dir_name`) stands for, or None for any other name.
+    pub fn from_dir_name(name: &str) -> Option<Scope> {
+        if name == "global" {
+            return Some(Scope::Global);
+        }
+        let (kind, id) = name.split_once('-')?;
+        if !valid_id(id) {
+            return None;
+        }
+        let id = id.to_string();
+        match kind {
+            "profile" => Some(Scope::Profile(id)),
+            "project" => Some(Scope::Project(id)),
+            "session" => Some(Scope::Session(id)),
+            _ => None,
+        }
+    }
+
     /// The folder this scope's memory lives in, or None when its id may not name one.
     pub fn dir_name(&self) -> Option<String> {
         let (prefix, id) = match self {

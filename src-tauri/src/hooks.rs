@@ -1912,6 +1912,62 @@ pub fn write_settings_file(port: u16) -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
+/// A Claude session's own `--settings` file (memory stage 3): what `base` holds (the hooks or
+/// Agent Teams file the spawn chose, or nothing) plus `permissions.deny` rules that keep the
+/// file tools out of `trees` and `files`. Existing deny rules are kept. 0600. With nothing to
+/// deny, `base` is returned unchanged and no file is written.
+pub fn write_session_settings(
+    session_id: &str,
+    base: Option<&str>,
+    trees: &[String],
+    files: &[String],
+) -> Option<String> {
+    write_session_settings_in(&crate::store::data_dir(), session_id, base, trees, files)
+}
+
+pub fn write_session_settings_in(
+    dir: &Path,
+    session_id: &str,
+    base: Option<&str>,
+    trees: &[String],
+    files: &[String],
+) -> Option<String> {
+    if trees.is_empty() && files.is_empty() {
+        return base.map(str::to_string);
+    }
+    let mut value: Value = base
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let mut deny: Vec<Value> = value
+        .get("permissions")
+        .and_then(|p| p.get("deny"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for t in trees {
+        let p = crate::root_chat::permission_path(t);
+        // Read rules cover every file-reading tool; Claude warns that Glob(path) and
+        // Grep(path) rules are never matched (measured, claude 2.1.353, memory stage 3).
+        deny.push(json!(format!("Read({p}/**)")));
+    }
+    for f in files {
+        deny.push(json!(format!(
+            "Read({})",
+            crate::root_chat::permission_path(f)
+        )));
+    }
+    if !value["permissions"].is_object() {
+        value["permissions"] = json!({});
+    }
+    value["permissions"]["deny"] = Value::Array(deny);
+    let path = dir.join(format!("session-settings-{session_id}.json"));
+    let bytes = serde_json::to_vec_pretty(&value).ok()?;
+    crate::machines::write_private(&path, &bytes, 0o600).ok()?;
+    Some(path.to_string_lossy().into_owned())
+}
+
 /// Read the live port from the endpoint file, if there is one, before a POSIX hook posts.
 ///
 /// The file is sourced in a SUBSHELL first and only for real if that succeeded. On a POSIX
@@ -2113,6 +2169,64 @@ fn is_conduit_entry(entry: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    fn settings_tmp() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("ssettings-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn session_settings_keep_the_hooks_and_add_the_denies() {
+        let d = settings_tmp();
+        let base = d.join("base.json");
+        std::fs::write(
+            &base,
+            r#"{"hooks":{"Stop":[]},"permissions":{"deny":["Bash(rm:*)"]}}"#,
+        )
+        .unwrap();
+        let path = write_session_settings_in(
+            &d,
+            "s1",
+            Some(base.to_str().unwrap()),
+            &["/x/tree".into()],
+            &["/x/file.jsonl".into()],
+        )
+        .unwrap();
+        assert!(path.ends_with("session-settings-s1.json"), "{path}");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(v["hooks"]["Stop"].is_array());
+        let deny: Vec<String> = serde_json::from_value(v["permissions"]["deny"].clone()).unwrap();
+        assert!(deny.contains(&"Bash(rm:*)".to_string()), "{deny:?}");
+        // Claude spells an absolute path with a leading `//` (`root_chat::permission_path`).
+        for rule in ["Read(//x/tree/**)", "Read(//x/file.jsonl)"] {
+            assert!(deny.contains(&rule.to_string()), "{rule} in {deny:?}");
+        }
+        assert!(!deny
+            .iter()
+            .any(|d| d.starts_with("Glob(") || d.starts_with("Grep(")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn no_denies_returns_the_base_path() {
+        let d = settings_tmp();
+        assert_eq!(
+            write_session_settings_in(&d, "s1", Some("/b.json"), &[], &[]),
+            Some("/b.json".to_string())
+        );
+        assert_eq!(write_session_settings_in(&d, "s1", None, &[], &[]), None);
+        assert!(!d.join("session-settings-s1.json").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
     use super::*;
 
     #[test]

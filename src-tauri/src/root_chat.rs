@@ -1364,7 +1364,7 @@ pub fn build_command_with(
 
 /// Is `inner` the folder `outer` or somewhere inside it? (Separator- and case-insensitive,
 /// which errs toward NOT denying -- the safe side for this question.)
-fn contains_path(outer: &str, inner: &str) -> bool {
+pub(crate) fn contains_path(outer: &str, inner: &str) -> bool {
     let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
     let (o, i) = (norm(outer), norm(inner));
     i == o || i.starts_with(&format!("{o}/"))

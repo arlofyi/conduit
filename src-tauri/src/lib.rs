@@ -954,6 +954,24 @@ fn pty_spawn(
     } else {
         settings_path
     };
+    // Claude's file tools stay out of other scopes' memory, other private compartments and
+    // other private sessions' work (memory stage 3). Kept out of the tools, not out of the
+    // files: the shell can still read them (memory spec 9).
+    let settings_path = if !shell_only && agent == crate::agent::AgentId::Claude {
+        let denied = app
+            .try_state::<Arc<memory::Memory>>()
+            .map(|m| claude_read_denies(&store, &m, &session_id))
+            .unwrap_or_default();
+        hooks::write_session_settings(
+            &session_id,
+            settings_path.as_deref(),
+            &denied.trees,
+            &denied.files,
+        )
+        .or(settings_path)
+    } else {
+        settings_path
+    };
 
     // Resume token: the agent's own captured conversation id. agy resumes via
     // `--conversation=<id>` and Command Code via `--session <id>`; Claude resumes it in
@@ -3272,6 +3290,155 @@ fn spawn_start_reasons(store: &Arc<Store>, session_id: &str) -> Vec<crate::store
         store.session_cloud_consent(session_id),
         local_endpoint,
     )
+}
+
+/// What a Claude session's file tools may not read (memory stage 3): gathered from disk and
+/// the store here, decided by `memory_access::read_denies`.
+fn claude_read_denies(
+    store: &Store,
+    memory: &memory::Memory,
+    session_id: &str,
+) -> crate::memory_access::Denied {
+    use crate::memory_scope::Scope;
+    let Some(facts) = store.memory_facts(session_id) else {
+        return Default::default();
+    };
+    let settings = memory.settings();
+    let readable = crate::docs_mcp::memory_caller(store, session_id)
+        .map(|c| crate::memory_access::readable(&settings, &c))
+        .unwrap_or_default();
+    let root = crate::store::data_dir().join("memory");
+    let names = |dir: std::path::PathBuf| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let unreadable_vaults: Vec<String> = settings
+        .scopes
+        .iter()
+        .filter_map(|(key, s)| {
+            let scope = Scope::parse(key)?;
+            let path = s.vault_path.clone()?;
+            (!readable.contains(&scope)).then_some(path)
+        })
+        .collect();
+    let account_dirs: Vec<String> = store
+        .list_accounts()
+        .into_iter()
+        .map(|a| a.config_dir)
+        .collect();
+    let claude_roots = crate::root_chat::claude_config_roots(&account_dirs);
+    let mut trees: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    for root in &claude_roots {
+        files.push(root.join("history.jsonl").to_string_lossy().into_owned());
+    }
+    for home in crate::root_chat::agy_homes(&account_dirs) {
+        trees.push(
+            home.join(".gemini")
+                .join("antigravity-cli")
+                .join("conversations")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    trees.push(
+        crate::room_transcripts::mirror_dir()
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let home = dirs::home_dir();
+    let mut private_codex = false;
+    let mut private_hermes = false;
+    for p in store.list() {
+        for s in p.sessions.iter().filter(|s| s.silo || s.local_only) {
+            if s.id == session_id {
+                continue;
+            }
+            match s.agent {
+                crate::agent::AgentId::Codex => private_codex = true,
+                crate::agent::AgentId::Hermes => private_hermes = true,
+                _ => {}
+            }
+            if let Some(wt) = s.worktree_path.as_deref().filter(|w| !w.is_empty()) {
+                trees.push(wt.to_string());
+                for root in &claude_roots {
+                    trees.push(
+                        root.join("projects")
+                            .join(crate::app_control::claude_slug(wt))
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
+            let conversations = std::iter::once(s.id.clone())
+                .chain(s.agent_conversation_id.clone())
+                .filter(|c| !c.is_empty() && !c.contains(['/', '\\', '*']));
+            for c in conversations {
+                for root in &claude_roots {
+                    trees.push(
+                        root.join("file-history")
+                            .join(&c)
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                    files.push(
+                        root.join("todos")
+                            .join(format!("{c}*"))
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
+        }
+    }
+    if let Some(h) = &home {
+        if private_codex {
+            trees.push(
+                h.join(".codex")
+                    .join("sessions")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            files.push(
+                h.join(".codex")
+                    .join("history.jsonl")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        if private_hermes {
+            let hermes = std::env::var("HERMES_HOME")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| h.join(".hermes"));
+            trees.push(hermes.join("sessions").to_string_lossy().into_owned());
+        }
+    }
+    let own_folders: Vec<String> = facts
+        .worktree
+        .iter()
+        .cloned()
+        .chain(std::iter::once(facts.project_path.clone()))
+        .collect();
+    crate::memory_access::read_denies(&crate::memory_access::DenyInput {
+        memory_root: root.to_string_lossy().into_owned(),
+        readable,
+        scope_dirs: names(root.join("scopes")),
+        compartments: names(root.join("private")),
+        unreadable_vaults,
+        own_session: session_id.to_string(),
+        own_private: facts.private,
+        own_folders,
+        private_trees: trees,
+        private_files: files,
+    })
 }
 
 /// The reasons a private session asks before it starts, for the window's question.
