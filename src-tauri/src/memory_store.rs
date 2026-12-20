@@ -218,8 +218,10 @@ pub struct Ledger {
 }
 
 /// The most a ledger's write-ahead log may hold on disk between checkpoints (memory
-/// acceptance finding 6: a log never shrank, 118 MB of logs for 3.5 MB of ledgers).
-pub const WAL_MAX_BYTES: u64 = 1024 * 1024;
+/// acceptance finding 6: a log never shrank, 118 MB of logs for 3.5 MB of ledgers). The
+/// bound a test holds the settings below to.
+#[cfg(test)]
+const WAL_MAX_BYTES: u64 = 1024 * 1024;
 /// Pages written before SQLite checkpoints by itself (its default is 1,000, about 4 MB).
 const WAL_AUTOCHECKPOINT_PAGES: i64 = 200;
 /// What the log is cut back to after a checkpoint.
