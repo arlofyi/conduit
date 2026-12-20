@@ -13,6 +13,8 @@ pub enum Scope {
     Profile(String),
     Project(String),
     Session(String),
+    /// A hired agent's own memory (memory addendum 2.2): read by that agent and the person.
+    Agent(String),
 }
 
 /// 1 to 128 characters of `[A-Za-z0-9_-]`: the only ids that name a folder.
@@ -31,6 +33,7 @@ impl Scope {
             Scope::Profile(id) => format!("profile:{id}"),
             Scope::Project(id) => format!("project:{id}"),
             Scope::Session(id) => format!("session:{id}"),
+            Scope::Agent(id) => format!("agent:{id}"),
         }
     }
 
@@ -48,6 +51,7 @@ impl Scope {
             "profile" => Some(Scope::Profile(id)),
             "project" => Some(Scope::Project(id)),
             "session" => Some(Scope::Session(id)),
+            "agent" => Some(Scope::Agent(id)),
             _ => None,
         }
     }
@@ -66,6 +70,7 @@ impl Scope {
             "profile" => Some(Scope::Profile(id)),
             "project" => Some(Scope::Project(id)),
             "session" => Some(Scope::Session(id)),
+            "agent" => Some(Scope::Agent(id)),
             _ => None,
         }
     }
@@ -77,6 +82,7 @@ impl Scope {
             Scope::Profile(id) => ("profile", id),
             Scope::Project(id) => ("project", id),
             Scope::Session(id) => ("session", id),
+            Scope::Agent(id) => ("agent", id),
         };
         valid_id(id).then(|| format!("{prefix}-{id}"))
     }

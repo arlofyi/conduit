@@ -71,6 +71,7 @@ mod memory;
 mod memory_access;
 mod memory_brief;
 mod memory_extract;
+mod memory_import;
 mod memory_index;
 mod memory_mirror;
 mod memory_propose;

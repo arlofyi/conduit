@@ -398,6 +398,7 @@ pub fn brief_for_session(
                 None => "this project".to_string(),
             },
             Scope::Profile(_) => "your profile".to_string(),
+            Scope::Agent(_) => "your own memory".to_string(),
             Scope::Global => "global".to_string(),
         })
         .collect();
@@ -1235,6 +1236,7 @@ fn scope_word(scope: &crate::memory_scope::Scope) -> &'static str {
         Scope::Profile(_) => "profile",
         Scope::Project(_) => "project",
         Scope::Session(_) => "session",
+        Scope::Agent(_) => "agent",
     }
 }
 

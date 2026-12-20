@@ -324,7 +324,7 @@ impl Memory {
     /// Something in `scope` changed that its pages show: render them again on another
     /// thread (project, profile and global scopes only). Tests render explicitly instead.
     pub fn after_change(self: &Arc<Self>, scope: Scope) {
-        if matches!(scope, Scope::Session(_)) || cfg!(test) {
+        if matches!(scope, Scope::Session(_) | Scope::Agent(_)) || cfg!(test) {
             return;
         }
         {
@@ -1509,6 +1509,8 @@ pub fn in_active_profile(store: &crate::store::Store, scope: &Scope) -> bool {
             .iter()
             .find(|p| p.sessions.iter().any(|s| &s.id == id))
             .is_some_and(|p| profile_of(p) == active),
+        // A hired agent belongs to no profile (addendum, calls made): always the person's.
+        Scope::Agent(_) => true,
     }
 }
 

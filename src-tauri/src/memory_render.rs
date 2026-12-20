@@ -632,7 +632,7 @@ pub fn render(memory: &Memory, scope: &Scope) -> RenderReport {
 pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
     let _one = RENDERING.lock().unwrap_or_else(|e| e.into_inner());
     let mut report = RenderReport::default();
-    if matches!(scope, Scope::Session(_)) {
+    if matches!(scope, Scope::Session(_) | Scope::Agent(_)) {
         return report;
     }
     let (Some(v), Some(l)) = (memory.vault(scope, false), memory.ledger(scope, false)) else {
@@ -679,7 +679,7 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
         Scope::Project(id) => memory
             .project_name(id)
             .unwrap_or_else(|| format!("Project {id}")),
-        Scope::Session(_) => String::new(),
+        Scope::Session(_) | Scope::Agent(_) => String::new(),
     };
     let pages = pages(&RenderInput {
         scope_label: &label,

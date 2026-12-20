@@ -63,7 +63,10 @@ impl MemorySettings {
     pub fn is_on(&self, scope: &Scope) -> bool {
         match self.scopes.get(&scope.key()).and_then(|s| s.on) {
             Some(on) => on,
-            None => matches!(scope, Scope::Session(_) | Scope::Project(_)),
+            None => matches!(
+                scope,
+                Scope::Session(_) | Scope::Project(_) | Scope::Agent(_)
+            ),
         }
     }
 

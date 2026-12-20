@@ -43,6 +43,9 @@ pub struct Caller {
     pub isolated: bool,
     /// The sessions it started that it may read (addendum 1.2, 1.3).
     pub children: Vec<Child>,
+    /// A hired agent's id, as the engine names it (addendum 2.2): its own `agent:` scope.
+    /// None for a Lead calling through the engine, which gets no agent scope.
+    pub agent_id: Option<String>,
 }
 
 /// Whether `scope` is opened as a sealed compartment for this caller: its own session scope
@@ -85,7 +88,12 @@ fn usable(settings: &MemorySettings, scope: &Scope) -> bool {
 /// which names projects only.
 pub fn readable(settings: &MemorySettings, caller: &Caller) -> Vec<Scope> {
     let scopes = match caller.kind {
-        CallerKind::Hired => vec![Scope::Global],
+        CallerKind::Hired => caller
+            .agent_id
+            .iter()
+            .map(|id| Scope::Agent(id.clone()))
+            .chain(std::iter::once(Scope::Global))
+            .collect(),
         CallerKind::Session if caller.isolated => caller
             .place
             .session_id
@@ -127,6 +135,10 @@ pub fn decide(settings: &MemorySettings, caller: &Caller, op: Op, target: &Scope
                 (Some(own), Scope::Session(t)) if own == t => Verdict::Allow,
                 _ => Verdict::Deny,
             },
+            // A hired agent keeps its own memory itself (its exchanges, read in).
+            CallerKind::Hired if matches!(target, Scope::Agent(id) if caller.agent_id.as_deref() == Some(id.as_str())) => {
+                Verdict::Allow
+            }
             CallerKind::RootChat | CallerKind::Hired | CallerKind::Lead => {
                 if caller.phone || caller.peeked_private {
                     Verdict::Deny
@@ -591,6 +603,44 @@ mod tests {
             );
         }
         s
+    }
+
+    #[test]
+    fn a_hired_agents_scope_is_its_own_and_the_persons() {
+        let s = global_on_for(&["p1"]);
+        let hired = |id: Option<&str>| Caller {
+            kind: CallerKind::Hired,
+            agent_id: id.map(Into::into),
+            ..Default::default()
+        };
+        assert_eq!(
+            readable(&s, &hired(Some("a1"))),
+            vec![sc("agent:a1"), sc("global")]
+        );
+        assert_eq!(
+            decide(&s, &hired(Some("a1")), Op::Record, &sc("agent:a1")),
+            Verdict::Allow
+        );
+        // Another hired agent, an unnamed one (a Lead through the engine), a session.
+        for other in [hired(Some("a2")), hired(None)] {
+            assert_eq!(decide(&s, &other, Op::Read, &sc("agent:a1")), Verdict::Deny);
+            assert_eq!(
+                decide(&s, &other, Op::Record, &sc("agent:a1")),
+                Verdict::Deny
+            );
+        }
+        assert_eq!(
+            decide(&s, &session("s1", "p1", None), Op::Read, &sc("agent:a1")),
+            Verdict::Deny
+        );
+        let person = Caller {
+            kind: CallerKind::Person,
+            ..Default::default()
+        };
+        assert_eq!(
+            decide(&s, &person, Op::Read, &sc("agent:a1")),
+            Verdict::Allow
+        );
     }
 
     #[test]
