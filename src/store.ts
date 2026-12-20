@@ -192,7 +192,6 @@ export interface Session {
    *  true, and only at the next spawn. */
   model?: string | null;
   modelTier?: string | null;
-  seedMemory?: string | null;
   effort?: string | null;
   /** The endpoint this session was switched to, as the agent's own provider slug. Absent =
    *  follow the agent's active endpoint, which is every session never switched. */
@@ -242,7 +241,6 @@ export interface SessionTrust {
   localOnly: boolean;
   channels: string[];
   modelTier?: string | null;
-  seedMemory?: string | null;
   effort?: string | null;
 }
 
@@ -3470,7 +3468,6 @@ export const useStore = create<AppState>((set, get) => {
                   localOnly: trust.localOnly,
                   channels: trust.channels,
                   modelTier: trust.modelTier ?? undefined,
-                  seedMemory: trust.seedMemory ?? undefined,
                 }
               : x,
           ),

@@ -146,9 +146,6 @@ pub struct Session {
     /// concrete per-adapter model id by `agent::model_for_tier`.
     #[serde(default)]
     pub model_tier: Option<String>,
-    /// Seeded / "prefixed" memory injected at spawn as an appended system prompt. Phase 5.
-    #[serde(default)]
-    pub seed_memory: Option<String>,
     /// The ENDPOINT this session is on, as the agent's own provider slug
     /// (`custom:conduit-openrouter`, or a first-class name like `openrouter`).
     ///
@@ -303,8 +300,6 @@ pub struct SessionTrust {
     pub channels: Vec<String>,
     #[serde(default)]
     pub model_tier: Option<String>,
-    #[serde(default)]
-    pub seed_memory: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
 }
@@ -2942,7 +2937,6 @@ impl Store {
                 s.local_only = trust.local_only;
                 s.channels = trust.channels;
                 s.model_tier = trust.model_tier;
-                s.seed_memory = trust.seed_memory;
                 s.effort = trust.effort;
                 break;
             }
@@ -3833,6 +3827,14 @@ mod tests {
         let json = r#"{"id":"x","name":"n","useWorktree":false}"#;
         let s: Session = serde_json::from_str(json).unwrap();
         assert_eq!(s.agent, crate::agent::AgentId::Claude);
+    }
+
+    #[test]
+    fn a_state_file_with_seed_memory_still_loads_and_no_longer_writes_it() {
+        let json = r#"{"id":"x","name":"n","useWorktree":false,"seedMemory":"remember this"}"#;
+        let s: Session = serde_json::from_str(json).unwrap();
+        let out = serde_json::to_string(&s).unwrap();
+        assert!(!out.contains("seedMemory"), "{out}");
     }
 
     #[test]

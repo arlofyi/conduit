@@ -67,7 +67,6 @@ export function sensitiveTrust(effort: string | null): {
   localOnly: true;
   channels: string[];
   modelTier: null;
-  seedMemory: null;
   effort: string | null;
 } {
   return {
@@ -76,7 +75,6 @@ export function sensitiveTrust(effort: string | null): {
     localOnly: true,
     channels: [],
     modelTier: null,
-    seedMemory: null,
     effort,
   };
 }

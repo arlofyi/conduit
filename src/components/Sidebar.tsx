@@ -1945,7 +1945,6 @@ function SessionContextMenu() {
               localOnly: false,
               channels: [],
               modelTier: null,
-              seedMemory: null,
               effort: null,
             }
           : {
@@ -1954,7 +1953,6 @@ function SessionContextMenu() {
               localOnly: true,
               channels: menuSession.channels ?? [],
               modelTier: menuSession.modelTier ?? null,
-              seedMemory: menuSession.seedMemory ?? null,
               effort: menuSession.effort ?? null,
             },
       );
@@ -1977,7 +1975,6 @@ function SessionContextMenu() {
         localOnly: menuSession.localOnly ?? false,
         channels,
         modelTier: menuSession.modelTier ?? null,
-        seedMemory: menuSession.seedMemory ?? null,
         effort: menuSession.effort ?? null,
       });
       // Rust reads the switch at spawn, so say when it takes hold, and offer the restart
