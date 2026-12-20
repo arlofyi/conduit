@@ -1442,13 +1442,24 @@ fn access_for(
 }
 
 /// The specs of `memory_record` and `memory_document`. Their numbers come from the
-/// constants in `memory_statement`.
-pub fn record_specs() -> Vec<Value> {
+/// constants in `memory_statement`. `private`: the caller is a private session, whose records
+/// stay in its sealed ledger and are never bundled (memory acceptance finding 5).
+pub fn record_specs(private: bool) -> Vec<Value> {
     use crate::memory_statement::{BODY_MAX_BYTES, CITES_MAX, DOCUMENT_MAX_BYTES, STATEMENT_TYPES};
+    let fate = if private {
+        "It goes into this private session's sealed memory and stays there: nothing of it reaches the project unless the person promotes a record by hand, in their own words."
+    } else {
+        "It goes into this session's own memory; the person decides when the session ends whether it reaches the project."
+    };
+    let doc_fate = if private {
+        "It is kept in this private session's sealed memory; it reaches the project only if the person promotes it by hand."
+    } else {
+        "It is kept as a record; the person decides whether it reaches the project."
+    };
     vec![
         json!({
             "name": "memory_record",
-            "description": format!("Record one thing worth keeping beyond this conversation: a decision, a fact, an open question, a log line or a preference. It goes into this session's own memory; the person decides when the session ends whether it reaches the project. Keep it to one statement (at most {} KB). Never record secrets, credentials or raw transcripts. `type` is one of: {}. Name the files it concerns, relative to the repository (at most {CITES_MAX} files and citations).", BODY_MAX_BYTES / 1024, STATEMENT_TYPES.join(", ")),
+            "description": format!("Record one thing worth keeping beyond this conversation: a decision, a fact, an open question, a log line or a preference. {fate} Keep it to one statement (at most {} KB). Never record secrets, credentials or raw transcripts. `type` is one of: {}. Name the files it concerns, relative to the repository (at most {CITES_MAX} files and citations).", BODY_MAX_BYTES / 1024, STATEMENT_TYPES.join(", ")),
             "inputSchema": { "type": "object", "required": ["type", "body"], "properties": {
                 "type": { "type": "string", "enum": STATEMENT_TYPES },
                 "body": { "type": "string" },
@@ -1460,7 +1471,7 @@ pub fn record_specs() -> Vec<Value> {
         }),
         json!({
             "name": "memory_document",
-            "description": format!("File a document (markdown) in this session's memory: a write-up that should outlive the session, such as a design note or a summary of findings. At most {} KB. It is kept as a record; the person decides whether it reaches the project. It never changes the person's own notes.", DOCUMENT_MAX_BYTES / 1024),
+            "description": format!("File a document (markdown) in this session's memory: a write-up that should outlive the session, such as a design note or a summary of findings. At most {} KB. {doc_fate} It never changes the person's own notes.", DOCUMENT_MAX_BYTES / 1024),
             "inputSchema": { "type": "object", "required": ["name", "text"], "properties": {
                 "name": { "type": "string" },
                 "text": { "type": "string" }
@@ -1479,7 +1490,9 @@ fn names_of(specs: &[Value]) -> Vec<String> {
 /// The record tools a claim is offered: both, or none.
 fn record_tool_names(memory: &crate::memory::Memory, store: &Store, claim: &Claim) -> Vec<String> {
     match docs_caller(claim, store) {
-        Some(who) if crate::memory_statement::may_record(memory, &who) => names_of(&record_specs()),
+        Some(who) if crate::memory_statement::may_record(memory, &who) => {
+            names_of(&record_specs(who.private))
+        }
         _ => Vec::new(),
     }
 }
@@ -1791,7 +1804,8 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
             };
             if let Some(memory) = &ctx.memory {
                 if !record_tool_names(memory, store, &claim).is_empty() {
-                    tools.extend(record_specs());
+                    let private = docs_caller(&claim, store).is_some_and(|who| who.private);
+                    tools.extend(record_specs(private));
                 }
             }
             result_envelope(id, json!({ "tools": tools }))
@@ -3117,5 +3131,26 @@ mod tests {
         assert!(reserved.contains(PORTS.start()) && reserved.contains(PORTS.end()));
         assert!(*PORTS.start() > 8443, "after the hook server");
         assert!(*PORTS.end() < 8455, "before the mobile bridge");
+    }
+
+    #[test]
+    fn a_private_session_is_told_its_records_stay_sealed() {
+        let desc = |private: bool, name: &str| {
+            record_specs(private)
+                .into_iter()
+                .find(|t| t["name"] == name)
+                .unwrap()["description"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        for name in ["memory_record", "memory_document"] {
+            let p = desc(true, name);
+            assert!(p.contains("sealed"), "{p}");
+            assert!(p.contains("promotes"), "{p}");
+            assert!(!p.contains("when the session ends"), "{p}");
+            assert!(!p.contains("decides whether it reaches"), "{p}");
+        }
+        assert!(desc(false, "memory_record").contains("when the session ends"));
     }
 }
