@@ -433,6 +433,22 @@ impl Ledger {
         out
     }
 
+    /// Whether a source document has left the vault: its latest `source.moved` or
+    /// `source.gone` event says gone (memory stage 6).
+    pub fn source_gone(&self, id: &str) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT r.type FROM record r JOIN link k ON k.from_id = r.id
+                 WHERE k.rel = 'source' AND k.to_ref = ?1
+                   AND r.type IN ('source.moved', 'source.gone')
+                 ORDER BY r.seq DESC LIMIT 1",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .map(|t| t == "source.gone")
+            .unwrap_or(false)
+    }
+
     /// The page texts a source document keeps in its text blob (memory stage 6).
     pub fn pages_of(&self, r: &Record) -> Vec<String> {
         if r.kind != "document" || r.type_ != "source" {

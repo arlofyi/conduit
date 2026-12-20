@@ -11,7 +11,7 @@ const DAY_MS: f64 = 86_400_000.0;
 pub fn half_life_days(type_: &str) -> f64 {
     match type_ {
         "ruling" => 730.0,
-        "decision" | "preference" | "document" => 365.0,
+        "decision" | "preference" | "document" | "source" => 365.0,
         "fact" => 180.0,
         "question" => 30.0,
         "log" => 14.0,
@@ -66,6 +66,11 @@ mod tests {
 
     const NOW: i64 = 1_766_000_000_000;
     const DAY: i64 = 86_400_000;
+
+    #[test]
+    fn a_source_document_keeps_as_long_as_a_document() {
+        assert_eq!(half_life_days("source"), half_life_days("document"));
+    }
 
     fn r(type_: &str, age_days: i64, integrity: Integrity) -> RankInput {
         RankInput {

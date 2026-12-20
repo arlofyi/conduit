@@ -367,7 +367,19 @@ fn memory_search(
     }
     let mut out = format!("{SEARCH_QUOTED}\n");
     for h in &hits {
-        let first = crate::memory_render::decision_title(&h.record);
+        let mut first = crate::memory_render::decision_title(&h.record);
+        // A page of a document a person dropped in a vault: its number and its start.
+        if let Some(n) = h.page {
+            let excerpt = h.record.data["pages"]
+                .as_array()
+                .and_then(|p| p.iter().find(|x| x["n"].as_u64() == Some(n as u64)))
+                .and_then(|x| x["excerpt"].as_str())
+                .unwrap_or_default();
+            first = format!("{first}, page {n}: {}", one_line(excerpt));
+        }
+        if h.gone {
+            first.push_str(" (no longer in the vault)");
+        }
         let closed = match h.replaced_at {
             Some(at) => format!(" (replaced on {})", date_of(at)),
             None if h.closed => " (replaced)".to_string(),
@@ -2588,6 +2600,57 @@ mod tests {
         assert_eq!(
             memory_search(&m, &store, &Claim::Session("nobody".into()), "ledger", None),
             Err(NO_VAULT.to_string())
+        );
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_documents_page_is_named_in_a_search_answer_and_so_is_its_absence() {
+        let (m, store, sid, data) = history_world();
+        let pid = store.memory_facts(&sid).unwrap().project_id;
+        let l = m
+            .ledger(&crate::memory_scope::Scope::Project(pid), false)
+            .unwrap();
+        let pages = vec![
+            "intro".to_string(),
+            "the PAGETWOWORD lives here".to_string(),
+        ];
+        let text = l
+            .put_blob(serde_json::to_string(&pages).unwrap().as_bytes())
+            .unwrap();
+        let mut r = crate::memory_record::event_from_hook(
+            "stop",
+            &json!({}),
+            &store.memory_facts(&sid).unwrap(),
+            1_766_000_000_000,
+        )
+        .unwrap();
+        r.kind = "document".into();
+        r.type_ = "source".into();
+        r.body = "Report.pdf".into();
+        r.cites = vec![];
+        r.data = json!({ "name": "Report.pdf", "text": text, "pages": [
+            { "n": 1, "excerpt": "intro" },
+            { "n": 2, "excerpt": "the PAGETWOWORD lives here" },
+        ]});
+        let id = l.append(&r).unwrap();
+        l.index_pages(&id, &pages).unwrap();
+        let claim = Claim::Session(sid.clone());
+        let found = memory_search(&m, &store, &claim, "PAGETWOWORD", None).unwrap();
+        assert!(
+            found.contains("source: Report.pdf, page 2: the PAGETWOWORD lives here\n"),
+            "{found}"
+        );
+        let mut gone = r.clone();
+        gone.kind = "event".into();
+        gone.type_ = "source.gone".into();
+        gone.data = json!({ "paths": ["Report.pdf"] });
+        gone.links = vec![("source".into(), id.clone())];
+        l.append(&gone).unwrap();
+        let found = memory_search(&m, &store, &claim, "PAGETWOWORD", None).unwrap();
+        assert!(
+            found.contains("lives here (no longer in the vault)"),
+            "{found}"
         );
         let _ = fs::remove_dir_all(&data);
     }

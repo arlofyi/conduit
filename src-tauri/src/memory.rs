@@ -57,6 +57,10 @@ pub struct Hit {
     /// When it was replaced or withdrawn, if it was.
     pub replaced_at: Option<i64>,
     pub score: f64,
+    /// The page of a source document the query matched on (memory stage 6).
+    pub page: Option<usize>,
+    /// A source document that is no longer in the vault.
+    pub gone: bool,
 }
 
 pub struct Memory {
@@ -482,7 +486,10 @@ impl Memory {
             let Some(l) = opened else {
                 continue;
             };
-            for (record, relevance) in l.search(query, limit.saturating_mul(3).max(limit)) {
+            for (record, relevance, page) in
+                l.search_pages(query, limit.saturating_mul(3).max(limit))
+            {
+                let gone = record.type_ == "source" && l.source_gone(&record.id);
                 let closed = l.is_closed(&record.id);
                 let score = crate::memory_rank::rank(
                     &crate::memory_rank::RankInput {
@@ -511,6 +518,8 @@ impl Memory {
                     closed,
                     replaced_at,
                     score,
+                    page,
+                    gone,
                 });
             }
         }
@@ -2334,7 +2343,13 @@ pub fn memory_search_person(
             id: h.record.id.clone(),
             kind: h.record.kind.clone(),
             type_: h.record.type_.clone(),
-            title: crate::memory_render::decision_title(&h.record),
+            title: match h.page {
+                Some(n) => format!(
+                    "{}, page {n}",
+                    crate::memory_render::decision_title(&h.record)
+                ),
+                None => crate::memory_render::decision_title(&h.record),
+            },
             at: h.record.recorded_at,
             closed: h.closed,
         })
