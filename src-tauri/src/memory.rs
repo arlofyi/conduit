@@ -64,6 +64,10 @@ pub struct Memory {
     /// Scopes with a render already on its way (`after_change`).
     render_pending: Mutex<std::collections::HashSet<Scope>>,
     namer: Mutex<Option<Namer>>,
+    /// Sessions whose end is recorded and which have done nothing since: a stop in the app
+    /// records the end, then the agent's own end hook arrives as it is killed, and that is
+    /// one end, not two (memory acceptance finding 8).
+    ended: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Memory {
@@ -106,6 +110,7 @@ impl Memory {
             file_maps: Mutex::new(HashMap::new()),
             render_pending: Mutex::new(Default::default()),
             namer: Mutex::new(None),
+            ended: Mutex::new(Default::default()),
         }
     }
 
@@ -507,6 +512,17 @@ impl Memory {
     /// not (a session started by an older build, or an agent that posts for itself) is the
     /// agent's claim, not Conduit's observation: `integrity: agent`, `data.unproved`.
     pub fn record_hook_as(&self, facts: &SessionFacts, verb: &str, body: &Value, keyed: bool) {
+        {
+            let mut ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
+            match verb {
+                "sessionend" if !ended.insert(facts.session_id.clone()) => return,
+                // A turn's end, a failure or a notice is not new work.
+                "sessionend" | "stop" | "stopfailure" | "notification" => {}
+                _ => {
+                    ended.remove(&facts.session_id);
+                }
+            }
+        }
         let Some(mut rec) = event_from_hook(verb, body, facts, now_ms()) else {
             return;
         };
@@ -1725,6 +1741,33 @@ mod tests {
         );
         assert!(!b.contains("SECRET-SUBJECT"), "{b}");
         assert!(!b.contains("secret.rs"), "{b}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn one_stop_writes_one_session_end() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let f = facts("s1", false);
+        let ended = |m: &Memory| {
+            all(&m.ledger(&Scope::Project("p1".into()), false).unwrap())
+                .iter()
+                .filter(|r| r.type_ == "session.ended")
+                .count()
+        };
+        m.record_hook(&f, "sessionstart", &json!({}));
+        m.session_stopped(f.clone());
+        // The agent's own SessionEnd hook arrives as it is killed.
+        m.record_hook(&f, "sessionend", &json!({}));
+        assert_eq!(ended(&m), 1);
+        // Started again: its next end is written.
+        m.record_hook(&f, "sessionstart", &json!({}));
+        m.record_hook(&f, "sessionend", &json!({}));
+        assert_eq!(ended(&m), 2);
+        // A session that resumes work without a start hook still ends again.
+        m.record_hook(&f, "prompt", &json!({}));
+        m.record_hook(&f, "sessionend", &json!({}));
+        assert_eq!(ended(&m), 3);
         let _ = std::fs::remove_dir_all(&d);
     }
 
