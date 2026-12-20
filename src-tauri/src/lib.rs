@@ -466,12 +466,13 @@ fn pty_spawn(
     let fleet_mcp_port = fleet.mcp_port.load(Ordering::SeqCst);
     let wants_fleet_mcp =
         (is_conductor || gets_fleet_mcp) && agent == crate::agent::AgentId::Claude;
-    let system_prompt_file = if is_conductor {
-        crate::fleet::write_persona_file(&session_id, crate::fleet::CONDUCTOR_PERSONA)
+    // The persona; the memory brief joins it in the same file once the docs block is known.
+    let persona: &str = if is_conductor {
+        crate::fleet::CONDUCTOR_PERSONA
     } else if wants_fleet_mcp {
-        crate::fleet::write_persona_file(&session_id, crate::fleet::WORKER_BRIEF_SUFFIX)
+        crate::fleet::WORKER_BRIEF_SUFFIX
     } else {
-        None
+        ""
     };
     // Feature C: a session with its own MCP allowlist gets a GENERATED config (the fleet
     // block, when it has one, merged with exactly the servers it allows) plus
@@ -650,6 +651,16 @@ fn pty_spawn(
         }
         _ => mcp_config_path,
     };
+    // The memory brief (memory spec 6.8): a Claude session that can read its project's memory
+    // starts with it, after its persona, in its one `--append-system-prompt-file`.
+    let brief = (docs_block.is_some() && is_claude_session)
+        .then(|| {
+            let memory = app.try_state::<Arc<memory::Memory>>()?;
+            docs_mcp::brief_for_session(&memory, &store, &session_id)
+        })
+        .flatten();
+    let system_prompt_file =
+        crate::fleet::write_prompt_file(&session_id, &[persona, brief.as_deref().unwrap_or("")]);
     // App plugins: every approved, enabled full-access plugin (`plugin_app::may_run`, none
     // in a no-plugins launch) gives a real Claude session its skills -- the snapshot taken
     // at approval, never the live folder -- and, unless the session is private or has its

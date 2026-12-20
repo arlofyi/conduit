@@ -2145,9 +2145,10 @@ mod tests {
     }
 
     #[test]
-    fn the_conduit_skill_names_the_history_tool() {
+    fn the_conduit_skill_names_every_memory_tool() {
         let skill = include_str!("../resources/conduit-plugin/skills/conduit/SKILL.md");
         assert!(skill.contains(history_spec()["name"].as_str().unwrap()));
+        assert!(skill.contains(brief_spec()["name"].as_str().unwrap()));
         assert!(skill.contains(SERVER_NAME));
     }
 
