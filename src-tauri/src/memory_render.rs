@@ -121,8 +121,16 @@ pub fn person_text(line: &str) -> String {
         }
     }
     let mut t = t.to_string();
+    // ` ([evidence](conduit:record/<id>) <date>)`: only that span goes; words after it stay.
     if let Some(i) = t.find(" ([evidence](") {
-        t.truncate(i);
+        let after = &t[i + " ([evidence](".len()..];
+        let end = after
+            .find(')')
+            .and_then(|j| after[j + 1..].find(')').map(|k| j + 1 + k + 1));
+        t = match end {
+            Some(e) => format!("{}{}", &t[..i], &after[e..]),
+            None => t[..i].to_string(),
+        };
     }
     let t = t.replace(" (your ruling)", "");
     // [[target|shown]] and [[target]].
@@ -1238,6 +1246,11 @@ mod tests {
             "see Plan B and docs"
         );
         assert_eq!(person_text("  1. plain   words  "), "plain words");
+        // Words typed after the evidence link are the person's too.
+        assert_eq!(
+            person_text("- [[Decisions/A|Ship Friday]] ([evidence](conduit:record/x) 2026-12-20) unless QA finds a blocker"),
+            "Ship Friday unless QA finds a blocker"
+        );
     }
 
     #[cfg(unix)]
