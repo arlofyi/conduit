@@ -72,6 +72,7 @@ mod memory_access;
 mod memory_brief;
 mod memory_index;
 mod memory_propose;
+mod memory_rank;
 mod memory_record;
 mod memory_render;
 mod memory_scope;
