@@ -4939,6 +4939,27 @@ mod tests {
     }
 
     #[test]
+    fn a_build_that_knows_nothing_of_isolation_still_reads_the_file() {
+        // `main` (d980430) has neither field; serde ignores keys it does not know as long as
+        // the structs never refuse unknown keys, a serde attribute this source must never gain.
+        let src = include_str!("store.rs");
+        let needle = ["deny", "unknown", "fields"].join("_");
+        assert!(!src.contains(&needle));
+        let mut s = sess("a");
+        s.isolated = true;
+        s.kept_private = true;
+        let mut v = serde_json::to_value(&s).unwrap();
+        v["someFutureField"] = serde_json::json!(true);
+        let back: Session = serde_json::from_value(v).unwrap();
+        assert!(back.isolated);
+        let t: SessionTrust =
+            serde_json::from_value(serde_json::json!({"silo": true, "isolated": true})).unwrap();
+        assert_eq!(t.isolated, Some(true));
+        let old: SessionTrust = serde_json::from_value(serde_json::json!({"silo": true})).unwrap();
+        assert_eq!(old.isolated, None, "an older caller keeps the stored value");
+    }
+
+    #[test]
     fn isolated_is_absent_when_off_and_round_trips_when_on() {
         let old: Session =
             serde_json::from_value(serde_json::json!({"id": "a", "name": "a"})).unwrap();
