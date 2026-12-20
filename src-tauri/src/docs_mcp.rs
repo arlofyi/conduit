@@ -277,6 +277,48 @@ pub fn history_spec() -> Value {
     })
 }
 
+pub fn brief_spec() -> Value {
+    json!({
+        "name": "memory_brief",
+        "description": "Conduit's short brief for this session: the project's decisions in force, what changed since this session last ran, and how to use memory. Call it once at the start of a task.",
+        "inputSchema": { "type": "object", "properties": {} }
+    })
+}
+
+/// The brief a session reads (memory spec 6.8), or None for a session that may not read its
+/// project's memory (`history_offered`). The spawn and the `memory_brief` tool both use it.
+pub fn brief_for_session(
+    memory: &crate::memory::Memory,
+    store: &Store,
+    session_id: &str,
+) -> Option<String> {
+    use crate::memory_scope::Scope;
+    if !history_offered(memory, store, session_id) {
+        return None;
+    }
+    let caller = memory_caller(store, session_id)?;
+    let facts = store.memory_facts(session_id)?;
+    let words: Vec<String> = crate::memory_access::readable(&memory.settings(), &caller)
+        .into_iter()
+        .map(|scope| match scope {
+            Scope::Session(_) => "this session".to_string(),
+            Scope::Project(id) => match memory.project_name(&id) {
+                Some(n) => format!("project {}", crate::memory_record::one_line(&n, 80)),
+                None => "this project".to_string(),
+            },
+            Scope::Profile(_) => "your profile".to_string(),
+            Scope::Global => "global".to_string(),
+        })
+        .collect();
+    let can_record = docs_caller(&Claim::Session(session_id.to_string()), store)
+        .is_some_and(|who| crate::memory_statement::may_record(memory, &who));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Some(memory.brief_for(&facts, &words, can_record, now))
+}
+
 /// What a coding session is offered: the vault tools at its level (or, with no vault and no
 /// history, the read tools, which each answer that there is no vault), plus `memory_history`
 /// when its project's memory is on.
@@ -288,6 +330,7 @@ pub fn session_tools(vault_level: Option<Level>, history: bool) -> Vec<Value> {
     };
     if history {
         tools.push(history_spec());
+        tools.push(brief_spec());
     }
     tools
 }
@@ -1712,7 +1755,9 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             let who = format!("{claim:?}");
             let history = match (&claim, &ctx.memory) {
-                (Claim::Session(sid), Some(memory)) if name == "memory_history" => {
+                (Claim::Session(sid), Some(memory))
+                    if name == "memory_history" || name == "memory_brief" =>
+                {
                     Some((sid.clone(), memory.clone()))
                 }
                 _ => None,
@@ -1723,6 +1768,16 @@ fn handle_request(mut request: Request, ctx: &Ctx) {
                         format!("Too many calls: at most {CALLS_PER_MINUTE} a minute. Wait, then go on."),
                     ),
                     Some(memory) => call_record_tool(memory, store, &claim, name, &args),
+                    None => Err(NO_VAULT.to_string()),
+                }
+            } else if name == "memory_brief" {
+                match &history {
+                    Some(_) if !limiter.allow(&who, CALLS_PER_MINUTE, Instant::now()) => Err(
+                        format!("Too many calls: at most {CALLS_PER_MINUTE} a minute. Wait, then go on."),
+                    ),
+                    Some((sid, memory)) => {
+                        brief_for_session(memory, store, sid).ok_or_else(|| NO_VAULT.to_string())
+                    }
                     None => Err(NO_VAULT.to_string()),
                 }
             } else if name == "memory_history" {
@@ -2021,6 +2076,17 @@ mod tests {
         (m, store, s.id, data)
     }
 
+    #[test]
+    fn the_brief_tool_answers_with_history_and_no_vault_otherwise() {
+        let (m, store, sid, data) = history_world();
+        let brief = brief_for_session(&m, &store, &sid).unwrap();
+        assert!(brief.starts_with("# Conduit memory — "), "{brief}");
+        assert!(brief.contains("this session"), "{brief}");
+        assert!(brief.trim_end().ends_with(MEMORY_PRECEDENCE));
+        assert!(brief_for_session(&m, &store, "no-such-session").is_none());
+        let _ = fs::remove_dir_all(&data);
+    }
+
     fn edit_of(path: &str) -> Value {
         json!({"tool_name": "Edit", "tool_input": {"file_path": path}})
     }
@@ -2115,7 +2181,10 @@ mod tests {
                 .map(|t| t["name"].as_str().unwrap().to_string())
                 .collect()
         };
-        assert_eq!(names(session_tools(None, true)), vec!["memory_history"]);
+        assert_eq!(
+            names(session_tools(None, true)),
+            vec!["memory_history", "memory_brief"]
+        );
         let with_vault = names(session_tools(Some(Level::Write), true));
         assert!(with_vault.contains(&"vault_read".to_string()));
         assert!(with_vault.contains(&"memory_history".to_string()));

@@ -69,6 +69,7 @@ mod machines;
 mod machines_mcp;
 mod memory;
 mod memory_access;
+mod memory_brief;
 mod memory_propose;
 mod memory_record;
 mod memory_render;
@@ -5376,7 +5377,13 @@ mod endpoint_tests {
     fn private_session(store: &Arc<Store>, agent: AgentId) -> String {
         let p = store.add_project("/tmp/consent".into(), None);
         let s = store
-            .add_session(&p.id, "s".into(), false, agent, crate::store::SessionRole::Worker)
+            .add_session(
+                &p.id,
+                "s".into(),
+                false,
+                agent,
+                crate::store::SessionRole::Worker,
+            )
             .unwrap();
         store.set_session_trust(
             &s.id,

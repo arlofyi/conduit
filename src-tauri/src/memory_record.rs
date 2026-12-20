@@ -30,14 +30,19 @@ pub struct SessionFacts {
 /// The most characters a string from a hook body keeps (a model name, a subagent id).
 pub const HOOK_TEXT_MAX: usize = 64;
 
-/// One short line: control characters become spaces, then cut to `HOOK_TEXT_MAX`.
-fn clamp(s: &str) -> String {
+/// One short line: control characters become spaces, then cut to `max` characters.
+pub fn one_line(s: &str, max: usize) -> String {
     s.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
-        .take(HOOK_TEXT_MAX)
+        .take(max)
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+/// `one_line` at `HOOK_TEXT_MAX`.
+fn clamp(s: &str) -> String {
+    one_line(s, HOOK_TEXT_MAX)
 }
 
 /// Tools whose call changes a file.

@@ -3903,14 +3903,29 @@ mod tests {
     fn start_reasons_follow_the_agent_and_the_endpoint() {
         use crate::agent::AgentId::*;
         use StartReason::*;
-        assert_eq!(private_start_reasons(Claude, true, true, false, false), vec![CloudModel]);
+        assert_eq!(
+            private_start_reasons(Claude, true, true, false, false),
+            vec![CloudModel]
+        );
         assert!(private_start_reasons(Claude, false, false, false, false).is_empty());
         assert!(private_start_reasons(Claude, true, true, true, false).is_empty());
         assert!(private_start_reasons(OpenCode, true, true, false, true).is_empty());
-        assert_eq!(private_start_reasons(OpenCode, true, true, false, false), vec![CloudModel]);
-        assert_eq!(private_start_reasons(Hermes, true, true, false, true), vec![OwnMemory]);
-        assert_eq!(private_start_reasons(Hermes, false, true, false, false), vec![OwnMemory]);
-        assert_eq!(private_start_reasons(Codex, true, true, false, true), vec![CloudModel]);
+        assert_eq!(
+            private_start_reasons(OpenCode, true, true, false, false),
+            vec![CloudModel]
+        );
+        assert_eq!(
+            private_start_reasons(Hermes, true, true, false, true),
+            vec![OwnMemory]
+        );
+        assert_eq!(
+            private_start_reasons(Hermes, false, true, false, false),
+            vec![OwnMemory]
+        );
+        assert_eq!(
+            private_start_reasons(Codex, true, true, false, true),
+            vec![CloudModel]
+        );
         assert_eq!(
             private_start_reasons(Gemini, true, true, false, false),
             vec![CloudModel, OwnMemory]
@@ -3923,7 +3938,13 @@ mod tests {
         let store = Store::for_test(&dir);
         let p = store.add_project("/tmp/p".into(), None);
         let s = store
-            .add_session(&p.id, "s".into(), false, crate::agent::AgentId::Claude, SessionRole::Worker)
+            .add_session(
+                &p.id,
+                "s".into(),
+                false,
+                crate::agent::AgentId::Claude,
+                SessionRole::Worker,
+            )
             .unwrap();
         let private = SessionTrust {
             local_only: true,

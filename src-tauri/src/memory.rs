@@ -20,7 +20,9 @@ use serde_json::{json, Value};
 use crate::memory_record::{event_from_hook, parse_commits_with_files, Commit, SessionFacts};
 use crate::memory_scope::Scope;
 use crate::memory_settings::{MemorySettings, SettingsFile};
-use crate::memory_store::{Cite, Class, Integrity, Ledger, NewRecord, Origin, Privacy};
+use crate::memory_store::{
+    Cite, Class, Integrity, Ledger, NewRecord, Origin, Privacy, Query, Record,
+};
 
 /// Texts larger than this are recorded by hash only (memory spec 6.4).
 pub const BLOB_MAX_BYTES: usize = 1024 * 1024;
@@ -318,8 +320,115 @@ impl Memory {
         }
     }
 
+    /// The brief this session starts with (memory spec 6.8, `memory_brief`). `scopes` are the
+    /// words for what it can read; the caller decides whether it may read at all. Reads the
+    /// project ledger's SHARED records only, and a private session's own sealed records:
+    /// never another session's sealed work.
+    pub fn brief_for(
+        &self,
+        facts: &SessionFacts,
+        scopes: &[String],
+        can_record: bool,
+        now: i64,
+    ) -> String {
+        use crate::memory_brief::{build, BriefInput, BriefLine};
+        use crate::memory_record::one_line;
+        use crate::memory_render::date_of;
+        let list = |l: &Ledger, types: &[&str]| -> Vec<Record> {
+            l.list(&Query {
+                types: types.iter().map(|t| t.to_string()).collect(),
+                limit: 2000,
+                ..Default::default()
+            })
+        };
+        let project = self.ledger(&Scope::Project(facts.project_id.clone()), false);
+        let own = self.session_ledger(facts);
+        let since = own.as_ref().and_then(|l| {
+            list(l, &["session.ended"])
+                .into_iter()
+                .filter(|r| r.origin.id.as_deref() == Some(facts.session_id.as_str()))
+                .map(|r| r.recorded_at)
+                .max()
+        });
+        let start = since.unwrap_or(now - 3 * 86_400_000);
+        // Shared project records, then the private session's own sealed ones.
+        let mut sources: Vec<(Arc<Ledger>, bool)> = Vec::new();
+        if let Some(p) = &project {
+            sources.push((p.clone(), false));
+        }
+        if facts.private {
+            if let Some(o) = &own {
+                sources.push((o.clone(), true));
+            }
+        }
+        let usable = |r: &Record, sealed_own: bool| {
+            if sealed_own {
+                r.origin.id.as_deref() == Some(facts.session_id.as_str())
+            } else {
+                r.privacy == crate::memory_store::Privacy::Shared
+            }
+        };
+        let mut decisions: Vec<(i64, BriefLine)> = Vec::new();
+        let mut commits: Vec<(i64, BriefLine)> = Vec::new();
+        let mut files: Vec<(i64, String)> = Vec::new();
+        for (l, sealed_own) in &sources {
+            if !sealed_own {
+                for r in list(l, &["decision", "ruling"]) {
+                    if r.kind == "statement" && usable(&r, false) && !l.is_closed(&r.id) {
+                        let first = r.body.lines().next().unwrap_or("");
+                        decisions.push((
+                            r.recorded_at,
+                            BriefLine {
+                                date: date_of(r.recorded_at),
+                                text: one_line(first, 160),
+                            },
+                        ));
+                    }
+                }
+            }
+            for r in list(l, &["commit.made"]) {
+                if r.recorded_at > start && usable(&r, *sealed_own) {
+                    commits.push((
+                        r.recorded_at,
+                        BriefLine {
+                            date: date_of(r.recorded_at),
+                            text: one_line(&r.body, 120),
+                        },
+                    ));
+                }
+            }
+            for r in list(l, &["file.edited"]) {
+                if r.recorded_at > start && usable(&r, *sealed_own) {
+                    for c in &r.cites {
+                        if let Some(p) = &c.file_path {
+                            files.push((r.recorded_at, one_line(p, 160)));
+                        }
+                    }
+                }
+            }
+        }
+        decisions.sort_by_key(|a| std::cmp::Reverse(a.0));
+        commits.sort_by_key(|a| std::cmp::Reverse(a.0));
+        files.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let mut seen = std::collections::HashSet::new();
+        let files: Vec<String> = files
+            .into_iter()
+            .map(|(_, p)| p)
+            .filter(|p| seen.insert(p.clone()))
+            .collect();
+        build(&BriefInput {
+            date: date_of(now),
+            scopes: scopes.to_vec(),
+            decisions: decisions.into_iter().map(|(_, d)| d).collect(),
+            since: since.map(date_of),
+            commits: commits.into_iter().map(|(_, c)| c).collect(),
+            files,
+            can_record,
+        })
+    }
+
     /// Where a session's own events go: its project's ledger, or its sealed one.
-    fn session_ledger(&self, facts: &SessionFacts) -> Option<Arc<Ledger>> {
+    pub(crate) fn session_ledger(&self, facts: &SessionFacts) -> Option<Arc<Ledger>> {
         if facts.private {
             self.ledger(&Scope::Session(facts.session_id.clone()), true)
         } else {
@@ -1406,7 +1515,7 @@ mod tests {
     use super::*;
     use crate::memory_record::test_abs;
     use crate::memory_record::Commit;
-    use crate::memory_store::{Integrity, Query, Record};
+    use crate::memory_store::Integrity;
     use serde_json::json;
 
     fn tmp() -> PathBuf {
@@ -1437,6 +1546,114 @@ mod tests {
             limit: 1000,
             ..Default::default()
         })
+    }
+
+    fn statement_at(type_: &str, body: &str, at: i64) -> NewRecord {
+        let mut r =
+            crate::memory_record::event_from_hook("stop", &json!({}), &facts("s1", false), at)
+                .unwrap();
+        r.kind = "statement".into();
+        r.type_ = type_.into();
+        r.body = body.into();
+        r
+    }
+
+    fn event_at(f: &SessionFacts, type_: &str, body: &str, at: i64) -> NewRecord {
+        let mut r = crate::memory_record::event_from_hook("stop", &json!({}), f, at).unwrap();
+        r.type_ = type_.into();
+        r.body = body.into();
+        r
+    }
+
+    const DAY: i64 = 86_400_000;
+    const NOW: i64 = 1_766_000_000_000;
+
+    #[test]
+    fn a_closed_decision_is_not_in_the_brief() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let l = m.ledger(&Scope::Project("p1".into()), false).unwrap();
+        let old = l
+            .append(&statement_at("decision", "Use tabs", NOW - 2 * DAY))
+            .unwrap();
+        let mut new = statement_at("decision", "Use spaces", NOW - DAY);
+        new.supersedes = Some(old);
+        l.append(&new).unwrap();
+        let b = m.brief_for(&facts("s1", false), &["this session".into()], true, NOW);
+        assert!(b.contains("Use spaces"), "{b}");
+        assert!(!b.contains("Use tabs"), "{b}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_shared_sessions_brief_holds_nothing_sealed() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let secret = facts("s9", true);
+        m.record_hook(&secret, "sessionstart", &json!({}));
+        m.record_hook(
+            &secret,
+            "tooluse",
+            &edit(&test_abs("/home/u/app/secret.rs")),
+        );
+        m.record_commits(
+            &secret,
+            &[Commit {
+                id: "c0ffee".into(),
+                subject: "SECRET-SUBJECT".into(),
+                files: vec!["secret.rs".into()],
+            }],
+        );
+        // The private session reads its own work.
+        let own = m.brief_for(&secret, &["this session".into()], false, now_ms());
+        assert!(own.contains("SECRET-SUBJECT"), "{own}");
+        assert!(own.contains("secret.rs"), "{own}");
+        m.record_hook(&secret, "sessionend", &json!({}));
+        let b = m.brief_for(
+            &facts("s1", false),
+            &["this session".into()],
+            true,
+            now_ms(),
+        );
+        assert!(!b.contains("SECRET-SUBJECT"), "{b}");
+        assert!(!b.contains("secret.rs"), "{b}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_brief_counts_from_the_last_time_this_session_ended() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let f = facts("s1", false);
+        let l = m.ledger(&Scope::Project("p1".into()), false).unwrap();
+        l.append(&event_at(
+            &f,
+            "commit.made",
+            "before the end",
+            NOW - 3 * DAY,
+        ))
+        .unwrap();
+        l.append(&event_at(&f, "session.ended", "", NOW - 2 * DAY))
+            .unwrap();
+        l.append(&event_at(
+            &facts("s2", false),
+            "session.ended",
+            "",
+            NOW - DAY / 2,
+        ))
+        .unwrap();
+        l.append(&event_at(
+            &facts("s2", false),
+            "commit.made",
+            "after the end",
+            NOW - DAY,
+        ))
+        .unwrap();
+        let b = m.brief_for(&f, &["this session".into()], true, NOW);
+        assert!(b.contains("after the end"), "{b}");
+        assert!(!b.contains("before the end"), "{b}");
+        assert!(b.contains("## Since this session last ran ("), "{b}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
