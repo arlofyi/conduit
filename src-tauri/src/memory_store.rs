@@ -217,6 +217,22 @@ pub struct Ledger {
     conn: Mutex<Connection>,
 }
 
+/// The most a ledger's write-ahead log may hold on disk between checkpoints (memory
+/// acceptance finding 6: a log never shrank, 118 MB of logs for 3.5 MB of ledgers).
+pub const WAL_MAX_BYTES: u64 = 1024 * 1024;
+/// Pages written before SQLite checkpoints by itself (its default is 1,000, about 4 MB).
+const WAL_AUTOCHECKPOINT_PAGES: i64 = 200;
+/// What the log is cut back to after a checkpoint.
+const WAL_KEEP_BYTES: i64 = 256 * 1024;
+
+impl Drop for Ledger {
+    fn drop(&mut self) {
+        let _ = self
+            .conn()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
 impl Ledger {
     pub fn open(dir: &Path) -> Result<Ledger, String> {
         private_dir(dir).map_err(|e| e.to_string())?;
@@ -237,6 +253,12 @@ impl Ledger {
             .map_err(|e| e.to_string())?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| e.to_string())?;
+        conn.pragma_update(None, "wal_autocheckpoint", WAL_AUTOCHECKPOINT_PAGES)
+            .map_err(|e| e.to_string())?;
+        conn.pragma_update(None, "journal_size_limit", WAL_KEEP_BYTES)
+            .map_err(|e| e.to_string())?;
+        // A log left large by an older build, or by a crash, is cut back now.
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
         Ok(Ledger {
             dir: dir.to_path_buf(),
@@ -707,6 +729,41 @@ mod tests {
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&dir.join("blobs").join(&h[..2]).join(&h)), 0o600);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_write_ahead_log_stays_small() {
+        let dir = tmp();
+        let wal = dir.join("ledger.db-wal");
+        let size = |p: &Path| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        {
+            let l = Ledger::open(&dir).unwrap();
+            let big = "x".repeat(2000);
+            for i in 0..3000 {
+                l.append(&event(&format!("{i}{big}"))).unwrap();
+            }
+            assert!(size(&wal) < WAL_MAX_BYTES, "wal {} bytes", size(&wal));
+        }
+        // Closed: nothing is left in the log.
+        assert_eq!(size(&wal), 0, "a closed ledger truncates its log");
+        // A large log left by an older build is truncated when the ledger opens.
+        {
+            let c = Connection::open(dir.join("ledger.db")).unwrap();
+            c.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+            for i in 0..2000 {
+                c.execute(
+                    "INSERT INTO record (id, kind, type, body, data, privacy, class, integrity, origin_kind, recorded_at) VALUES (?1, 'event', 'x', ?2, '{}', 'shared', 'found', 'system', 'conduit', 1)",
+                    rusqlite::params![format!("old-{i}"), "y".repeat(2000)],
+                )
+                .unwrap();
+            }
+            assert!(size(&wal) > WAL_MAX_BYTES);
+            std::mem::forget(c);
+        }
+        let l = Ledger::open(&dir).unwrap();
+        assert!(size(&wal) < WAL_MAX_BYTES, "wal {} bytes", size(&wal));
+        drop(l);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
