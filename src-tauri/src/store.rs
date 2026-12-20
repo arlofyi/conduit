@@ -3196,6 +3196,8 @@ impl Store {
                     .unwrap_or_default(),
                 private,
                 isolated: s.isolated,
+                transcript: None,
+                conversation_id: None,
                 parent_session: s.parent_session_id.clone(),
                 private_shares_checkout,
             })

@@ -75,6 +75,8 @@ pub struct Memory {
     /// Scopes with a render already on its way (`after_change`).
     render_pending: Mutex<std::collections::HashSet<Scope>>,
     namer: Mutex<Option<Namer>>,
+    /// Per session, how much of its transcript is copied (`memory/mirror.json`).
+    mirrors: Mutex<Option<HashMap<String, crate::memory_mirror::Cursor>>>,
     /// Sessions whose end is recorded and which have done nothing since: a stop in the app
     /// records the end, then the agent's own end hook arrives as it is killed, and that is
     /// one end, not two (memory acceptance finding 8).
@@ -122,6 +124,7 @@ impl Memory {
             render_pending: Mutex::new(Default::default()),
             namer: Mutex::new(None),
             ended: Mutex::new(Default::default()),
+            mirrors: Mutex::new(None),
         }
     }
 
@@ -238,9 +241,76 @@ impl Memory {
         &self.data_dir
     }
 
+    /// Whether the session has ever been private: it has a sealed compartment. Such a session
+    /// is never mirrored into a shared folder nor consolidated, whatever it is now (stage 4
+    /// builder check 2): its transcript holds what it said while private.
+    pub fn ever_private(&self, session_id: &str) -> bool {
+        Scope::Session(session_id.to_string())
+            .dir_name()
+            .is_some_and(|d| {
+                self.data_dir
+                    .join("memory")
+                    .join("private")
+                    .join(d)
+                    .exists()
+            })
+    }
+
+    /// Where a session's transcript copy lives: its compartment when private, its own
+    /// shared scope folder otherwise, none for a session that was ever private.
+    pub fn mirror_path(&self, facts: &SessionFacts) -> Option<PathBuf> {
+        let dir = Scope::Session(facts.session_id.clone()).dir_name()?;
+        let mem = self.data_dir.join("memory");
+        if facts.private {
+            Some(mem.join("private").join(dir).join("transcript.jsonl"))
+        } else if self.ever_private(&facts.session_id) {
+            None
+        } else {
+            Some(mem.join("scopes").join(dir).join("transcript.jsonl"))
+        }
+    }
+
+    /// Copy what is new in the session's transcript into its mirror (`memory_mirror`).
+    pub fn mirror(&self, facts: &SessionFacts) {
+        let (Some(src), Some(conv), Some(dst)) = (
+            facts.transcript.as_deref(),
+            facts.conversation_id.as_deref(),
+            self.mirror_path(facts),
+        ) else {
+            return;
+        };
+        let file = self.data_dir.join("memory").join("mirror.json");
+        let mut guard = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+        let cursors = guard.get_or_insert_with(|| {
+            std::fs::read(&file)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        });
+        match crate::memory_mirror::save(
+            std::path::Path::new(src),
+            &dst,
+            conv,
+            cursors.get(&facts.session_id),
+        ) {
+            Ok(c) => {
+                cursors.insert(facts.session_id.clone(), c);
+                if let Ok(bytes) = serde_json::to_vec(&*cursors) {
+                    let _ = crate::machines::write_private(&file, &bytes, 0o600);
+                }
+            }
+            Err(e) => crate::diag::warn_once(
+                "memory-mirror",
+                "memory",
+                format!("a transcript could not be copied: {}", e.kind()),
+            ),
+        }
+    }
+
     /// A session was stopped in the app: its end is recorded and its records are bundled
     /// for its project, as when the agent reports its own end.
     pub fn session_stopped(self: &Arc<Self>, facts: SessionFacts) {
+        self.mirror(&facts);
         self.record_hook_as(&facts, "sessionend", &json!({}), true);
         crate::memory_propose::bundle_on_end(self, &facts);
         self.scan_soon(facts);
@@ -645,6 +715,9 @@ impl Memory {
     /// runs on its own thread, never the hook worker.
     pub fn on_hook(self: &Arc<Self>, facts: SessionFacts, verb: &str, body: &Value, keyed: bool) {
         self.record_hook_as(&facts, verb, body, keyed);
+        if matches!(verb, "stop" | "sessionend") {
+            self.mirror(&facts);
+        }
         if verb == "sessionend" {
             crate::memory_propose::bundle_on_end(self, &facts);
         }
@@ -1764,6 +1837,8 @@ mod tests {
             parent_session: None,
             private_shares_checkout: false,
             isolated: false,
+            transcript: None,
+            conversation_id: None,
         }
     }
 
@@ -1876,6 +1951,37 @@ mod tests {
         }
         m.record_hook(&f, "sessionend", &json!({}));
         assert_eq!(size(), 0, "a session's end empties its ledger's log");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_turn_end_copies_the_transcript_into_the_sessions_own_folder_only_while_never_private() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let src = d.join("conv.jsonl");
+        std::fs::write(&src, "{\"type\":\"user\"}\n").unwrap();
+        let mut f = facts("s1", false);
+        f.transcript = Some(src.to_string_lossy().into_owned());
+        f.conversation_id = Some("conv".into());
+        m.on_hook(f.clone(), "stop", &json!({}), true);
+        let shared = d.join("memory/scopes/session-s1/transcript.jsonl");
+        assert_eq!(
+            std::fs::read(&shared).unwrap(),
+            std::fs::read(&src).unwrap()
+        );
+        // A private session's copy is in its compartment.
+        let mut p = facts("s2", true);
+        p.transcript = f.transcript.clone();
+        p.conversation_id = Some("conv".into());
+        m.on_hook(p.clone(), "stop", &json!({}), true);
+        assert!(d
+            .join("memory/private/session-s2/transcript.jsonl")
+            .exists());
+        // Made shared later: never copied into a shared folder.
+        p.private = false;
+        m.on_hook(p, "stop", &json!({}), true);
+        assert!(!d.join("memory/scopes/session-s2/transcript.jsonl").exists());
+        assert!(m.ever_private("s2"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

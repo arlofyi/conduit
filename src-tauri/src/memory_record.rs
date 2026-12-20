@@ -27,6 +27,11 @@ pub struct SessionFacts {
     pub private_shares_checkout: bool,
     /// An isolated session (memory addendum 1.4): its brief reads its own scope only.
     pub isolated: bool,
+    /// Its Claude transcript, resolved from Conduit's own store (`pty::with_transcript`),
+    /// never from a hook body. None for other agents or before the file exists.
+    pub transcript: Option<String>,
+    /// The conversation that transcript is (`store.claude_conversation_id`).
+    pub conversation_id: Option<String>,
 }
 
 /// The most characters a string from a hook body keeps (a model name, a subagent id).
@@ -381,6 +386,8 @@ mod tests {
             parent_session: None,
             private_shares_checkout: false,
             isolated: false,
+            transcript: None,
+            conversation_id: None,
         }
     }
 

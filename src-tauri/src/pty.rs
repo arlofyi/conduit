@@ -1799,6 +1799,22 @@ pub(crate) fn transcript_exists(session_id: &str, projects_dir: &Path) -> bool {
         .any(|entry| entry.path().join(&file).exists())
 }
 
+/// `facts` with its Claude transcript filled in from the store (memory stage 4's mirror).
+/// Only for a Claude session; never from anything a hook body says.
+pub(crate) fn with_transcript(
+    store: &crate::store::Store,
+    mut facts: crate::memory_record::SessionFacts,
+) -> crate::memory_record::SessionFacts {
+    if facts.agent == "claude" {
+        let conversation = store.claude_conversation_id(&facts.session_id);
+        facts.transcript = session_projects_dir(store, &facts.session_id)
+            .and_then(|dir| transcript_path(&conversation, &dir))
+            .map(|p| p.to_string_lossy().into_owned());
+        facts.conversation_id = Some(conversation);
+    }
+    facts
+}
+
 /// Path to `<session_id>.jsonl` under whichever project-slug dir holds it. None if absent.
 pub(crate) fn transcript_path(session_id: &str, projects_dir: &Path) -> Option<PathBuf> {
     let file = format!("{session_id}.jsonl");

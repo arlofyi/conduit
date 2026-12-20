@@ -595,6 +595,13 @@ pub fn start(
                 app.try_state::<Arc<crate::memory::Memory>>(),
                 store.memory_facts(&session),
             ) {
+                // A turn's or a session's end copies its transcript (memory stage 4): the
+                // path comes from the store, never from this body.
+                let facts = if matches!(event.as_str(), "stop" | "sessionend") {
+                    crate::pty::with_transcript(&store, facts)
+                } else {
+                    facts
+                };
                 memory.on_hook(facts, &event, &parsed, keyed);
             }
 

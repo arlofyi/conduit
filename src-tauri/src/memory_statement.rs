@@ -326,6 +326,8 @@ mod tests {
             parent_session: None,
             private_shares_checkout: false,
             isolated: false,
+            transcript: None,
+            conversation_id: None,
         }
     }
 

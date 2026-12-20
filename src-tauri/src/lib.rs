@@ -71,6 +71,7 @@ mod memory;
 mod memory_access;
 mod memory_brief;
 mod memory_index;
+mod memory_mirror;
 mod memory_propose;
 mod memory_rank;
 mod memory_record;
@@ -3760,7 +3761,12 @@ pub(crate) fn retire_session(
 
 /// Every way a session ends in the app (stop, idle stop, delete) tells memory once.
 fn memory_session_ending(store: &Store, session_id: &str) {
-    if let (Some(memory), Some(facts)) = (memory::installed(), store.memory_facts(session_id)) {
+    if let (Some(memory), Some(facts)) = (
+        memory::installed(),
+        store
+            .memory_facts(session_id)
+            .map(|f| crate::pty::with_transcript(store, f)),
+    ) {
         memory.session_stopped(facts);
     }
 }
