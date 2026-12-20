@@ -539,6 +539,45 @@ work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineD
   pass only the active profile's scopes.
 - Stage-2 APIs that nothing calls yet carry `#[allow(dead_code)]` with a note; remove the
   attribute when the caller lands.
+- **Stage 3: every agent** (`docs/superpowers/plans/2026-12-20-memory-stage-3-every-agent.md`).
+  The docs server reaches a session that can read anything (`docs_block`) by agent: Claude
+  `--mcp-config`; Codex `-c mcp_servers.conduit-docs.url=<url without key>` plus
+  `bearer_token_env_var=CONDUIT_DOCS_KEY` (`agent::codex_memory_overrides`; the server takes
+  a session's key as `Authorization: Bearer`, `admit_with`); OpenCode `mcp."conduit-docs"`
+  in `OPENCODE_CONFIG_CONTENT` (`agent::inject_docs`, merged with fleet, never replaced);
+  Hermes `mcp_servers.conduit-docs` in its 0600 overlay (not yet seen working: owner's live
+  check); Command Code its Conduit-made worktree's `.mcp.json` and an `AGENTS.md` line.
+  Antigravity, Gemini and Conduit Code get nothing: no measured way (`src/memoryAgents.ts`).
+- **The brief** (`memory_brief.rs`, pure; `Memory::brief_for`; `docs_mcp::brief_for_session`):
+  at most `BRIEF_MAX_BYTES`, dated, decisions in force, what changed since the session last
+  ended (else the last 3 days), how to use memory, then the quoting line and
+  `MEMORY_PRECEDENCE`. Shared records only, plus a private session's own sealed ones
+  (`a_shared_sessions_brief_holds_nothing_sealed`). Claude gets it after its persona in its
+  one `--append-system-prompt-file` (`fleet::write_prompt_file`, 0600); OpenCode as an
+  `instructions` file (`brief-<id>.md`); every agent with the server as `memory_brief`.
+- **A private session waits for the person's yes** when it is local only on an agent with no
+  local endpoint, or its agent keeps a memory Conduit cannot switch off (Hermes, Gemini,
+  Antigravity, Command Code): `store::private_start_reasons`, `lib.rs spawn_start_reasons`.
+  `pty_spawn` marks it stopped and returns `CLOUD_CONSENT_NEEDED`; the window asks
+  (`src/cloudConsent.ts`, `CloudConsentDialog`); the yes is `Session.cloud_consent`, cleared
+  when the session is marked private again. A process kept alive in tmux is not gated. The
+  headless starter does not retry it (`sessionStart.retriesAfter`).
+- **Claude's read denies** (`memory_access::read_denies`, pure; `lib.rs claude_read_denies`
+  reads the folder lists from disk): other scopes' memory, every private compartment but its
+  own (all of `memory/private` for a shared session), attached vaults it may not read,
+  other private sessions' worktrees and Claude transcript folders, `history.jsonl`,
+  `room-transcripts`, agy conversations, Codex and Hermes session stores when such a private
+  session exists. Written as `Read(//path/**)` only into `session-settings-<id>.json`
+  (`hooks::write_session_settings`): measured, Claude ignores `Glob(path)`/`Grep(path)` deny
+  rules and matches `Read` rules against a shell command's paths. Not containment.
+- **Edits for agents other than Claude and Command Code are read from the session's folder**
+  (`Memory::scan_files`, after each commit scan; baseline at spawn): `file.edited` with
+  `data.observed: "worktree"`, `sharedCheckout` without a worktree, Conduit's own folders
+  and `.claude/worktrees` left out (`memory_record::IGNORED_DIRS`).
+- **Per-session agent settings ride a 0600 env file** (`pty::agent_secret_env`,
+  `session-env-<id>.sh`), sourced then removed by the script: the docs key, OpenCode's
+  config and key, Hermes' overlay folder and keys. `cmd.env` carries them only without
+  tmux: a value set on the tmux client stayed on the server for every later session.
 
 ## Where Docs lives
 
@@ -1704,7 +1743,7 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
   token (`ClientMsg`) hand-write `Debug` and print them as `<redacted>`; the rest never derive it.
 - **What leaves the Mac is a whitelist.** The `projects` frame is built by `bridge_view.rs`
   (`projects_view`) field by field, never by serializing `Project`/`Session` (those carry
-  `seedMemory`, account ids, paths). Add a field there deliberately, and to the key-list test.
+  account ids, paths). Add a field there deliberately, and to the key-list test.
 - **Accounts reach the phone as opaque refs, never ids** (`phone_accounts.rs`). The `projects`
   frame carries `accounts` (ref = one-way hash, label, agents, per-agent usage key), each
   session's `accountRef` (its own pin) + `accountLabel` (what it runs on), and each project's
@@ -3358,7 +3397,8 @@ for the active project. Conduit never writes that database — continuity owns e
   every session in it. It rides the export line; `cmd.env` gets it only when the spawn is
   NOT under tmux (`private_client_env`), because a tmux server keeps the environment of the
   client that started it and would hand the switch to every later session. Not yet checked
-  in a running session (owner's live check, memory build run file).
+  in a running session (owner's live check, memory build run file). A private Codex session
+  runs with Codex's memories off (`agent::codex_memory_overrides`).
 - Design: `docs/superpowers/specs/2026-08-14-continuity-panels-design.md`.
 
 ## Where the Continuity view lives

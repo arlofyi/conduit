@@ -5,6 +5,29 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — memory reaches more agents.** Codex, OpenCode, Hermes and Command Code sessions
+  (Command Code in its own worktree) can now read and record memory as Claude sessions do.
+  Settings, Memory says which agents are reached and which are not yet.
+- **Added — a short memory brief at the start of a session.** A session that can read its
+  project's memory starts with the decisions in force and what changed since it last ran,
+  and can ask for the brief again at any time.
+- **Added — Conduit records what every agent edits.** Files an agent changes are recorded
+  for every agent, not only Claude, by looking at the session's folder when a turn ends.
+- **Changed — a private session asks before it starts when its agent cannot keep it
+  private.** If a session is marked local only but its agent has no local model, or its
+  agent keeps a memory Conduit cannot switch off, Conduit asks once for that session before
+  starting it.
+- **Changed — Claude sessions cannot read other memory or other private sessions' files.**
+  Their file tools are kept out of memory they may not read, other private sessions'
+  folders and conversations, and Conduit's copies of chats. The shell can still read files;
+  this keeps them out of the tools.
+- **Changed — a private Codex session has Codex's own memory switched off.**
+- **Fixed — per-session settings for OpenCode and Hermes now reach every session.** With
+  sessions kept alive, a later session could get the first session's endpoint settings or
+  none. Keys no longer appear in the session's command line.
+- **Removed — the unused "seed memory" field on sessions.** No screen set it and nothing
+  read it.
+
 - **Added — PDF, Word and Excel files open in Docs.** Read them in place; "Open in default
   app" hands them to your own app. Nothing in them is fetched from the internet.
 - **Added — CSV files open as a grid you can edit.** Only the cells you change are written,
