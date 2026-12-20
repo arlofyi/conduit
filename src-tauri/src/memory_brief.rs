@@ -73,6 +73,7 @@ fn render(i: &BriefInput, decisions: usize, commits: usize, files: usize) -> Str
         "- memory_history(path): who changed a file and which commits did, before you change it.\n",
     );
     b.push_str("- vault_search and vault_read: the notes you can read.\n");
+    b.push_str("- memory_search(query): what memory holds on it, best first.\n");
     if i.can_record {
         b.push_str("- memory_record: one decision, fact, question or preference worth keeping, naming its files. memory_document: a longer write-up. The person decides what reaches the project. Never record secrets, credentials or raw transcripts.\n");
     }

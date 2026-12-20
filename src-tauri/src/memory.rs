@@ -46,6 +46,17 @@ pub struct Namer {
 /// A name by id, or None.
 pub type NameOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// One `Memory::search` result.
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub scope: Scope,
+    pub record: Record,
+    pub closed: bool,
+    /// When it was replaced or withdrawn, if it was.
+    pub replaced_at: Option<i64>,
+    pub score: f64,
+}
+
 pub struct Memory {
     data_dir: PathBuf,
     settings: SettingsFile,
@@ -290,6 +301,63 @@ impl Memory {
         })?;
         self.after_change(scope.clone());
         Ok(())
+    }
+
+    /// Remembered records matching `query` that `caller` may read (`memory_access::readable`,
+    /// asked first, so nothing is ranked or counted beyond it), best first by
+    /// `memory_rank::rank`. `scope`: only that one, and only if it is readable; otherwise
+    /// nothing, as for a scope that does not exist (addendum 1.6).
+    pub fn search(
+        &self,
+        caller: &crate::memory_access::Caller,
+        query: &str,
+        scope: Option<&Scope>,
+        limit: usize,
+    ) -> Vec<Hit> {
+        let now = now_ms();
+        let mut hits: Vec<Hit> = Vec::new();
+        for s in crate::memory_access::readable(&self.settings(), caller) {
+            if scope.is_some_and(|want| *want != s) {
+                continue;
+            }
+            let sealed = crate::memory_access::sealed_for(caller, &s);
+            let Some(l) = self.ledger(&s, sealed) else {
+                continue;
+            };
+            for (record, relevance) in l.search(query, limit.saturating_mul(3).max(limit)) {
+                let closed = l.is_closed(&record.id);
+                let score = crate::memory_rank::rank(
+                    &crate::memory_rank::RankInput {
+                        relevance,
+                        type_: record.type_.clone(),
+                        closed,
+                        integrity: record.integrity,
+                        recorded_at: record.recorded_at,
+                        confirmations: l.confirmations(&record.id),
+                    },
+                    now,
+                );
+                let replaced_at = if closed {
+                    match l.closed_by(&record.id) {
+                        Some(crate::memory_store::Closer::Record(c)) => Some(c.recorded_at),
+                        Some(crate::memory_store::Closer::Purged(t)) => Some(t.purged_at),
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                hits.push(Hit {
+                    scope: s.clone(),
+                    record,
+                    closed,
+                    replaced_at,
+                    score,
+                });
+            }
+        }
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        hits.truncate(limit);
+        hits
     }
 
     /// Conduit started the session's program: whatever it does next is new work, so its next
@@ -1847,6 +1915,106 @@ mod tests {
             5,
             "a second stop with no start between is the same end"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn caller(id: &str) -> crate::memory_access::Caller {
+        crate::memory_access::Caller {
+            place: crate::memory_scope::Place {
+                session_id: Some(id.into()),
+                project_id: Some("p1".into()),
+                profile_id: None,
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn search_reads_only_what_the_caller_may_read_and_ranks_closed_last() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let project = m.ledger(&Scope::Project("p1".into()), false).unwrap();
+        let old = project
+            .append(&statement_at(
+                "decision",
+                "Store the ledger in Postgres",
+                NOW - DAY,
+            ))
+            .unwrap();
+        let mut new = statement_at("decision", "Store the ledger in SQLite", NOW);
+        new.supersedes = Some(old.clone());
+        let new_id = project.append(&new).unwrap();
+        m.ledger(&Scope::Project("p2".into()), false)
+            .unwrap()
+            .append(&statement_at(
+                "decision",
+                "Store the ledger OTHERPROJECT",
+                NOW,
+            ))
+            .unwrap();
+        m.ledger(&Scope::Session("s9".into()), true)
+            .unwrap()
+            .append(&statement_at("fact", "ledger SEALEDCANARY", NOW))
+            .unwrap();
+        let hits = m.search(&caller("s1"), "ledger", None, 10);
+        let ids: Vec<&str> = hits.iter().map(|h| h.record.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![new_id.as_str(), old.as_str()],
+            "closed ranks last"
+        );
+        assert!(hits[1].closed);
+        // Another project's and a sealed compartment's words find nothing.
+        assert!(m.search(&caller("s1"), "OTHERPROJECT", None, 10).is_empty());
+        assert!(m.search(&caller("s1"), "SEALEDCANARY", None, 10).is_empty());
+        // A scope it may not read answers as an empty one.
+        assert!(m
+            .search(
+                &caller("s1"),
+                "ledger",
+                Some(&Scope::Project("p2".into())),
+                10
+            )
+            .is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn search_holds_isolation_and_the_private_group() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        m.ledger(&Scope::Project("p1".into()), false)
+            .unwrap()
+            .append(&statement_at("fact", "WORD shared project", NOW))
+            .unwrap();
+        m.ledger(&Scope::Session("iso".into()), false)
+            .unwrap()
+            .append(&statement_at("fact", "WORD own record", NOW))
+            .unwrap();
+        m.ledger(&Scope::Session("w1".into()), true)
+            .unwrap()
+            .append(&statement_at("fact", "WORD worker result", NOW))
+            .unwrap();
+        let mut iso = caller("iso");
+        iso.isolated = true;
+        let found: Vec<String> = m
+            .search(&iso, "WORD", None, 10)
+            .into_iter()
+            .map(|h| h.record.body)
+            .collect();
+        assert_eq!(found, vec!["WORD own record".to_string()]);
+        let mut conductor = caller("c");
+        conductor.private = true;
+        conductor.children = vec![crate::memory_access::Child {
+            id: "w1".into(),
+            sealed: true,
+        }];
+        assert!(m
+            .search(&conductor, "worker", None, 10)
+            .iter()
+            .any(|h| h.record.body == "WORD worker result"));
+        // A sibling (no children) does not.
+        assert!(m.search(&caller("w2"), "worker", None, 10).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

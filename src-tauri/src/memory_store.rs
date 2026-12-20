@@ -243,7 +243,7 @@ pub struct Ledger {
 /// What closed a record (`Ledger::closed_by`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Closer {
-    Record(Record),
+    Record(Box<Record>),
     /// The record that closed it was purged; only its tombstone is left.
     Purged(Tombstone),
 }
@@ -409,7 +409,7 @@ impl Ledger {
             .ok()
             .flatten();
         if let Some(c) = closer.and_then(|c| self.get(&c)) {
-            return Some(Closer::Record(c));
+            return Some(Closer::Record(Box::new(c)));
         }
         self.conn()
             .query_row(
@@ -430,7 +430,22 @@ impl Ledger {
             .map(Closer::Purged)
     }
 
-    /// Whether `id` names a purged record.
+    /// How many times a person confirmed `id` in this ledger: `promotion.accepted` and
+    /// `review.kept` records that settle or carry it (memory spec 6.11).
+    pub fn confirmations(&self, id: &str) -> u32 {
+        self.conn()
+            .query_row(
+                "SELECT COUNT(DISTINCT link.from_id) FROM link JOIN record r ON r.id = link.from_id
+                 WHERE link.to_ref = ?1 AND link.rel IN ('carries', 'settles')
+                   AND r.type IN ('promotion.accepted', 'review.kept')",
+                [id],
+                |r| r.get::<_, u32>(0),
+            )
+            .unwrap_or(0)
+    }
+
+    /// Whether `id` names a purged record (a `supersedes` that names one reads "purged").
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_purged(&self, id: &str) -> bool {
         self.conn()
             .query_row(
