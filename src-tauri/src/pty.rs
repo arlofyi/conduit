@@ -925,10 +925,14 @@ impl PtyManager {
         if !shell_only {
             cmd.env("CONDUIT_SESSION_ID", &session_id);
             cmd.env("CONDUIT_HOOK_PORT", hook_port.to_string());
-            cmd.env(
-                "CONDUIT_HOOK_KEY",
-                crate::url_key::key(crate::url_key::HOOK, &session_id),
-            );
+            // Under tmux the env file carries the key: a value set on the tmux client stays in
+            // the server's environment for every later session.
+            if !tmux_wrapped {
+                cmd.env(
+                    "CONDUIT_HOOK_KEY",
+                    crate::url_key::key(crate::url_key::HOOK, &session_id),
+                );
+            }
             // IDE announce. On Windows this is the real delivery path (no tmux). On
             // POSIX it only reaches the tmux CLIENT — the copy that matters rides
             // build_script's export line — but setting it here too keeps the direct
@@ -2351,10 +2355,9 @@ fn build_script(
         )
     };
     format!(
-        "export CONDUIT_SESSION_ID={sid} CONDUIT_HOOK_PORT={port} CONDUIT_HOOK_KEY={key} CONDUIT_HOOK_ENDPOINT={endpoint}{relay}{ide}; cd {dir} && {invocation}; exec {shell} -i -l",
-        // The session's proof to the hook server that a post is its own (`hooks.rs`,
-        // `hook_post_admitted`). Hex, so it needs no quoting.
-        key = crate::url_key::key(crate::url_key::HOOK, session_id),
+        "export CONDUIT_SESSION_ID={sid} CONDUIT_HOOK_PORT={port} CONDUIT_HOOK_ENDPOINT={endpoint}{relay}{ide}; cd {dir} && {invocation}; exec {shell} -i -l",
+        // The hook key is NOT here: this line is visible in `ps` to every account. It rides
+        // the session's env file (`agent_secret_env`).
         sid = shell_quote(session_id),
         port = port,
         // The hook command SOURCES this file before posting, and the file's port wins over
@@ -2446,7 +2449,7 @@ fn private_session_env(agent: crate::agent::AgentId, private: bool) -> Vec<(Stri
 }
 
 /// Per-session values that must reach the agent but not the command line or the tmux
-/// server (memory stage 3): the docs key (Codex), OpenCode's config and endpoint key, and
+/// server (memory stage 3): the hook key (every agent), the docs key (Codex), OpenCode's config and endpoint key, and
 /// Hermes' overlay folder and keys. On POSIX they ride a 0600 file the script sources
 /// (`write_env_file`); `cmd.env` carries them only where there is no tmux server to keep
 /// one session's values for every later one.
@@ -2458,7 +2461,13 @@ fn agent_secret_env(
     opencode: Option<&crate::agent::OpenCodeSpawnConfig>,
     hermes: Option<&crate::hermes::HermesSpawnConfig>,
 ) -> Vec<(String, String)> {
-    let mut env = memory_env(agent, docs, session_id);
+    // The session's proof to the hook server that a post is its own (`hooks.rs`,
+    // `hook_post_admitted`). Never on the command line (memory acceptance finding 2).
+    let mut env = vec![(
+        "CONDUIT_HOOK_KEY".to_string(),
+        crate::url_key::key(crate::url_key::HOOK, session_id),
+    )];
+    env.extend(memory_env(agent, docs, session_id));
     if let Some(oc) = opencode {
         env.push(("OPENCODE_CONFIG_CONTENT".into(), oc.config_json.clone()));
         if let Some(key) = &oc.api_key {
@@ -2525,7 +2534,7 @@ fn env_delivery(
         None => {
             crate::diag::warn(
                 "spawn",
-                "the session's env file could not be written; its endpoint settings and memory key are left out",
+                "the session's env file could not be written; its hook key, endpoint settings and memory key are left out",
             );
             String::new()
         }
@@ -2819,6 +2828,7 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "CONDUIT_HOOK_KEY",
                 crate::agent::CODEX_DOCS_KEY_ENV,
                 "OPENCODE_CONFIG_CONTENT",
                 "CONDUIT_OC_APIKEY",
@@ -2827,7 +2837,14 @@ mod tests {
                 "CONDUIT_HERMES_KEY_X",
             ]
         );
-        assert!(agent_secret_env(AgentId::Claude, false, "s1", None, None).is_empty());
+        // Every agent session gets its hook key here, and only here.
+        assert_eq!(
+            agent_secret_env(AgentId::Claude, false, "s1", None, None),
+            vec![(
+                "CONDUIT_HOOK_KEY".to_string(),
+                crate::url_key::key(crate::url_key::HOOK, "s1")
+            )]
+        );
     }
 
     #[test]
@@ -3314,9 +3331,12 @@ mod tests {
         // Conduit instance hands its sessions that instance's hook port.
         let endpoint = shell_quote(&crate::hooks::endpoint_file_path().to_string_lossy());
         assert!(script.contains(&format!(
-            "CONDUIT_HOOK_PORT=7777 CONDUIT_HOOK_KEY={key} CONDUIT_HOOK_ENDPOINT={endpoint}",
-            key = crate::url_key::key(crate::url_key::HOOK, "sid-1")
+            "CONDUIT_HOOK_PORT=7777 CONDUIT_HOOK_ENDPOINT={endpoint}"
         )));
+        // The hook key is a secret: it rides the session's env file, never the command line
+        // every account can list (memory acceptance finding 2).
+        assert!(!script.contains("CONDUIT_HOOK_KEY"), "{script}");
+        assert!(!script.contains(&crate::url_key::key(crate::url_key::HOOK, "sid-1")));
         assert!(script.contains("claude --session-id 'sid-1' || claude"));
         assert!(script.contains("cd '/repo' &&"));
         // No IDE announce → neither env var appears anywhere.
@@ -3410,9 +3430,8 @@ mod tests {
         );
         let endpoint = shell_quote(&crate::hooks::endpoint_file_path().to_string_lossy());
         assert!(script.contains(&format!(
-            "export CONDUIT_SESSION_ID='sid-1' CONDUIT_HOOK_PORT=7777 CONDUIT_HOOK_KEY={key} \
-             CONDUIT_HOOK_ENDPOINT={endpoint} CLAUDE_CODE_SSE_PORT=61234 ENABLE_IDE_INTEGRATION=true;",
-            key = crate::url_key::key(crate::url_key::HOOK, "sid-1")
+            "export CONDUIT_SESSION_ID='sid-1' CONDUIT_HOOK_PORT=7777 \
+             CONDUIT_HOOK_ENDPOINT={endpoint} CLAUDE_CODE_SSE_PORT=61234 ENABLE_IDE_INTEGRATION=true;"
         )));
     }
 

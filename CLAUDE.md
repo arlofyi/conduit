@@ -4449,8 +4449,9 @@ now wants proof that the caller can read this user's data directory.
   its fleet tools until its session is restarted.
 - **`/hook` refuses any request with `Origin`** like every other route on that server, and
   a session proves its posts with a key: `CONDUIT_HOOK_KEY` =
-  `url_key::key(HOOK, session id)`, exported beside `CONDUIT_SESSION_ID` (the export line
-  AND `cmd.env`) and sent as `&key=`. A session id is not a secret (it is in the agent's
+  `url_key::key(HOOK, session id)`, delivered in the session's 0600 env file
+  (`pty::agent_secret_env`, sourced then removed by the script; `cmd.env` only without tmux),
+  never on the export line, which `ps` shows to every account, and sent as `&key=`. A session id is not a secret (it is in the agent's
   command line, which every user can list). The rule is `hooks::hook_post_admitted`: a keyed
   post is taken; an unkeyed one never carries `result` or `note` and never sets the
   conversation a session resumes; and once a session has shown its key in this run, an
