@@ -3340,7 +3340,7 @@ fn spawn_start_reasons(store: &Arc<Store>, session_id: &str) -> Vec<crate::store
         agent,
         local_only,
         private,
-        store.session_cloud_consent(session_id),
+        &store.session_start_consent(session_id),
         local_endpoint,
     )
 }
@@ -3507,7 +3507,13 @@ fn session_start_reasons(
 /// its own memory. Kept on the session until it is marked private again.
 #[tauri::command]
 fn session_allow_cloud(session_id: String, store: State<Arc<Store>>) {
-    store.set_session_cloud_consent(&session_id, true);
+    allow_start(&store, &session_id);
+}
+
+/// The person's yes covers the reasons asked about now, and only those.
+fn allow_start(store: &Arc<Store>, session_id: &str) {
+    let reasons = spawn_start_reasons(store, session_id);
+    store.add_session_start_consent(session_id, &reasons);
 }
 
 fn session_endpoint(
@@ -5641,8 +5647,33 @@ mod endpoint_tests {
     fn a_local_only_claude_session_after_consent_starts() {
         let store = store_with_pool();
         let id = private_session(&store, AgentId::Claude);
-        store.set_session_cloud_consent(&id, true);
+        allow_start(&store, &id);
         assert!(spawn_start_reasons(&store, &id).is_empty());
+    }
+
+    #[test]
+    fn a_yes_to_one_reason_does_not_cover_a_new_one() {
+        let store = store_with_pool();
+        store.set_provider_settings(
+            AgentId::Hermes,
+            ep("ollama", "http://127.0.0.1:11434/v1", "qwen3:30b-a3b"),
+        );
+        let id = private_session(&store, AgentId::Hermes);
+        assert_eq!(
+            spawn_start_reasons(&store, &id),
+            vec![crate::store::StartReason::OwnMemory]
+        );
+        allow_start(&store, &id);
+        assert!(spawn_start_reasons(&store, &id).is_empty());
+        // Hermes moves to a cloud endpoint: that is a new reason, asked again.
+        store.set_provider_settings(
+            AgentId::Hermes,
+            ep("openrouter", "https://openrouter.ai/api/v1", "openai/gpt-5"),
+        );
+        assert_eq!(
+            spawn_start_reasons(&store, &id),
+            vec![crate::store::StartReason::CloudModel]
+        );
     }
 
     #[test]

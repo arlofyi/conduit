@@ -132,12 +132,14 @@ pub struct Session {
     /// the local-OpenCode feature; Phase 1 enforces "no cloud MCP" + remote-stream suppression.
     #[serde(default)]
     pub local_only: bool,
-    /// The person said yes to starting this private session although its agent sends work
-    /// to a cloud model or keeps a memory Conduit cannot switch off (`private_start_reasons`).
+    /// The reasons (`StartReason::wire`) the person said yes to when starting this private
+    /// session (`private_start_reasons`). A reason not in the list is asked again, so a yes
+    /// about the agent's own memory does not cover a later move to a cloud model. Strings,
+    /// not the enum, so an unknown value can never make `state.json` fail to parse.
     /// Forgotten when the session is marked private again (`set_session_trust`). Absent when
-    /// false, so an older build reads the file.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub cloud_consent: bool,
+    /// empty, so an older build reads the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_consent: Vec<String>,
     /// Named collaboration channels this session belongs to. Reserved for the Phase 3 policy
     /// editor; not yet consulted by `can_read` / `can_inject`.
     #[serde(default)]
@@ -324,6 +326,16 @@ pub enum StartReason {
     OwnMemory,
 }
 
+impl StartReason {
+    /// The name stored in `Session::start_consent` (the same as its JSON spelling).
+    pub fn wire(self) -> &'static str {
+        match self {
+            StartReason::CloudModel => "cloudModel",
+            StartReason::OwnMemory => "ownMemory",
+        }
+    }
+}
+
 /// Why a private session (`silo || local_only`) must ask the person before it starts; empty
 /// when it may start. `local_endpoint` is whether the agent runs on a local endpoint
 /// Conduit configures (OpenCode and Hermes only).
@@ -331,11 +343,11 @@ pub fn private_start_reasons(
     agent: crate::agent::AgentId,
     local_only: bool,
     private: bool,
-    consented: bool,
+    consented: &[String],
     local_endpoint: bool,
 ) -> Vec<StartReason> {
     use crate::agent::AgentId::*;
-    if consented || !private {
+    if !private {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -345,6 +357,7 @@ pub fn private_start_reasons(
     if matches!(agent, Hermes | Gemini | Antigravity | CommandCode) {
         out.push(StartReason::OwnMemory);
     }
+    out.retain(|r| !consented.iter().any(|c| c == r.wire()));
     out
 }
 
@@ -2978,7 +2991,7 @@ impl Store {
             if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
                 let was_private = s.silo || s.local_only;
                 if !was_private && (trust.silo || trust.local_only) {
-                    s.cloud_consent = false;
+                    s.start_consent.clear();
                 }
                 s.clearance = trust.clearance;
                 s.silo = trust.silo;
@@ -3039,22 +3052,28 @@ impl Store {
 
     /// Whether a session is marked local-only (trust boundaries). With private mode on or off this makes the
     /// OpenCode spawner pin the injected local provider as the ONLY enabled provider.
-    /// Whether the person allowed this private session to start (`cloud_consent`).
-    pub fn session_cloud_consent(&self, session_id: &str) -> bool {
+    /// The reasons the person allowed this private session to start for (`start_consent`).
+    pub fn session_start_consent(&self, session_id: &str) -> Vec<String> {
         self.projects
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .flat_map(|p| &p.sessions)
             .find(|s| s.id == session_id)
-            .is_some_and(|s| s.cloud_consent)
+            .map(|s| s.start_consent.clone())
+            .unwrap_or_default()
     }
 
-    pub fn set_session_cloud_consent(&self, session_id: &str, yes: bool) {
+    /// Add the person's yes to `reasons` for this session.
+    pub fn add_session_start_consent(&self, session_id: &str, reasons: &[StartReason]) {
         let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
         for p in projects.iter_mut() {
             if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
-                s.cloud_consent = yes;
+                for r in reasons {
+                    if !s.start_consent.iter().any(|c| c == r.wire()) {
+                        s.start_consent.push(r.wire().to_string());
+                    }
+                }
                 break;
             }
         }
@@ -3903,32 +3922,38 @@ mod tests {
     fn start_reasons_follow_the_agent_and_the_endpoint() {
         use crate::agent::AgentId::*;
         use StartReason::*;
+        let none: &[String] = &[];
+        let cloud = ["cloudModel".to_string()];
         assert_eq!(
-            private_start_reasons(Claude, true, true, false, false),
+            private_start_reasons(Claude, true, true, none, false),
             vec![CloudModel]
         );
-        assert!(private_start_reasons(Claude, false, false, false, false).is_empty());
-        assert!(private_start_reasons(Claude, true, true, true, false).is_empty());
-        assert!(private_start_reasons(OpenCode, true, true, false, true).is_empty());
+        assert!(private_start_reasons(Claude, false, false, none, false).is_empty());
+        assert!(private_start_reasons(Claude, true, true, &cloud, false).is_empty());
+        assert!(private_start_reasons(OpenCode, true, true, none, true).is_empty());
         assert_eq!(
-            private_start_reasons(OpenCode, true, true, false, false),
+            private_start_reasons(OpenCode, true, true, none, false),
             vec![CloudModel]
         );
         assert_eq!(
-            private_start_reasons(Hermes, true, true, false, true),
+            private_start_reasons(Hermes, true, true, none, true),
             vec![OwnMemory]
         );
         assert_eq!(
-            private_start_reasons(Hermes, false, true, false, false),
+            private_start_reasons(Hermes, false, true, none, false),
             vec![OwnMemory]
         );
         assert_eq!(
-            private_start_reasons(Codex, true, true, false, true),
+            private_start_reasons(Codex, true, true, none, true),
             vec![CloudModel]
         );
         assert_eq!(
-            private_start_reasons(Gemini, true, true, false, false),
+            private_start_reasons(Gemini, true, true, none, false),
             vec![CloudModel, OwnMemory]
+        );
+        assert_eq!(
+            private_start_reasons(Gemini, true, true, &cloud, false),
+            vec![OwnMemory]
         );
     }
 
@@ -3952,25 +3977,32 @@ mod tests {
             ..Default::default()
         };
         store.set_session_trust(&s.id, private.clone());
-        store.set_session_cloud_consent(&s.id, true);
+        store.add_session_start_consent(&s.id, &[StartReason::CloudModel]);
         store.set_session_trust(&s.id, private.clone());
-        assert!(store.session_cloud_consent(&s.id));
+        assert_eq!(store.session_start_consent(&s.id), vec!["cloudModel"]);
         store.set_session_trust(&s.id, SessionTrust::default());
         store.set_session_trust(&s.id, private);
-        assert!(!store.session_cloud_consent(&s.id));
+        assert!(store.session_start_consent(&s.id).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn cloud_consent_round_trips_and_is_absent_when_false() {
+    fn start_consent_round_trips_and_is_absent_when_empty() {
         let json = r#"{"id":"x","name":"n","useWorktree":false}"#;
         let mut s: Session = serde_json::from_str(json).unwrap();
-        assert!(!serde_json::to_string(&s).unwrap().contains("cloudConsent"));
-        s.cloud_consent = true;
+        assert!(!serde_json::to_string(&s).unwrap().contains("startConsent"));
+        s.start_consent = vec!["cloudModel".into(), "somethingNew".into()];
         let out = serde_json::to_string(&s).unwrap();
-        assert!(out.contains("\"cloudConsent\":true"), "{out}");
+        assert!(
+            out.contains("\"startConsent\":[\"cloudModel\",\"somethingNew\"]"),
+            "{out}"
+        );
         let back: Session = serde_json::from_str(&out).unwrap();
-        assert!(back.cloud_consent);
+        assert_eq!(
+            back.start_consent.len(),
+            2,
+            "an unknown reason still parses"
+        );
     }
 
     #[test]
