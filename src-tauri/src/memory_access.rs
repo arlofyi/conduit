@@ -214,6 +214,15 @@ pub fn read_denies(i: &DenyInput) -> Denied {
     } else {
         out.push(format!("{}/private", i.memory_root.trim_end_matches('/')));
     }
+    // Every terminal snapshot: a private session's is its screen (memory acceptance finding
+    // 1), and a session marked private later had others' settings written before it was.
+    // Nothing a session works with lives there; its own snapshot is replayed by Conduit.
+    if let Some(data) = std::path::Path::new(i.memory_root.trim_end_matches('/')).parent() {
+        out.push(format!(
+            "{}/scrollback",
+            data.to_string_lossy().trim_end_matches('/')
+        ));
+    }
     // A vault inside the session's own folder is part of the repository it works in: the
     // memory rule keeps it out of the docs tools, but denying it would deny the repository.
     out.extend(
@@ -292,6 +301,9 @@ mod tests {
         );
         assert!(d.contains(&"/home/u/.claude/projects/-repo--claude-worktrees-s9".to_string()));
         assert!(d.contains(&"/home/u/.claude/history.jsonl".to_string()));
+        // Every terminal snapshot, whoever's, and whenever its session became private.
+        assert!(d.contains(&"/d/scrollback".to_string()), "{d:?}");
+        assert!(deny(true, chain_of_s1()).contains(&"/d/scrollback".to_string()));
     }
 
     #[test]

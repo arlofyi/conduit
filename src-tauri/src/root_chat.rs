@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -272,6 +272,7 @@ pub fn send_turn(
     // Conduit's copies of every room's transcript. A room may have read a private session,
     // and these file tools have no path limit, so no room may read the copies.
     denied_paths.push(mirror_dir.to_string_lossy().into_owned());
+    denied_paths.extend(conduit_private_dirs(&crate::store::data_dir()));
     let denied_files = private.files;
     // Scratch + shared memory exist before the child looks for them; the memory index
     // is injected fresh each spawn, so a write from any chat is visible to all on
@@ -1056,6 +1057,19 @@ pub struct PrivateDenies {
 /// `todos/` and `history.jsonl`; under each agy home its `conversations/`. Never all of a
 /// config root (skills live there), never a path that CONTAINS an in-scope project (a deny
 /// would win over it too), never an empty path, and each path once.
+/// Folders in Conduit's data folder that hold private sessions' text and that no chat may
+/// read with its file tools: every terminal snapshot (a private session's screen; memory
+/// acceptance finding 1) and every sealed memory compartment.
+pub fn conduit_private_dirs(data_dir: &Path) -> Vec<String> {
+    [
+        data_dir.join("scrollback"),
+        data_dir.join("memory").join("private"),
+    ]
+    .iter()
+    .map(|p| p.to_string_lossy().into_owned())
+    .collect()
+}
+
 pub fn private_read_denies(
     projects: &[crate::store::Project],
     claude_roots: &[PathBuf],
@@ -1397,6 +1411,17 @@ mod tests {
         let d = Dirs::under(std::path::Path::new("/data"), "x");
         let cmd = build_command("x", false, "c", &d, None, &["/other/proj".to_string()]);
         assert!(cmd.contains("Read(//other/proj/**)"));
+    }
+
+    #[test]
+    fn every_chat_is_denied_terminal_snapshots_and_sealed_memory() {
+        let d = conduit_private_dirs(std::path::Path::new("/data"));
+        let norm: Vec<String> = d.iter().map(|p| p.replace('\\', "/")).collect();
+        assert!(norm.contains(&"/data/scrollback".to_string()), "{norm:?}");
+        assert!(
+            norm.contains(&"/data/memory/private".to_string()),
+            "{norm:?}"
+        );
     }
 
     #[test]
