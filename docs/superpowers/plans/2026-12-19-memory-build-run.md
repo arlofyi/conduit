@@ -6,8 +6,8 @@ the work and holds its state. The design decides what is built; each stage's pla
 Read this file first. Read it again after every compaction, usage-limit stop or restart, then read the ledger of the
 plan in hand. Trust this file, the ledger and `git log` over what you remember.
 
-- **Repository:** `/mnt/Samsung_SSD/WORK/CODE Backup/CODE/Arlo.fyi/conduit`. If your working directory is any other
-  folder, stop and say so. The stage 0 session was started in the wrong folder once.
+- **Repository:** the `conduit` checkout this file is in. If your working directory is any other folder, stop and
+  say so. The stage 0 session was started in the wrong folder once.
 - **Design:** `docs/superpowers/specs/2026-12-19-memory-ledger-and-tiered-vaults-design.md`, approved by the owner on
   2026-12-19. Do not reopen its decisions.
 - **Rules of the codebase:** `CLAUDE.md` in the repository root.
@@ -87,8 +87,8 @@ stage 3); whether the vendored Open Graph Memory moves onto the ledger (section 
 
 ## The acceptance run and the owner's answers, 2026-12-20
 
-The acceptance run of stages 0, 1, 2, 3 and 5 is reported in
-`/mnt/Samsung_SSD/WORK/CODE Backup/CODE/Arlo.fyi/docs/reports/2026-12-20-conduit-memory-acceptance/results.md`. Its
+The acceptance run of stages 0, 1, 2, 3 and 5 is reported in the workspace's
+`docs/reports/2026-12-20-conduit-memory-acceptance/results.md`, outside this repository. Its
 findings 1 to 8, and the start question's default button, are fixed on `fix/memory-acceptance` (stage 3a above). The
 owner answered on 2026-12-20:
 
@@ -143,7 +143,7 @@ Rulings on two findings the owner left to the builder:
 - Do not stop between tasks or stages to ask whether to go on.
 - At the end, and whenever you stop, report per stage: branch, commits, check results, rulings, deferred minors, and
   the "Needs the owner" list. Then add a short entry as the last section of
-  `/mnt/Samsung_SSD/WORK/CODE Backup/CODE/Arlo.fyi/docs/context.md` and correct its "Last updated" line.
+  the workspace's `docs/context.md`, outside this repository, and correct its "Last updated" line.
 
 ## When to stop and ask
 
@@ -199,4 +199,4 @@ Each plan ends with `## As built`, written when its stage's final review is clea
 | 3a | Re-test after the acceptance fixes | The tester re-runs P2, W10, R3, R7, P7, P8, P11 and W4 with the owner at the laptop, plus the window checks the locked screen stopped. |
 | 3 | Claude sign-in | The installed `claude` warns its sign-in ends between 2026-12-25 and 2026-12-28. Run `claude auth login` before then. |
 | all | Root disk | It filled during the stage 1 build (167 MB free); the build cache was trimmed. Keep an eye on free space. |
-| all | Not decided | Who else builds this, and whether Uzair has seen the design. |
+| all | Not decided | Who else builds this, and who else reviews the design. |
