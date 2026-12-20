@@ -1,3 +1,4 @@
+import { ISOLATED_NEEDS_WORKTREE, ISOLATION_CAVEAT } from "../isolation";
 import { useEffect, useMemo, useState } from "react";
 import { isGitRepo, useStore, type SessionRole } from "../store";
 import { AGENTS, agentForNewSession, agentMeta, type AgentId } from "../agents";
@@ -44,6 +45,8 @@ export function NewSessionDialog({
     provider?: string | null;
     /** Start it marked sensitive (the session menu's "Mark sensitive"), before its first spawn. */
     sensitive?: boolean;
+    /** Start it isolated (memory addendum 1): it reads nothing but its own work. */
+    isolated?: boolean;
   }) => void;
 }) {
   const defaultAgent = useStore((s) => s.defaultAgent);
@@ -70,6 +73,7 @@ export function NewSessionDialog({
   const [effort, setEffort] = useState("");
   const [provider, setProvider] = useState("");
   const [sensitive, setSensitive] = useState(false);
+  const [isolated, setIsolated] = useState(false);
   const endpointPools = useStore((s) => s.endpointPools);
   const loadEndpointPools = useStore((s) => s.loadEndpointPools);
   useEffect(() => {
@@ -195,9 +199,12 @@ export function NewSessionDialog({
       return;
     }
     if (!isReady(agent)) return;
+    // An isolated session always has its own worktree (Rust refuses one without).
+    const alone = isolated && worktreeAllowed;
     onCreate({
       name: name.trim() || undefined,
-      useWorktree: useWorktree && worktreeAllowed,
+      useWorktree: (useWorktree || alone) && worktreeAllowed,
+      isolated: alone,
       agent,
       role: "worker",
       account: acct,
@@ -409,12 +416,31 @@ export function NewSessionDialog({
         >
           <input
             type="checkbox"
-            checked={useWorktree && worktreeAllowed}
-            disabled={!worktreeAllowed}
+            checked={(useWorktree || isolated) && worktreeAllowed}
+            disabled={!worktreeAllowed || isolated}
             onChange={(e) => setUseWorktree(e.target.checked)}
           />
-          <span>Isolate in a git worktree</span>
+          <span>Run in its own git worktree</span>
         </label>
+
+        {!conductor && (
+          <label
+            className={`dialog-toggle ${worktreeAllowed ? "" : "disabled"}`}
+            title={
+              worktreeAllowed
+                ? `It reads nothing but its own work: no other session, no project, profile or global memory, no vault, no app control, machines, services or plugin tools. ${ISOLATION_CAVEAT}`
+                : ISOLATED_NEEDS_WORKTREE
+            }
+          >
+            <input
+              type="checkbox"
+              checked={isolated && worktreeAllowed}
+              disabled={!worktreeAllowed}
+              onChange={(e) => setIsolated(e.target.checked)}
+            />
+            <span>Isolated (reads only its own work)</span>
+          </label>
+        )}
 
         <label
           className="dialog-toggle"

@@ -562,6 +562,27 @@ work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineD
   (`src/cloudConsent.ts`, `CloudConsentDialog`); the yes is `Session.cloud_consent`, cleared
   when the session is marked private again. A process kept alive in tmux is not gated. The
   headless starter does not retry it (`sessionStart.retriesAfter`).
+- **Stage 3b: isolation and the private group** (`2026-12-20-memory-stage-3b-isolation.md`,
+  addendum 1). `Session.isolated` (absent when off) reads nothing but its own work; privacy
+  (`silo || local_only`, `store::is_private`) stays who may read IT. One rule for a session
+  reading a session: `store::session_reads` / `session_reads_board` (itself; an isolated
+  reader nothing else; a private Conductor its own workers, `in_private_group`; a private
+  target nobody else), used by `fleet_peek`, `readable_by`, `fleet_wait` and worker news
+  (`fleet_news::conductor_hears`). Root chat keeps `may_read_session`. Memory:
+  `memory_access::Caller.isolated` (own session scope only) and `children` (readable child
+  scopes, `store::readable_children`, sealed per child: `sealed_for`); one builder,
+  `docs_mcp::memory_caller`; an isolated session has no vault (`access_for` None) and gets
+  `memory_brief` through `brief_offered`. Doors at spawn: `session_doors::doors` (pure) — an
+  isolated session gets no app control, machines, services, plugin skills or servers,
+  `conduit-plugin`, user MCP servers (a strict config), Continuity, and its own memory is
+  off; `may_start` refuses one without `use_worktree`. `pty::spawn`'s `own_memory_off` is not
+  privacy. Fleet: an isolated caller may call only `fleet_result` and is listed only that
+  (`fleet_caller::ISOLATED_ALLOWED`); its brief is `fleet::ISOLATED_WORKER_BRIEF`.
+  `set_session_trust` returns `Result`: `ISOLATED_CONDUCTOR`, `ISOLATED_NEEDS_WORKTREE`,
+  `KEEPS_PRIVATE` (`Session.kept_private`, set when a Conductor starts a private worker).
+  Claude's denies for an isolated session cover every other session (`sessions_to_deny`) and
+  the Codex and Hermes stores. Known limit: the project folder holds its worktree, so a
+  session that runs in the project root cannot be denied to it.
 - **Acceptance fixes (2026-12-20,** `2026-12-20-memory-acceptance-fixes.md`**).** Terminal
   snapshots (`scrollback/`) are 0600 in a 0700 folder and the whole folder is denied to every
   Claude session and every root chat (`root_chat::conduit_private_dirs`, which also denies
@@ -4643,8 +4664,7 @@ change granting a worker MCP access must close (design doc §2.0). Short index:
   private Conductor and the private workers it started are one private group, and the
   Conductor may read its workers (`fleet_peek`, `fleet_results`, their session scopes, their
   news); a worker does not read the Conductor or another worker, and nothing outside the
-  group reads inside it. Stage 3b builds it; until then a sensitive Conductor's workers are
-  siloed from it too.
+  group reads inside it (`store::session_reads`, stage 3b).
 - **Silo and local-only apply with private mode on or off.** `store::may_read_session` is
   the read rule for `fleet_peek` and root chat's peek: a siloed session is never readable by
   another, and private mode switches only the clearance ceiling. A siloed session's phone

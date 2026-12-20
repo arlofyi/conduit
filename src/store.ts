@@ -186,6 +186,10 @@ export interface Session {
   silo?: boolean;
   /** Must run against a local model and receive no cloud MCP (siloed sensitive-data agent). */
   localOnly?: boolean;
+  /** Reads nothing but its own work (memory addendum 1; `src/isolation.ts`). Absent = off. */
+  isolated?: boolean;
+  /** A Conductor that started private workers: it stays private. */
+  keptPrivate?: boolean;
   channels?: string[];
   /** A CONCRETE model id pinned for this session, as chosen by a route or by hand. Takes
    *  precedence over `modelTier`. Only acted on for agents whose `supportsModelFlags` is
@@ -245,6 +249,8 @@ export interface SessionTrust {
   channels: string[];
   modelTier?: string | null;
   effort?: string | null;
+  /** Absent or null keeps the stored value (Rust's `SessionTrust.isolated`). */
+  isolated?: boolean | null;
 }
 
 /** A local sensitivity-scanner hit (offline; assists the manual "mark sensitive" decision). */
@@ -2157,7 +2163,7 @@ interface AppState {
 
   addProject: (path: string) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
-  addSession: (projectId: string, opts?: { name?: string; useWorktree?: boolean; worktreeSlug?: string | null; prompt?: string | null; agent?: AgentId; role?: SessionRole; account?: string | null; mcpServers?: string[] | null; agentTeams?: boolean; model?: string | null; provider?: string | null; effort?: string | null; sensitive?: boolean }) => Promise<void>;
+  addSession: (projectId: string, opts?: { name?: string; useWorktree?: boolean; worktreeSlug?: string | null; prompt?: string | null; agent?: AgentId; role?: SessionRole; account?: string | null; mcpServers?: string[] | null; agentTeams?: boolean; model?: string | null; provider?: string | null; effort?: string | null; sensitive?: boolean; isolated?: boolean }) => Promise<void>;
   renameSession: (projectId: string, sessionId: string, name: string) => Promise<void>;
   /** Rename a project's display label only (not the directory on disk). */
   renameProject: (projectId: string, name: string) => Promise<void>;
@@ -3461,12 +3467,18 @@ export const useStore = create<AppState>((set, get) => {
     setSessionTrust: async (sessionId, trust) => {
       // A failed write must not show as applied: "sensitive" that Rust never stored would
       // read as protected here while phones and other agents could still see the session.
-      const ok = await invoke("set_session_trust", { sessionId, trust }).then(
-        () => true,
-        () => false,
+      // Rust's refusals are sentences for a person (an isolated Conductor, isolation without
+      // a worktree, a Conductor that must stay private): show them as written.
+      const err = await invoke("set_session_trust", { sessionId, trust }).then(
+        () => null,
+        (e: unknown) => e,
       );
-      if (!ok) {
-        get().pushToast("That could not be saved. The session's marks are unchanged.", "error");
+      if (err !== null) {
+        reportError("error", err, "set_session_trust");
+        get().pushToast(
+          `${sayFailure("save that", err)} The session's marks are unchanged.`,
+          "error",
+        );
         return;
       }
       set((s) => ({
@@ -3481,6 +3493,7 @@ export const useStore = create<AppState>((set, get) => {
                   localOnly: trust.localOnly,
                   channels: trust.channels,
                   modelTier: trust.modelTier ?? undefined,
+                  isolated: trust.isolated ?? x.isolated,
                 }
               : x,
           ),
@@ -3948,18 +3961,40 @@ export const useStore = create<AppState>((set, get) => {
         );
         if (ok) session.effort = effort;
       }
-      if (opts?.sensitive) {
-        const trust = sensitiveTrust(session.effort ?? null);
+      if (opts?.sensitive || opts?.isolated) {
+        const trust = {
+          ...(opts?.sensitive
+            ? sensitiveTrust(session.effort ?? null)
+            : {
+                clearance: "public" as Clearance,
+                silo: false,
+                localOnly: false,
+                channels: [],
+                modelTier: null,
+                effort: session.effort ?? null,
+              }),
+          isolated: opts?.isolated ? true : null,
+        };
         const ok = await invoke("set_session_trust", { sessionId: session.id, trust }).then(
           () => true,
           () => false,
         );
         if (ok) {
-          Object.assign(session, { clearance: trust.clearance, silo: true, localOnly: true });
+          Object.assign(session, {
+            clearance: trust.clearance,
+            silo: trust.silo,
+            localOnly: trust.localOnly,
+            isolated: !!opts?.isolated,
+          });
         } else {
-          // Never start a session the person asked to be private as an ordinary one.
+          // Never start a session the person asked to be private or isolated as an ordinary one.
           await invoke("remove_session", { projectId, sessionId: session.id }).catch(() => {});
-          get().pushToast("The session could not be marked sensitive, so it was not started.", "error");
+          get().pushToast(
+            opts?.isolated
+              ? "The session could not be isolated, so it was not started."
+              : "The session could not be marked sensitive, so it was not started.",
+            "error",
+          );
           return;
         }
       }

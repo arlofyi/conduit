@@ -1,3 +1,4 @@
+import { ISOLATION_CAVEAT, isolationNotice, isolationOffer } from "../isolation";
 import { shareMenuLabel, shareNotice, shareTiming } from "../shareInProject";
 import { accountOptionLabel } from "../accountHealth";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -1959,10 +1960,35 @@ function SessionContextMenu() {
     }
     closeMenu();
   };
-  // SPEC-F: a custom/manual session is isolated by default (no fleet MCP, no board access
+  // SPEC-F: a custom/manual session is cut off from the board by default (no fleet MCP, no board access
   // at all) -- this is the one opt-in toggle that joins it to the project's mailbox, still
   // scoped to that one project. Full-overwrite semantics on set_session_trust mean every
   // other trust field must be resent unchanged, same as toggleSensitive above.
+  // Isolated (memory addendum 1): the session reads nothing but its own work. Sent alone
+  // (`isolated`), every other mark resent unchanged; Rust refuses a Conductor or a session
+  // with no worktree, and the store shows its sentence.
+  const offer = menuSession ? isolationOffer(menuSession) : { show: false };
+  const toggleIsolated = () => {
+    if (menuSession) {
+      const on = !menuSession.isolated;
+      const target = menuSession;
+      void setSessionTrust(sid, {
+        clearance: target.clearance ?? "public",
+        silo: target.silo ?? false,
+        localOnly: target.localOnly ?? false,
+        channels: target.channels ?? [],
+        modelTier: target.modelTier ?? null,
+        effort: target.effort ?? null,
+        isolated: on,
+      }).then(() => {
+        const st = useStore.getState();
+        if (!!findSession(st.projects, sid)?.session.isolated === on) {
+          st.pushToast(isolationNotice(target.name, on), "info");
+        }
+      });
+    }
+    closeMenu();
+  };
   const sharedInProject = !!menuSession?.channels?.includes("project");
   const toggleShareInProject = () => {
     if (menuSession) {
@@ -2113,6 +2139,15 @@ function SessionContextMenu() {
       <button onClick={toggleSensitive} title="Silo this session: no other agent can read it">
         {siloed ? "Clear sensitive mark" : "Mark sensitive (silo)"}
       </button>
+      {offer.show && (
+        <button
+          onClick={toggleIsolated}
+          disabled={!!offer.disabled}
+          title={offer.disabled ?? `Reads only its own work. ${ISOLATION_CAVEAT}`}
+        >
+          {menuSession?.isolated ? "✓ Isolated" : "Isolate (reads only its own work)"}
+        </button>
+      )}
       <button
         onClick={toggleShareInProject}
         title="Join this project's horizontal mailbox: post/read short data-only notes with other opted-in sessions via fleet_note/fleet_inbox"

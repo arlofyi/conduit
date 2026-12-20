@@ -5,6 +5,21 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — isolated sessions.** A session can be isolated, from the New Session dialog or
+  the session menu. It reads nothing but its own work: no other session, no project, profile
+  or global memory, no vault, and none of app control, machines, connected services, plugin
+  tools or your own MCP servers. It always runs in its own worktree. Isolation is separate from
+  "sensitive", which says who may read the session. It is not a sandbox: it keeps the session
+  out of Conduit's tools and out of Claude's file tools, not out of the files themselves. For
+  agents other than Claude it is only what Conduit withholds. It takes effect at the
+  session's next start.
+- **Added — a private Conductor can run private workers.** A sensitive Conductor now reads
+  the results, terminal and memory of the sensitive workers it started, and hears when one
+  finishes or needs you. Nothing outside that group reads inside it, and the workers do not
+  read each other. Such a Conductor stays sensitive: clearing the mark is refused.
+- **Fixed — a Conductor no longer hears of private sessions it may not read.** News that a
+  session finished or needs input reached the project's Conductor for every session,
+  sensitive ones included.
 - **Changed — memory beyond Claude is marked experimental.** Settings, Memory now says that
   memory and privacy for Codex, OpenCode, Hermes, Command Code and the other agents are
   experimental: they were tested with stand-ins, not yet with each agent's own program.
