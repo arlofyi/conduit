@@ -13,7 +13,7 @@ function link(target: string, resolved: string | null): ResolvedLink {
 
 function note(path: string, links: ResolvedLink[] = [], tags: string[] = [], createdMs = 0): NoteMeta {
   const name = (path.split("/").pop() ?? path).replace(/\.md$/, "");
-  return { path, name, mtimeMs: 0, createdMs, size: 0, downloaded: true, scanned: true, aliases: [], tags, links, headings: [] };
+  return { path, name, mtimeMs: 0, createdMs, size: 0, downloaded: true, scanned: true, aliases: [], tags, links, headings: [], properties: {} };
 }
 
 const ALL: GraphFilters = { query: "", showTags: false, showAttachments: false, existingOnly: false, showOrphans: true };

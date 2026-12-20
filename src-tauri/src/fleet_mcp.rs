@@ -64,7 +64,7 @@ pub fn tool_specs() -> Vec<Value> {
         }),
         json!({
             "name": "fleet_spawn",
-            "description": "Create a new worktree-isolated worker on its own branch and start it on `task`. Optionally add a structured mission brief (objective/outputShape/boundaries) -- recorded so peers can see what this worker was set out to do (fleet_roster) even before it reports back.",
+            "description": "Create a new worktree-isolated worker on its own branch and start it on `task`. Set `isolated` for a worker that must read nothing but its own work (no other session, memory or tool but handing back its result; not containment: kept out of the tools, not out of the files). Optionally add a structured mission brief (objective/outputShape/boundaries) -- recorded so peers can see what this worker was set out to do (fleet_roster) even before it reports back.",
             "inputSchema": { "type": "object",
                 "properties": {
                     "task": { "type": "string" },
@@ -76,7 +76,8 @@ pub fn tool_specs() -> Vec<Value> {
                     "modelTier": { "type": "string", "enum": ["cheap", "standard", "hard"], "description": "Cost/capability tier, mapped to a concrete model per agent. Omit to use the agent's own default." },
                     "model": { "type": "string", "description": "Pin one exact model id in the agent's own spelling. Wins over modelTier. Applied by agents whose CLI supports model flags: Claude, Codex, Command Code and Hermes." },
                     "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Applied by Claude, Codex, Command Code and Hermes using each CLI's effort flag. Claude xhigh is clamped to high outside its hard tier." },
-                    "accountId": { "type": "string", "description": "Pin this worker to a specific registered Claude account (Settings -> Accounts), instead of the global default." }
+                    "accountId": { "type": "string", "description": "Pin this worker to a specific registered Claude account (Settings -> Accounts), instead of the global default." },
+                    "isolated": { "type": "boolean", "description": "The worker reads nothing but its own work and what you send it; it can only hand back its result. Not inherited: your privacy is." }
                 },
                 "required": ["task"] }
         }),
@@ -312,7 +313,34 @@ fn readable_by(
             sessions
                 .iter()
                 .find(|s| s.id == r.author_session)
-                .is_some_and(|author| caller.is_none_or(|me| crate::store::can_read(me, author)))
+                .is_some_and(|author| {
+                    caller.is_none_or(|me| crate::store::session_reads_board(me, author))
+                })
+        })
+        .collect()
+}
+
+/// Whether a session may peek another's terminal: the one session read rule
+/// (`store::session_reads`, memory addendum 1.2 and 1.3), with private mode's ceiling.
+fn may_peek(store: &Store, caller: &Session, target: &Session) -> bool {
+    crate::store::session_reads(store.is_private_mode(), caller, target)
+}
+
+/// The tools a caller is offered. An isolated session sees only what it may call; every
+/// other caller sees the whole list, as before (each call is still authorized).
+pub(crate) fn tool_specs_for(store: &Store, caller: &Caller) -> Vec<Value> {
+    let isolated = caller
+        .session_id()
+        .is_some_and(|id| store.is_session_isolated(id));
+    let all = tool_specs();
+    if !isolated {
+        return all;
+    }
+    all.into_iter()
+        .filter(|t| {
+            t["name"]
+                .as_str()
+                .is_some_and(|n| fleet_caller::authorize(store, caller, n).is_ok())
         })
         .collect()
 }
@@ -386,15 +414,15 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
             // private mode) and BEFORE any `ctx.pty` call -- a foreign-project or unknown
             // id is rejected here, full stop.
             let (caller, target) = resolve_pair(&ctx.store, &ctx.caller, id)?;
-            // Trust-boundary READ gate (the primary silo), layered on top. Under private mode
-            // the orchestrator may not read a siloed session (or one above its clearance).
+            // Trust-boundary READ gate (the primary silo), layered on top. The orchestrator
+            // may never read a siloed session, and under private mode not one above its
+            // clearance either (`may_read_session`).
             // Prevent-by-construction: because the Conductor never receives the bytes, it
             // cannot forward them into a cloud worker -- the guarantee never relies on the
             // soft persona rule.
-            if ctx.store.is_private_mode()
-                && caller
-                    .as_ref()
-                    .is_some_and(|me| !crate::store::can_read(me, &target))
+            if caller
+                .as_ref()
+                .is_some_and(|me| !may_peek(&ctx.store, me, &target))
             {
                 return Err("access-denied: this session is siloed or above your clearance".into());
             }
@@ -439,6 +467,9 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
             if !ctx.fleet.spawn_rate_ok(&actor) {
                 return Err("spawn-rate-limited".into());
             }
+            // The worker's parent: the calling session (a Conductor). A Lead is not a
+            // session, so its workers have none. Looked up BEFORE the worker exists.
+            let parent = calling_session(&ctx.caller, &snap)?.cloned();
             let session = ctx
                 .store
                 .add_session(
@@ -449,9 +480,10 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
                     SessionRole::Worker,
                 )
                 .ok_or("spawn-failed")?;
-            // SPEC-B, §7.2/§7.5: model_tier + effort, written onto the fresh session. Both
-            // are optional; a freshly created session already has every trust field at its
-            // default, so this can never clobber anything real. `clamp_effort` keeps what
+            // SPEC-B, §7.2/§7.5: model_tier + effort, written onto the fresh session, with
+            // the parent's privacy (`inherited_trust`): a worker is never less private than
+            // the Conductor that started it. Always written, because the privacy part
+            // applies even when no tier or effort was asked for. `clamp_effort` keeps what
             // Conduit records in sync with Claude's Opus-only "xhigh" rule;
             // Codex keeps its supported effort across all tiers.
             let model_tier = args.get("modelTier").and_then(|v| v.as_str());
@@ -459,15 +491,23 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
                 .get("effort")
                 .and_then(|v| v.as_str())
                 .map(|e| crate::agent::clamp_effort(agent, e, model_tier));
-            if model_tier.is_some() || effort.is_some() {
-                ctx.store.set_session_trust(
-                    &session.id,
-                    crate::store::SessionTrust {
-                        model_tier: model_tier.map(str::to_string),
-                        effort: effort.map(str::to_string),
-                        ..Default::default()
-                    },
-                );
+            let mut trust = crate::store::inherited_trust(
+                parent.as_ref(),
+                model_tier.map(str::to_string),
+                effort.map(str::to_string),
+            );
+            // Isolation is asked for, never inherited (memory addendum 1.4).
+            if args.get("isolated").and_then(|v| v.as_bool()) == Some(true) {
+                trust.isolated = Some(true);
+            }
+            let private_worker = trust.silo || trust.local_only;
+            ctx.store.set_session_trust(&session.id, trust)?;
+            // A Conductor that started a private worker stays private (addendum 1.3).
+            if let Some(p) = parent.as_ref().filter(|_| private_worker) {
+                ctx.store.mark_kept_private(&p.id);
+            }
+            if let Some(p) = &parent {
+                ctx.store.set_session_parent(&session.id, &p.id);
             }
             // An EXACT model id, separate from the coarse tier above and applied through
             // its own setter: `SessionTrust` carries no `model` field (it is pinned at
@@ -1181,7 +1221,7 @@ fn handle_request(
                 }),
             )
         }
-        "tools/list" => result_envelope(id, json!({ "tools": tool_specs() })),
+        "tools/list" => result_envelope(id, json!({ "tools": tool_specs_for(&store, &caller) })),
         "tools/call" => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -1455,13 +1495,15 @@ mod tests {
                 SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &worker.id,
-            crate::store::SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &worker.id,
+                crate::store::SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
 
         // Membership resolves fine (same project) -- SPEC-0 alone would allow this --
         // but the private-mode can_read overlay must still deny it.
@@ -1615,13 +1657,15 @@ mod tests {
                 SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &siloed_worker.id,
-            crate::store::SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &siloed_worker.id,
+                crate::store::SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let open_worker = store
             .add_session(
                 &proj.id,
@@ -1646,6 +1690,130 @@ mod tests {
             "the siloed worker's result must be hidden"
         );
         assert_eq!(visible[0].author_session, open_worker.id);
+    }
+
+    /// A private Conductor with one private worker, a second private worker, and a shared
+    /// Conductor's view of the same project.
+    fn private_group_world(tag: &str) -> (Store, Session, Session, Session) {
+        let (store, conductor, worker) = store_with_conductor_and_worker(tag);
+        let private = crate::store::SessionTrust {
+            silo: true,
+            ..Default::default()
+        };
+        store
+            .set_session_trust(&conductor.id, private.clone())
+            .unwrap();
+        store.set_session_parent(&worker.id, &conductor.id);
+        store
+            .set_session_trust(&worker.id, private.clone())
+            .unwrap();
+        let proj = store.fleet_snapshot(&conductor.id).unwrap().project_id;
+        let sibling = store
+            .add_session(
+                &proj,
+                "Sibling".into(),
+                true,
+                crate::agent::AgentId::Claude,
+                SessionRole::Worker,
+            )
+            .unwrap();
+        store.set_session_parent(&sibling.id, &conductor.id);
+        store.set_session_trust(&sibling.id, private).unwrap();
+        let find = |id: &str| {
+            store
+                .fleet_snapshot(id)
+                .unwrap()
+                .sessions
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap()
+        };
+        let (c, w, sib) = (find(&conductor.id), find(&worker.id), find(&sibling.id));
+        (store, c, w, sib)
+    }
+
+    #[test]
+    fn a_private_conductor_reads_its_private_workers_and_nobody_else_does() {
+        let (store, c, w, sib) = private_group_world("group");
+        assert!(may_peek(&store, &c, &w));
+        assert!(
+            !may_peek(&store, &sib, &w),
+            "siblings do not read each other"
+        );
+        let snap = store.fleet_snapshot(&c.id).unwrap();
+        let records = || {
+            vec![BoardRecord::result(
+                &w.id,
+                &snap.project_id,
+                json!({"status": "success"}),
+            )]
+        };
+        assert_eq!(readable_by(records(), Some(&c), &snap.sessions).len(), 1);
+        assert!(readable_by(records(), Some(&sib), &snap.sessions).is_empty());
+        // Made shared again: refused, though fleet_spawn never marked it (its workers were
+        // marked by hand here). Clearing the mark cannot dissolve the group.
+        assert_eq!(
+            store.set_session_trust(&c.id, crate::store::SessionTrust::default()),
+            Err(crate::store::KEEPS_PRIVATE.to_string())
+        );
+        // A shared Conductor of the same workers (a cleared copy) reads nothing of theirs.
+        let mut shared = c.clone();
+        shared.silo = false;
+        assert!(
+            !may_peek(&store, &shared, &w),
+            "a shared Conductor never reads a private worker"
+        );
+        assert!(readable_by(records(), Some(&shared), &snap.sessions).is_empty());
+    }
+
+    #[test]
+    fn an_isolated_worker_may_only_hand_back_its_result() {
+        let (store, conductor, worker) = store_with_conductor_and_worker("iso");
+        store
+            .set_session_trust(
+                &worker.id,
+                crate::store::SessionTrust {
+                    isolated: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(authorize(&store, &worker.id, "fleet_result").is_ok());
+        for tool in ["fleet_inbox", "fleet_note", "task_list", "task_claim"] {
+            assert_eq!(
+                authorize(&store, &worker.id, tool),
+                Err(crate::fleet_caller::ISOLATED_REFUSED.to_string()),
+                "{tool}"
+            );
+        }
+        let names: Vec<String> = tool_specs_for(&store, &Caller::Session(worker.id.clone()))
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(names, vec!["fleet_result".to_string()]);
+        // Isolation is not privacy: its shared Conductor still reads its results.
+        let snap = store.fleet_snapshot(&conductor.id).unwrap();
+        let me = snap.sessions.iter().find(|s| s.id == conductor.id).unwrap();
+        let r = vec![BoardRecord::result(&worker.id, &snap.project_id, json!({}))];
+        assert_eq!(readable_by(r, Some(me), &snap.sessions).len(), 1);
+        // Everyone else is offered the whole list, as before.
+        assert_eq!(
+            tool_specs_for(&store, &Caller::Session(conductor.id.clone())).len(),
+            tool_specs().len()
+        );
+    }
+
+    #[test]
+    fn fleet_spawn_offers_an_isolated_worker() {
+        let spec = tool_specs()
+            .into_iter()
+            .find(|t| t["name"] == "fleet_spawn")
+            .unwrap();
+        assert_eq!(
+            spec["inputSchema"]["properties"]["isolated"]["type"],
+            "boolean"
+        );
+        assert!(spec["description"].as_str().unwrap().contains("isolated"));
     }
 
     #[test]
@@ -1706,14 +1874,16 @@ mod tests {
                 SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &siloed_author.id,
-            crate::store::SessionTrust {
-                silo: true,
-                channels: vec!["general".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &siloed_author.id,
+                crate::store::SessionTrust {
+                    silo: true,
+                    channels: vec!["general".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let open_author = store
             .add_session(
                 &proj.id,
@@ -1847,13 +2017,15 @@ mod tests {
                 SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &siloed_worker.id,
-            crate::store::SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &siloed_worker.id,
+                crate::store::SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let open_worker = store
             .add_session(
                 &proj.id,
@@ -1899,13 +2071,15 @@ mod tests {
                 SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &manual.id,
-            crate::store::SessionTrust {
-                channels: vec!["project".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &manual.id,
+                crate::store::SessionTrust {
+                    channels: vec!["project".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let board = crate::board::BoardState::default();
         // No mission ever appended for `manual` -- confirm the board genuinely has none.
         assert!(board.query(&proj.id, Some(BoardKind::Mission)).is_empty());
@@ -1981,20 +2155,24 @@ mod tests {
         let silo = add(&p1.id, "silo");
         let local = add(&p1.id, "local");
         let other = add(&p2.id, "other");
-        store.set_session_trust(
-            &silo,
-            crate::store::SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
-        store.set_session_trust(
-            &local,
-            crate::store::SessionTrust {
-                local_only: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &silo,
+                crate::store::SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .set_session_trust(
+                &local,
+                crate::store::SessionTrust {
+                    local_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         (store, p1.id, plain, silo, local, other)
     }
 

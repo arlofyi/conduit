@@ -1065,13 +1065,15 @@ mod tests {
     fn a_list_leaves_out_private_sessions() {
         let (ctx, _events, caller, a, _b, near, far) = world("list");
         let secret = add(&ctx, &a.id, "secret");
-        ctx.store.set_session_trust(
-            &secret.id,
-            SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
+        ctx.store
+            .set_session_trust(
+                &secret.id,
+                SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let out = dispatch(&ctx, &caller, "sessions_list", &json!({})).unwrap();
         assert!(out.contains(&near.id) && out.contains(&far.id));
         assert!(!out.contains(&secret.id) && !out.contains("secret"));

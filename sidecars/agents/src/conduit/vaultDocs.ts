@@ -25,6 +25,8 @@ export type VaultLevel = "off" | "read" | "write";
 export interface VaultEndpoint {
   url: string;
   level: VaultLevel;
+  /** Where hired agents' memory lives: Conduit's ledger once it imported Open Graph Memory. */
+  hiredMemory: "ledger" | "ogm";
 }
 
 /** The file Conduit writes beside its other runtime files. */
@@ -37,7 +39,7 @@ export function readVaultEndpoint(conduitDataDir: string): VaultEndpoint | null 
     const level = raw.level === "read" || raw.level === "write" ? raw.level : "off";
     // Loopback only: this address carries a key, and it is never sent anywhere else.
     if (typeof raw.url !== "string" || !/^http:\/\/127\.0\.0\.1:\d+\/mcp\?/.test(raw.url)) return null;
-    return { url: raw.url, level };
+    return { url: raw.url, level, hiredMemory: raw.hiredMemory === "ledger" ? "ledger" : "ogm" };
   } catch {
     return null;
   }
@@ -50,6 +52,31 @@ const NOT_REACHED = "The notes cannot be reached right now. Say so, and carry on
 
 /** How long one call may take. A search reads every note. */
 const CALL_TIMEOUT_MS = 30_000;
+
+/**
+ * Calls one of the docs server's memory tools for one hired agent, named by its id: the
+ * agent's own memory on Conduit's ledger. Not bound to the vault switch: an agent's memory is
+ * its own whatever it may do with the person's notes.
+ */
+export type MemoryCall = (agentId: string, tool: string, args: Record<string, unknown>) => Promise<string>;
+
+export function memoryCaller(conduitDataDir: string, fetcher: typeof fetch = fetch): MemoryCall {
+  return async (agentId, tool, args) => {
+    const endpoint = readVaultEndpoint(conduitDataDir);
+    if (!endpoint) throw new DocsRefused("missing", NOT_REACHED);
+    const reply = await fetcher(`${endpoint.url}&agentId=${encodeURIComponent(agentId)}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } }),
+      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+    }).catch(() => null);
+    if (!reply?.ok) throw new DocsRefused("missing", NOT_REACHED);
+    const answer = (await reply.json().catch(() => null)) as { result?: { content?: { text?: unknown }[]; isError?: unknown } } | null;
+    const text = answer?.result?.content?.[0]?.text;
+    if (typeof text !== "string" || answer?.result?.isError === true) throw new DocsRefused("missing", NOT_REACHED);
+    return text;
+  };
+}
 
 export function vaultCaller(conduitDataDir: string, agentName: string, fetcher: typeof fetch = fetch): VaultCall {
   return async (tool, args) => {

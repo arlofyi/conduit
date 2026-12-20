@@ -330,6 +330,16 @@ pub fn start(
                         sid,
                         Some(if active { "running" } else { "idle" }),
                     );
+                    // Antigravity fires no lifecycle hooks, so an idle tick is where its
+                    // commits are looked for (memory spec 6.7). `scan_soon` throttles it.
+                    if !active {
+                        if let (Some(memory), Some(facts)) = (
+                            app.try_state::<Arc<crate::memory::Memory>>(),
+                            store.memory_facts(sid),
+                        ) {
+                            memory.scan_soon(facts);
+                        }
+                    }
                 }
                 let line = crate::agy_usage::format_status_line(&usage);
                 // Only replace the snapshot when this tick carried real quota data; a
@@ -433,9 +443,12 @@ pub fn start(
             if own_key {
                 keyed_sessions.insert(session.clone());
             }
-            if !hook_post_admitted(keyed, keyed_sessions.contains(&session), &event) {
+            let wrong = wrong_key(&session, supplied.as_deref());
+            if !hook_post_admitted(keyed, keyed_sessions.contains(&session), wrong, &event) {
                 if std::env::var("CONDUIT_HOOK_LOG").as_deref() == Ok("1") {
-                    eprintln!("[hook] refused unkeyed {event} for session={session}");
+                    eprintln!(
+                        "[hook] refused {event} for session={session} (no key, or another's)"
+                    );
                 }
                 continue;
             }
@@ -576,6 +589,22 @@ pub fn start(
             // poll fleet_list. See `fleet_news`.
             crate::fleet_news::on_hook_event(&store, &pty, &fleet, &session, &event, &parsed);
 
+            // The work record (memory spec 6.7): only for a post admitted above, and on this
+            // worker, never the accept loop. Git runs on its own thread inside `on_hook`.
+            if let (Some(memory), Some(facts)) = (
+                app.try_state::<Arc<crate::memory::Memory>>(),
+                store.memory_facts(&session),
+            ) {
+                // A turn's or a session's end copies its transcript (memory stage 4): the
+                // path comes from the store, never from this body.
+                let facts = if matches!(event.as_str(), "stop" | "sessionend") {
+                    crate::pty::with_transcript(&store, facts)
+                } else {
+                    facts
+                };
+                memory.on_hook(facts, &event, &parsed, keyed);
+            }
+
             // SPEC-A Tier 2 / SPEC-F (shared hook-channel infra): `result`/`note` are
             // HIGH-STAKES verbs -- data another session or the Conductor may act on --
             // unlike the other lifecycle verbs, which only ever move a cosmetic status
@@ -691,8 +720,19 @@ const KEYED_ONLY_VERBS: &[&str] = &["result", "note"];
 ///   (it lives on in tmux across an update) or is an agent that posts for itself. Its
 ///   posts still move its status, as they always did, but never carry a `result` or a
 ///   `note`. The conversation captures check `keyed` themselves.
-fn hook_post_admitted(keyed: bool, proved: bool, event: &str) -> bool {
-    keyed || (!proved && !KEYED_ONLY_VERBS.contains(&event))
+/// - `wrong`: it carried a key that is a key but not this session's (`wrong_key`). Nothing
+///   Conduit started sends one, so it is refused outright (memory acceptance finding 9).
+fn hook_post_admitted(keyed: bool, proved: bool, wrong: bool, event: &str) -> bool {
+    !wrong && (keyed || (!proved && !KEYED_ONLY_VERBS.contains(&event)))
+}
+
+/// Whether `supplied` is a well-formed hook key that is not `session`'s own (nor the screen
+/// watcher's for it). An empty value, or a relay's unexpanded `%CONDUIT_HOOK_KEY%`, is no
+/// key at all: an older build's session sends those.
+fn wrong_key(session: &str, supplied: Option<&str>) -> bool {
+    supplied.is_some_and(crate::url_key::looks_like_key)
+        && !crate::url_key::matches(crate::url_key::HOOK, session, supplied)
+        && !crate::url_key::matches(crate::url_key::HOOK_INTERNAL, session, supplied)
 }
 
 /// Build the board record a `result`/`note` hook event should append, from the
@@ -1328,13 +1368,22 @@ pub fn write_mission_context(worktree_path: &str, mission: &Value) {
 /// call them -- the channel would exist and stay silent, which looks exactly like the
 /// missing channel it replaces. `authorize()` still enforces the restriction server-side,
 /// so this text informs, it does not grant.
-pub fn write_worker_brief_context(worktree_path: &str) {
+pub fn write_worker_brief_context(worktree_path: &str, isolated: bool) {
     append_agents_md(
         worktree_path,
         &format!(
             "\n## Fleet tools\n\n{}\n",
-            crate::fleet::WORKER_BRIEF_SUFFIX
+            crate::fleet::worker_brief(isolated)
         ),
+    );
+}
+
+/// Tell an agent with no system-prompt flag that it has memory tools (memory stage 3).
+/// Only ever called for a Conduit-made worktree: never the person's own checkout.
+pub fn write_memory_context(worktree_path: &str) {
+    append_agents_md(
+        worktree_path,
+        &format!("\n## Memory\n\n{}\n", crate::memory_brief::BRIEF_POINTER),
     );
 }
 
@@ -1893,6 +1942,62 @@ pub fn write_settings_file(port: u16) -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
+/// A Claude session's own `--settings` file (memory stage 3): what `base` holds (the hooks or
+/// Agent Teams file the spawn chose, or nothing) plus `permissions.deny` rules that keep the
+/// file tools out of `trees` and `files`. Existing deny rules are kept. 0600. With nothing to
+/// deny, `base` is returned unchanged and no file is written.
+pub fn write_session_settings(
+    session_id: &str,
+    base: Option<&str>,
+    trees: &[String],
+    files: &[String],
+) -> Option<String> {
+    write_session_settings_in(&crate::store::data_dir(), session_id, base, trees, files)
+}
+
+pub fn write_session_settings_in(
+    dir: &Path,
+    session_id: &str,
+    base: Option<&str>,
+    trees: &[String],
+    files: &[String],
+) -> Option<String> {
+    if trees.is_empty() && files.is_empty() {
+        return base.map(str::to_string);
+    }
+    let mut value: Value = base
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let mut deny: Vec<Value> = value
+        .get("permissions")
+        .and_then(|p| p.get("deny"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for t in trees {
+        let p = crate::root_chat::permission_path(t);
+        // Read rules cover every file-reading tool; Claude warns that Glob(path) and
+        // Grep(path) rules are never matched (measured, claude 2.1.353, memory stage 3).
+        deny.push(json!(format!("Read({p}/**)")));
+    }
+    for f in files {
+        deny.push(json!(format!(
+            "Read({})",
+            crate::root_chat::permission_path(f)
+        )));
+    }
+    if !value["permissions"].is_object() {
+        value["permissions"] = json!({});
+    }
+    value["permissions"]["deny"] = Value::Array(deny);
+    let path = dir.join(format!("session-settings-{session_id}.json"));
+    let bytes = serde_json::to_vec_pretty(&value).ok()?;
+    crate::machines::write_private(&path, &bytes, 0o600).ok()?;
+    Some(path.to_string_lossy().into_owned())
+}
+
 /// Read the live port from the endpoint file, if there is one, before a POSIX hook posts.
 ///
 /// The file is sourced in a SUBSHELL first and only for real if that succeeded. On a POSIX
@@ -2094,13 +2199,83 @@ fn is_conduit_entry(entry: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_memory_context_is_written_once() {
+        let d = settings_tmp();
+        let wt = d.to_str().unwrap();
+        write_memory_context(wt);
+        write_memory_context(wt);
+        let text = std::fs::read_to_string(d.join("AGENTS.md")).unwrap();
+        assert_eq!(text.matches("## Memory").count(), 1, "{text}");
+        assert!(text.contains(crate::memory_brief::BRIEF_POINTER), "{text}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn settings_tmp() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("ssettings-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn session_settings_keep_the_hooks_and_add_the_denies() {
+        let d = settings_tmp();
+        let base = d.join("base.json");
+        std::fs::write(
+            &base,
+            r#"{"hooks":{"Stop":[]},"permissions":{"deny":["Bash(rm:*)"]}}"#,
+        )
+        .unwrap();
+        let path = write_session_settings_in(
+            &d,
+            "s1",
+            Some(base.to_str().unwrap()),
+            &["/x/tree".into()],
+            &["/x/file.jsonl".into()],
+        )
+        .unwrap();
+        assert!(path.ends_with("session-settings-s1.json"), "{path}");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(v["hooks"]["Stop"].is_array());
+        let deny: Vec<String> = serde_json::from_value(v["permissions"]["deny"].clone()).unwrap();
+        assert!(deny.contains(&"Bash(rm:*)".to_string()), "{deny:?}");
+        // Claude spells an absolute path with a leading `//` (`root_chat::permission_path`).
+        for rule in ["Read(//x/tree/**)", "Read(//x/file.jsonl)"] {
+            assert!(deny.contains(&rule.to_string()), "{rule} in {deny:?}");
+        }
+        assert!(!deny
+            .iter()
+            .any(|d| d.starts_with("Glob(") || d.starts_with("Grep(")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn no_denies_returns_the_base_path() {
+        let d = settings_tmp();
+        assert_eq!(
+            write_session_settings_in(&d, "s1", Some("/b.json"), &[], &[]),
+            Some("/b.json".to_string())
+        );
+        assert_eq!(write_session_settings_in(&d, "s1", None, &[], &[]), None);
+        assert!(!d.join("session-settings-s1.json").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
     use super::*;
 
     #[test]
     fn an_unkeyed_post_never_carries_a_result_or_a_note() {
         for verb in KEYED_ONLY_VERBS {
-            assert!(!hook_post_admitted(false, false, verb), "{verb}");
-            assert!(hook_post_admitted(true, false, verb), "{verb}");
+            assert!(!hook_post_admitted(false, false, false, verb), "{verb}");
+            assert!(hook_post_admitted(true, false, false, verb), "{verb}");
         }
     }
 
@@ -2108,11 +2283,35 @@ mod tests {
     fn a_session_that_proved_its_key_takes_no_unkeyed_post() {
         for verb in ["prompt", "stop", "sessionstart", "report", "tooluse"] {
             // Never keyed (an older build's session): status still moves.
-            assert!(hook_post_admitted(false, false, verb), "{verb}");
+            assert!(hook_post_admitted(false, false, false, verb), "{verb}");
             // Keyed once: the id alone buys nothing.
-            assert!(!hook_post_admitted(false, true, verb), "{verb}");
-            assert!(hook_post_admitted(true, true, verb), "{verb}");
+            assert!(!hook_post_admitted(false, true, false, verb), "{verb}");
+            assert!(hook_post_admitted(true, true, false, verb), "{verb}");
         }
+    }
+
+    #[test]
+    fn a_wrong_key_is_refused_even_before_the_session_shows_its_own() {
+        for verb in ["prompt", "stop", "sessionstart", "report", "tooluse"] {
+            assert!(!hook_post_admitted(false, false, true, verb), "{verb}");
+            assert!(!hook_post_admitted(false, true, true, verb), "{verb}");
+        }
+        let k = crate::url_key::key(crate::url_key::HOOK, "s1");
+        assert!(wrong_key(
+            "s1",
+            Some(&crate::url_key::key(crate::url_key::HOOK, "s2"))
+        ));
+        assert!(!wrong_key("s1", Some(&k)));
+        assert!(!wrong_key("s1", None));
+        assert!(!wrong_key("s1", Some("")));
+        // A relay whose variable was never set sends its own name: that is no key.
+        assert!(!wrong_key("s1", Some("%CONDUIT_HOOK_KEY%")));
+        assert!(!wrong_key("s1", Some("$CONDUIT_HOOK_KEY")));
+        // The screen watcher's own scope is not wrong.
+        assert!(!wrong_key(
+            "s1",
+            Some(&crate::url_key::key(crate::url_key::HOOK_INTERNAL, "s1"))
+        ));
     }
 
     #[test]
@@ -3558,13 +3757,15 @@ mod tests {
     #[test]
     fn note_verb_enforces_512_byte_cap() {
         let (store, project_id, worker_id) = store_with_one_session("note_cap");
-        store.set_session_trust(
-            &worker_id,
-            crate::store::SessionTrust {
-                channels: vec!["project".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &worker_id,
+                crate::store::SessionTrust {
+                    channels: vec!["project".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let board = crate::board::BoardState::default();
         let fleet = crate::fleet::FleetState::default();
         let oversized = "x".repeat(1000);
@@ -3611,13 +3812,15 @@ mod tests {
         // MAX_NOTES_PER_MINUTE_PER_SESSION -- the hook-ingestion path had no volume
         // throttle at all, letting a forged/buggy Tier-2 worker flood the board.
         let (store, project_id, worker_id) = store_with_one_session("note_rate_limit");
-        store.set_session_trust(
-            &worker_id,
-            crate::store::SessionTrust {
-                channels: vec!["project".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &worker_id,
+                crate::store::SessionTrust {
+                    channels: vec!["project".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let board = crate::board::BoardState::default();
         let fleet = crate::fleet::FleetState::default();
         for i in 0..crate::fleet::MAX_NOTES_PER_MINUTE_PER_SESSION {

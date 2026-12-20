@@ -580,6 +580,19 @@ pub fn mime_of(name: &str) -> &'static str {
         "svg" => "image/svg+xml",
         "bmp" => "image/bmp",
         "avif" => "image/avif",
+        "pdf" => "application/pdf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
         _ => "application/octet-stream",
     }
 }
@@ -1094,15 +1107,37 @@ mod tests {
     }
 
     #[test]
+    fn mime_of_names_the_new_kinds() {
+        assert_eq!(mime_of("a.PDF"), "application/pdf");
+        assert_eq!(mime_of("v.mp4"), "video/mp4");
+        assert_eq!(mime_of("v.webm"), "video/webm");
+        assert_eq!(mime_of("v.mov"), "video/quicktime");
+        assert_eq!(mime_of("s.mp3"), "audio/mpeg");
+        assert_eq!(mime_of("s.m4a"), "audio/mp4");
+        assert_eq!(mime_of("s.flac"), "audio/flac");
+        assert_eq!(mime_of("s.wav"), "audio/wav");
+        assert_eq!(mime_of("s.ogg"), "audio/ogg");
+        assert_eq!(
+            mime_of("w.docx"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+        assert_eq!(
+            mime_of("x.xlsx"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        assert_eq!(mime_of("t.csv"), "text/csv");
+    }
+
+    #[test]
     fn asset_returns_bytes_and_mime_and_refuses_oversized() {
         let root = temp_vault("asset");
         put(&root, "img/p.PNG", b"png-bytes");
-        put(&root, "doc.pdf", b"pdf");
+        put(&root, "doc.bin", b"bin");
         let (bytes, mime) = asset(&root, "img/p.PNG").unwrap();
         assert_eq!(bytes, b"png-bytes");
         assert_eq!(mime, "image/png");
         assert_eq!(
-            asset(&root, "doc.pdf").unwrap().1,
+            asset(&root, "doc.bin").unwrap().1,
             "application/octet-stream"
         );
         assert_eq!(mime_of("a.jpeg"), "image/jpeg");

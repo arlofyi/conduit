@@ -29,7 +29,8 @@ const READ = "path: Plans/Launch.md\nmtimeMs: 1796762398868.9822\nsize: 26\n---\
 
 describe("the endpoint file", () => {
   it("is read with its level", () => {
-    expect(readVaultEndpoint(dataDir({ url: URL, level: "write" }))).toEqual({ url: URL, level: "write" });
+    expect(readVaultEndpoint(dataDir({ url: URL, level: "write" }))).toEqual({ url: URL, level: "write", hiredMemory: "ogm" });
+    expect(readVaultEndpoint(dataDir({ url: URL, level: "off", hiredMemory: "ledger" }))?.hiredMemory).toBe("ledger");
     expect(readVaultEndpoint(dataDir({ url: URL, level: "everything" }))?.level).toBe("off");
   });
 

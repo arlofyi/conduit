@@ -85,6 +85,34 @@ pub fn service_denies(is_claude: bool, private: bool, service_names: &[String]) 
         .collect()
 }
 
+/// The environment variable a Codex session's docs-server key rides in (memory stage 3).
+pub const CODEX_DOCS_KEY_ENV: &str = "CONDUIT_DOCS_KEY";
+
+/// Codex's `-c` overrides for memory (memory stage 3): the docs server by address, its key
+/// from `CODEX_DOCS_KEY_ENV` as a bearer header (never in argv), and, for a private
+/// session, Codex's own memories switched off. No value holds a quote: cmd.exe splits a
+/// `-c` value at one (`hooks::codex_hook_overrides`), and Codex reads a value that is not
+/// TOML as a plain string. A url with a quote, a space or `%` gives no server entries.
+pub fn codex_memory_overrides(docs_url: Option<&str>, private: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(url) = docs_url.filter(|u| {
+        !u.is_empty()
+            && !u.contains(['"', '\'', ' ', '%', '\\'])
+            && !u.chars().any(char::is_control)
+    }) {
+        out.push(format!("mcp_servers.conduit-docs.url={url}"));
+        out.push(format!(
+            "mcp_servers.conduit-docs.bearer_token_env_var={CODEX_DOCS_KEY_ENV}"
+        ));
+    }
+    if private {
+        out.push("features.memories=false".into());
+        out.push("memories.generate_memories=false".into());
+        out.push("memories.use_memories=false".into());
+    }
+    out
+}
+
 /// Build a `--mcp-config` document for ONE session's allowlist. Emits the standard
 /// `{"mcpServers": {...}}` shape: stdio servers as `{command, args, env}`, http servers as
 /// `{"type": "http", "url": ...}`. `fleet_block` is `fleet::mcp_config_json`'s output for a
@@ -1351,13 +1379,49 @@ pub fn inject_fleet_mcp(
         .as_ref()
         .and_then(|c| serde_json::from_str(&c.config_json).ok())
         .unwrap_or_else(|| serde_json::json!({ "$schema": "https://opencode.ai/config.json" }));
-    root["mcp"] = serde_json::json!({
-        "fleet": {
-            "type": "remote",
-            "url": crate::fleet::mcp_url(mcp_port, conductor_id),
-            "enabled": true,
-        }
+    // Merged, never replaced: the docs server may already be there (`inject_docs`).
+    if !root["mcp"].is_object() {
+        root["mcp"] = serde_json::json!({});
+    }
+    root["mcp"]["fleet"] = serde_json::json!({
+        "type": "remote",
+        "url": crate::fleet::mcp_url(mcp_port, conductor_id),
+        "enabled": true,
     });
+    OpenCodeSpawnConfig {
+        config_json: root.to_string(),
+        api_key: base.and_then(|c| c.api_key),
+    }
+}
+
+/// Memory for an OpenCode session (memory stage 3): the docs server as a remote MCP server,
+/// merged beside any other, and the brief file added to `instructions`. The config travels
+/// in `OPENCODE_CONFIG_CONTENT` (the environment), so its address keeps its key.
+pub fn inject_docs(
+    base: Option<OpenCodeSpawnConfig>,
+    docs_url: &str,
+    brief_file: Option<&str>,
+) -> OpenCodeSpawnConfig {
+    let mut root: serde_json::Value = base
+        .as_ref()
+        .and_then(|c| serde_json::from_str(&c.config_json).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({ "$schema": "https://opencode.ai/config.json" }));
+    if !root["mcp"].is_object() {
+        root["mcp"] = serde_json::json!({});
+    }
+    root["mcp"]["conduit-docs"] = serde_json::json!({
+        "type": "remote",
+        "url": docs_url,
+        "enabled": true,
+    });
+    if let Some(file) = brief_file {
+        let mut list = root["instructions"].as_array().cloned().unwrap_or_default();
+        if !list.iter().any(|v| v.as_str() == Some(file)) {
+            list.push(serde_json::json!(file));
+        }
+        root["instructions"] = serde_json::Value::Array(list);
+    }
     OpenCodeSpawnConfig {
         config_json: root.to_string(),
         api_key: base.and_then(|c| c.api_key),
@@ -2269,6 +2333,47 @@ mod tool_home_tests {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn codex_gets_the_docs_server_without_its_key() {
+        let o = codex_memory_overrides(Some("http://127.0.0.1:8444/mcp?session=s1"), false);
+        assert_eq!(
+            o,
+            vec![
+                "mcp_servers.conduit-docs.url=http://127.0.0.1:8444/mcp?session=s1".to_string(),
+                format!("mcp_servers.conduit-docs.bearer_token_env_var={CODEX_DOCS_KEY_ENV}"),
+            ]
+        );
+        assert!(!o.iter().any(|c| c.contains("key=")));
+    }
+
+    #[test]
+    fn a_private_codex_session_has_its_memories_off() {
+        let o = codex_memory_overrides(None, true);
+        assert_eq!(
+            o,
+            vec![
+                "features.memories=false".to_string(),
+                "memories.generate_memories=false".to_string(),
+                "memories.use_memories=false".to_string(),
+            ]
+        );
+        assert!(codex_memory_overrides(None, false).is_empty());
+    }
+
+    #[test]
+    fn codex_overrides_hold_no_quote() {
+        for url in [
+            "http://x/mcp?session=a\"b",
+            "http://x/mcp?session=a b",
+            "http://x/%41",
+        ] {
+            assert!(codex_memory_overrides(Some(url), false).is_empty(), "{url}");
+        }
+        for c in codex_memory_overrides(Some("http://127.0.0.1:1/mcp?session=s"), true) {
+            assert!(!c.contains('"') && !c.contains('\''), "{c}");
+        }
+    }
     use super::*;
 
     #[test]
@@ -3511,6 +3616,41 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("conductor=cond-1"));
+    }
+
+    #[test]
+    fn fleet_and_docs_servers_both_survive_in_opencode_config() {
+        let docs = "http://127.0.0.1:8444/mcp?session=s1&key=k";
+        for order in [true, false] {
+            let cfg = if order {
+                inject_docs(Some(inject_fleet_mcp(None, 8475, "s1")), docs, None)
+            } else {
+                inject_fleet_mcp(Some(inject_docs(None, docs, None)), 8475, "s1")
+            };
+            let v: serde_json::Value = serde_json::from_str(&cfg.config_json).unwrap();
+            assert!(v["mcp"]["fleet"]["url"].is_string(), "{v}");
+            assert_eq!(v["mcp"]["conduit-docs"]["url"], docs, "{v}");
+            assert_eq!(v["mcp"]["conduit-docs"]["type"], "remote");
+        }
+    }
+
+    #[test]
+    fn opencode_instructions_name_the_brief_file() {
+        let base = OpenCodeSpawnConfig {
+            config_json: r#"{"instructions":["AGENTS.local.md"]}"#.into(),
+            api_key: Some("k".into()),
+        };
+        let cfg = inject_docs(
+            Some(base),
+            "http://x/mcp?session=s1&key=k",
+            Some("/d/brief-s1.md"),
+        );
+        let v: serde_json::Value = serde_json::from_str(&cfg.config_json).unwrap();
+        assert_eq!(
+            v["instructions"],
+            serde_json::json!(["AGENTS.local.md", "/d/brief-s1.md"])
+        );
+        assert_eq!(cfg.api_key.as_deref(), Some("k"));
     }
 
     #[test]

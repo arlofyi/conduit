@@ -430,6 +430,226 @@ dragged in from the sidebar.
 - **A card whose terminal is not mounted in this window draws a summary body**
   (`mountedInWindow`), never an empty frame.
 
+## Where memory lives
+
+Stage 1 of `docs/superpowers/specs/2026-12-19-memory-ledger-and-tiered-vaults-design.md`.
+Rust: `memory_scope.rs` (scopes, folder names, the read chain; pure), `memory_settings.rs`
+(`memory.json`), `memory_store.rs` (one ledger), `memory_access.rs` (`decide`, `readable`;
+pure), `memory_record.rs` (hook verb to event; pure), `memory.rs` (the managed `Memory`, the
+work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineDiff.ts`,
+`WhatChanged.tsx`.
+
+- **Files.** `<dataDir>/memory.json`; `<dataDir>/memory/scopes/<scope dir>/ledger.db` and
+  `blobs/<aa>/<sha256>`; a private session's compartment is
+  `<dataDir>/memory/private/session-<id>/`, never anywhere else. Files 0600, folders 0700
+  (`files_are_private`). A scope id names a folder only when it is 1 to 128 of
+  `[A-Za-z0-9_-]` (`keys_round_trip_and_bad_ids_name_no_folder`).
+- **The ledger is append only, by trigger.** `UPDATE` on `record`, `source`, `cite`, `link`
+  aborts, and so does `DELETE` unless a `tombstone` names the record
+  (`the_database_refuses_update_and_delete`). `Ledger::purge` is the only removal: tombstone
+  first, then the row, its cites and links, and each blob no other record names
+  (`purge_removes_the_row_and_its_uncited_blob_and_leaves_a_tombstone`). A correction is a
+  new record with `supersedes`. Appends from two threads both land
+  (`two_threads_appending_lose_nothing`).
+- **`memory.json` follows the `mobile-devices.json` rules** (set aside as `.bak.<secs>-<8 hex>`;
+  unreadable refuses every write). With no file, it is built from `docs.json`: today's vault
+  becomes the global scope, on, and its project switches become the projects that may read
+  it (`todays_vault_becomes_the_global_scope_with_its_project_switches`). Session and project
+  scopes are on by default, profile and global off.
+- **Events are written only for a hook post `hook_post_admitted` let in**, from the hook
+  worker (`memory.on_hook` after `fleet_news`), never the accept loop; git runs on its own
+  thread. A file edit records only a path relative to the worktree or project folder; an
+  edit anywhere else records nothing (`an_edit_outside_the_project_records_nothing`). A
+  commit is recorded once per ledger, with the files it changed
+  (`a_commit_seen_by_two_sessions_is_recorded_once`, `two_commits_in_a_turn_are_two_commit_records`).
+- **A private session writes only to its sealed ledger.** Its project's ledger gets
+  `private.worked` with a start (and, at `sessionend`, a superseding start and end) and
+  nothing else: no path, no session id, no agent
+  (`a_private_sessions_edit_lands_only_in_its_sealed_ledger`).
+- **Every write through the docs tools is `vault.wrote` in the global ledger**, with both
+  texts kept as blobs up to 1 MiB (`docs_mcp::Log`,
+  `every_agent_write_is_recorded_in_the_global_ledger_with_both_texts`). "What changed"
+  reads it, with no cap. Undo writes the earlier text through `vault_ops::write_note` with
+  the stat just read, only when the note's SHA-256 is still what the write left
+  (`undo_refuses_when_the_note_changed_again_and_leaves_it_untouched`), and records
+  `review.undone`; it never writes `vault.wrote`.
+- **The docs tools use one rule** (`docs_mcp::access_for`): a caller's folders are its
+  `memory_access::readable` scopes (a session: its session, project, profile and global;
+  global only when the project is a reader). A root chat and a hired agent still need their
+  level in Settings → Docs. A private session reads (its session folder is its sealed one)
+  and is never offered a write tool. Reads take an optional `scope` and name it in answers
+  when there is more than one folder (`search_names_the_scope_of_each_hit`). `memory_history`
+  (`HISTORY_MAX` lines) reads the caller's project ledger. The server reaches a session at
+  spawn when it can read anything (`session_has_docs`).
+- **Scope folders** (`memory_vault.rs`): a scope with no `vault_path` has
+  `<dataDir>/memory/scopes/<dir>/vault/`; `_conduit/` pages go into it, or into an attached
+  folder only once "Write Conduit's pages into this vault" is on, else into the scope's own
+  `pages/`. `safe_name` makes every page name from a record (`safe_name_never_leaves_the_folder`).
+- **Agents record; they do not write notes (D3).** `memory_record`/`memory_document`
+  (`memory_statement.rs`) land in the caller's own session ledger (sealed when private), or,
+  for a root chat, as a proposal in the nearest scope it may propose to; a phone or peeked
+  chat gets `NO_VAULT`. The four vault write tools file a `note` proposal in the global
+  ledger and touch nothing (`each_write_tool_proposes_and_leaves_the_note_untouched`); an
+  agent may not name `_conduit/`. With global memory off they are refused. Accepting writes
+  the note only if it still hashes to what the agent saw
+  (`accepting_after_the_note_changed_refuses_and_writes_nothing`), then records
+  `vault.wrote` as kept. The memory-less `dispatch` path writes directly; only older tests
+  use it.
+- **Proposals** (`memory_propose.rs`): `promotion.proposed`/`correction.proposed` with
+  copies of the items, `carries` links to their sources, blobs copied in; answered by
+  `promotion.accepted`/`promotion.rejected` with `settles`. A shared session's statements and
+  documents go to its project as one bundle at `sessionend` and when it is stopped in the app
+  (`retire_session` → `memory.session_stopped`); `auto_accept` accepts at once. A private
+  session never bundles; a person promotes its records by hand with their own text, which
+  names no session (`hand_promotion_carries_only_the_persons_text`).
+- **Pages** (`memory_render.rs`): Home, Decisions (and one page each), Documents,
+  Timeline (UTC days), Sessions, every stated line linked to its record and date. Written
+  only over a file that still hashes to what Conduit wrote (`render-state.json` in the
+  scope's own folder); a person's edit becomes one correction and is left alone
+  (`an_edited_page_becomes_one_correction_and_is_not_overwritten`); accepting makes a `ruling`
+  in the person's words that replaces what it corrects, without looping. Renders run one at a time, on a thread
+  (`after_change`), and never under `cfg(test)`.
+- **Docs can show any memory folder for the run** (`VaultState::show`, `vault_show_scope`)
+  without writing `docs.json`; the journal's restore and What changed's Undo always use the
+  saved vault (`saved_root`, memory's global vault). Session scopes are never shown.
+- **Every note property is in the index** (`NoteMeta.properties`, capped at
+  `vault_scan::MAX_PROPERTIES` and `MAX_PROPERTY_BYTES`). A property whose value is exactly
+  one wikilink is a link with `via` set, on the frontmatter line that holds it, so a rename
+  rewrites it (`a_rename_rewrites_a_link_stored_as_a_property`). Cases are under
+  `properties` in `vault_syntax_cases.json`.
+- **`memory.json` owns every scope, the global one included.** Docs keeps it in step:
+  `vault_attach`/`vault_create` call `set_global_vault`, `vault_status` adopting a
+  registered vault calls `adopt_global_vault`, and `vault_set_agent_access` calls
+  `set_global_readers`; a `memory.json` naming no global vault adopts `docs.json`'s at start
+  (`a_vault_attached_after_memory_json_exists_is_recorded`,
+  `attaching_the_docs_vault_points_the_global_scope_at_it`). `docs.json` keeps being written
+  for older builds. An explicit `on: false` for global survives a re-attach.
+- **A shared session records no commits when a private session of the project runs in the
+  same folder** (`SessionFacts::private_shares_checkout`): its branch head would carry the
+  private session's subjects and file names into the project ledger.
+- **The last head seen per session is kept in `memory/heads.json`**, and every turn end,
+  failure, session end and session start looks for new commits (`scans_for_commits`);
+  Antigravity's idle status ticks look too, throttled (`scan_soon`).
+- **A hook post that did not prove the session's key is recorded as the agent's claim**
+  (`integrity: agent`, `data.unproved`), and strings from a hook body are clamped to one
+  line of `HOOK_TEXT_MAX`.
+- Two access rulings stage 2 must keep in mind: a caller with no project (a root chat, a
+  hired agent) is not held to a global or profile scope's project list, which names
+  projects only; and `decide` lets a `Person` read any usable scope, so the window must
+  pass only the active profile's scopes.
+- Stage-2 APIs that nothing calls yet carry `#[allow(dead_code)]` with a note; remove the
+  attribute when the caller lands.
+- **Stage 3: every agent** (`docs/superpowers/plans/2026-12-20-memory-stage-3-every-agent.md`).
+  The docs server reaches a session that can read anything (`docs_block`) by agent: Claude
+  `--mcp-config`; Codex `-c mcp_servers.conduit-docs.url=<url without key>` plus
+  `bearer_token_env_var=CONDUIT_DOCS_KEY` (`agent::codex_memory_overrides`; the server takes
+  a session's key as `Authorization: Bearer`, `admit_with`); OpenCode `mcp."conduit-docs"`
+  in `OPENCODE_CONFIG_CONTENT` (`agent::inject_docs`, merged with fleet, never replaced);
+  Hermes `mcp_servers.conduit-docs` in its 0600 overlay (not yet seen working: owner's live
+  check); Command Code its Conduit-made worktree's `.mcp.json` and an `AGENTS.md` line.
+  Antigravity, Gemini and Conduit Code get nothing: no measured way (`src/memoryAgents.ts`).
+- **The brief** (`memory_brief.rs`, pure; `Memory::brief_for`; `docs_mcp::brief_for_session`):
+  at most `BRIEF_MAX_BYTES`, dated, decisions in force, what changed since the session last
+  ended (else the last 3 days), how to use memory, then the quoting line and
+  `MEMORY_PRECEDENCE`. Decisions are listed by `memory_render::decision_title`. Shared records only, plus a private session's own sealed ones
+  (`a_shared_sessions_brief_holds_nothing_sealed`). Claude gets it after its persona in its
+  one `--append-system-prompt-file` (`fleet::write_prompt_file`, 0600); OpenCode as an
+  `instructions` file (`brief-<id>.md`); every agent with the server as `memory_brief`.
+- **A private session waits for the person's yes** when it is local only on an agent with no
+  local endpoint, or its agent keeps a memory Conduit cannot switch off (Hermes, Gemini,
+  Antigravity, Command Code): `store::private_start_reasons`, `lib.rs spawn_start_reasons`.
+  `pty_spawn` marks it stopped and returns `CLOUD_CONSENT_NEEDED`; the window asks
+  (`src/cloudConsent.ts`, `CloudConsentDialog`); the yes is `Session.cloud_consent`, cleared
+  when the session is marked private again. A process kept alive in tmux is not gated. The
+  headless starter does not retry it (`sessionStart.retriesAfter`).
+- **Stage 4: the memory engine** (`2026-12-20-memory-stage-4-engine.md`). Each ledger owns
+  an FTS5 index (`memory_index.rs`, `index.db`, rebuildable, `secure_delete`), kept in step
+  by `append` and `purge`; on open it drops tombstoned ids and rebuilds when behind. Rank is
+  `memory_rank::rank` (computed, never stored; closed last). `Memory::search` asks
+  `memory_access::readable` first; `memory_search` on the docs server (every session caller,
+  isolated included). `memory_propose::contradicts` flags a proposed decision against those
+  in force (`conflicts`: shared content words, stop words out); a flagged or extracted bundle
+  is never auto-accepted; `accept_replacing` lets it supersede. `memory_mirror.rs` keeps a
+  0600 copy of each Claude session's transcript (cursor per conversation, never shrinks;
+  never into a shared folder for a session that was ever private). `memory_extract.rs` is
+  the one extractor (`claude -p --model haiku --tools '' --setting-sources '' ...`, probed:
+  no tools; measured 8/8); `Memory::consolidate` runs on its own thread at a session's end
+  before the bundle (`end_of_session`), per-project switch `ScopeSettings.consolidate`.
+  `Memory::purge` purges a record and every copy (proposals carrying it, identical accepted
+  copies) and renders again; tombstones keep `closes`. Hired agents: `Scope::Agent(id)`
+  (`agent:<id>`, read by that agent and the person only, never a vault), the engine names
+  it (`?agentId=`), Open Graph Memory imported once from a copy (`memory_import.rs`,
+  `import_hired_agents_once`, `memory.json` `hiredAgents`), the engine's door answers
+  `memory_recall`/`memory_subject`/`memory_claims`/`memory_mark_wrong`/`memory_ingest`, and
+  the engine switches on `hiredMemory` in the endpoint file (`sidecars/agents` README row).
+- **Stage 6: ingestion** (`2026-12-20-memory-stage-6-ingestion.md`). `memory_ingest.rs`
+  walks each on scope's vault root (global, profiles, projects; never session or `agent:`)
+  every `INGEST_EVERY_SECS` from `setup` (`start_loop`; never under test): PDF, DOCX,
+  XLSX/XLS/ODS only (`memory_text::ingest_kind`), never `_conduit` at any depth, dot
+  folders, another scope's vault inside it, Conduit's data folder or a private worktree
+  (`excludes`, `walkable`). A file unchanged `SETTLE_SECS` is hashed; a new hash is one
+  `document` of type `source` (pages' excerpts in data, the page texts as one blob, at most
+  `BLOB_MAX_BYTES`), indexed `<id>#<n>` per page (`index_pages`, `search_pages`; purge and
+  the rebuild take the page rows). `source.moved` / `source.gone` link to it; an edit
+  supersedes. A purged hash is never read in again (`ingest-state.json` in the scope's state
+  folder). Text comes out in a CHILD process (`--extract-text`, `main.rs`): 1 GiB address
+  space (unix), `CHILD_SECS`, zip entries capped by bytes actually inflated. Pages:
+  `_conduit/Sources.md` and `Sources/<name>.md`; sources stay off Documents, Home and the
+  Timeline. Enrichment is off by default (`ScopeSettings.enrich_since`): documents read in
+  after the switch, `ENRICH_PER_PASS` per pass, cited `page:<n>` with `source_id`, filed as a
+  proposal that carries the document.
+- **Stage 3b: isolation and the private group** (`2026-12-20-memory-stage-3b-isolation.md`,
+  addendum 1). `Session.isolated` (absent when off) reads nothing but its own work; privacy
+  (`silo || local_only`, `store::is_private`) stays who may read IT. One rule for a session
+  reading a session: `store::session_reads` / `session_reads_board` (itself; an isolated
+  reader nothing else; a private Conductor its own workers, `in_private_group`; a private
+  target nobody else), used by `fleet_peek`, `readable_by`, `fleet_wait` and worker news
+  (`fleet_news::conductor_hears`). Root chat keeps `may_read_session`. Memory:
+  `memory_access::Caller.isolated` (own session scope only) and `children` (readable child
+  scopes, `store::readable_children`, sealed per child: `sealed_for`); one builder,
+  `docs_mcp::memory_caller`; an isolated session has no vault (`access_for` None) and gets
+  `memory_brief` through `brief_offered`. Doors at spawn: `session_doors::doors` (pure) — an
+  isolated session gets no app control, machines, services, plugin skills or servers,
+  `conduit-plugin`, user MCP servers (a strict config), Continuity, and its own memory is
+  off; `may_start` refuses one without `use_worktree`. `pty::spawn`'s `own_memory_off` is not
+  privacy. Fleet: an isolated caller may call only `fleet_result` and is listed only that
+  (`fleet_caller::ISOLATED_ALLOWED`); its brief is `fleet::ISOLATED_WORKER_BRIEF`.
+  `set_session_trust` returns `Result`: `ISOLATED_CONDUCTOR`, `ISOLATED_NEEDS_WORKTREE`,
+  `KEEPS_PRIVATE` (`Session.kept_private`, set when a Conductor starts a private worker).
+  Claude's denies for an isolated session cover every other session (`sessions_to_deny`) and
+  the Codex and Hermes stores, and every Claude transcript store whole
+  (`isolated_transcript_trees`). Known limits: the list is written at its spawn, so the
+  worktree of a session started after it is not on it; and the project folder holds its own
+  worktree, so a session that runs in the project root cannot be denied to it.
+- **Acceptance fixes (2026-12-20,** `2026-12-20-memory-acceptance-fixes.md`**).** Terminal
+  snapshots (`scrollback/`) are 0600 in a 0700 folder and the whole folder is denied to every
+  Claude session and every root chat (`root_chat::conduit_private_dirs`, which also denies
+  `memory/private`). A person's correction on `Decisions.md` pairs each changed decision line
+  with a new line in "In force": the ruling `supersedes` it, in the person's words
+  (`memory_render::person_text`; raw diff in `data.diff`); a removed line alone is withdrawn
+  (`retracts`); on a decision's own page a changed body, or a changed heading alone, replaces
+  that decision. Ledgers checkpoint (`wal_autocheckpoint` 200 pages, `journal_size_limit`
+  256 KB), TRUNCATE when opened, at a session's end and on every quit path
+  (`Memory::checkpoint_all`). Pages Conduit writes inside the data folder are tightened to
+  0600/0700 on every render (`memory_render::tighten`). One `session.ended` per end
+  (`Memory::ended`, cleared by new work or `session_spawned`).
+- **Claude's read denies** (`memory_access::read_denies`, pure; `lib.rs claude_read_denies`
+  reads the folder lists from disk): other scopes' memory, every private compartment but its
+  own (all of `memory/private` for a shared session), attached vaults it may not read,
+  other private sessions' worktrees and Claude transcript folders, `history.jsonl`,
+  `room-transcripts`, agy conversations, Codex and Hermes session stores when such a private
+  session exists. Written as `Read(//path/**)` only into `session-settings-<id>.json`
+  (`hooks::write_session_settings`): measured, Claude ignores `Glob(path)`/`Grep(path)` deny
+  rules and matches `Read` rules against a shell command's paths. Not containment.
+- **Edits for agents other than Claude and Command Code are read from the session's folder**
+  (`Memory::scan_files`, after each commit scan; baseline at spawn): `file.edited` with
+  `data.observed: "worktree"`, `sharedCheckout` without a worktree, Conduit's own folders
+  and `.claude/worktrees` left out (`memory_record::IGNORED_DIRS`).
+- **Per-session agent settings ride a 0600 env file** (`pty::agent_secret_env`,
+  `session-env-<id>.sh`), sourced then removed by the script: the docs key, OpenCode's
+  config and key, Hermes' overlay folder and keys. `cmd.env` carries them only without
+  tmux: a value set on the tmux client stayed on the server for every later session.
+
 ## Where Docs lives
 
 The Docs view is a window onto the user's Obsidian vault: a folder of markdown files. Rust
@@ -550,6 +770,47 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   creation time it is the modified time.
 - Design: `docs/superpowers/specs/2026-12-08-docs-obsidian-vault-design.md`.
 
+### Viewers (memory stage 5)
+
+`src/docs/fileKind.ts` routes a file by extension (`src-tauri/src/file_kinds.json`, shared
+with Rust); viewers live in `src/docs/viewers/` with their rules beside them.
+
+- **A file nobody edited is never written.** CSV and Canvas edit through the tab's own
+  `NoteEditor`: the viewer writes its whole text into the hidden CodeMirror document, so the
+  note's save, autosave, flushes, conflict bar and outside-change verdicts apply unchanged.
+  Opening never touches the document. A file that would not come back byte for byte
+  (`csv.canEdit`, `canvas.canEdit`), one over the size caps, or one under `_conduit/`
+  opens read-only (`viewers/editable.ts`), and so does one whose line endings the editor
+  would change (`survivesEditor`: a lone CR, CRLF mixed with LF). A cell holding a line
+  break is a textarea (`cellEditor`); a commit compares with the text at focus, and
+  `commitPending` commits a focused cell before any save, because closing a tab fires no
+  blur. A reload bumps `viewerKey` so the viewer redraws from disk. A canvas is written in
+  the layout it was read in (Obsidian's own, or indented JSON), and its fields are drawn
+  through `shownText`. Tests: `round_trips_byte_for_byte`, `unknown_fields_survive_an_edit`.
+- **Binary files are read through `vault_asset` (25 MB) and never written.** PDF.js 4.10.38
+  (legacy build) runs in its worker, `isEvalSupported: false`, with character maps and
+  standard fonts served from the app (`/pdfjs/`, an inline Vite plugin): no network. Its
+  worker carries a WebAssembly JPEG 2000 decoder; `'wasm-unsafe-eval'` is NOT in the CSP, so
+  such images may not draw (unmeasured: the worker's own response sets its policy; owner's
+  live check). PDF.js loads lazily, with its view. Word files go through docx-preview into a
+  detached element, then `docxHtml` turns its classes and styles into headings, emphasis,
+  lists and merged cells before `sanitizeHtml` (remote images parked); Excel through
+  read-excel-file as text. Both load lazily. PDF, Word and Excel scroll themselves inside a
+  `docs-reader-fill` reader.
+- **"Open in default app" is allow-listed** (`opensInSystemApp`, `vault_open_in_system_app`):
+  the kinds Docs knows plus Office files, never a script, launcher or web page. The name of
+  what a link leads to is checked too (`system_app_target`).
+- **The CSP has `media-src 'self' blob: data:`** for audio and video from bytes Rust read
+  (`media_src_names_nothing_remote`).
+- **Links in a viewer never navigate the window** (Word, Canvas text, a Mermaid diagram's
+  `click … href`, which `readerClick.ts` treats as a link before a diagram): http(s) goes
+  through `open_external`, a vault link through `followLink`. A CSV or canvas the editor
+  could not open as text reaches the reader as "other" (`readerView`): a sentence and the
+  button.
+- **The note beside a file** (`sidecar.ts`) is `<name> (notes).md` with `annotates:
+  "[[name]]"`; made by `vault_create_note_with` (never replaces, never in `_conduit/`); a PDF
+  page's section goes through that note's own tab (`docsStore.pendingInsert`).
+
 ### Agents and the vault
 
 `docs_mcp.rs` (the `conduit-docs` MCP server) + `docs_access.rs` (who is let in, pure) +
@@ -559,42 +820,52 @@ owns the vault (`vault.rs` registry + `docs.json`, `vault_paths.rs`, `vault_scan
   bridge's, inside `CONDUIT_RESERVED`), sharing no `authorize()` with the other four.** Three kinds of caller, each with its own
   `url_key` scope so one's key is never another's: `docs` (`?session=`), `docs-chat`
   (`?chat=`), `docs-engine` (`?engine=`). `Origin` is refused first.
-- **The address delivers; `docs_access` decides, on every call.** A session must exist,
-  not be private, and its project be switched on. `docs.json` holds the switches
-  (`agents`), everything off by default, and every `DocsConfig` write must carry them over
-  (`..config.clone()`): three call sites once rebuilt the struct from two fields.
+- **The address delivers; `docs_mcp::access_for` decides, on every call** (memory's rule,
+  see "Where memory lives"). A session's reach comes from `memory.json` (the global scope's
+  readers mirror `docs.json`'s project switches); a chat's and a hired agent's level stay in
+  `docs.json` (`agents`), everything off by default, and every `DocsConfig` write must carry
+  them over (`..config.clone()`).
 - **Refused and "no vault" are ONE sentence (`NO_VAULT`).** A caller that was not let in
   must not learn that a vault exists.
 - **Never add it to a coding session's `--allowedTools`**: that session's own permission
   prompt is the review. **A root chat is the opposite** (`-p` refuses what is not
   allowed), so `root_chat.rs` allows the tools BY NAME at the chat's level
   (`docs_mcp::allowed_tool_names`), never `mcp__conduit-docs` as a whole, which would
-  hand a read-only chat the write tools. A chat a phone can reach never gets above read.
-- **An agent may not name a path with a dot segment** (`agent_path`): `.obsidian`,
-  `.trash`. Every path still goes through `vault_paths` like any other vault command.
+  hand a read-only chat the write tools. A chat a phone can reach never gets above read, and
+  nor does one that has read a private session (`RootChat.peeked_private`): what it wrote
+  into the shared vault could carry that session's content out (`docs_access::chat_caller`,
+  which both the server's per-call check and the allow list read).
+- **An agent may not name a path with a dot segment or under `_conduit/`** (`agent_path`):
+  `.obsidian`, `.trash`, Conduit's pages. Every path still goes through `vault_paths`.
+- **Agents propose; they never write a note** (memory D3): the four write tools answer
+  `Proposed: …` and emit `docs-agent-proposed` (the toast with "Open What changed"). A
+  person's accept writes the note and refreshes the index (`vault-changed`); it emits no
+  `docs-agent-wrote`, which only the memory-less test path still sends. Nothing writes the
+  old journal any more; its list and restore stay in Settings.
 - **There is no delete and no rename tool, and a test says so.**
 - Every answer carrying note text ends with `NOTE_TEXT_NOTICE`; tool text takes its
   numbers from the constants and a test pins them.
 - The first call loads the saved vault (`root_or_load`), so an agent can use the vault in
   a run where Docs was never opened.
-- **An agent's write is the editor's save** (`vault_ops::write_note` with the stat the
-  agent's `vault_read` returned): a note that changed since is refused whole
-  (`CHANGED_SINCE`), never merged and never overwritten. `vault_append` retries one
-  conflict because it does not depend on what the note says. `vault_create` never
-  replaces. A note longer than `READ_MAX_BYTES` cannot be rewritten: the agent saw only
-  part of it.
+- **An agent's proposal is checked like the editor's save**: `vault_write` still needs the
+  stat the agent's `vault_read` returned (`CHANGED_SINCE` otherwise); `vault_create` is
+  refused when the note exists; the person's accept writes only while the note still
+  hashes to what the agent saw. A note longer than `READ_MAX_BYTES` cannot be rewritten:
+  the agent saw only part of it.
 - **The agent sends plain text; the server puts the note's own shape back**
   (`vault_ops::text_shape` / `in_shape`, the Rust twin of `textCodec.ts`, same cases).
-- **Every agent write is journalled before anyone is told** (`docs_journal.rs`):
+- **Before stage 2, every agent write was journalled** (`docs_journal.rs`); the files stay:
   `docs-agent-log.json` (last 500) and the replaced text in `<dataDir>/docs-history/`
   (200 copies, 50 MB), both 0600, never in the vault, never in `diag`. Two of the three
   caller kinds write with nobody watching; the journal and `restore` are what stand in
   for an approval. A restore is itself journalled, so it can be undone, and never brings
   back a note that was deleted. A copy is found by an id that must be hex: the id names
-  a file.
-- After a write the server refreshes the index and emits `vault-changed` (the open note
-  follows as for any outside change) and `docs-agent-wrote` (the toast).
-- **`docs-agent-wrote` is heard in `App.tsx`, main window only, never on the Docs page.**
+  a file. The memory ledger records the same writes with both texts and no cap
+  (`docs_mcp::Log`, "Where memory lives"); Docs → What changed reads the ledger, and
+  Settings → Docs keeps the journal's list ("Earlier agent changes") so writes from before
+  the ledger can still be restored (`journalList.seam.test.ts`).
+- **`docs-agent-proposed` (and, on the test-only direct path, `docs-agent-wrote`) is
+  heard in `App.tsx`, main window only, never on the Docs page.**
   An agent mostly writes while the person is elsewhere. The toast's Open goes through
   `docsStore.openFromOutside`, which loads the vault first: the first `load` puts the saved
   tabs in place and would replace a note opened before it. Settings → Docs listens for the
@@ -1543,7 +1814,7 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
   token (`ClientMsg`) hand-write `Debug` and print them as `<redacted>`; the rest never derive it.
 - **What leaves the Mac is a whitelist.** The `projects` frame is built by `bridge_view.rs`
   (`projects_view`) field by field, never by serializing `Project`/`Session` (those carry
-  `seedMemory`, account ids, paths). Add a field there deliberately, and to the key-list test.
+  account ids, paths). Add a field there deliberately, and to the key-list test.
 - **Accounts reach the phone as opaque refs, never ids** (`phone_accounts.rs`). The `projects`
   frame carries `accounts` (ref = one-way hash, label, agents, per-agent usage key), each
   session's `accountRef` (its own pin) + `accountLabel` (what it runs on), and each project's
@@ -1755,8 +2026,10 @@ Design: `docs/superpowers/specs/2026-10-31-phone-sessions-files-general-chat-des
   `RootChat.scope` filters the charter roster and every root-MCP tool through
   `store.projects_for_chat`. File reads are narrowed by DENY rules on out-of-scope project
   paths -- an allow list cannot narrow Read/Glob/Grep (measured). `RootChat.phone` is sticky
-  and makes `chat_may_peek` refuse private sessions regardless of private mode.
-  **`RootChat.peeked_private` is the other half**: a desktop chat MAY peek a private session,
+  and makes `chat_may_peek` refuse private sessions regardless of private mode. A siloed
+  session is never readable by any root chat, private mode or not (`peek_allowed` goes
+  through `store::may_read_session`).
+  **`RootChat.peeked_private` is the other half**: a desktop chat MAY peek a local-only session,
   and once it has (`session_peek` on a silo/local-only session, reading a marked chat, or a
   fork seeded from one) it is marked for good and a REMOTE peer never sees it -- not listed
   in `rootchats`, refused for history/send/settings, its live events dropped. Loopback is
@@ -1959,6 +2232,23 @@ on the desktop and the phone. Design: `docs/superpowers/specs/2026-12-06-file-li
   `htmlLabels: false`: WebKit taints a canvas that drew a `foreignObject`, so PNG export would
   fail on macOS and Linux with HTML labels. `Lightbox.tsx` saves through the dialog plugin's
   `save()` + `write_file_base64`.
+- **A remote image waits for a click** (`src/remoteImage.ts`, pure, tested). "Remote" is
+  decided by exclusion after control characters and spaces are dropped, as the browser drops
+  them (`isRemoteImageSrc`: any scheme but `data:`/`blob:`, or `//`); a test on the raw text
+  let `ht<TAB>tps:` load on draw. A Mermaid diagram with an image node (`A@{ img: ... }`)
+  naming another site is not drawn (`mermaidGuard.ts`): Mermaid fetches it while rendering,
+  whatever `securityLevel` says. Both sanitisers
+  (`markdown.ts` and the hired agents' own copy, `src/agents/lib/markdown.ts`) park an
+  `http(s)` `src`, in any letter case, in `data-remote-src` with the class `remote-image`,
+  AFTER the allow-list pass so neither is filtered away; the `alt` names the host and the
+  original `alt` waits in `title`. Raw HTML `<img>` goes through the same pass as markdown
+  images. `handleRichClick` and `NoteReader`'s click handler call `revealClicked` FIRST, so
+  a parked image inside a link loads instead of following the link. Opening a note must
+  never contact a server the note chose: its address can carry what the note says.
+  `src/agents/lib/remoteImage.ts` is a copy (`src/agents` imports nothing of Conduit's);
+  those screens hide every image (`.prose img`), so there is no click to load one there,
+  but the sanitiser still parks it because a hidden `<img>` is still fetched. Live
+  Preview draws only images that resolve in the vault (`preview.ts`), and a test says so.
 - **Phone documents are a WebView** (`DocView.tsx`, page from `logic/docHtml.ts`): markdown-it
   with `html: false`, CSP `default-src 'none'` (no network, `data:` images only), no navigation
   (`onShouldStartLoadWithRequest`), no file access. Remote images are never fetched. The page
@@ -3167,7 +3457,21 @@ for the active project. Conduit never writes that database — continuity owns e
   server died with `EISDIR … lstat 'C:'` before running a line, and only the `Stop` hook was
   visible. `continuity::strip_verbatim_prefix` is the fix; it is deliberately not
   `#[cfg(windows)]` so both CI legs test it. Dev builds never reproduce this: the
-  `CARGO_MANIFEST_DIR` fallback is not canonicalized.
+  `CARGO_MANIFEST_DIR` fallback is not canonicalized. A debug build takes that source tree FIRST
+  (`continuity::pick_plugin_dir`): unbundled, the resource folder can resolve to the installed
+  app's, and a dev build's sessions then got the installed version's skills.
+- **A private session never gets Continuity** (`continuity::continuity_enabled` takes
+  `private`, `silo || local_only`, and `lib.rs` skips the Node probe for one). Continuity's
+  database is shared by every session that loads the plugin, so what a private session wrote
+  there would be readable by the others. A session marked private after it started keeps
+  the plugin until its next start.
+- **A private Claude session runs with Claude's auto memory off** (`pty::private_session_env`,
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`), because that memory is per repository and shared by
+  every session in it. It rides the export line; `cmd.env` gets it only when the spawn is
+  NOT under tmux (`private_client_env`), because a tmux server keeps the environment of the
+  client that started it and would hand the switch to every later session. Not yet checked
+  in a running session (owner's live check, memory build run file). A private Codex session
+  runs with Codex's memories off (`agent::codex_memory_overrides`).
 - Design: `docs/superpowers/specs/2026-08-14-continuity-panels-design.md`.
 
 ## Where the Continuity view lives
@@ -3405,8 +3709,8 @@ as it serves Ollama.
 - **`pin_local` kept its wire name and lost its guarantee.** It emits
   `enabled_providers: ["conduit"]` -- "use only this endpoint", which under a local preset
   also means "nothing leaves the machine" and under OpenRouter does not. So it is NO LONGER
-  the trust-boundary test: `ProviderSettings::is_local()` is, and a private-mode
-  `local_only` session with a non-local endpoint has its routing DROPPED rather than
+  the trust-boundary test: `ProviderSettings::is_local()` is, and a `local_only` session
+  (private mode on or off) with a non-local endpoint has its routing DROPPED rather than
   honoured (both the Hermes and OpenCode spawn branches in `lib.rs`). Renaming the key
   would have silently reset the setting for everyone who had it on.
 - The same rules exist in TypeScript in `src/providers.ts` -- standalone because `store.ts`
@@ -3523,8 +3827,8 @@ away the context live switching exists to preserve.
   `providers:` entry NAMES its variable and is read with `get_secret_str`. A test pins the slug
   and env-var format, because a drift makes `/model --provider` silently reach nothing -- the
   switch is accepted and the endpoint does not change.
-- **The silo filters the POOL, not just the launch endpoint.** A local-only session under
-  private mode gets only local endpoints written into its config; otherwise the launch-time
+- **The silo filters the POOL, not just the launch endpoint.** A local-only session (private
+  mode on or off) gets only local endpoints written into its config; otherwise the launch-time
   `is_local()` check is decoration, because the agent is one slash command away from routing
   siloed work through OpenRouter.
 - **A live switch persists `Session.provider`.** `/model --provider` moves the running
@@ -4218,12 +4522,18 @@ now wants proof that the caller can read this user's data directory.
   its fleet tools until its session is restarted.
 - **`/hook` refuses any request with `Origin`** like every other route on that server, and
   a session proves its posts with a key: `CONDUIT_HOOK_KEY` =
-  `url_key::key(HOOK, session id)`, exported beside `CONDUIT_SESSION_ID` (the export line
-  AND `cmd.env`) and sent as `&key=`. A session id is not a secret (it is in the agent's
+  `url_key::key(HOOK, session id)`, delivered in the session's 0600 env file
+  (`pty::agent_secret_env`, sourced then removed by the script; `cmd.env` only without tmux),
+  never on the export line, which `ps` shows to every account, and sent as `&key=`. Known
+  limit: each hook post passes the key to `curl` in its address, so it is in that `curl`'s
+  arguments for the moment of the post (acceptance review, 2026-12-20; a header from a
+  0600 file would close it, and needs every relay changed). A session id is not a secret (it is in the agent's
   command line, which every user can list). The rule is `hooks::hook_post_admitted`: a keyed
   post is taken; an unkeyed one never carries `result` or `note` and never sets the
   conversation a session resumes; and once a session has shown its key in this run, an
-  unkeyed post for it is dropped. The middle state exists because a session started by an
+  unkeyed post for it is dropped. A post carrying a well-formed key that is not the session's is
+  refused at once (`hooks::wrong_key`): nothing Conduit started sends one. An empty value or a
+  relay's unexpanded `%CONDUIT_HOOK_KEY%` still counts as no key. The middle state exists because a session started by an
   older build lives on in tmux with no key, and Conduit Code posts from its own binary. A
   NEW sender of hook posts must add `&key=`, or its posts stop counting the moment the
   session's own hooks fire. Conduit's screen watcher uses its own scope (`HOOK_INTERNAL`),
@@ -4381,6 +4691,23 @@ confirmed, not-yet-fixed cross-project security leak in `fleet_peek`/`fleet_send
 documented there (SPEC-0), and a caller-role guardrail gap in `dispatch_tool` that any
 change granting a worker MCP access must close (design doc §2.0). Short index:
 `claude_docs/feature-6-orchestration-v2.md` (gitignored, not committed).
+
+- **A worker is never less private than its Conductor.** `fleet_spawn` writes
+  `store::inherited_trust` onto every new worker (the calling session's clearance, silo and
+  local-only flags, plus the requested tier and effort) and records the Conductor in
+  `Session.parent_session_id` (skipped when absent, so older builds read the file). A
+  Lead's worker has no parent and starts at the defaults. The read rule is addendum 1's
+  (`2026-12-20-memory-addendum-isolation-and-hired-agent-memory.md`, 1.2 and 1.3, which
+  replaced the memory spec's "a parent reads a child only when neither is private"): a
+  private Conductor and the private workers it started are one private group, and the
+  Conductor may read its workers (`fleet_peek`, `fleet_results`, their session scopes, their
+  news); a worker does not read the Conductor or another worker, and nothing outside the
+  group reads inside it (`store::session_reads`, stage 3b).
+- **Silo and local-only apply with private mode on or off.** `store::session_reads` is the
+  read rule for one session reading another (`fleet_peek`; board reads through
+  `session_reads_board`), `store::may_read_session` for root chat's peek: a siloed session is never readable by
+  another, and private mode switches only the clearance ceiling. A siloed session's phone
+  stream is always suppressed. Board reads keep the clearance ceiling in both modes.
 
 ## Where the project Lead lives
 

@@ -1,9 +1,20 @@
+import { OpenInApp } from "./viewers/OpenInApp";
+import { MediaView } from "./viewers/MediaView";
+import { DocxView, XlsxView } from "./viewers/OfficeViews";
+import { fileKind, readerView } from "./fileKind";
+import { clickTarget } from "./readerClick";
+import { renderMermaidIn } from "../mermaidRender";
+import { svgDataUrl, useLightbox } from "../lightbox";
 import { explain, tellError } from "../tell";
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+
+// PDF.js is large and runs polyfills when loaded: only when a PDF is opened.
+const PdfView = lazy(() => import("./viewers/PdfView").then((m) => ({ default: m.PdfView })));
 import { invoke } from "@tauri-apps/api/core";
 import { desktopOs, revealLabel } from "../platform";
 import { useDocsStore } from "./docsStore";
 import { renderNote, type ReadingContext } from "./reading";
+import { revealClicked } from "../remoteImage";
 import { drawnText, headingAbove, needleOf, pickBlock } from "./lineTarget";
 import { sectionOf } from "./section";
 import type { NoteRead, VaultAsset, VaultIndex } from "./types";
@@ -90,6 +101,7 @@ function fillEmbeds(root: HTMLElement, index: VaultIndex, depth: number, seen: S
         body.className = "docs-embed-body";
         // renderNote sanitizes; the embedded note gets the same boundary as the open one.
         body.innerHTML = renderNote(part, contextFor(index, path));
+        void renderMermaidIn(body);
         slot.appendChild(body);
         fillImages(body, alive);
         fillEmbeds(body, index, depth + 1, new Set([...seen, path]), alive);
@@ -195,6 +207,9 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
     const alive = () => live;
     fillImages(root, alive);
     fillEmbeds(root, index, 1, new Set([path]), alive);
+    // Diagrams draw in Reading mode too (stage 0's guard leaves one with a remote image node
+    // as text).
+    void renderMermaidIn(root);
     return () => {
       live = false;
     };
@@ -238,7 +253,19 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
     // `source` and `index` are read as they are when the page is drawn; `html` follows both.
   }, [html, hitLine, openTick]);
 
+  const view = readerView(path);
   const onClick = (e: MouseEvent) => {
+    // A remote image waits for a click, and that click only loads it.
+    if (revealClicked(e.target)) {
+      e.preventDefault();
+      return;
+    }
+    const fig = clickTarget(e.target) === "diagram" ? (e.target as HTMLElement).closest<HTMLElement>(".mermaid-diagram") : null;
+    if (fig) {
+      const svg = fig.querySelector("svg")?.outerHTML;
+      if (svg) useLightbox.getState().open({ src: svgDataUrl(svg), svg, name: `${displayName(path)} diagram` });
+      return;
+    }
     const el = (e.target as HTMLElement).closest("a");
     if (!el) return;
     e.preventDefault();
@@ -292,17 +319,20 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
   const revealText = revealLabel(desktopOs(navigator.userAgent));
 
   return (
-    <div className="docs-reader-scroll" ref={scrollRef}>
+    <div className={`docs-reader-scroll${["pdf", "docx", "xlsx"].includes(view) ? " docs-reader-fill" : ""}`} ref={scrollRef}>
       {error && <p className="docs-notice">{error}</p>}
 
       {!isNote && isImage && image && <img className="docs-image-view" src={image} alt={displayName(path)} />}
-      {!isNote && !isImage && (
-        <div className="docs-notice">
-          <p>Docs can't show this kind of file.</p>
-          <button className="docs-btn" onClick={() => void reveal()}>
-            {revealText}
-          </button>
-        </div>
+      {view === "pdf" && (
+        <Suspense fallback={<p className="docs-notice">Opening…</p>}>
+          <PdfView path={path} page={pageOf(heading)} />
+        </Suspense>
+      )}
+      {view === "docx" && <DocxView path={path} />}
+      {view === "xlsx" && <XlsxView path={path} />}
+      {view === "media" && <MediaView path={path} kind={fileKind(path) === "audio" ? "audio" : "video"} />}
+      {view === "other" && (
+        <OtherFile path={path} reveal={() => void reveal()} revealText={revealText} />
       )}
 
       {!given && read?.kind === "notDownloaded" && (
@@ -344,4 +374,25 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
       )}
     </div>
   );
+}
+
+/** A file no viewer draws (yet): say so, and offer the system's app when it is allowed. */
+function OtherFile({ path, reveal, revealText }: { path: string; reveal: () => void; revealText: string }) {
+  return (
+    <div className="docs-notice">
+      <p>Docs can't show this kind of file.</p>
+      <div className="docs-change-actions">
+        <OpenInApp path={path} />
+        <button className="docs-btn" onClick={reveal}>
+          {revealText}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The page a `[[file.pdf#page=N]]` link asks for. */
+function pageOf(heading: string | null): number | null {
+  const m = /^page=(\d+)$/.exec(heading ?? "");
+  return m ? Number(m[1]) : null;
 }

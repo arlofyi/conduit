@@ -24,8 +24,13 @@ fn changed(app: &AppHandle, vault: &VaultState) {
 }
 
 #[tauri::command(async)]
-pub fn vault_status(vault: Vault) -> VaultStatus {
-    vault.status()
+pub fn vault_status(vault: Vault, memory: State<Arc<crate::memory::Memory>>) -> VaultStatus {
+    let status = vault.status();
+    // `status` can adopt a registered vault for a person who had none: memory follows.
+    if let VaultStatus::Attached { path, .. } = &status {
+        memory.adopt_global_vault(path);
+    }
+    status
 }
 
 #[tauri::command(async)]
@@ -34,15 +39,31 @@ pub fn vault_registered() -> Vec<RegisteredVault> {
 }
 
 #[tauri::command(async)]
-pub fn vault_attach(path: String, vault: Vault, app: AppHandle) -> Result<VaultStatus, String> {
+pub fn vault_attach(
+    path: String,
+    vault: Vault,
+    memory: State<Arc<crate::memory::Memory>>,
+    app: AppHandle,
+) -> Result<VaultStatus, String> {
     let status = vault.attach(&path)?;
+    if let VaultStatus::Attached { path, .. } = &status {
+        memory.set_global_vault(path, false);
+    }
     let _ = app.emit("vault-changed", Diff::default());
     Ok(status)
 }
 
 #[tauri::command(async)]
-pub fn vault_create(path: String, vault: Vault, app: AppHandle) -> Result<VaultStatus, String> {
+pub fn vault_create(
+    path: String,
+    vault: Vault,
+    memory: State<Arc<crate::memory::Memory>>,
+    app: AppHandle,
+) -> Result<VaultStatus, String> {
     let status = vault.create(&path)?;
+    if let VaultStatus::Attached { path, .. } = &status {
+        memory.set_global_vault(path, true);
+    }
     let _ = app.emit("vault-changed", Diff::default());
     Ok(status)
 }
@@ -67,8 +88,10 @@ pub fn vault_agent_access(vault: Vault) -> crate::docs_access::AgentAccess {
 pub fn vault_set_agent_access(
     access: crate::docs_access::AgentAccess,
     vault: Vault,
+    memory: State<Arc<crate::memory::Memory>>,
 ) -> Result<(), String> {
     let hired = access.hired_agents;
+    memory.set_global_readers(&access);
     vault.set_agent_access(access)?;
     // The hired agents' engine reads what it may do from its endpoint file.
     crate::docs_mcp::publish_endpoint(&crate::store::data_dir(), hired);
@@ -81,7 +104,8 @@ pub fn vault_agent_log(
     vault: Vault,
     journal: State<Arc<crate::docs_journal::Journal>>,
 ) -> Vec<crate::docs_journal::Entry> {
-    match vault.root_or_load() {
+    let _ = vault.root_or_load();
+    match vault.saved_root() {
         Ok(root) => journal.list(&root),
         Err(_) => Vec::new(),
     }
@@ -96,7 +120,7 @@ pub fn vault_agent_restore(
     journal: State<Arc<crate::docs_journal::Journal>>,
     app: AppHandle,
 ) -> Result<String, String> {
-    let path = crate::docs_journal::restore(&vault.root()?, &journal, &id)?;
+    let path = crate::docs_journal::restore(&vault.saved_root()?, &journal, &id)?;
     changed(&app, &vault);
     Ok(path)
 }
@@ -328,6 +352,79 @@ fn open_uri(uri: &str) -> Result<(), String> {
     }
 }
 
+/// Whether a vault file may be handed to the system's default app: the kinds Docs knows
+/// (`file_kinds.json`, shared with the window) except notes, which open in Obsidian. Never a
+/// script, a launcher or a web page: agents write into this folder.
+pub fn opens_in_system_app(path: &str) -> bool {
+    static KINDS: std::sync::OnceLock<std::collections::HashMap<String, Vec<String>>> =
+        std::sync::OnceLock::new();
+    let kinds = KINDS
+        .get_or_init(|| serde_json::from_str(include_str!("file_kinds.json")).unwrap_or_default());
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() {
+        return false;
+    }
+    let ext = ext.to_ascii_lowercase();
+    kinds
+        .iter()
+        .any(|(kind, exts)| kind != "note" && exts.contains(&ext))
+}
+
+/// Make a note with this text, never replacing one (the sidecar note beside a file). Never
+/// inside Conduit's generated pages.
+#[tauri::command(async)]
+pub fn vault_create_note_with(
+    path: String,
+    text: String,
+    vault: Vault,
+    app: AppHandle,
+) -> Result<String, String> {
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    if first
+        .trim_end_matches(['.', ' '])
+        .eq_ignore_ascii_case(crate::memory_vault::PAGES_DIR)
+    {
+        return Err("Conduit writes the pages under _conduit itself.".into());
+    }
+    let made =
+        vault_ops::create_note_with(&vault.root()?, &path, &text).map_err(|e| e.message())?;
+    changed(&app, &vault);
+    Ok(made)
+}
+
+/// Open a vault file in the system's default app (Word, Excel, a PDF reader, a player).
+#[tauri::command(async)]
+pub fn vault_open_in_system_app(path: String, vault: Vault) -> Result<(), String> {
+    let abs = system_app_target(&vault.root()?, &path)?;
+    open_uri(&abs.to_string_lossy())
+}
+
+/// The file to hand to the system app: an allowed kind by its name AND by the name of what
+/// it leads to, so a link called `x.pdf` cannot hand the system a script.
+fn system_app_target(root: &std::path::Path, path: &str) -> Result<std::path::PathBuf, String> {
+    const REFUSED: &str =
+        "Conduit does not open that kind of file. Open it from your file manager.";
+    if !opens_in_system_app(path) {
+        return Err(REFUSED.into());
+    }
+    let abs = crate::vault_paths::resolve_existing(root, path).map_err(|e| e.message())?;
+    let real = std::fs::canonicalize(&abs).map_err(|_| "That file is not there.".to_string())?;
+    if !real.is_file() {
+        return Err("That is not a file.".into());
+    }
+    let real_name = real
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !opens_in_system_app(&real_name) {
+        return Err(REFUSED.into());
+    }
+    Ok(real)
+}
+
 /// Open a vault entry (or, with an empty path, the vault itself) in Obsidian.
 #[tauri::command(async)]
 pub fn vault_open_in_obsidian(path: String, vault: Vault) -> Result<(), String> {
@@ -354,6 +451,20 @@ pub fn vault_open_privacy_settings() -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_named_like_a_pdf_to_a_script_is_not_opened() {
+        let root = std::env::temp_dir().join(format!("conduit-sysapp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        std::fs::write(root.join("tools/setup.command"), "#!/bin/sh\n").unwrap();
+        std::fs::write(root.join("Real.pdf"), "%PDF").unwrap();
+        std::os::unix::fs::symlink(root.join("tools/setup.command"), root.join("Invoice.pdf"))
+            .unwrap();
+        assert!(system_app_target(&root, "Invoice.pdf").is_err());
+        assert!(system_app_target(&root, "Real.pdf").is_ok());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn obsidian_uri_encodes_everything_that_is_not_plainly_safe() {
         assert_eq!(
@@ -365,5 +476,32 @@ mod tests {
             "obsidian://open?path=C%3A%5Cv%5C%C3%A9.md"
         );
         assert_eq!(obsidian_uri("a-b_c.d~e"), "obsidian://open?path=a-b_c.d~e");
+    }
+
+    #[test]
+    fn only_known_kinds_and_office_files_open_in_the_system_app() {
+        for p in [
+            "d.pdf",
+            "w.DOCX",
+            "deck.pptx",
+            "v.mp4",
+            "t.csv",
+            "b.canvas",
+            "p.png",
+        ] {
+            assert!(opens_in_system_app(p), "{p}");
+        }
+        for p in [
+            "run.sh",
+            "x.desktop",
+            "page.html",
+            "a.command",
+            "tool.jar",
+            "Makefile",
+            "a.md",
+            "x.app",
+        ] {
+            assert!(!opens_in_system_app(p), "{p}");
+        }
     }
 }

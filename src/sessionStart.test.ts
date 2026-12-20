@@ -117,3 +117,13 @@ describe("mayAttempt", () => {
     expect(mayAttempt({ attempts: 3, lastAt: 0 }, 10_000_000)).toBe(false);
   });
 });
+
+describe("retriesAfter", () => {
+  it("does not retry a start that waits for the person", async () => {
+    const { retriesAfter } = await import("./sessionStart");
+    const { CLOUD_CONSENT_NEEDED } = await import("./cloudConsent");
+    expect(retriesAfter(new Error(CLOUD_CONSENT_NEEDED))).toBe(false);
+    expect(retriesAfter(CLOUD_CONSENT_NEEDED)).toBe(false);
+    expect(retriesAfter(new Error("worktree setup failed"))).toBe(true);
+  });
+});

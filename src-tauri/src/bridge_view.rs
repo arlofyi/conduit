@@ -2,7 +2,7 @@
 //! attached session. Kept free of `AppHandle` so every shape is unit-tested.
 //!
 //! The `projects` frame is a WHITELIST, never a dump of `Project`: those structs carry
-//! `seedMemory`, `accountId`, filesystem paths, layouts and routes, none of which a phone
+//! `accountId`, filesystem paths, layouts and routes, none of which a phone
 //! needs and some of which must not leave the Mac.
 
 use std::collections::{HashMap, HashSet};
@@ -767,7 +767,6 @@ mod tests {
     #[test]
     fn projects_view_whitelists_fields() {
         let mut s = sess("s1");
-        s.seed_memory = Some("TOP SECRET".into());
         s.account_id = Some("acct".into());
         s.worktree_path = Some("/secret/wt".into());
         let v = view(&[project("p1", vec![s])], &HashMap::new(), &[]);

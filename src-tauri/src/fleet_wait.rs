@@ -123,7 +123,7 @@ pub fn wait(
                 .sessions
                 .iter()
                 .find(|s| s.id == r.author_session)
-                .is_some_and(|author| crate::store::can_read(&caller, author));
+                .is_some_and(|author| crate::store::session_reads_board(&caller, author));
             if readable {
                 *counts.entry(r.author_session).or_insert(0) += 1;
             }

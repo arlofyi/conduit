@@ -53,7 +53,7 @@ pub struct Caller {
 pub fn caller_for(projects: &[Project], session_id: &str) -> Option<Caller> {
     projects.iter().find_map(|p| {
         let s = p.sessions.iter().find(|s| s.id == session_id)?;
-        (!is_private(s)).then(|| Caller {
+        (!is_private(s) && !s.isolated).then(|| Caller {
             session_id: s.id.clone(),
             project_id: p.id.clone(),
         })
@@ -483,6 +483,13 @@ mod tests {
         assert_eq!(caller_for(&ps, "s"), None);
         assert_eq!(caller_for(&ps, "l"), None);
         assert_eq!(caller_for(&ps, "nope"), None);
+        // An isolated session gets no app control (memory addendum 1.4).
+        let iso = Session {
+            isolated: true,
+            ..session("i", "alone")
+        };
+        let ps = vec![project("p1", "one", "/one", vec![iso])];
+        assert_eq!(caller_for(&ps, "i"), None);
     }
 
     #[test]

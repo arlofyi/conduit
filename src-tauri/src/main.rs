@@ -6,5 +6,9 @@ fn main() {
     if let Some(code) = conduit_tauri_lib::sudo_entry() {
         std::process::exit(code);
     }
+    // Memory's text-extraction child (memory stage 6).
+    if let Some(code) = conduit_tauri_lib::extract_text_entry() {
+        std::process::exit(code);
+    }
     conduit_tauri_lib::run()
 }

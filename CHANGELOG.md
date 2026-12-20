@@ -5,6 +5,164 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — documents in a vault are remembered.** PDF, Word and spreadsheet files you put
+  in a memory vault are read in page by page, so memory search finds them and names the
+  page. Each gets a page under `_conduit/Sources/` saying where it is now, or that it has
+  left the vault; a file you edit becomes a new version that replaces the old one.
+- **Added — read new documents for what matters (off by default).** Per memory, in
+  Settings → Memory: Claude Haiku, with no tools, picks out each new document's decisions,
+  facts and questions, citing its pages. They wait for you under What changed.
+- **Added — memory search.** Sessions get a `memory_search` tool over what they may read,
+  best first; a decision that was replaced is listed last and says so.
+- **Added — conflicting decisions are flagged.** A proposed decision that may conflict with
+  one in force says so under What changed in Docs and is never accepted by itself; accepting
+  it can replace the old one.
+- **Added — Conduit reads ended sessions for what is worth keeping.** When a shared session
+  ends, Claude Haiku, with no tools, picks out its decisions, facts, open questions and
+  preferences from Conduit's own copy of the transcript, each citing its lines; they wait for
+  you to accept them. Never for a private session. A switch per project in Settings, Memory.
+- **Added — find and purge.** Settings, Memory can search everything Conduit remembers and
+  purge a record for good, with every copy Conduit made of it.
+- **Changed — hired agents remember in Conduit's memory.** An agent you hired now keeps its
+  memory in Conduit's ledger, imported once from where it was kept before (the old store is
+  left untouched), so search, review, privacy and purge reach it. Its `recall` and `history`
+  answer by keyword search instead of embeddings.
+- **Added — isolated sessions.** A session can be isolated, from the New Session dialog or
+  the session menu. It reads nothing but its own work: no other session, no project, profile
+  or global memory, no vault, and none of app control, machines, connected services, plugin
+  tools or your own MCP servers. It always runs in its own worktree. Isolation is separate from
+  "sensitive", which says who may read the session. It is not a sandbox: it keeps the session
+  out of Conduit's tools and out of Claude's file tools, not out of the files themselves. For
+  agents other than Claude it is only what Conduit withholds. It takes effect at the
+  session's next start. A session started after it is not on its list of refused folders
+  until its own next start, and the project folder cannot be refused to it.
+- **Added — a private Conductor can run private workers.** A sensitive Conductor now reads
+  the results, terminal and memory of the sensitive workers it started, and hears when one
+  finishes or needs you. Nothing outside that group reads inside it, and the workers do not
+  read each other. Such a Conductor stays sensitive, however the group formed: clearing the mark is
+  refused.
+- **Fixed — a Conductor no longer hears of private sessions it may not read.** News that a
+  session finished or needs input reached the project's Conductor for every session,
+  sensitive ones included.
+- **Changed — memory beyond Claude is marked experimental.** Settings, Memory now says that
+  memory and privacy for Codex, OpenCode, Hermes, Command Code and the other agents are
+  experimental: they were tested with stand-ins, not yet with each agent's own program.
+- **Fixed — a private session's terminal snapshot stays private.** The copy of its screen
+  Conduit keeps for a cold restart is now readable by you alone, and other Claude sessions'
+  file tools, and every room's, are refused the folder of snapshots, as they are its
+  transcript and worktree.
+- **Fixed — a session's hook key is no longer on the session's own command line.** Other
+  accounts on the computer could read it there for the session's whole life; it now reaches
+  the agent in a private file that is removed once read. Each status post still names it to
+  `curl` for the moment the post takes.
+- **Fixed — correcting a decision replaces it.** When you change a decision on a memory page
+  and accept the correction, the old decision moves to Replaced and only yours stays in force
+  and in the brief. Deleting a decision's line withdraws it. Your ruling reads as the words you
+  wrote, without link syntax or a cut-off word.
+- **Fixed — a private session is told the truth about its records.** `memory_record` now says
+  a private session's records stay sealed unless you promote one by hand.
+- **Fixed — memory's databases stay small.** Each ledger's log is now cut back regularly
+  instead of keeping a few megabytes per project.
+- **Fixed — memory pages inside Conduit's data folder are private.** They are now readable by
+  you alone, like the rest of that folder.
+- **Fixed — stopping a session records its end once.** A session's page no longer shows two
+  "ended" lines for one stop.
+- **Fixed — the private start question answers "Not now" by default.** A stray Enter or Space,
+  or a key pressed as the question opens, can no longer start a private session.
+- **Fixed — a status post carrying another session's key is refused.** It used to be kept as
+  an unconfirmed claim.
+- **Added — memory reaches more agents.** Codex, OpenCode, Hermes and Command Code sessions
+  (Command Code in its own worktree) can now read and record memory as Claude sessions do.
+  Settings, Memory says which agents are reached and which are not yet.
+- **Added — a short memory brief at the start of a session.** A session that can read its
+  project's memory starts with the decisions in force and what changed since it last ran,
+  and can ask for the brief again at any time.
+- **Added — Conduit records what every agent edits.** Files an agent changes are recorded
+  for every agent, not only Claude, by looking at the session's folder when a turn ends.
+- **Changed — a private session asks before it starts when its agent cannot keep it
+  private.** If a session is marked local only but its agent has no local model, or its
+  agent keeps a memory Conduit cannot switch off, Conduit asks once for that session before
+  starting it.
+- **Changed — Claude sessions cannot read other memory or other private sessions' files.**
+  Their file tools are kept out of memory they may not read, other private sessions'
+  folders and conversations, and Conduit's copies of chats. The shell can still read files;
+  this keeps them out of the tools.
+- **Changed — a private Codex session has Codex's own memory switched off.**
+- **Fixed — per-session settings for OpenCode and Hermes now reach every session.** With
+  sessions kept alive, a later session could get the first session's endpoint settings or
+  none. Keys no longer appear in the session's command line.
+- **Removed — the unused "seed memory" field on sessions.** No screen set it and nothing
+  read it.
+
+- **Added — PDF, Word and Excel files open in Docs.** Read them in place; "Open in default
+  app" hands them to your own app. Nothing in them is fetched from the internet.
+- **Added — CSV files open as a grid you can edit.** Only the cells you change are written,
+  and a file Conduit could not write back exactly as it was opens read-only.
+- **Added — JSON Canvas files open as a board.** Move cards and edit text cards; everything
+  else in the file is kept as it was.
+- **Added — audio and video play in Docs, and diagrams draw in Reading mode.**
+- **Added — a note beside any file.** "Notes on this file" makes `<file> (notes).md` next to
+  it, linked back to the file; in a PDF, "Add a note for this page" adds a section for the
+  page you are on.
+- **Added — agents record what is worth keeping.** A coding session can record a decision,
+  a fact, an open question, a log line or a preference, and file a document. It stays in that
+  session's own memory until you accept it for the project.
+- **Added — a session's records reach its project as one proposal.** When a session ends or
+  you stop it, what it recorded waits under What changed in Docs; accept or reject it there.
+  Each project can accept routine proposals without asking (Settings → Memory).
+- **Added — Conduit writes pages of what each scope remembers.** A `_conduit` folder holds a
+  Home page, the decisions in force and those replaced, a timeline, sessions and documents,
+  each line linked to where it came from. Editing one of those pages asks you to keep your
+  change instead of being overwritten.
+- **Added — Settings → Memory.** Switch memory on or off per project, profile and your notes,
+  choose its folder and which projects may read it, and see how much space it takes.
+- **Added — promoting from a private session by hand.** What a sensitive or local-only
+  session recorded stays with it; under What changed you can share one of its records with
+  its project, in your own words.
+- **Added — Docs opens any memory folder.** The vault's name in Docs is a menu of the memory
+  folders you can browse, without changing which vault is yours.
+- **Changed — agents propose changes to your notes instead of making them.** A change an
+  agent asks for waits under What changed until you accept it, and is not made if the note
+  changed in the meantime. Conduit's own pages under `_conduit` are never an agent's to edit.
+- **Changed — a private session can read your notes.** It still cannot change them.
+- **Added — Conduit keeps a record of the work in each project.** Each session's start and
+  end, the files it edits and the commits it makes are recorded per project on this
+  computer, by Conduit itself. A sensitive or local-only session's work is kept in its own
+  private record; its project learns only when it worked, not what it did.
+- **Added — "What changed" in Docs.** Every note an agent changed is listed with what it
+  changed, line by line. Keep it, undo it (only while the note still holds what the agent
+  left), or open the note. Changes that replaced your own text are listed first, and the
+  Docs sidebar counts the ones you have not seen.
+- **Added — agents can ask for a file's history.** A coding session can ask Conduit which
+  sessions edited a file and which commits changed it, newest first.
+- **Changed — the list of agent writes moved from Settings into Docs** and no longer drops
+  old entries.
+- **Changed — links stored as note properties count as links.** A property such as
+  `related: "[[Plan]]"` shows in the linked note's backlinks, and renaming the note updates
+  it.
+- **Fixed — private sessions no longer get Continuity.** A session marked sensitive or local
+  only starts without the Continuity plugin, so nothing it does lands in the database other
+  sessions read.
+- **Fixed — a chat that has read a private session can no longer write to the vault.** Once
+  a root chat has read a sensitive or local-only session, it can still read your notes but
+  not change them, whatever the chat's vault setting says.
+- **Fixed — remote images in notes and chats wait for a click.** An image from the web shows
+  which site it would load from, and loads only when you click it. Opening a note or a chat
+  no longer contacts that site by itself. A diagram whose node shows an image from another
+  site is left as text, with a line saying why.
+- **Fixed — a worker inherits its Conductor's privacy.** A worker started by a sensitive or
+  local-only Conductor is sensitive or local only too, and Conduit records which session
+  started it. A sensitive Conductor cannot read its sensitive workers' output either: each
+  one is siloed from every other session, the one that started it included.
+- **Changed — "sensitive" and "local only" now apply whether or not private mode is on.** A
+  sensitive session is never read by other agents and never streamed to your phone, and a
+  local-only session always needs a local model endpoint. Private mode now switches only
+  the clearance levels.
+- **Fixed — a private Claude session no longer shares Claude's own project memory.** A
+  sensitive or local-only Claude session runs with Claude's auto memory off, so it neither
+  reads nor adds to the memory other sessions in the same repository share. Not yet checked
+  in a running session.
+
 ## 0.63.2 — 2026-12-14
 
 - **Fixed — a sidebar that reordered itself on every turn.** Projects no longer jump up

@@ -45,3 +45,11 @@ describe("buffer", () => {
     expect(isDirty(b, "mine")).toBe(false);
   });
 });
+
+describe("a lone carriage return", () => {
+  it("does not make an unopened-and-unedited buffer dirty", () => {
+    const b = openBuffer("x.csv", "a\rb", { mtimeMs: 1, size: 3 });
+    // CodeMirror splits on a lone CR and gives back "\n".
+    expect(isDirty(b, "a\nb")).toBe(false);
+  });
+});

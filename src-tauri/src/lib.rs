@@ -67,6 +67,24 @@ mod local_llm;
 mod local_ports;
 mod machines;
 mod machines_mcp;
+mod memory;
+mod memory_access;
+mod memory_brief;
+mod memory_extract;
+mod memory_import;
+mod memory_index;
+mod memory_ingest;
+mod memory_mirror;
+mod memory_propose;
+mod memory_rank;
+mod memory_record;
+mod memory_render;
+mod memory_scope;
+mod memory_settings;
+mod memory_statement;
+mod memory_store;
+mod memory_text;
+mod memory_vault;
 mod menu;
 mod mobile_devices;
 mod notify;
@@ -97,6 +115,7 @@ mod root_chat_agy;
 mod root_chat_options;
 mod root_mcp;
 mod routing;
+mod session_doors;
 mod vault;
 mod vault_commands;
 mod vault_index;
@@ -281,6 +300,30 @@ fn pty_spawn(
     };
     let adapter = crate::agent::adapter_for(agent);
 
+    // A private session whose agent sends its work to a cloud model, or keeps a memory
+    // Conduit cannot switch off, waits for the person (owner's ruling, memory stage 3). It
+    // is marked stopped so nothing starts it again by itself; the window asks.
+    // A process kept alive from an earlier run (tmux) is already running: this spawn only
+    // attaches to it, so there is no start left to ask about.
+    if !shell_only
+        && !pty.kept_alive(&session_id)
+        && !spawn_start_reasons(&store, &session_id).is_empty()
+    {
+        store.set_session_stopped(&session_id, true);
+        crate::diag::info(
+            "spawn",
+            "a private session waits for the person to allow its start",
+        );
+        return Err(crate::store::CLOUD_CONSENT_NEEDED.to_string());
+    }
+    // Which of Conduit's doors this session gets (memory addendum 1.4). An isolated session
+    // never runs in the shared project folder.
+    let door_input = store.door_input(&session_id);
+    let doors = crate::session_doors::doors(&door_input);
+    if !shell_only {
+        crate::session_doors::may_start(&door_input)?;
+    }
+
     // Account selection: the session's registered Claude account (its own, else the global
     // default), resolved from the store; falls back to the CONDUIT_CLAUDE_CONFIG_DIR env
     // override. Points Claude at a specific config/credentials dir without disturbing the
@@ -398,12 +441,19 @@ fn pty_spawn(
     // The Node probe shells out, so it's only run once the cheap gates already hold.
     let board_enabled_raw = store.board_enabled_for_session(&session_id);
     let is_claude_session = agent == crate::agent::AgentId::Claude;
-    let continuity_precheck = !shell_only && is_claude_session && board_enabled_raw;
+    // A private session (silo or local-only) never gets Continuity, so its Node probe is
+    // skipped too.
+    let private = store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id);
+    // Nor does an isolated one (`session_doors`).
+    let no_continuity = private || !doors.continuity;
+    let continuity_precheck =
+        !shell_only && is_claude_session && board_enabled_raw && !no_continuity;
     let continuity_node = continuity_precheck.then(continuity::detect_node).flatten();
     let continuity_on = continuity::continuity_enabled(
         board_enabled_raw,
         is_claude_session,
         shell_only,
+        no_continuity,
         continuity_node,
     );
     let continuity_plugin_dir: Option<String> = if continuity_on {
@@ -430,16 +480,17 @@ fn pty_spawn(
     // `--append-system-prompt <~5KB persona>` overflowed cmd.exe's 8191-char command-line
     // limit on Windows once `build_invocation` doubled the flag string for its `||`
     // fallback -- the "command line is too long" Conductor-spawn failure. See
-    // `fleet::write_persona_file`.
+    // `fleet::write_prompt_file`.
     let fleet_mcp_port = fleet.mcp_port.load(Ordering::SeqCst);
     let wants_fleet_mcp =
         (is_conductor || gets_fleet_mcp) && agent == crate::agent::AgentId::Claude;
-    let system_prompt_file = if is_conductor {
-        crate::fleet::write_persona_file(&session_id, crate::fleet::CONDUCTOR_PERSONA)
+    // The persona; the memory brief joins it in the same file once the docs block is known.
+    let persona: &str = if is_conductor {
+        crate::fleet::CONDUCTOR_PERSONA
     } else if wants_fleet_mcp {
-        crate::fleet::write_persona_file(&session_id, crate::fleet::WORKER_BRIEF_SUFFIX)
+        crate::fleet::worker_brief(store.is_session_isolated(&session_id))
     } else {
-        None
+        ""
     };
     // Feature C: a session with its own MCP allowlist gets a GENERATED config (the fleet
     // block, when it has one, merged with exactly the servers it allows) plus
@@ -456,11 +507,19 @@ fn pty_spawn(
     // persisted names win and an unresolvable one is simply dropped.
     let denied_mcp = crate::agent::service_denies(
         !shell_only && agent == crate::agent::AgentId::Claude,
-        store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id),
+        !doors.services,
         &mcp_services.unwrap_or_default(),
     );
+    // An isolated Claude session loads none of the user's servers: a strict config holding
+    // only Conduit's own blocks, whatever its allowlist says (memory addendum 1.4).
     let allowlist = (!shell_only && agent == crate::agent::AgentId::Claude)
-        .then(|| store.session_mcp_servers(&session_id))
+        .then(|| {
+            if doors.user_mcp {
+                store.session_mcp_servers(&session_id)
+            } else {
+                Some(Vec::new())
+            }
+        })
         .flatten()
         .map(|names| {
             let defs = mcp_allowlist.unwrap_or_default();
@@ -580,7 +639,21 @@ fn pty_spawn(
     let docs_block = (!shell_only)
         .then(|| {
             let vault = app.try_state::<Arc<vault_watch::VaultState>>()?;
-            docs_access::session_caller(&store.list(), &vault.agent_access(), &session_id)?;
+            // Its project's memory being on is enough too: `memory_history` is on the same
+            // server (memory spec 6.8), and the server decides again on every call.
+            let memory = app.try_state::<Arc<memory::Memory>>();
+            let reads = docs_mcp::session_has_docs(
+                &store,
+                &vault,
+                memory.as_deref().map(|m| m.as_ref()),
+                &session_id,
+            );
+            // Or its brief: an isolated session has no vault and no project history, but
+            // its own memory (`brief_offered`).
+            let history = memory
+                .as_ref()
+                .is_some_and(|m| docs_mcp::brief_offered(m, &store, &session_id));
+            (reads || history).then_some(())?;
             docs_mcp::session_config_json(&session_id)
         })
         .flatten();
@@ -606,6 +679,16 @@ fn pty_spawn(
         }
         _ => mcp_config_path,
     };
+    // The memory brief (memory spec 6.8): a Claude session that can read its project's memory
+    // starts with it, after its persona, in its one `--append-system-prompt-file`.
+    let brief = (docs_block.is_some() && is_claude_session)
+        .then(|| {
+            let memory = app.try_state::<Arc<memory::Memory>>()?;
+            docs_mcp::brief_for_session(&memory, &store, &session_id)
+        })
+        .flatten();
+    let system_prompt_file =
+        crate::fleet::write_prompt_file(&session_id, &[persona, brief.as_deref().unwrap_or("")]);
     // App plugins: every approved, enabled full-access plugin (`plugin_app::may_run`, none
     // in a no-plugins launch) gives a real Claude session its skills -- the snapshot taken
     // at approval, never the live folder -- and, unless the session is private or has its
@@ -633,6 +716,7 @@ fn pty_spawn(
     } = plugin_agent::spawn_plugins(&plugin_agent::SpawnInput {
         contributors: &plugin_contributors,
         private: store.is_session_siloed(&session_id) || store.is_session_local_only(&session_id),
+        isolated: door_input.isolated,
         strict: strict_mcp,
         is_claude: is_claude_session,
         command_code_gets_block,
@@ -674,21 +758,24 @@ fn pty_spawn(
                 extra_plugin_dirs.push(dir.to_string_lossy().into_owned());
             }
         };
-        add("conduit-plugin");
+        // Not for an isolated session: its skills teach app control (`session_doors`).
+        if doors.conduit_skill {
+            add("conduit-plugin");
+        }
         if machines_block.is_some() {
             add("conduit-machines-plugin");
         }
         extra_plugin_dirs.extend(plugin_snapshot_dirs);
     }
 
-    // Feature 4 silo: a siloed session (under private mode) must not stream its output to any
-    // remote (mobile-bridge) viewer. Resolved here so the PTY reader can gate its fan-out.
-    let suppress_remote =
-        !shell_only && store.is_private_mode() && store.is_session_siloed(&session_id);
+    // Feature 4 silo: a siloed session must not stream its output to any remote
+    // (mobile-bridge) viewer, with private mode on or off. Resolved here so the PTY reader can
+    // gate its fan-out.
+    let suppress_remote = !shell_only && store.is_session_siloed(&session_id);
 
     // Hermes: always write the per-session overlay for a real Hermes session -- the
     // status hooks are not optional, and the endpoint block rides along only when the
-    // user enabled routing for Hermes. A local-only session under private mode refuses a
+    // user enabled routing for Hermes. A local-only session (private mode or not) refuses a
     // non-local endpoint outright rather than silently routing sensitive work at a cloud
     // aggregator: `is_local()` is the check, not `enabled`, because OpenRouter is a
     // perfectly valid endpoint that happens not to be local.
@@ -698,7 +785,7 @@ fn pty_spawn(
         // longer names anything -- an endpoint the user has since deleted must degrade to
         // "the normal one", never to "no endpoint at all".
         let settings = session_endpoint(&store, crate::agent::AgentId::Hermes, &session_id);
-        let must_be_local = store.is_private_mode() && store.is_session_local_only(&session_id);
+        let must_be_local = store.is_session_local_only(&session_id);
         let usable = settings.is_ready() && (!must_be_local || settings.is_local());
         if settings.is_ready() && !usable {
             crate::diag::warn(
@@ -730,6 +817,11 @@ fn pty_spawn(
             usable.then_some(&settings),
             store.provider_key(crate::agent::AgentId::Hermes).as_deref(),
             &pool,
+            docs_block
+                .is_some()
+                .then(|| docs_mcp::session_url(&session_id))
+                .flatten()
+                .as_deref(),
         )
     } else {
         None
@@ -738,15 +830,15 @@ fn pty_spawn(
     // OpenCode local provider: route the session to the configured local/self-hosted
     // endpoint. None (feature off / not an OpenCode session / settings incomplete) spawns
     // untouched. Pinning (`enabled_providers: ["conduit"]`) applies globally by user
-    // choice, or is forced for a local-only (siloed) session under private mode — the
+    // choice, or is forced for a local-only session (private mode or not) — the
     // "guaranteed local model" half of the trust-boundary silo.
     let opencode = if !shell_only && agent == crate::agent::AgentId::OpenCode {
         let mut settings = store.opencode_settings();
-        // A local-only session under private mode must reach a LOCAL endpoint or none.
+        // A local-only session (private mode or not) must reach a LOCAL endpoint or none.
         // `pin_local` is not the test: it only says "don't fall back elsewhere", which is
         // equally true of OpenRouter, so pinning a cloud aggregator would satisfy the flag
         // while defeating the silo. Drop the routing instead of honouring it.
-        let must_be_local = store.is_private_mode() && store.is_session_local_only(&session_id);
+        let must_be_local = store.is_session_local_only(&session_id);
         if must_be_local && settings.is_ready() && !settings.is_local() {
             crate::diag::warn(
                 "spawn",
@@ -758,6 +850,26 @@ fn pty_spawn(
         let pin = settings.pin_local || must_be_local;
         let base =
             crate::agent::build_opencode_config(&settings, store.opencode_key().as_deref(), pin);
+        // Memory (memory stage 3): the docs server, and the brief as an instructions file.
+        let base = match docs_block
+            .is_some()
+            .then(|| docs_mcp::session_url(&session_id))
+            .flatten()
+        {
+            Some(url) => {
+                let brief_file = app
+                    .try_state::<Arc<memory::Memory>>()
+                    .and_then(|m| docs_mcp::brief_for_session(&m, &store, &session_id))
+                    .and_then(|text| {
+                        let path = crate::store::data_dir().join(format!("brief-{session_id}.md"));
+                        write_owner_only(&path, &text)
+                            .ok()
+                            .map(|()| path.to_string_lossy().into_owned())
+                    });
+                Some(crate::agent::inject_docs(base, &url, brief_file.as_deref()))
+            }
+            None => base,
+        };
         if gets_fleet_mcp {
             // SPEC-A Tier 1 / SPEC-F: an OpenCode fleet worker (or a manual worker opted
             // into the mailbox) gets the SAME fleet MCP server a Claude worker does,
@@ -855,8 +967,24 @@ fn pty_spawn(
                 }
                 // The tools are useless if the worker does not know it has them, and
                 // this adapter has no system-prompt flag to be told through.
-                hooks::write_worker_brief_context(&wt_path);
+                hooks::write_worker_brief_context(&wt_path, store.is_session_isolated(&session_id));
             }
+        }
+        // Memory (memory stage 3): an adapter that reads `<cwd>/.mcp.json` (Command Code)
+        // gets the docs server there even when it is no fleet worker, and is told in
+        // `AGENTS.md`. This worktree is the session's own folder.
+        if !gets_fleet_mcp {
+            if let (Some(block), Some(rel)) = (&docs_block, adapter.project_mcp_config_rel_path()) {
+                let file = std::path::Path::new(&wt_path).join(rel);
+                let existing = std::fs::read_to_string(&file).ok();
+                let _ = write_owner_only(
+                    &file,
+                    &crate::agent::add_mcp_block(existing.as_deref(), block),
+                );
+            }
+        }
+        if docs_block.is_some() && adapter.project_mcp_config_rel_path().is_some() {
+            hooks::write_memory_context(&wt_path);
         }
         // SPEC-A Tier 2: Codex has no MCP, so its structured result rides the hook
         // channel instead -- provision the schema (and, on Windows, the curl helper
@@ -896,6 +1024,24 @@ fn pty_spawn(
         && store.session_agent_teams(&session_id)
     {
         hooks::write_agent_teams_settings_file(port, settings_path.is_some()).or(settings_path)
+    } else {
+        settings_path
+    };
+    // Claude's file tools stay out of other scopes' memory, other private compartments and
+    // other private sessions' work (memory stage 3). Kept out of the tools, not out of the
+    // files: the shell can still read them (memory spec 9).
+    let settings_path = if !shell_only && agent == crate::agent::AgentId::Claude {
+        let denied = app
+            .try_state::<Arc<memory::Memory>>()
+            .map(|m| claude_read_denies(&store, &m, &session_id))
+            .unwrap_or_default();
+        hooks::write_session_settings(
+            &session_id,
+            settings_path.as_deref(),
+            &denied.trees,
+            &denied.files,
+        )
+        .or(settings_path)
     } else {
         settings_path
     };
@@ -946,6 +1092,18 @@ fn pty_spawn(
         }
     }
     let sid_for_log = session_id.clone();
+    // What the folder holds before the agent starts, so its first turn's edits are seen
+    // (memory stage 3, `Memory::scan_files`). Git runs on its own thread.
+    if !shell_only {
+        if let (Some(m), Some(facts)) = (
+            app.try_state::<Arc<memory::Memory>>()
+                .map(|m| m.inner().clone()),
+            store.memory_facts(&session_id),
+        ) {
+            m.session_spawned(&facts.session_id);
+            std::thread::spawn(move || m.scan_files_baseline(&facts));
+        }
+    }
     let res = pty.spawn(
         session_id,
         cwd,
@@ -963,6 +1121,8 @@ fn pty_spawn(
         account_config_dir,
         agent,
         suppress_remote,
+        doors.own_memory_off,
+        docs_block.is_some(),
         opencode,
         hermes_cfg,
         is_conductor,
@@ -3046,10 +3206,13 @@ fn set_session_trust(
     trust: crate::store::SessionTrust,
     store: State<Arc<Store>>,
     pty: State<Arc<PtyManager>>,
-) {
+) -> Result<(), String> {
     let siloed = trust.silo;
-    store.set_session_trust(&session_id, trust);
-    pty.set_remote_suppressed(&session_id, store.is_private_mode() && siloed);
+    // Refused (an isolated Conductor, isolation without a worktree, a Conductor that must
+    // stay private): nothing changed, and the window shows the sentence.
+    store.set_session_trust(&session_id, trust)?;
+    pty.set_remote_suppressed(&session_id, siloed);
+    Ok(())
 }
 
 /// Move a stopped session to another project: the person's own "Move to project", under
@@ -3188,6 +3351,227 @@ fn provider_keys_set(store: State<Arc<Store>>) -> Vec<crate::agent::AgentId> {
 ///
 /// The pin is stored as the agent's own provider SLUG, because that is what the live switch
 /// sends and storing two different spellings of the same choice is how they drift.
+/// Why this private session must wait for the person before it starts (memory stage 3):
+/// empty when it may start. The local endpoint counts only where Conduit configures one.
+fn spawn_start_reasons(store: &Arc<Store>, session_id: &str) -> Vec<crate::store::StartReason> {
+    use crate::agent::AgentId;
+    let agent = store.session_agent(session_id);
+    let local_only = store.is_session_local_only(session_id);
+    let doors = crate::session_doors::doors(&store.door_input(session_id));
+    if !doors.ask_for_own_memory {
+        return Vec::new();
+    }
+    let local_endpoint = match agent {
+        AgentId::Hermes => {
+            let e = session_endpoint(store, AgentId::Hermes, session_id);
+            e.is_ready() && e.is_local()
+        }
+        AgentId::OpenCode => {
+            let e = store.opencode_settings();
+            e.is_ready() && e.is_local()
+        }
+        _ => false,
+    };
+    crate::store::private_start_reasons(
+        agent,
+        local_only,
+        doors.ask_for_own_memory,
+        &store.session_start_consent(session_id),
+        local_endpoint,
+    )
+}
+
+/// What a Claude session's file tools may not read (memory stage 3): gathered from disk and
+/// the store here, decided by `memory_access::read_denies`.
+fn claude_read_denies(
+    store: &Store,
+    memory: &memory::Memory,
+    session_id: &str,
+) -> crate::memory_access::Denied {
+    use crate::memory_scope::Scope;
+    let Some(facts) = store.memory_facts(session_id) else {
+        return Default::default();
+    };
+    let settings = memory.settings();
+    let readable = crate::docs_mcp::memory_caller(store, session_id)
+        .map(|c| crate::memory_access::readable(&settings, &c))
+        .unwrap_or_default();
+    let root = crate::store::data_dir().join("memory");
+    let names = |dir: std::path::PathBuf| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let unreadable_vaults: Vec<String> = settings
+        .scopes
+        .iter()
+        .filter_map(|(key, s)| {
+            let scope = Scope::parse(key)?;
+            let path = s.vault_path.clone()?;
+            (!readable.contains(&scope)).then_some(path)
+        })
+        .collect();
+    let account_dirs: Vec<String> = store
+        .list_accounts()
+        .into_iter()
+        .map(|a| a.config_dir)
+        .collect();
+    let claude_roots = crate::root_chat::claude_config_roots(&account_dirs);
+    let root_names: Vec<String> = claude_roots
+        .iter()
+        .map(|r| r.to_string_lossy().into_owned())
+        .collect();
+    let data_dir = crate::store::data_dir().to_string_lossy().into_owned();
+    let mut trees: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    for root in &claude_roots {
+        files.push(root.join("history.jsonl").to_string_lossy().into_owned());
+    }
+    for home in crate::root_chat::agy_homes(&account_dirs) {
+        trees.push(
+            home.join(".gemini")
+                .join("antigravity-cli")
+                .join("conversations")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    trees.push(
+        crate::room_transcripts::mirror_dir()
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let home = dirs::home_dir();
+    // An isolated session is kept out of every other session's folders and of every stored
+    // conversation (memory addendum 1.4); any other session out of private sessions' only.
+    let isolated = store.is_session_isolated(session_id);
+    let mut private_codex = isolated;
+    let mut private_hermes = isolated;
+    if isolated {
+        trees.extend(isolated_transcript_trees(&claude_roots));
+    }
+    let projects = store.list();
+    for (p, s) in sessions_to_deny(&projects, session_id, isolated) {
+        {
+            match s.agent {
+                crate::agent::AgentId::Codex => private_codex = true,
+                crate::agent::AgentId::Hermes => private_hermes = true,
+                _ => {}
+            }
+            let conversations: Vec<String> = std::iter::once(s.id.clone())
+                .chain(s.agent_conversation_id.clone())
+                .collect();
+            let (t, f) = crate::memory_access::private_session_denies(
+                &crate::memory_access::PrivateSessionPaths {
+                    id: &s.id,
+                    worktree: s.worktree_path.as_deref().filter(|w| !w.is_empty()),
+                    project_path: &p.path,
+                    conversations: &conversations,
+                    claude_roots: &root_names,
+                    data_dir: &data_dir,
+                },
+            );
+            trees.extend(t);
+            files.extend(f);
+        }
+    }
+    if let Some(h) = &home {
+        if private_codex {
+            trees.push(
+                h.join(".codex")
+                    .join("sessions")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            files.push(
+                h.join(".codex")
+                    .join("history.jsonl")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        if private_hermes {
+            let hermes = std::env::var("HERMES_HOME")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| h.join(".hermes"));
+            trees.push(hermes.join("sessions").to_string_lossy().into_owned());
+        }
+    }
+    let own_folders: Vec<String> = facts
+        .worktree
+        .iter()
+        .cloned()
+        .chain(std::iter::once(facts.project_path.clone()))
+        .collect();
+    crate::memory_access::read_denies(&crate::memory_access::DenyInput {
+        memory_root: root.to_string_lossy().into_owned(),
+        readable,
+        scope_dirs: names(root.join("scopes")),
+        compartments: names(root.join("private")),
+        unreadable_vaults,
+        own_session: session_id.to_string(),
+        own_private: facts.private,
+        own_folders,
+        private_trees: trees,
+        private_files: files,
+    })
+}
+
+/// Every Claude transcript store, whole: an isolated session reads none of them, and its deny
+/// list is written once, at its spawn, so naming today's sessions one by one would leave
+/// every session started after it readable (stage 3b review I1). Its own conversation is
+/// Claude's to read internally; the Read tool never needs it.
+fn isolated_transcript_trees(claude_roots: &[std::path::PathBuf]) -> Vec<String> {
+    claude_roots
+        .iter()
+        .flat_map(|r| ["projects", "file-history", "todos"].map(|d| r.join(d)))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The sessions whose worktree, transcripts and files a Claude session's file tools are
+/// denied: every other private session, or, for an isolated session, every other session.
+fn sessions_to_deny<'a>(
+    projects: &'a [crate::store::Project],
+    me: &str,
+    isolated: bool,
+) -> Vec<(&'a crate::store::Project, &'a crate::store::Session)> {
+    projects
+        .iter()
+        .flat_map(|p| p.sessions.iter().map(move |s| (p, s)))
+        .filter(|(_, s)| s.id != me && (isolated || crate::store::is_private(s)))
+        .collect()
+}
+
+/// The reasons a private session asks before it starts, for the window's question.
+#[tauri::command(async)]
+fn session_start_reasons(
+    session_id: String,
+    store: State<Arc<Store>>,
+) -> Vec<crate::store::StartReason> {
+    spawn_start_reasons(&store, &session_id)
+}
+
+/// The person's yes to starting a private session whose agent uses a cloud model or keeps
+/// its own memory. Kept on the session until it is marked private again.
+#[tauri::command]
+fn session_allow_cloud(session_id: String, store: State<Arc<Store>>) {
+    allow_start(&store, &session_id);
+}
+
+/// The person's yes covers the reasons asked about now, and only those.
+fn allow_start(store: &Arc<Store>, session_id: &str) {
+    let reasons = spawn_start_reasons(store, session_id);
+    store.add_session_start_consent(session_id, &reasons);
+}
+
 fn session_endpoint(
     store: &Arc<Store>,
     agent: crate::agent::AgentId,
@@ -3304,6 +3688,9 @@ fn remove_session(
     fleet: State<Arc<crate::fleet::FleetState>>,
     jobs: State<Arc<jobs::Jobs>>,
 ) {
+    // Memory first, while the session still exists: its end is recorded and what it recorded
+    // is bundled for its project (a deleted session's records would otherwise be stranded).
+    memory_session_ending(&store, &session_id);
     fleet.news.forget(&session_id);
     fleet.lead_news.forget_session(&session_id);
     jobs.kill_owned_by(&session_id);
@@ -3371,6 +3758,21 @@ pub(crate) fn retire_session(
     fleet.set_running(session_id, false);
     store.set_session_agent_state(session_id, Some("idle"));
     store.set_session_stopped(session_id, true);
+    // Memory: the session's end is recorded and its records bundled for its project, as
+    // when the agent reports its own end (an agent killed here may never send it).
+    memory_session_ending(store, session_id);
+}
+
+/// Every way a session ends in the app (stop, idle stop, delete) tells memory once.
+fn memory_session_ending(store: &Store, session_id: &str) {
+    if let (Some(memory), Some(facts)) = (
+        memory::installed(),
+        store
+            .memory_facts(session_id)
+            .map(|f| crate::pty::with_transcript(store, f)),
+    ) {
+        memory.session_stopped(facts);
+    }
 }
 
 /// Clear the stopped flag. Spawning stays with the frontend -- `TerminalView` owns the
@@ -3420,12 +3822,8 @@ fn stop_idle_sessions(
     let running: std::collections::HashSet<String> = fleet.running_sessions().into_iter().collect();
     let targets = idle_stop_targets(&session_ids, &alive, &running);
     for id in &targets {
-        // Same contract as stop_session: retire, don't destroy.
-        pty.retire(id);
-        pty.retire_shells(id);
-        fleet.set_running(id, false);
-        store.set_session_agent_state(id, Some("idle"));
-        store.set_session_stopped(id, true);
+        // Same contract as stop_session: retire, don't destroy (and memory hears of it).
+        retire_session(&store, &pty, &fleet, id);
     }
     targets
 }
@@ -3953,6 +4351,12 @@ fn quit_app(app: tauri::AppHandle, pty: State<Arc<PtyManager>>) {
     plugin_service::stop_all_for_quit(&app);
     app.state::<Arc<lsp_host::LspHost>>().kill_all();
     app.state::<Arc<root_chat::RootChatState>>().kill_all();
+    if let Some(m) = app.try_state::<Arc<memory::Memory>>() {
+        m.checkpoint_all();
+    }
+    if let Some(m) = app.try_state::<Arc<memory::Memory>>() {
+        m.checkpoint_all();
+    }
     app.exit(0);
 }
 
@@ -4269,6 +4673,12 @@ fn reveal_path(path: String) -> Result<(), String> {
     }
 }
 
+/// The text-extraction child (`memory_text::extract_in_child`): this binary run with
+/// `--extract-text`, before anything of the app starts.
+pub fn extract_text_entry() -> Option<i32> {
+    memory_text::child_entry()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// The helper and client modes of this binary (`sudo_helper.rs`). Checked by `main` before
 /// any GUI starts: `Some(exit code)` when this process is one of them.
@@ -4433,6 +4843,9 @@ pub fn run() {
         .manage(Arc::new(docs_journal::Journal::in_data_dir(
             &store::data_dir(),
         )))
+        .manage(memory::install(Arc::new(memory::Memory::new(
+            store::data_dir(),
+        ))))
         .manage(Arc::new(asks::Asks::default()))
         .manage(Arc::new(asks::AskGate::default()))
         .manage(Arc::new(proposals::Proposals::default()))
@@ -4737,6 +5150,7 @@ pub fn run() {
                         .collect();
                     crate::scrollback::sweep(&live);
                     crate::session_files::sweep(&live);
+                    crate::session_files::remove_env_files_in(&crate::store::data_dir());
                     loop {
                         std::thread::sleep(std::time::Duration::from_secs(20));
                         pty_for_sb.save_scrollback();
@@ -4787,6 +5201,57 @@ pub fn run() {
                 machines_mcp::start(store.clone(), machines);
             }
 
+            // Hired agents' memory joins the ledger once (memory addendum 2.3).
+            if let Some(memory) = memory::installed() {
+                std::thread::spawn(move || memory.import_hired_agents_once());
+            }
+            // Documents a person drops in a vault become records (memory stage 6).
+            if let Some(memory) = memory::installed() {
+                let s = store.clone();
+                memory_ingest::start_loop(memory, move || {
+                    let projects = s.list();
+                    let mut scopes = vec![memory_scope::Scope::Global];
+                    scopes.extend(
+                        s.list_profiles()
+                            .into_iter()
+                            .map(|p| memory_scope::Scope::Profile(p.id)),
+                    );
+                    scopes.extend(
+                        projects
+                            .iter()
+                            .map(|p| memory_scope::Scope::Project(p.id.clone())),
+                    );
+                    let private = projects
+                        .iter()
+                        .flat_map(|p| p.sessions.iter())
+                        .filter(|x| store::is_private(x))
+                        .filter_map(|x| x.worktree_path.clone().map(std::path::PathBuf::from))
+                        .collect();
+                    (scopes, private)
+                });
+            }
+            // Memory's pages name sessions and projects; the names come from the store.
+            if let Some(memory) = memory::installed() {
+                let (s1, s2) = (store.clone(), store.clone());
+                memory.set_namer(memory::Namer {
+                    // A session that is private now has no name on any page (spec 6.7).
+                    session: Arc::new(move |id: &str| {
+                        s1.list().iter().find_map(|p| {
+                            p.sessions
+                                .iter()
+                                .find(|s| s.id == id && !(s.silo || s.local_only))
+                                .map(|s| s.name.clone())
+                        })
+                    }),
+                    project: Arc::new(move |id: &str| {
+                        s2.list()
+                            .iter()
+                            .find(|p| p.id == id)
+                            .map(|p| p.name.clone())
+                    }),
+                });
+            }
+
             // Docs: agents the user let in reach the vault through its own server.
             {
                 let app_for_docs = app.handle().clone();
@@ -4794,6 +5259,7 @@ pub fn run() {
                     store: store.clone(),
                     vault: app.state::<Arc<vault_watch::VaultState>>().inner().clone(),
                     journal: app.state::<Arc<docs_journal::Journal>>().inner().clone(),
+                    memory: Some(app.state::<Arc<memory::Memory>>().inner().clone()),
                     limiter: Arc::new(docs_mcp::Limiter::default()),
                     emit: Arc::new(move |name, payload| {
                         let _ = app_for_docs.emit(name, payload);
@@ -4872,6 +5338,8 @@ pub fn run() {
             pty_kill_shells,
             worktree_root,
             stop_session,
+            session_start_reasons,
+            session_allow_cloud,
             start_session,
             set_session_keep_running,
             toggle_session_auto_approve,
@@ -5058,7 +5526,31 @@ pub fn run() {
             quit_app,
             prepare_for_update,
             resolve_terminal_path,
+            memory::memory_changes,
+            memory::memory_change_texts,
+            memory::memory_change_keep,
+            memory::memory_change_undo,
+            memory::memory_usage,
+            memory::memory_proposals,
+            memory::memory_recent,
+            memory::memory_vaults,
+            memory::vault_show_scope,
+            memory::memory_retract,
+            memory::memory_settings,
+            memory::memory_set_scope,
+            memory::memory_private_sessions,
+            memory::memory_private_records,
+            memory::memory_promote_private,
+            memory::memory_render,
+            memory::memory_record_person,
+            memory::memory_proposal_texts,
+            memory::memory_proposal_accept,
+            memory::memory_search_person,
+            memory::memory_purge,
+            memory::memory_proposal_reject,
             vault_commands::vault_status,
+            vault_commands::vault_open_in_system_app,
+            vault_commands::vault_create_note_with,
             vault_commands::vault_registered,
             vault_commands::vault_attach,
             vault_commands::vault_create,
@@ -5205,6 +5697,9 @@ pub fn run() {
                 plugin_service::stop_all_for_quit(app_handle);
                 app_handle.state::<Arc<lsp_host::LspHost>>().kill_all();
                 app_handle.state::<Arc<machines::Machines>>().shut_down();
+                if let Some(m) = app_handle.try_state::<Arc<memory::Memory>>() {
+                    m.checkpoint_all();
+                }
                 app_handle.state::<Arc<agents_host::AgentsHost>>().stop();
                 app_handle
                     .state::<Arc<root_chat::RootChatState>>()
@@ -5223,6 +5718,155 @@ mod endpoint_tests {
     use super::*;
     use crate::agent::AgentId;
     use crate::store::ProviderSettings;
+
+    fn private_session(store: &Arc<Store>, agent: AgentId) -> String {
+        let p = store.add_project("/tmp/consent".into(), None);
+        let s = store
+            .add_session(
+                &p.id,
+                "s".into(),
+                false,
+                agent,
+                crate::store::SessionRole::Worker,
+            )
+            .unwrap();
+        store
+            .set_session_trust(
+                &s.id,
+                crate::store::SessionTrust {
+                    silo: true,
+                    local_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.id
+    }
+
+    #[test]
+    fn a_local_only_claude_session_without_consent_is_held() {
+        let store = store_with_pool();
+        let id = private_session(&store, AgentId::Claude);
+        assert_eq!(
+            spawn_start_reasons(&store, &id),
+            vec![crate::store::StartReason::CloudModel]
+        );
+    }
+
+    #[test]
+    fn an_isolated_session_is_denied_every_transcript_store_not_only_todays() {
+        let roots = vec![
+            std::path::PathBuf::from("/h/.claude"),
+            std::path::PathBuf::from("/a/acct/.claude"),
+        ];
+        let t = isolated_transcript_trees(&roots);
+        for want in [
+            "/h/.claude/projects",
+            "/h/.claude/file-history",
+            "/h/.claude/todos",
+            "/a/acct/.claude/projects",
+        ] {
+            assert!(
+                t.iter().any(|p| p.replace('\\', "/") == want),
+                "{want} in {t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_isolated_session_is_denied_every_other_sessions_folders() {
+        let projects: Vec<crate::store::Project> = serde_json::from_value(serde_json::json!([
+            { "id": "p1", "name": "p", "path": "/p", "sessions": [
+                { "id": "me", "name": "a", "isolated": true },
+                { "id": "shared", "name": "b" },
+                { "id": "secret", "name": "c", "silo": true }
+            ]},
+            { "id": "p2", "name": "q", "path": "/q", "sessions": [ { "id": "far", "name": "d" } ] }
+        ]))
+        .unwrap();
+        let ids = |iso: bool| -> Vec<String> {
+            sessions_to_deny(&projects, "me", iso)
+                .into_iter()
+                .map(|(_, s)| s.id.clone())
+                .collect()
+        };
+        assert_eq!(ids(true), vec!["shared", "secret", "far"]);
+        assert_eq!(ids(false), vec!["secret"]);
+    }
+
+    #[test]
+    fn an_isolated_session_on_an_agent_with_its_own_memory_asks_first() {
+        let store = store_with_pool();
+        let p = store.add_project("/tmp/consent-iso".into(), None).id;
+        let s = store
+            .add_session(
+                &p,
+                "iso".into(),
+                true,
+                AgentId::Hermes,
+                crate::store::SessionRole::Worker,
+            )
+            .unwrap();
+        store
+            .set_session_trust(
+                &s.id,
+                crate::store::SessionTrust {
+                    isolated: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            spawn_start_reasons(&store, &s.id),
+            vec![crate::store::StartReason::OwnMemory]
+        );
+    }
+
+    #[test]
+    fn a_local_only_claude_session_after_consent_starts() {
+        let store = store_with_pool();
+        let id = private_session(&store, AgentId::Claude);
+        allow_start(&store, &id);
+        assert!(spawn_start_reasons(&store, &id).is_empty());
+    }
+
+    #[test]
+    fn a_yes_to_one_reason_does_not_cover_a_new_one() {
+        let store = store_with_pool();
+        store.set_provider_settings(
+            AgentId::Hermes,
+            ep("ollama", "http://127.0.0.1:11434/v1", "qwen3:30b-a3b"),
+        );
+        let id = private_session(&store, AgentId::Hermes);
+        assert_eq!(
+            spawn_start_reasons(&store, &id),
+            vec![crate::store::StartReason::OwnMemory]
+        );
+        allow_start(&store, &id);
+        assert!(spawn_start_reasons(&store, &id).is_empty());
+        // Hermes moves to a cloud endpoint: that is a new reason, asked again.
+        store.set_provider_settings(
+            AgentId::Hermes,
+            ep("openrouter", "https://openrouter.ai/api/v1", "openai/gpt-5"),
+        );
+        assert_eq!(
+            spawn_start_reasons(&store, &id),
+            vec![crate::store::StartReason::CloudModel]
+        );
+    }
+
+    #[test]
+    fn a_local_only_opencode_session_on_a_local_endpoint_starts() {
+        let store = store_with_pool();
+        store.set_opencode_settings(ep("ollama", "http://127.0.0.1:11434/v1", "qwen3"));
+        let id = private_session(&store, AgentId::OpenCode);
+        assert!(spawn_start_reasons(&store, &id).is_empty());
+        store.set_opencode_settings(ep("openrouter", "https://openrouter.ai/api/v1", "x"));
+        assert_eq!(
+            spawn_start_reasons(&store, &id),
+            vec![crate::store::StartReason::CloudModel]
+        );
+    }
 
     fn ep(preset: &str, url: &str, model: &str) -> ProviderSettings {
         ProviderSettings {

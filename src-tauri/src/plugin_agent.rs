@@ -333,6 +333,8 @@ pub struct SpawnInput<'a> {
     pub contributors: &'a [Contributor],
     /// `silo || local_only`.
     pub private: bool,
+    /// Isolated (memory addendum 1.4): no skills, no servers, no tools server.
+    pub isolated: bool,
     /// The session has its own MCP server list.
     pub strict: bool,
     pub is_claude: bool,
@@ -358,7 +360,7 @@ pub struct SpawnPlugins {
 /// under the same rules, never skills. The tools server needs some plugin contributing,
 /// a session `app_control` admits, and a running server.
 pub fn spawn_plugins(i: &SpawnInput) -> SpawnPlugins {
-    if !(i.is_claude || i.command_code_gets_block) {
+    if !(i.is_claude || i.command_code_gets_block) || i.isolated {
         return SpawnPlugins::default();
     }
     let servers = mcp_block(i.contributors, i.private, i.strict);
@@ -1095,6 +1097,7 @@ mod tests {
         SpawnInput {
             contributors: cs,
             private: false,
+            isolated: false,
             strict: false,
             is_claude: true,
             command_code_gets_block: false,
@@ -1150,6 +1153,16 @@ mod tests {
             assert_eq!(got.plugin_dirs.len(), 1);
             assert_eq!(got.mcp_block, None);
         }
+    }
+
+    #[test]
+    fn an_isolated_session_gets_nothing_from_plugins() {
+        let cs = both();
+        let got = spawn_plugins(&SpawnInput {
+            isolated: true,
+            ..input(&cs)
+        });
+        assert_eq!(got, SpawnPlugins::default());
     }
 
     #[test]

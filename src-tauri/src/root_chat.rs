@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -272,6 +272,7 @@ pub fn send_turn(
     // Conduit's copies of every room's transcript. A room may have read a private session,
     // and these file tools have no path limit, so no room may read the copies.
     denied_paths.push(mirror_dir.to_string_lossy().into_owned());
+    denied_paths.extend(conduit_private_dirs(&crate::store::data_dir()));
     let denied_files = private.files;
     // Scratch + shared memory exist before the child looks for them; the memory index
     // is injected fresh each spawn, so a write from any chat is visible to all on
@@ -368,7 +369,13 @@ pub fn send_turn(
         let docs_tools: Vec<String> = match docs_level.zip(crate::docs_mcp::chat_entry(&chat_id)) {
             Some((level, entry)) => {
                 user.insert(crate::docs_mcp::SERVER_NAME.to_string(), entry);
-                crate::docs_mcp::allowed_tool_names(level)
+                let mut names = crate::docs_mcp::allowed_tool_names(level);
+                if let Some(memory) = app.try_state::<Arc<crate::memory::Memory>>() {
+                    names.extend(crate::docs_mcp::chat_record_tool_names(
+                        &memory, &store, &chat_id,
+                    ));
+                }
+                names
             }
             None => Vec::new(),
         };
@@ -1050,6 +1057,22 @@ pub struct PrivateDenies {
 /// `todos/` and `history.jsonl`; under each agy home its `conversations/`. Never all of a
 /// config root (skills live there), never a path that CONTAINS an in-scope project (a deny
 /// would win over it too), never an empty path, and each path once.
+/// Folders in Conduit's data folder that hold private sessions' text and that no chat may
+/// read with its file tools: every terminal snapshot (a private session's screen; memory
+/// acceptance finding 1) and every sealed memory compartment.
+pub fn conduit_private_dirs(data_dir: &Path) -> Vec<String> {
+    [
+        data_dir.join("scrollback"),
+        data_dir.join("memory").join("private"),
+        // Every scope's ledger and shared sessions' transcript copies (memory stage 4):
+        // a room reads memory through the docs tools only.
+        data_dir.join("memory").join("scopes"),
+    ]
+    .iter()
+    .map(|p| p.to_string_lossy().into_owned())
+    .collect()
+}
+
 pub fn private_read_denies(
     projects: &[crate::store::Project],
     claude_roots: &[PathBuf],
@@ -1358,7 +1381,7 @@ pub fn build_command_with(
 
 /// Is `inner` the folder `outer` or somewhere inside it? (Separator- and case-insensitive,
 /// which errs toward NOT denying -- the safe side for this question.)
-fn contains_path(outer: &str, inner: &str) -> bool {
+pub(crate) fn contains_path(outer: &str, inner: &str) -> bool {
     let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
     let (o, i) = (norm(outer), norm(inner));
     i == o || i.starts_with(&format!("{o}/"))
@@ -1391,6 +1414,23 @@ mod tests {
         let d = Dirs::under(std::path::Path::new("/data"), "x");
         let cmd = build_command("x", false, "c", &d, None, &["/other/proj".to_string()]);
         assert!(cmd.contains("Read(//other/proj/**)"));
+    }
+
+    #[test]
+    fn every_chat_is_denied_terminal_snapshots_and_sealed_memory() {
+        let d = conduit_private_dirs(std::path::Path::new("/data"));
+        let norm: Vec<String> = d.iter().map(|p| p.replace('\\', "/")).collect();
+        assert!(norm.contains(&"/data/scrollback".to_string()), "{norm:?}");
+        assert!(
+            norm.contains(&"/data/memory/private".to_string()),
+            "{norm:?}"
+        );
+        // Shared sessions' transcript copies and every scope's ledger: a room reads memory
+        // through the docs tools, never as files.
+        assert!(
+            norm.contains(&"/data/memory/scopes".to_string()),
+            "{norm:?}"
+        );
     }
 
     #[test]

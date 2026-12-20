@@ -45,6 +45,9 @@ struct Inner {
     unreadable: bool,
     /// `unreadable` flipped since the view was last told.
     status_dirty: bool,
+    /// A folder Docs shows for this run instead of the saved vault (a memory scope's
+    /// folder); never written to `docs.json`.
+    shown: Option<PathBuf>,
 }
 
 /// One stat pass in flight: what it started from, and what it found.
@@ -90,6 +93,7 @@ impl VaultState {
                 generation: 0,
                 unreadable: false,
                 status_dirty: false,
+                shown: None,
             }),
             pass: Mutex::new(()),
             kick: Mutex::new(false),
@@ -138,6 +142,16 @@ impl VaultState {
     pub fn status(&self) -> VaultStatus {
         let registered = (self.registry)();
         let mut inner = self.lock();
+        if let Some(shown) = inner.shown.clone() {
+            if shown.is_dir() {
+                Self::set_root(&mut inner, Some(shown.clone()));
+                return VaultStatus::Attached {
+                    path: shown.to_string_lossy().into_owned(),
+                    name: crate::vault::folder_name(&shown),
+                };
+            }
+            inner.shown = None;
+        }
         let saved = inner.docs.config().vault_path.clone();
         let (status, save) = decide(saved.as_deref(), &registered, &self.documents);
         if let Some(path) = save {
@@ -159,8 +173,23 @@ impl VaultState {
         status
     }
 
+    /// Show another folder in Docs for this run (None: the saved vault again). The saved
+    /// vault in `docs.json` is untouched, and the agents' tools never read through this:
+    /// they find each scope's folder themselves.
+    pub fn show(&self, path: Option<&Path>) -> Result<VaultStatus, String> {
+        if let Some(p) = path {
+            if !p.is_dir() {
+                return Err("That folder is not there.".into());
+            }
+        }
+        self.lock().shown = path.map(Path::to_path_buf);
+        self.wake();
+        Ok(self.status())
+    }
+
     /// Use this folder as the vault. Any folder can be one.
     pub fn attach(&self, path: &str) -> Result<VaultStatus, String> {
+        self.lock().shown = None;
         if path.is_empty() {
             return Err("Choose a folder.".into());
         }
@@ -187,6 +216,7 @@ impl VaultState {
 
     /// Make a new vault at `path` and use it.
     pub fn create(&self, path: &str) -> Result<VaultStatus, String> {
+        self.lock().shown = None;
         if path.is_empty() {
             return Err("Choose where to put the vault.".into());
         }
@@ -227,6 +257,19 @@ impl VaultState {
         }
         self.status();
         self.root()
+    }
+
+    /// The saved vault (`docs.json`), whatever folder Docs shows now. What a restore of the
+    /// old journal writes into.
+    pub fn saved_root(&self) -> Result<PathBuf, String> {
+        self.lock()
+            .docs
+            .config()
+            .vault_path
+            .clone()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| "No vault is attached.".to_string())
     }
 
     pub fn root(&self) -> Result<PathBuf, String> {
@@ -409,6 +452,28 @@ mod tests {
     fn saved_path(docs: &Path) -> Option<String> {
         let v: serde_json::Value = serde_json::from_slice(&fs::read(docs).ok()?).ok()?;
         v["vaultPath"].as_str().map(str::to_string)
+    }
+
+    #[test]
+    fn showing_a_scope_vault_leaves_docs_json_alone() {
+        let (state, docs) = state(Vec::new());
+        let mine = vault_with(&[("Mine.md", "x")]);
+        let other = vault_with(&[("Other.md", "y")]);
+        state.attach(&mine.to_string_lossy()).unwrap();
+        let before = fs::read(&docs).unwrap();
+        state.show(Some(&other)).unwrap();
+        assert_eq!(state.root().unwrap(), other);
+        assert!(state.index().notes.iter().any(|n| n.path == "Other.md"));
+        assert_eq!(fs::read(&docs).unwrap(), before);
+        assert_eq!(
+            state.saved_root().unwrap(),
+            mine,
+            "a restore still writes the saved vault"
+        );
+        // The saved vault comes back.
+        state.show(None).unwrap();
+        assert_eq!(state.root().unwrap(), mine);
+        assert_eq!(saved_path(&docs).as_deref(), Some(&*mine.to_string_lossy()));
     }
 
     #[test]
