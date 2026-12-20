@@ -5,6 +5,21 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — memory search.** Sessions get a `memory_search` tool over what they may read,
+  best first; a decision that was replaced is listed last and says so.
+- **Added — conflicting decisions are flagged.** A proposed decision that may conflict with
+  one in force says so under What changed in Docs and is never accepted by itself; accepting
+  it can replace the old one.
+- **Added — Conduit reads ended sessions for what is worth keeping.** When a shared session
+  ends, Claude Haiku, with no tools, picks out its decisions, facts, open questions and
+  preferences from Conduit's own copy of the transcript, each citing its lines; they wait for
+  you to accept them. Never for a private session. A switch per project in Settings, Memory.
+- **Added — find and purge.** Settings, Memory can search everything Conduit remembers and
+  purge a record for good, with every copy Conduit made of it.
+- **Changed — hired agents remember in Conduit's memory.** An agent you hired now keeps its
+  memory in Conduit's ledger, imported once from where it was kept before (the old store is
+  left untouched), so search, review, privacy and purge reach it. Its `recall` and `history`
+  answer by keyword search instead of embeddings.
 - **Added — isolated sessions.** A session can be isolated, from the New Session dialog or
   the session menu. It reads nothing but its own work: no other session, no project, profile
   or global memory, no vault, and none of app control, machines, connected services, plugin

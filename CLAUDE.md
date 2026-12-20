@@ -562,6 +562,26 @@ work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineD
   (`src/cloudConsent.ts`, `CloudConsentDialog`); the yes is `Session.cloud_consent`, cleared
   when the session is marked private again. A process kept alive in tmux is not gated. The
   headless starter does not retry it (`sessionStart.retriesAfter`).
+- **Stage 4: the memory engine** (`2026-12-20-memory-stage-4-engine.md`). Each ledger owns
+  an FTS5 index (`memory_index.rs`, `index.db`, rebuildable, `secure_delete`), kept in step
+  by `append` and `purge`; on open it drops tombstoned ids and rebuilds when behind. Rank is
+  `memory_rank::rank` (computed, never stored; closed last). `Memory::search` asks
+  `memory_access::readable` first; `memory_search` on the docs server (every session caller,
+  isolated included). `memory_propose::contradicts` flags a proposed decision against those
+  in force (`conflicts`: shared content words, stop words out); a flagged or extracted bundle
+  is never auto-accepted; `accept_replacing` lets it supersede. `memory_mirror.rs` keeps a
+  0600 copy of each Claude session's transcript (cursor per conversation, never shrinks;
+  never into a shared folder for a session that was ever private). `memory_extract.rs` is
+  the one extractor (`claude -p --model haiku --tools '' --setting-sources '' ...`, probed:
+  no tools; measured 8/8); `Memory::consolidate` runs on its own thread at a session's end
+  before the bundle (`end_of_session`), per-project switch `ScopeSettings.consolidate`.
+  `Memory::purge` purges a record and every copy (proposals carrying it, identical accepted
+  copies) and renders again; tombstones keep `closes`. Hired agents: `Scope::Agent(id)`
+  (`agent:<id>`, read by that agent and the person only, never a vault), the engine names
+  it (`?agentId=`), Open Graph Memory imported once from a copy (`memory_import.rs`,
+  `import_hired_agents_once`, `memory.json` `hiredAgents`), the engine's door answers
+  `memory_recall`/`memory_subject`/`memory_claims`/`memory_mark_wrong`/`memory_ingest`, and
+  the engine switches on `hiredMemory` in the endpoint file (`sidecars/agents` README row).
 - **Stage 3b: isolation and the private group** (`2026-12-20-memory-stage-3b-isolation.md`,
   addendum 1). `Session.isolated` (absent when off) reads nothing but its own work; privacy
   (`silo || local_only`, `store::is_private`) stays who may read IT. One rule for a session
