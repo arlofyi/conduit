@@ -410,7 +410,7 @@ impl Memory {
                 (s, sealed)
             })
             .collect();
-        self.search_in(&scopes, query, limit)
+        self.search_in(&scopes, query, limit, false)
     }
 
     /// Every ledger on disk: each scope folder, and each private compartment (sealed).
@@ -455,21 +455,31 @@ impl Memory {
             .into_iter()
             .filter(|(s, _)| keep(s))
             .collect();
-        self.search_in(&scopes, query, limit)
+        self.search_in(&scopes, query, limit, true)
     }
 
     /// Search the given ledgers, rank, best first.
-    fn search_in(&self, scopes: &[(Scope, bool)], query: &str, limit: usize) -> Vec<Hit> {
+    /// `person`: the person's search, which also reads switched-off scopes and does not keep
+    /// every ledger it opens.
+    fn search_in(
+        &self,
+        scopes: &[(Scope, bool)],
+        query: &str,
+        limit: usize,
+        person: bool,
+    ) -> Vec<Hit> {
         let now = now_ms();
         let mut hits: Vec<Hit> = Vec::new();
         for (s, sealed) in scopes {
             let s = s.clone();
             // Scopes switched off are searched only by the person (`person_search` passes
             // them); an agent's `readable` list never holds one.
-            let Some(l) = self
-                .ledger(&s, *sealed)
-                .or_else(|| self.ledger_any(&s, *sealed))
-            else {
+            let opened = if person {
+                self.ledger_any(&s, *sealed)
+            } else {
+                self.ledger(&s, *sealed)
+            };
+            let Some(l) = opened else {
                 continue;
             };
             for (record, relevance) in l.search(query, limit.saturating_mul(3).max(limit)) {
