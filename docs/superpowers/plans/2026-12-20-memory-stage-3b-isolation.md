@@ -247,3 +247,56 @@ Eighteen gaps were found. Each is settled here; the tasks above read with these.
 18. **Small items.** `authorize` refuses an isolated caller with `isolated-session: an isolated session can only hand
     back its result`. `fleet_spawn`'s description names `isolated`. `app_control::caller_for` and
     `machines::caller_for` call `store::is_private` and refuse `isolated`.
+
+## As built
+
+Branch `feat/memory-isolation`, cut from `fix/memory-acceptance` (`97a0b47`). Built 2026-12-20.
+
+**Commits.** Addendum `bfa9743`; plan `b74a3fb`; tasks `89354e3` (flag and rule), `3d296db` (fleet reads, news,
+isolated worker brief), `3e573de` (memory access), `85dc62e` (doors), `4906373` (deny list), `bbc4a1e` (window),
+`deba442` (compatibility). Fix pass: `260ac8f`, `5a26221`.
+
+**Checks after the fix pass:** `cargo fmt --check` 0; `cargo clippy -- -D warnings` 0; `cargo test` 0 (2,354 passed
+across lib and integration suites, 3 ignored); `pnpm exec tsc --noEmit` 0; `pnpm test --maxWorkers=4` 0 (2,437);
+`pnpm build` 0.
+
+**Final review** (fresh reviewer, Fable):
+- C1, Critical. A Conductor could be made shared again unless `fleet_spawn` had made its worker private: a worker
+  marked by hand, or one from an older `state.json`, slipped through, and the test pinned it. Fixed:
+  `set_session_trust` refuses whenever the Conductor is private and has a private child, and marks `kept_private`
+  when the group forms either way.
+- I1, Important. The deny list is written at spawn. Every Claude transcript store is now denied whole to an isolated
+  session. Ruled: a worktree of a session started after it stays readable, a named limit (its own worktree is in the
+  same folder, and whether Claude re-reads `--settings` mid-run is unmeasured).
+
+**Rulings.**
+- Builder check 4: `fleet_peek` of a local-only worker by a shared Conductor now follows the addendum (refused). No
+  older test asserted the old answer.
+- The isolated box is offered only where the dialog allows a worktree. Fleet workers of other agents can be isolated
+  by `fleet_spawn`.
+- Later sessions' worktrees are a known limit (see I1). Cost if wrong: an isolated worker can Read a sibling started
+  after it.
+
+**Deferred minors** (from the review):
+- The brief's how-to lines name `memory_history` and the vault tools to an isolated session.
+- Strict MCP fails open when its file cannot be written.
+- There is no test of the allowlist override, nor of `on_hook_event` releasing held news.
+- `session-mcp-<id>.json` is written with the default mode when no later block merges into it.
+- `Doors.app_control`, `machines`, `plugin_*` are carried but those doors are decided by `caller_for` and
+  `spawn_plugins`.
+- Child scope roots are all labelled "session".
+- The changelog says "memory" for child scopes; no tool reads a child's ledger until stage 4's `memory_search`.
+- A manual isolated session in a board project gets the worker brief naming a Conductor.
+- The hook channel's `note` skips `authorize`.
+- An isolated session is not denied root chats' transcripts, `rootchat/` or `docs-history/`.
+- The caveat is shown in tooltips and the toast only.
+- The start question words the own-memory reason for privacy, not isolation.
+- The menu offers "Clear sensitive mark" on a kept Conductor and then refuses it.
+- `pty_spawn` checks `use_worktree`, not `worktree_name`.
+
+**Not verified.**
+- Live: the menu item and dialog checkbox, an isolated Claude session refused another session's files, and a private
+  Conductor peeking its private worker. These need the window and a real session.
+- The Windows and macOS arms: none were added.
+
+**Dependencies:** none.
