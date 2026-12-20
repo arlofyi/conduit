@@ -3750,13 +3750,15 @@ mod tests {
     #[test]
     fn note_verb_enforces_512_byte_cap() {
         let (store, project_id, worker_id) = store_with_one_session("note_cap");
-        store.set_session_trust(
-            &worker_id,
-            crate::store::SessionTrust {
-                channels: vec!["project".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &worker_id,
+                crate::store::SessionTrust {
+                    channels: vec!["project".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let board = crate::board::BoardState::default();
         let fleet = crate::fleet::FleetState::default();
         let oversized = "x".repeat(1000);
@@ -3803,13 +3805,15 @@ mod tests {
         // MAX_NOTES_PER_MINUTE_PER_SESSION -- the hook-ingestion path had no volume
         // throttle at all, letting a forged/buggy Tier-2 worker flood the board.
         let (store, project_id, worker_id) = store_with_one_session("note_rate_limit");
-        store.set_session_trust(
-            &worker_id,
-            crate::store::SessionTrust {
-                channels: vec!["project".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &worker_id,
+                crate::store::SessionTrust {
+                    channels: vec!["project".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let board = crate::board::BoardState::default();
         let fleet = crate::fleet::FleetState::default();
         for i in 0..crate::fleet::MAX_NOTES_PER_MINUTE_PER_SESSION {

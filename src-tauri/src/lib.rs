@@ -3174,10 +3174,13 @@ fn set_session_trust(
     trust: crate::store::SessionTrust,
     store: State<Arc<Store>>,
     pty: State<Arc<PtyManager>>,
-) {
+) -> Result<(), String> {
     let siloed = trust.silo;
-    store.set_session_trust(&session_id, trust);
+    // Refused (an isolated Conductor, isolation without a worktree, a Conductor that must
+    // stay private): nothing changed, and the window shows the sentence.
+    store.set_session_trust(&session_id, trust)?;
     pty.set_remote_suppressed(&session_id, siloed);
+    Ok(())
 }
 
 /// Move a stopped session to another project: the person's own "Move to project", under
@@ -5623,14 +5626,16 @@ mod endpoint_tests {
                 crate::store::SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &s.id,
-            crate::store::SessionTrust {
-                silo: true,
-                local_only: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                crate::store::SessionTrust {
+                    silo: true,
+                    local_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         s.id
     }
 

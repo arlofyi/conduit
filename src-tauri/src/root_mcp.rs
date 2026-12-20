@@ -917,13 +917,15 @@ mod tests {
                 crate::store::SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                local_only: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    local_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let local_only = store
             .list()
             .into_iter()
@@ -1035,14 +1037,16 @@ mod tests {
                 crate::store::SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                clearance: Clearance::Confidential,
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    clearance: Clearance::Confidential,
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let siloed = store
             .list()
             .into_iter()
@@ -1097,14 +1101,16 @@ mod tests {
             .unwrap();
         // Silo set, clearance left at its default (Public) -- exactly what "mark sensitive"
         // does when the user doesn't also raise the clearance.
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                clearance: Clearance::Public,
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    clearance: Clearance::Public,
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let siloed = store
             .list()
             .into_iter()
@@ -1131,14 +1137,16 @@ mod tests {
             .unwrap();
         // Clearance raised, silo left false -- not the asymmetric-silo case at all, but
         // still above Public and so still not root chat's to read.
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                clearance: Clearance::Confidential,
-                silo: false,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    clearance: Clearance::Confidential,
+                    silo: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let confidential = store
             .list()
             .into_iter()
@@ -1392,13 +1400,15 @@ mod tests {
                 crate::store::SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         store.set_trust_settings(crate::store::TrustSettings { private_mode: true });
 
         let (emit, _log) = capturing_sink();

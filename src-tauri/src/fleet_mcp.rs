@@ -471,7 +471,7 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &Ctx) -> Result<String, String> 
                     model_tier.map(str::to_string),
                     effort.map(str::to_string),
                 ),
-            );
+            )?;
             if let Some(p) = &parent {
                 ctx.store.set_session_parent(&session.id, &p.id);
             }
@@ -1461,13 +1461,15 @@ mod tests {
                 SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &worker.id,
-            crate::store::SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &worker.id,
+                crate::store::SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
 
         // Membership resolves fine (same project) -- SPEC-0 alone would allow this --
         // but the private-mode can_read overlay must still deny it.
@@ -1621,13 +1623,15 @@ mod tests {
                 SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &siloed_worker.id,
-            crate::store::SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &siloed_worker.id,
+                crate::store::SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let open_worker = store
             .add_session(
                 &proj.id,
@@ -1712,14 +1716,16 @@ mod tests {
                 SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &siloed_author.id,
-            crate::store::SessionTrust {
-                silo: true,
-                channels: vec!["general".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &siloed_author.id,
+                crate::store::SessionTrust {
+                    silo: true,
+                    channels: vec!["general".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let open_author = store
             .add_session(
                 &proj.id,
@@ -1853,13 +1859,15 @@ mod tests {
                 SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &siloed_worker.id,
-            crate::store::SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &siloed_worker.id,
+                crate::store::SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let open_worker = store
             .add_session(
                 &proj.id,
@@ -1905,13 +1913,15 @@ mod tests {
                 SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &manual.id,
-            crate::store::SessionTrust {
-                channels: vec!["project".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &manual.id,
+                crate::store::SessionTrust {
+                    channels: vec!["project".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let board = crate::board::BoardState::default();
         // No mission ever appended for `manual` -- confirm the board genuinely has none.
         assert!(board.query(&proj.id, Some(BoardKind::Mission)).is_empty());
@@ -1987,20 +1997,24 @@ mod tests {
         let silo = add(&p1.id, "silo");
         let local = add(&p1.id, "local");
         let other = add(&p2.id, "other");
-        store.set_session_trust(
-            &silo,
-            crate::store::SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
-        store.set_session_trust(
-            &local,
-            crate::store::SessionTrust {
-                local_only: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &silo,
+                crate::store::SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .set_session_trust(
+                &local,
+                crate::store::SessionTrust {
+                    local_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         (store, p1.id, plain, silo, local, other)
     }
 

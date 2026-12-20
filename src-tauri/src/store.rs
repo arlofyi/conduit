@@ -233,7 +233,62 @@ pub struct Session {
     /// when absent so a state.json without parents is what an older build writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// Isolated (memory addendum 1): the session reads nothing but its own work and what is
+    /// addressed to it. Independent of privacy, which says who may read IT. Never a
+    /// Conductor, always in its own worktree. Not containment: Conduit withholds its own
+    /// doors and Claude's file tools refuse the rest. Skipped when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
+    /// A Conductor that has started a private worker: its conversation holds what that worker
+    /// produced, so it may not be made shared again, even after the worker is gone
+    /// (addendum 1.3). Skipped when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept_private: bool,
 }
+
+/// Nothing outside Conduit's privacy rules may read this session: `silo || local_only`.
+pub fn is_private(s: &Session) -> bool {
+    s.silo || s.local_only
+}
+
+/// A private Conductor and a worker it started (addendum 1.3). Decided at the moment of the
+/// read: a Conductor that is not private right now has no group.
+pub fn in_private_group(reader: &Session, target: &Session) -> bool {
+    is_private(reader)
+        && reader.role == SessionRole::Conductor
+        && target.parent_session_id.as_deref() == Some(reader.id.as_str())
+}
+
+/// The one rule for a session reading another session's output (addendum 1.2): itself
+/// always; an isolated reader nothing else; a private Conductor its own workers; a private
+/// target nobody outside its group; otherwise the clearance ceiling under private mode.
+pub fn session_reads(private_mode: bool, reader: &Session, target: &Session) -> bool {
+    if reader.id == target.id {
+        return true;
+    }
+    if reader.isolated {
+        return false;
+    }
+    if in_private_group(reader, target) {
+        return true;
+    }
+    if is_private(target) {
+        return false;
+    }
+    !private_mode || can_read(reader, target)
+}
+
+/// `session_reads` for board records (results, notes, missions), which keep the clearance
+/// ceiling in both modes (`can_read`).
+pub fn session_reads_board(reader: &Session, target: &Session) -> bool {
+    session_reads(true, reader, target)
+}
+
+/// Refusals of a trust update (addendum 1; `src/isolation.ts` holds the same sentences).
+pub const ISOLATED_CONDUCTOR: &str = "A Conductor cannot be isolated: it must read its workers.";
+pub const ISOLATED_NEEDS_WORKTREE: &str =
+    "An isolated session needs its own worktree, and this one runs in the project folder.";
+pub const KEEPS_PRIVATE: &str = "This Conductor started private workers, and its conversation now holds what they produced, so it stays private.";
 
 /// The trust a new fleet worker starts with. A worker is never less private than the session
 /// that started it: with a parent it takes the parent's clearance, silo and local-only flags,
@@ -310,6 +365,10 @@ pub struct SessionTrust {
     pub model_tier: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// None keeps the stored value: callers that know nothing of isolation (the phone, a
+    /// worker's inherited trust) never clear it.
+    #[serde(default)]
+    pub isolated: Option<bool>,
 }
 
 /// What a private session's start is refused with until the person says yes. The reasons
@@ -2985,24 +3044,84 @@ impl Store {
 
     /// Apply a trust update to one session (the "mark sensitive" action; later, the policy
     /// editor). Overwrites the session's clearance / silo / local_only / channels / tier / seed.
-    pub fn set_session_trust(&self, session_id: &str, trust: SessionTrust) {
+    pub fn set_session_trust(&self, session_id: &str, trust: SessionTrust) -> Result<(), String> {
         let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
-        for p in projects.iter_mut() {
-            if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
-                let was_private = s.silo || s.local_only;
-                if !was_private && (trust.silo || trust.local_only) {
-                    s.start_consent.clear();
-                }
-                s.clearance = trust.clearance;
-                s.silo = trust.silo;
-                s.local_only = trust.local_only;
-                s.channels = trust.channels;
-                s.model_tier = trust.model_tier;
-                s.effort = trust.effort;
-                break;
+        let Some(s) = projects
+            .iter_mut()
+            .flat_map(|p| p.sessions.iter_mut())
+            .find(|s| s.id == session_id)
+        else {
+            return Ok(());
+        };
+        let isolated = trust.isolated.unwrap_or(s.isolated);
+        if isolated && !s.isolated {
+            if s.role == SessionRole::Conductor {
+                return Err(ISOLATED_CONDUCTOR.into());
+            }
+            if !s.use_worktree {
+                return Err(ISOLATED_NEEDS_WORKTREE.into());
             }
         }
+        let private_after = trust.silo || trust.local_only;
+        if s.kept_private && !private_after {
+            return Err(KEEPS_PRIVATE.into());
+        }
+        let was_private = is_private(s);
+        if (!was_private && private_after) || (!s.isolated && isolated) {
+            s.start_consent.clear();
+        }
+        s.clearance = trust.clearance;
+        s.silo = trust.silo;
+        s.local_only = trust.local_only;
+        s.channels = trust.channels;
+        s.model_tier = trust.model_tier;
+        s.effort = trust.effort;
+        s.isolated = isolated;
         self.save(&projects);
+        Ok(())
+    }
+
+    pub fn is_session_isolated(&self, session_id: &str) -> bool {
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        projects
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .any(|s| s.id == session_id && s.isolated)
+    }
+
+    /// A Conductor started a private worker: it stays private from now on (addendum 1.3).
+    pub fn mark_kept_private(&self, session_id: &str) {
+        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = projects
+            .iter_mut()
+            .flat_map(|p| p.sessions.iter_mut())
+            .find(|s| s.id == session_id && !s.kept_private)
+        {
+            s.kept_private = true;
+            self.save(&projects);
+        }
+    }
+
+    /// The sessions `reader_id` started that it may read now (`session_reads_board`), each
+    /// with whether it is private (its memory is then its sealed compartment).
+    pub fn readable_children(&self, reader_id: &str) -> Vec<(String, bool)> {
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(p) = projects
+            .iter()
+            .find(|p| p.sessions.iter().any(|s| s.id == reader_id))
+        else {
+            return Vec::new();
+        };
+        let Some(reader) = p.sessions.iter().find(|s| s.id == reader_id) else {
+            return Vec::new();
+        };
+        p.sessions
+            .iter()
+            .filter(|s| s.id != reader_id)
+            .filter(|s| s.parent_session_id.as_deref() == Some(reader_id))
+            .filter(|s| session_reads_board(reader, s))
+            .map(|s| (s.id.clone(), is_private(s)))
+            .collect()
     }
 
     /// What the memory work record needs about a session (`memory_record::SessionFacts`), or
@@ -3603,13 +3722,15 @@ mod tests {
         let moved = mk(&a.id, "mover");
         let stays = mk(&a.id, "stays");
         let already = mk(&b.id, "already there");
-        store.set_session_trust(
-            &moved.id,
-            SessionTrust {
-                channels: vec!["team".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &moved.id,
+                SessionTrust {
+                    channels: vec!["team".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
 
         assert_eq!(store.move_session(&moved.id, &b.id), Some(a.id.clone()));
 
@@ -3976,12 +4097,14 @@ mod tests {
             silo: true,
             ..Default::default()
         };
-        store.set_session_trust(&s.id, private.clone());
+        store.set_session_trust(&s.id, private.clone()).unwrap();
         store.add_session_start_consent(&s.id, &[StartReason::CloudModel]);
-        store.set_session_trust(&s.id, private.clone());
+        store.set_session_trust(&s.id, private.clone()).unwrap();
         assert_eq!(store.session_start_consent(&s.id), vec!["cloudModel"]);
-        store.set_session_trust(&s.id, SessionTrust::default());
-        store.set_session_trust(&s.id, private);
+        store
+            .set_session_trust(&s.id, SessionTrust::default())
+            .unwrap();
+        store.set_session_trust(&s.id, private).unwrap();
         assert!(store.session_start_consent(&s.id).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4621,13 +4744,15 @@ mod tests {
         assert_eq!(f.project_path, "/repo");
         assert_eq!(f.agent, "claude");
         assert!(!f.private);
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                local_only: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    local_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         assert!(store.memory_facts(&s.id).unwrap().private);
         assert!(store.memory_facts("nobody").is_none());
         // A shared session in the folder a private session also runs in knows it.
@@ -4788,6 +4913,161 @@ mod tests {
             .all(|h| h.kind != "api-key"));
     }
 
+    fn sess(id: &str) -> Session {
+        Session {
+            id: id.into(),
+            name: id.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn isolated_is_absent_when_off_and_round_trips_when_on() {
+        let old: Session =
+            serde_json::from_value(serde_json::json!({"id": "a", "name": "a"})).unwrap();
+        assert!(!old.isolated && !old.kept_private);
+        let v = serde_json::to_value(sess("a")).unwrap();
+        assert!(
+            v.get("isolated").is_none() && v.get("keptPrivate").is_none(),
+            "{v}"
+        );
+        let mut s = sess("a");
+        s.isolated = true;
+        s.kept_private = true;
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["isolated"], true);
+        assert_eq!(v["keptPrivate"], true);
+        let back: Session = serde_json::from_value(v).unwrap();
+        assert!(back.isolated && back.kept_private);
+    }
+
+    #[test]
+    fn the_session_read_rule_follows_the_addendum() {
+        let mut conductor = sess("c");
+        conductor.role = SessionRole::Conductor;
+        conductor.silo = true;
+        let mut worker = sess("w");
+        worker.silo = true;
+        worker.parent_session_id = Some("c".into());
+        let mut sibling = sess("w2");
+        sibling.silo = true;
+        sibling.parent_session_id = Some("c".into());
+        let mut stranger = sess("x");
+        stranger.local_only = true;
+        let shared = sess("s");
+        let mut shared_child = sess("sc");
+        shared_child.parent_session_id = Some("c".into());
+        for pm in [false, true] {
+            assert!(session_reads(pm, &conductor, &worker), "private group");
+            assert!(session_reads_board(&conductor, &worker));
+            assert!(!session_reads(pm, &conductor, &stranger), "not its worker");
+            assert!(
+                !session_reads(pm, &worker, &sibling),
+                "workers do not read each other"
+            );
+            assert!(
+                !session_reads(pm, &worker, &conductor),
+                "a worker does not read its Conductor"
+            );
+            assert!(
+                !session_reads(pm, &shared, &worker),
+                "shared never reads private"
+            );
+            assert!(
+                !session_reads(pm, &shared, &stranger),
+                "local only is private"
+            );
+            assert!(
+                session_reads(pm, &conductor, &shared_child),
+                "a private session reads shared"
+            );
+            assert!(session_reads(pm, &worker, &worker), "itself");
+            // A shared Conductor does not read its private worker.
+            let mut shared_conductor = conductor.clone();
+            shared_conductor.silo = false;
+            assert!(!session_reads(pm, &shared_conductor, &worker));
+            assert!(!session_reads_board(&shared_conductor, &worker));
+            // Private but not a Conductor: no group.
+            let mut private_worker_role = conductor.clone();
+            private_worker_role.role = SessionRole::Worker;
+            assert!(!session_reads(pm, &private_worker_role, &worker));
+            // An isolated reader reads nothing but itself.
+            let mut iso = shared.clone();
+            iso.isolated = true;
+            assert!(!session_reads(pm, &iso, &shared_child));
+            assert!(!session_reads_board(&iso, &shared_child));
+            assert!(session_reads(pm, &iso, &iso));
+        }
+    }
+
+    #[test]
+    fn trust_updates_refuse_what_the_addendum_forbids_and_keep_the_store() {
+        let dir = temp_dir("trust3b");
+        let store = Store::for_test(&dir);
+        let p = store.add_project("/repo".into(), store.active_profile());
+        let add = |name: &str, wt: bool, role: SessionRole| {
+            store
+                .add_session(&p.id, name.into(), wt, crate::agent::AgentId::Claude, role)
+                .unwrap()
+        };
+        let c = add("c", false, SessionRole::Conductor);
+        let iso = |on| SessionTrust {
+            isolated: Some(on),
+            ..Default::default()
+        };
+        assert_eq!(
+            store.set_session_trust(&c.id, iso(true)),
+            Err(ISOLATED_CONDUCTOR.to_string())
+        );
+        let plain = add("plain", false, SessionRole::Worker);
+        assert_eq!(
+            store.set_session_trust(&plain.id, iso(true)),
+            Err(ISOLATED_NEEDS_WORKTREE.to_string())
+        );
+        let wt = add("wt", true, SessionRole::Worker);
+        store.set_session_trust(&wt.id, iso(true)).unwrap();
+        assert!(store.is_session_isolated(&wt.id));
+        // None keeps it.
+        store
+            .set_session_trust(
+                &wt.id,
+                SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(store.is_session_isolated(&wt.id));
+        // A Conductor that started a private worker stays private.
+        let private = SessionTrust {
+            silo: true,
+            ..Default::default()
+        };
+        store.set_session_trust(&c.id, private.clone()).unwrap();
+        store.mark_kept_private(&c.id);
+        assert_eq!(
+            store.set_session_trust(&c.id, SessionTrust::default()),
+            Err(KEEPS_PRIVATE.to_string())
+        );
+        assert!(store.is_session_siloed(&c.id), "unchanged");
+        store.set_session_trust(&c.id, private).unwrap();
+        // Readable children: a private Conductor reads its private worker.
+        let w = add("w", true, SessionRole::Worker);
+        store.set_session_parent(&w.id, &c.id);
+        store
+            .set_session_trust(
+                &w.id,
+                SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(store.readable_children(&c.id), vec![(w.id.clone(), true)]);
+        assert!(store.readable_children(&w.id).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn set_session_trust_marks_sensitive_and_persists_private_mode() {
         let dir = temp_dir("trust");
@@ -4807,16 +5087,18 @@ mod tests {
             )
             .unwrap();
         assert!(!store.is_session_siloed(&s.id));
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                clearance: Clearance::Confidential,
-                silo: true,
-                local_only: true,
-                channels: vec!["collab".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    clearance: Clearance::Confidential,
+                    silo: true,
+                    local_only: true,
+                    channels: vec!["collab".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         assert!(store.is_session_siloed(&s.id));
         assert!(store.is_session_local_only(&s.id));
         assert!(!store.is_session_local_only("missing"));

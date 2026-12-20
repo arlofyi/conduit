@@ -2217,13 +2217,15 @@ mod tests {
     fn a_private_session_reads_history_and_an_unknown_one_gets_the_no_vault_sentence() {
         // From stage 2 a private session reads its chain, shared scopes included (spec 2).
         let (m, store, sid, data) = history_world();
-        store.set_session_trust(
-            &sid,
-            crate::store::SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &sid,
+                crate::store::SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         assert!(history_offered(&m, &store, &sid));
         assert!(memory_history(&m, &store, &sid, "x.rs").is_ok());
         assert_eq!(
@@ -2388,13 +2390,15 @@ mod tests {
                 all_projects: true,
                 ..Default::default()
             });
-        w.store.set_session_trust(
-            &w.session,
-            crate::store::SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
+        w.store
+            .set_session_trust(
+                &w.session,
+                crate::store::SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let claim = Claim::Session(w.session.clone());
         let a = access_for(&claim, &w.store, &w.vault, Some(&w.memory)).unwrap();
         assert_eq!(a.caller.level, Level::Read);

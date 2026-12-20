@@ -204,20 +204,24 @@ mod tests {
         let silo = add(&p1.id, "silo");
         let local = add(&p1.id, "local");
         add(&p2.id, "other");
-        store.set_session_trust(
-            &silo,
-            SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
-        store.set_session_trust(
-            &local,
-            SessionTrust {
-                local_only: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &silo,
+                SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .set_session_trust(
+                &local,
+                SessionTrust {
+                    local_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         World {
             store,
             p1: p1.id,
