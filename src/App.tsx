@@ -77,6 +77,7 @@ import { WorkSessionBridge } from "./components/WorkSessionBridge";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { TmuxNotice } from "./components/TmuxNotice";
 import { ConversationRepairNotice } from "./components/ConversationRepairNotice";
+import { CloudConsentDialog } from "./components/CloudConsentDialog";
 import { Toasts } from "./components/Toasts";
 import { AskDock } from "./components/AskDock";
 import { PermissionDock } from "./components/PermissionCard";
@@ -1581,6 +1582,7 @@ export default function App() {
       <UpdateNotice />
       <TmuxNotice />
       <ConversationRepairNotice />
+      <CloudConsentDialog />
       <Lightbox />
       <Toasts />
       {/* One bottom-right column: permissions above the docked question. A sibling overlay,

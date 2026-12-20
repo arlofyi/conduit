@@ -201,6 +201,9 @@ export interface Session {
   /** User stopped this session's processes without deleting it (persisted). Its terminal
    *  stays mounted and keeps its scrollback; starting it resumes the conversation. */
   stopped?: boolean;
+  /** The person allowed this private session to start although its agent uses a cloud model
+   *  or keeps its own memory (`cloudConsent.ts`). Rust owns it; mirrored here. */
+  cloudConsent?: boolean;
   /** The agent's last persisted activity (running | needsInput | done | idle), written by
    *  the Rust hook listener on every change. Decides what resumes at launch. */
   agentState?: string | null;
@@ -1863,6 +1866,8 @@ interface AppState {
   parkedSessions: Record<string, true>;
   /** Sessions the launch rule starts by itself (their agent was mid-task at exit). */
   launchResume: Record<string, true>;
+  /** Private sessions whose start waits for the person's yes, oldest first (`cloudConsent.ts`). */
+  cloudConsentAsks: { projectId: string; sessionId: string }[];
   /** Session ids that existed at launch. Anything else was created this run. */
   launchSessionIds: Record<string, true>;
   unparkSession: (sessionId: string) => void;
@@ -2174,6 +2179,13 @@ interface AppState {
   /** An agent asked for this session to start (`session_start`, app_mcp.rs). Starts it
    *  wherever it lives, without moving the selection or focus. */
   requestSessionStart: (projectId: string, sessionId: string) => Promise<void>;
+  /** Rust refused this session's start until the person says yes: mirror its `stopped` and
+   *  ask (once per session in the queue). */
+  holdForCloudConsent: (sessionId: string) => void;
+  /** The person's yes: Rust keeps it, then the session starts where it sits. */
+  allowCloudAndStart: (sessionId: string) => Promise<void>;
+  /** "Not now": the session stays stopped and is asked about again when next started. */
+  dismissCloudConsent: (sessionId: string) => void;
   /** An agent moved a session to another project (`session_move`). Rust already moved the
    *  record; this brings layouts and the board into line. */
   sessionMoved: (sessionId: string, toProjectId: string) => Promise<void>;
@@ -2783,6 +2795,7 @@ export const useStore = create<AppState>((set, get) => {
     sessionLifecycle: readSessionLifecycle(),
     parkedSessions: {},
     launchResume: {},
+    cloudConsentAsks: [],
     launchSessionIds: {},
     announceAsIde: readAnnounceAsIde(),
     hiddenDiffs: {},
@@ -4116,6 +4129,45 @@ export const useStore = create<AppState>((set, get) => {
       set((s) => ({ launchResume: { ...s.launchResume, [sessionId]: true } }));
       get().unparkSession(sessionId);
       await get().startSession(projectId, sessionId);
+    },
+
+    holdForCloudConsent: (sessionId) => {
+      const project = get().projects.find((p) => p.sessions.some((x) => x.id === sessionId));
+      if (!project) return;
+      set((s) => ({
+        projects: s.projects.map((p) =>
+          p.id === project.id
+            ? {
+                ...p,
+                sessions: p.sessions.map((x) =>
+                  x.id === sessionId ? { ...x, stopped: true } : x,
+                ),
+              }
+            : p,
+        ),
+        cloudConsentAsks: s.cloudConsentAsks.some((a) => a.sessionId === sessionId)
+          ? s.cloudConsentAsks
+          : [...s.cloudConsentAsks, { projectId: project.id, sessionId }],
+      }));
+    },
+
+    allowCloudAndStart: async (sessionId) => {
+      const ask = get().cloudConsentAsks.find((a) => a.sessionId === sessionId);
+      await invoke("session_allow_cloud", { sessionId });
+      set((s) => ({
+        cloudConsentAsks: s.cloudConsentAsks.filter((a) => a.sessionId !== sessionId),
+        projects: s.projects.map((p) => ({
+          ...p,
+          sessions: p.sessions.map((x) => (x.id === sessionId ? { ...x, cloudConsent: true } : x)),
+        })),
+      }));
+      if (ask) await get().requestSessionStart(ask.projectId, sessionId);
+    },
+
+    dismissCloudConsent: (sessionId) => {
+      set((s) => ({
+        cloudConsentAsks: s.cloudConsentAsks.filter((a) => a.sessionId !== sessionId),
+      }));
     },
 
     sessionMoved: async (sessionId, toProjectId) => {

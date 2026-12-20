@@ -9,6 +9,7 @@
  * the store's own actions (`startSession`, `unparkSession`) and `ensureSpawned`, the only
  * caller of `pty_spawn`; this file never calls `pty_spawn`.
  */
+import { isCloudConsentError } from "./cloudConsent";
 import { invoke } from "@tauri-apps/api/core";
 import { findSession, useStore } from "./store";
 import { runtimeOf } from "./sessionRuntime";
@@ -106,6 +107,10 @@ export async function sendToSession(sessionId: string, text: string): Promise<Se
         await wake(project.id, sessionId);
         await start();
       } catch (e) {
+        if (isCloudConsentError(e)) {
+          useStore.getState().holdForCloudConsent(sessionId);
+          return fail("start-failed", "it waits for your yes to start");
+        }
         return fail("start-failed", errText(e));
       }
       if (!runtimeOf(sessionId).spawned) return fail("start-failed");
@@ -132,6 +137,10 @@ export async function sendToSession(sessionId: string, text: string): Promise<Se
       } catch (e) {
         // `ensureSpawned` put the prompt back for a retry; this send is over, so it comes out.
         takeBack();
+        if (isCloudConsentError(e)) {
+          useStore.getState().holdForCloudConsent(sessionId);
+          return fail("start-failed", "it waits for your yes to start");
+        }
         return fail("start-failed", errText(e));
       }
       if (!takeBack()) {
