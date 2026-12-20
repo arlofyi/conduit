@@ -3386,6 +3386,11 @@ fn claude_read_denies(
         .map(|a| a.config_dir)
         .collect();
     let claude_roots = crate::root_chat::claude_config_roots(&account_dirs);
+    let root_names: Vec<String> = claude_roots
+        .iter()
+        .map(|r| r.to_string_lossy().into_owned())
+        .collect();
+    let data_dir = crate::store::data_dir().to_string_lossy().into_owned();
     let mut trees: Vec<String> = Vec::new();
     let mut files: Vec<String> = Vec::new();
     for root in &claude_roots {
@@ -3418,36 +3423,21 @@ fn claude_read_denies(
                 crate::agent::AgentId::Hermes => private_hermes = true,
                 _ => {}
             }
-            if let Some(wt) = s.worktree_path.as_deref().filter(|w| !w.is_empty()) {
-                trees.push(wt.to_string());
-                for root in &claude_roots {
-                    trees.push(
-                        root.join("projects")
-                            .join(crate::app_control::claude_slug(wt))
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
-                }
-            }
-            let conversations = std::iter::once(s.id.clone())
+            let conversations: Vec<String> = std::iter::once(s.id.clone())
                 .chain(s.agent_conversation_id.clone())
-                .filter(|c| !c.is_empty() && !c.contains(['/', '\\', '*']));
-            for c in conversations {
-                for root in &claude_roots {
-                    trees.push(
-                        root.join("file-history")
-                            .join(&c)
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
-                    files.push(
-                        root.join("todos")
-                            .join(format!("{c}*"))
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
-                }
-            }
+                .collect();
+            let (t, f) = crate::memory_access::private_session_denies(
+                &crate::memory_access::PrivateSessionPaths {
+                    id: &s.id,
+                    worktree: s.worktree_path.as_deref().filter(|w| !w.is_empty()),
+                    project_path: &p.path,
+                    conversations: &conversations,
+                    claude_roots: &root_names,
+                    data_dir: &data_dir,
+                },
+            );
+            trees.extend(t);
+            files.extend(f);
         }
     }
     if let Some(h) = &home {

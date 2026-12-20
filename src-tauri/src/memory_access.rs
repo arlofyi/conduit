@@ -140,6 +140,49 @@ pub struct DenyInput {
 /// The trees and files a Claude session's file tools may not read: other scopes' memory,
 /// private compartments that are not its own, and other private sessions' worktrees and
 /// transcripts. Never the session's own folders or anything that contains them.
+/// What one OTHER private session leaves on disk that a Claude session must not read.
+pub struct PrivateSessionPaths<'a> {
+    pub id: &'a str,
+    pub worktree: Option<&'a str>,
+    pub project_path: &'a str,
+    /// Every conversation id it is known by (`Session.id`, `agent_conversation_id`).
+    pub conversations: &'a [String],
+    pub claude_roots: &'a [String],
+    pub data_dir: &'a str,
+}
+
+/// The folders and files of one private session: its worktree and that worktree's whole
+/// Claude transcript folder; for each known conversation its transcript and subagent folder
+/// in the folder Claude keeps for the session's directory (a session with no worktree
+/// shares the project's folder, so only its own conversations are named), its file history
+/// and to-dos; and the brief and prompt files Conduit wrote for it.
+pub fn private_session_denies(p: &PrivateSessionPaths) -> (Vec<String>, Vec<String>) {
+    let mut trees = Vec::new();
+    let mut files = Vec::new();
+    let dir = p.worktree.unwrap_or(p.project_path);
+    let slug = crate::app_control::claude_slug(dir);
+    if let Some(wt) = p.worktree {
+        trees.push(wt.to_string());
+    }
+    let ok = |c: &&String| !c.is_empty() && !c.contains(['/', '\\', '*']);
+    for root in p.claude_roots {
+        let root = root.trim_end_matches('/');
+        if p.worktree.is_some() {
+            trees.push(format!("{root}/projects/{slug}"));
+        }
+        for c in p.conversations.iter().filter(ok) {
+            files.push(format!("{root}/projects/{slug}/{c}.jsonl"));
+            trees.push(format!("{root}/projects/{slug}/{c}"));
+            trees.push(format!("{root}/file-history/{c}"));
+            files.push(format!("{root}/todos/{c}*"));
+        }
+    }
+    let data = p.data_dir.trim_end_matches('/');
+    files.push(format!("{data}/conductor-persona-{}.txt", p.id));
+    files.push(format!("{data}/brief-{}.md", p.id));
+    (trees, files)
+}
+
 /// Denied folders (read with everything under them) and single files.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Denied {
@@ -167,7 +210,18 @@ pub fn read_denies(i: &DenyInput) -> Denied {
     } else {
         out.push(format!("{}/private", i.memory_root.trim_end_matches('/')));
     }
-    out.extend(i.unreadable_vaults.iter().cloned());
+    // A vault inside the session's own folder is part of the repository it works in: the
+    // memory rule keeps it out of the docs tools, but denying it would deny the repository.
+    out.extend(
+        i.unreadable_vaults
+            .iter()
+            .filter(|v| {
+                !i.own_folders
+                    .iter()
+                    .any(|own| crate::root_chat::contains_path(own, v))
+            })
+            .cloned(),
+    );
     out.extend(i.private_trees.iter().cloned());
     let mut seen = std::collections::HashSet::new();
     let mut keep = |list: Vec<String>| -> Vec<String> {
@@ -279,6 +333,86 @@ mod tests {
         assert!(
             !d.contains(&"/d/memory/scopes/session-s1".to_string()),
             "{d:?}"
+        );
+    }
+
+    #[test]
+    fn a_vault_inside_the_sessions_own_project_is_not_denied_but_a_private_worktree_there_is() {
+        let d = read_denies(&DenyInput {
+            memory_root: "/d/memory".into(),
+            readable: chain_of_s1(),
+            unreadable_vaults: vec!["/repo/docs".into(), "/elsewhere/vault".into()],
+            own_session: "s1".into(),
+            own_folders: vec!["/repo".into()],
+            private_trees: vec!["/repo/.claude/worktrees/s9".into()],
+            ..Default::default()
+        });
+        assert!(!d.trees.contains(&"/repo/docs".to_string()), "{d:?}");
+        assert!(d.trees.contains(&"/elsewhere/vault".to_string()), "{d:?}");
+        assert!(
+            d.trees.contains(&"/repo/.claude/worktrees/s9".to_string()),
+            "{d:?}"
+        );
+    }
+
+    #[test]
+    fn a_private_session_without_a_worktree_keeps_its_conversations_and_brief_out() {
+        let (trees, files) = private_session_denies(&PrivateSessionPaths {
+            id: "s9",
+            worktree: None,
+            project_path: "/repo",
+            conversations: &["s9".into(), "c2".into()],
+            claude_roots: &["/h/.claude".into()],
+            data_dir: "/data",
+        });
+        let slug = crate::app_control::claude_slug("/repo");
+        for c in ["s9", "c2"] {
+            assert!(
+                files.contains(&format!("/h/.claude/projects/{slug}/{c}.jsonl")),
+                "{files:?}"
+            );
+            assert!(
+                trees.contains(&format!("/h/.claude/projects/{slug}/{c}")),
+                "{trees:?}"
+            );
+            assert!(
+                trees.contains(&format!("/h/.claude/file-history/{c}")),
+                "{trees:?}"
+            );
+            assert!(
+                files.contains(&format!("/h/.claude/todos/{c}*")),
+                "{files:?}"
+            );
+        }
+        assert!(
+            files.contains(&"/data/conductor-persona-s9.txt".to_string()),
+            "{files:?}"
+        );
+        assert!(
+            files.contains(&"/data/brief-s9.md".to_string()),
+            "{files:?}"
+        );
+        assert!(
+            !trees.iter().any(|t| t == "/repo"),
+            "the project folder is never denied"
+        );
+    }
+
+    #[test]
+    fn a_private_session_with_a_worktree_has_it_and_its_transcript_folder_denied() {
+        let (trees, _) = private_session_denies(&PrivateSessionPaths {
+            id: "s9",
+            worktree: Some("/repo/.claude/worktrees/s9"),
+            project_path: "/repo",
+            conversations: &["s9".into()],
+            claude_roots: &["/h/.claude".into()],
+            data_dir: "/data",
+        });
+        let slug = crate::app_control::claude_slug("/repo/.claude/worktrees/s9");
+        assert!(trees.contains(&"/repo/.claude/worktrees/s9".to_string()));
+        assert!(
+            trees.contains(&format!("/h/.claude/projects/{slug}")),
+            "{trees:?}"
         );
     }
 
