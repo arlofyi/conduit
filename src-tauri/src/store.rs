@@ -132,6 +132,12 @@ pub struct Session {
     /// the local-OpenCode feature; Phase 1 enforces "no cloud MCP" + remote-stream suppression.
     #[serde(default)]
     pub local_only: bool,
+    /// The person said yes to starting this private session although its agent sends work
+    /// to a cloud model or keeps a memory Conduit cannot switch off (`private_start_reasons`).
+    /// Forgotten when the session is marked private again (`set_session_trust`). Absent when
+    /// false, so an older build reads the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cloud_consent: bool,
     /// Named collaboration channels this session belongs to. Reserved for the Phase 3 policy
     /// editor; not yet consulted by `can_read` / `can_inject`.
     #[serde(default)]
@@ -302,6 +308,44 @@ pub struct SessionTrust {
     pub model_tier: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+}
+
+/// What a private session's start is refused with until the person says yes. The reasons
+/// travel separately (`session_start_reasons`); `src/cloudConsent.ts` holds the same text.
+pub const CLOUD_CONSENT_NEEDED: &str = "This private session needs your yes before it starts.";
+
+/// Why a private session asks before it starts.
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum StartReason {
+    /// Marked local only, but the agent has no local model here: its work goes to a cloud.
+    CloudModel,
+    /// The agent keeps a memory of its own that Conduit cannot switch off (memory spec 6.12).
+    OwnMemory,
+}
+
+/// Why a private session (`silo || local_only`) must ask the person before it starts; empty
+/// when it may start. `local_endpoint` is whether the agent runs on a local endpoint
+/// Conduit configures (OpenCode and Hermes only).
+pub fn private_start_reasons(
+    agent: crate::agent::AgentId,
+    local_only: bool,
+    private: bool,
+    consented: bool,
+    local_endpoint: bool,
+) -> Vec<StartReason> {
+    use crate::agent::AgentId::*;
+    if consented || !private {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if local_only && !(matches!(agent, OpenCode | Hermes) && local_endpoint) {
+        out.push(StartReason::CloudModel);
+    }
+    if matches!(agent, Hermes | Gemini | Antigravity | CommandCode) {
+        out.push(StartReason::OwnMemory);
+    }
+    out
 }
 
 /// A hit from the local sensitivity scanner. Surfaced to the UI as an ASSIST for the manual
@@ -2932,6 +2976,10 @@ impl Store {
         let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
         for p in projects.iter_mut() {
             if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
+                let was_private = s.silo || s.local_only;
+                if !was_private && (trust.silo || trust.local_only) {
+                    s.cloud_consent = false;
+                }
                 s.clearance = trust.clearance;
                 s.silo = trust.silo;
                 s.local_only = trust.local_only;
@@ -2991,6 +3039,28 @@ impl Store {
 
     /// Whether a session is marked local-only (trust boundaries). With private mode on or off this makes the
     /// OpenCode spawner pin the injected local provider as the ONLY enabled provider.
+    /// Whether the person allowed this private session to start (`cloud_consent`).
+    pub fn session_cloud_consent(&self, session_id: &str) -> bool {
+        self.projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .find(|s| s.id == session_id)
+            .is_some_and(|s| s.cloud_consent)
+    }
+
+    pub fn set_session_cloud_consent(&self, session_id: &str, yes: bool) {
+        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        for p in projects.iter_mut() {
+            if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
+                s.cloud_consent = yes;
+                break;
+            }
+        }
+        self.save(&projects);
+    }
+
     pub fn is_session_local_only(&self, session_id: &str) -> bool {
         self.projects
             .lock()
@@ -3827,6 +3897,59 @@ mod tests {
         let json = r#"{"id":"x","name":"n","useWorktree":false}"#;
         let s: Session = serde_json::from_str(json).unwrap();
         assert_eq!(s.agent, crate::agent::AgentId::Claude);
+    }
+
+    #[test]
+    fn start_reasons_follow_the_agent_and_the_endpoint() {
+        use crate::agent::AgentId::*;
+        use StartReason::*;
+        assert_eq!(private_start_reasons(Claude, true, true, false, false), vec![CloudModel]);
+        assert!(private_start_reasons(Claude, false, false, false, false).is_empty());
+        assert!(private_start_reasons(Claude, true, true, true, false).is_empty());
+        assert!(private_start_reasons(OpenCode, true, true, false, true).is_empty());
+        assert_eq!(private_start_reasons(OpenCode, true, true, false, false), vec![CloudModel]);
+        assert_eq!(private_start_reasons(Hermes, true, true, false, true), vec![OwnMemory]);
+        assert_eq!(private_start_reasons(Hermes, false, true, false, false), vec![OwnMemory]);
+        assert_eq!(private_start_reasons(Codex, true, true, false, true), vec![CloudModel]);
+        assert_eq!(
+            private_start_reasons(Gemini, true, true, false, false),
+            vec![CloudModel, OwnMemory]
+        );
+    }
+
+    #[test]
+    fn marking_a_session_private_again_forgets_its_consent() {
+        let dir = temp_dir("consent");
+        let store = Store::for_test(&dir);
+        let p = store.add_project("/tmp/p".into(), None);
+        let s = store
+            .add_session(&p.id, "s".into(), false, crate::agent::AgentId::Claude, SessionRole::Worker)
+            .unwrap();
+        let private = SessionTrust {
+            local_only: true,
+            silo: true,
+            ..Default::default()
+        };
+        store.set_session_trust(&s.id, private.clone());
+        store.set_session_cloud_consent(&s.id, true);
+        store.set_session_trust(&s.id, private.clone());
+        assert!(store.session_cloud_consent(&s.id));
+        store.set_session_trust(&s.id, SessionTrust::default());
+        store.set_session_trust(&s.id, private);
+        assert!(!store.session_cloud_consent(&s.id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cloud_consent_round_trips_and_is_absent_when_false() {
+        let json = r#"{"id":"x","name":"n","useWorktree":false}"#;
+        let mut s: Session = serde_json::from_str(json).unwrap();
+        assert!(!serde_json::to_string(&s).unwrap().contains("cloudConsent"));
+        s.cloud_consent = true;
+        let out = serde_json::to_string(&s).unwrap();
+        assert!(out.contains("\"cloudConsent\":true"), "{out}");
+        let back: Session = serde_json::from_str(&out).unwrap();
+        assert!(back.cloud_consent);
     }
 
     #[test]

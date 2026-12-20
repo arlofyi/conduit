@@ -291,6 +291,23 @@ fn pty_spawn(
     };
     let adapter = crate::agent::adapter_for(agent);
 
+    // A private session whose agent sends its work to a cloud model, or keeps a memory
+    // Conduit cannot switch off, waits for the person (owner's ruling, memory stage 3). It
+    // is marked stopped so nothing starts it again by itself; the window asks.
+    // A process kept alive from an earlier run (tmux) is already running: this spawn only
+    // attaches to it, so there is no start left to ask about.
+    if !shell_only
+        && !pty.kept_alive(&session_id)
+        && !spawn_start_reasons(&store, &session_id).is_empty()
+    {
+        store.set_session_stopped(&session_id, true);
+        crate::diag::info(
+            "spawn",
+            "a private session waits for the person to allow its start",
+        );
+        return Err(crate::store::CLOUD_CONSENT_NEEDED.to_string());
+    }
+
     // Account selection: the session's registered Claude account (its own, else the global
     // default), resolved from the store; falls back to the CONDUIT_CLAUDE_CONFIG_DIR env
     // override. Points Claude at a specific config/credentials dir without disturbing the
@@ -3215,6 +3232,52 @@ fn provider_keys_set(store: State<Arc<Store>>) -> Vec<crate::agent::AgentId> {
 ///
 /// The pin is stored as the agent's own provider SLUG, because that is what the live switch
 /// sends and storing two different spellings of the same choice is how they drift.
+/// Why this private session must wait for the person before it starts (memory stage 3):
+/// empty when it may start. The local endpoint counts only where Conduit configures one.
+fn spawn_start_reasons(store: &Arc<Store>, session_id: &str) -> Vec<crate::store::StartReason> {
+    use crate::agent::AgentId;
+    let agent = store.session_agent(session_id);
+    let local_only = store.is_session_local_only(session_id);
+    let private = local_only || store.is_session_siloed(session_id);
+    if !private {
+        return Vec::new();
+    }
+    let local_endpoint = match agent {
+        AgentId::Hermes => {
+            let e = session_endpoint(store, AgentId::Hermes, session_id);
+            e.is_ready() && e.is_local()
+        }
+        AgentId::OpenCode => {
+            let e = store.opencode_settings();
+            e.is_ready() && e.is_local()
+        }
+        _ => false,
+    };
+    crate::store::private_start_reasons(
+        agent,
+        local_only,
+        private,
+        store.session_cloud_consent(session_id),
+        local_endpoint,
+    )
+}
+
+/// The reasons a private session asks before it starts, for the window's question.
+#[tauri::command(async)]
+fn session_start_reasons(
+    session_id: String,
+    store: State<Arc<Store>>,
+) -> Vec<crate::store::StartReason> {
+    spawn_start_reasons(&store, &session_id)
+}
+
+/// The person's yes to starting a private session whose agent uses a cloud model or keeps
+/// its own memory. Kept on the session until it is marked private again.
+#[tauri::command]
+fn session_allow_cloud(session_id: String, store: State<Arc<Store>>) {
+    store.set_session_cloud_consent(&session_id, true);
+}
+
 fn session_endpoint(
     store: &Arc<Store>,
     agent: crate::agent::AgentId,
@@ -4934,6 +4997,8 @@ pub fn run() {
             pty_kill_shells,
             worktree_root,
             stop_session,
+            session_start_reasons,
+            session_allow_cloud,
             start_session,
             set_session_keep_running,
             toggle_session_auto_approve,
@@ -5307,6 +5372,53 @@ mod endpoint_tests {
     use super::*;
     use crate::agent::AgentId;
     use crate::store::ProviderSettings;
+
+    fn private_session(store: &Arc<Store>, agent: AgentId) -> String {
+        let p = store.add_project("/tmp/consent".into(), None);
+        let s = store
+            .add_session(&p.id, "s".into(), false, agent, crate::store::SessionRole::Worker)
+            .unwrap();
+        store.set_session_trust(
+            &s.id,
+            crate::store::SessionTrust {
+                silo: true,
+                local_only: true,
+                ..Default::default()
+            },
+        );
+        s.id
+    }
+
+    #[test]
+    fn a_local_only_claude_session_without_consent_is_held() {
+        let store = store_with_pool();
+        let id = private_session(&store, AgentId::Claude);
+        assert_eq!(
+            spawn_start_reasons(&store, &id),
+            vec![crate::store::StartReason::CloudModel]
+        );
+    }
+
+    #[test]
+    fn a_local_only_claude_session_after_consent_starts() {
+        let store = store_with_pool();
+        let id = private_session(&store, AgentId::Claude);
+        store.set_session_cloud_consent(&id, true);
+        assert!(spawn_start_reasons(&store, &id).is_empty());
+    }
+
+    #[test]
+    fn a_local_only_opencode_session_on_a_local_endpoint_starts() {
+        let store = store_with_pool();
+        store.set_opencode_settings(ep("ollama", "http://127.0.0.1:11434/v1", "qwen3"));
+        let id = private_session(&store, AgentId::OpenCode);
+        assert!(spawn_start_reasons(&store, &id).is_empty());
+        store.set_opencode_settings(ep("openrouter", "https://openrouter.ai/api/v1", "x"));
+        assert_eq!(
+            spawn_start_reasons(&store, &id),
+            vec![crate::store::StartReason::CloudModel]
+        );
+    }
 
     fn ep(preset: &str, url: &str, model: &str) -> ProviderSettings {
         ProviderSettings {
