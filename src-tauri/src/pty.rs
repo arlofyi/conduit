@@ -836,21 +836,10 @@ impl PtyManager {
                     opencode.as_ref(),
                     hermes.as_ref(),
                 );
-                let source = if secrets.is_empty() {
-                    String::new()
-                } else {
-                    match write_env_file(&session_id, &secrets) {
-                        Some(path) => source_line(&path),
-                        None => {
-                            crate::diag::warn(
-                                "spawn",
-                                "the session's env file could not be written; its settings ride the command line",
-                            );
-                            session_env.extend(secrets);
-                            String::new()
-                        }
-                    }
-                };
+                let warm = self
+                    .persistence_active()
+                    .is_some_and(|tmux| crate::tmux::has_session(tmux, &session_id));
+                let source = env_delivery(&secrets, warm, |env| write_env_file(&session_id, env));
                 let script = build_script(
                     adapter.as_ref(),
                     &session_id,
@@ -2461,6 +2450,7 @@ fn private_session_env(agent: crate::agent::AgentId, private: bool) -> Vec<(Stri
 /// Hermes' overlay folder and keys. On POSIX they ride a 0600 file the script sources
 /// (`write_env_file`); `cmd.env` carries them only where there is no tmux server to keep
 /// one session's values for every later one.
+#[cfg_attr(windows, allow(dead_code))]
 fn agent_secret_env(
     agent: crate::agent::AgentId,
     docs: bool,
@@ -2515,6 +2505,31 @@ fn write_env_file_in(
 #[cfg_attr(windows, allow(dead_code))]
 fn write_env_file(session_id: &str, env: &[(String, String)]) -> Option<std::path::PathBuf> {
     write_env_file_in(&crate::store::data_dir(), session_id, env)
+}
+
+/// How `secrets` reach the session's script: the line that sources their file, or nothing.
+/// Nothing on a warm attach (tmux ignores the script, so nothing would read or remove the
+/// file) and nothing when the file cannot be written: the values are then left out rather
+/// than put on a command line every process can list.
+#[cfg_attr(windows, allow(dead_code))]
+fn env_delivery(
+    secrets: &[(String, String)],
+    warm: bool,
+    write: impl FnOnce(&[(String, String)]) -> Option<std::path::PathBuf>,
+) -> String {
+    if secrets.is_empty() || warm {
+        return String::new();
+    }
+    match write(secrets) {
+        Some(path) => source_line(&path),
+        None => {
+            crate::diag::warn(
+                "spawn",
+                "the session's env file could not be written; its endpoint settings and memory key are left out",
+            );
+            String::new()
+        }
+    }
 }
 
 /// The script's first words: read the session's env file, then remove it, so a provider key
@@ -2813,6 +2828,30 @@ mod tests {
             ]
         );
         assert!(agent_secret_env(AgentId::Claude, false, "s1", None, None).is_empty());
+    }
+
+    #[test]
+    fn a_warm_attach_writes_no_env_file_and_a_failed_write_puts_nothing_on_the_line() {
+        let secrets = vec![("CONDUIT_OC_APIKEY".to_string(), "sk-secret".to_string())];
+        let mut wrote = false;
+        assert_eq!(
+            env_delivery(&secrets, true, |_| {
+                wrote = true;
+                Some(std::path::PathBuf::from("/d/session-env-s1.sh"))
+            }),
+            ""
+        );
+        assert!(
+            !wrote,
+            "tmux ignores the script on a warm attach: nothing would remove it"
+        );
+        assert_eq!(env_delivery(&secrets, false, |_| None), "");
+        let line = env_delivery(&secrets, false, |_| {
+            Some(std::path::PathBuf::from("/d/session-env-s1.sh"))
+        });
+        assert!(line.starts_with(". '/d/session-env-s1.sh'"), "{line}");
+        assert!(!line.contains("sk-secret"));
+        assert_eq!(env_delivery(&[], false, |_| panic!("nothing to write")), "");
     }
 
     #[test]

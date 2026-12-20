@@ -63,6 +63,25 @@ pub fn sweep(live: &[String]) {
     }
 }
 
+/// Remove every `session-env-*.sh` in `dir`, whoever it belonged to: the file is only ever
+/// meant to live between a spawn writing it and that spawn's script reading it, and it can
+/// hold an endpoint key. Run at start. Returns how many were removed.
+pub fn remove_env_files_in(dir: &std::path::Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("session-env-") && n.ends_with(".sh"))
+        })
+        .filter(|e| fs::remove_file(e.path()).is_ok())
+        .count()
+}
+
 /// Remove one session's per-session files. Called when the session is destroyed.
 pub fn remove_for(session_id: &str) {
     let dir = crate::store::data_dir();
@@ -138,6 +157,21 @@ fn is_hook_reply(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn every_leftover_env_file_is_removed_at_start_and_nothing_else() {
+        let d = std::env::temp_dir().join(format!("envsweep-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("session-env-live.sh"), "export K=v").unwrap();
+        fs::write(d.join("session-env-gone.sh"), "export K=v").unwrap();
+        fs::write(d.join("session-mcp-live.json"), "{}").unwrap();
+        fs::write(d.join("state.json"), "{}").unwrap();
+        assert_eq!(remove_env_files_in(&d), 2);
+        assert!(!d.join("session-env-live.sh").exists());
+        assert!(d.join("session-mcp-live.json").exists());
+        assert!(d.join("state.json").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
     use super::*;
 
     #[test]

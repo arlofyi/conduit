@@ -5077,6 +5077,7 @@ pub fn run() {
                         .collect();
                     crate::scrollback::sweep(&live);
                     crate::session_files::sweep(&live);
+                    crate::session_files::remove_env_files_in(&crate::store::data_dir());
                     loop {
                         std::thread::sleep(std::time::Duration::from_secs(20));
                         pty_for_sb.save_scrollback();
