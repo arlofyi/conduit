@@ -58,6 +58,9 @@ pub struct Memory {
     last_scan: Mutex<HashMap<String, std::time::Instant>>,
     /// Held while commits are checked and appended, so one commit lands once.
     commit_lock: Mutex<()>,
+    /// Per session, the changed files its folder held at the last look, by content hash
+    /// (`scan_files`). Runtime only: after a restart the first look is the baseline.
+    file_maps: Mutex<HashMap<String, HashMap<String, String>>>,
     /// Scopes with a render already on its way (`after_change`).
     render_pending: Mutex<std::collections::HashSet<Scope>>,
     namer: Mutex<Option<Namer>>,
@@ -100,6 +103,7 @@ impl Memory {
             heads: Mutex::new(heads),
             last_scan: Mutex::new(HashMap::new()),
             commit_lock: Mutex::new(()),
+            file_maps: Mutex::new(HashMap::new()),
             render_pending: Mutex::new(Default::default()),
             namer: Mutex::new(None),
         }
@@ -548,7 +552,10 @@ impl Memory {
             last.insert(facts.session_id.clone(), now);
         }
         let me = self.clone();
-        std::thread::spawn(move || me.scan_commits(&facts));
+        std::thread::spawn(move || {
+            me.scan_commits(&facts);
+            me.scan_files(&facts);
+        });
     }
 
     /// Compare the session's branch head with the last one seen (kept across restarts in
@@ -591,6 +598,107 @@ impl Memory {
         let mut commits = parse_commits_with_files(&out);
         commits.reverse();
         self.record_commits(facts, &commits);
+    }
+
+    /// The changed files in a session's folder now, path to content hash, or None when git
+    /// could not be read. Paths are relative to the repository; Conduit's own are left out.
+    fn changed_files(facts: &SessionFacts) -> Option<HashMap<String, String>> {
+        use crate::memory_record::{
+            parse_porcelain_z, FILES_PER_SCAN, FILE_HASH_MAX_BYTES, IGNORED_DIRS,
+        };
+        let dir = facts
+            .worktree
+            .clone()
+            .unwrap_or_else(|| facts.project_path.clone());
+        let top = git_out(&dir, &["rev-parse", "--show-toplevel"])?;
+        let top = PathBuf::from(top.trim());
+        let excludes: Vec<String> = IGNORED_DIRS
+            .iter()
+            .map(|d| format!(":(exclude){d}"))
+            .collect();
+        let mut args = vec![
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            ".",
+        ];
+        args.extend(excludes.iter().map(String::as_str));
+        let out = git_out(&top.to_string_lossy(), &args)?;
+        let mut map = HashMap::new();
+        for rel in parse_porcelain_z(&out).into_iter().take(FILES_PER_SCAN) {
+            let path = top.join(&rel);
+            let hash = match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() && meta.len() <= FILE_HASH_MAX_BYTES => {
+                    std::fs::read(&path)
+                        .map(|b| crate::memory_store::sha256_hex(&b))
+                        .unwrap_or_else(|_| "unreadable".into())
+                }
+                Ok(meta) => format!(
+                    "{}:{:?}",
+                    meta.len(),
+                    meta.modified().ok().and_then(|t| t
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_millis()))
+                ),
+                Err(_) => "gone".into(),
+            };
+            map.insert(rel, hash);
+        }
+        Some(map)
+    }
+
+    /// Whether a session's folder is looked at for edits (`memory_record::observes_worktree`),
+    /// never for a shared session whose folder a private session also runs in.
+    fn observes(facts: &SessionFacts) -> bool {
+        crate::memory_record::observes_worktree(&facts.agent)
+            && !(!facts.private && facts.private_shares_checkout)
+    }
+
+    /// Remember what the folder holds before the agent starts, so its first turn's edits
+    /// count (memory stage 3). Called at spawn, on its own thread.
+    pub fn scan_files_baseline(&self, facts: &SessionFacts) {
+        if !Self::observes(facts) {
+            return;
+        }
+        if let Some(map) = Self::changed_files(facts) {
+            self.file_maps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(facts.session_id.clone(), map);
+        }
+    }
+
+    /// Record a `file.edited` for each file that changed in the session's folder since the
+    /// last look (memory spec 6.7, for agents whose tool hooks Conduit has not measured).
+    pub fn scan_files(&self, facts: &SessionFacts) {
+        if !Self::observes(facts) {
+            return;
+        }
+        let Some(now) = Self::changed_files(facts) else {
+            return;
+        };
+        let before = self
+            .file_maps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(facts.session_id.clone(), now.clone());
+        let Some(before) = before else {
+            return; // the first look of this run is the baseline
+        };
+        let changed = crate::memory_record::changed_since(&before, &now);
+        if changed.is_empty() {
+            return;
+        }
+        let Some(l) = self.session_ledger(facts) else {
+            return;
+        };
+        for rel in changed {
+            let r = crate::memory_record::worktree_edit(facts, &rel, now_ms());
+            self.append(&l, &r);
+        }
     }
 
     /// Append one `commit.made` per commit not already in the ledger, oldest first.
@@ -2007,6 +2115,85 @@ mod tests {
         for v in ["tooluse", "prompt", "notification"] {
             assert!(!scans_for_commits(v), "{v}");
         }
+    }
+
+    fn repo_with_git(d: &std::path::Path) -> (PathBuf, impl Fn(&[&str])) {
+        let repo = d.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let r = repo.clone();
+        let git = move |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&r)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap()
+                .status
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        (repo, git)
+    }
+
+    fn edits(m: &Memory) -> Vec<String> {
+        all(&m.ledger(&Scope::Project("p1".into()), false).unwrap())
+            .into_iter()
+            .filter(|r| r.type_ == "file.edited")
+            .filter_map(|r| r.cites.first().and_then(|c| c.file_path.clone()))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_sessions_edit_is_recorded_at_the_next_turn_end() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp();
+        let (repo, _git) = repo_with_git(&d);
+        std::fs::write(repo.join("before.txt"), "already dirty").unwrap();
+        let mut f = facts("s1", false);
+        f.agent = "codex".into();
+        f.worktree = Some(repo.to_string_lossy().into_owned());
+        let m = Memory::new(d.join("data"));
+        m.scan_files_baseline(&f);
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/new.rs"), "fn main() {}").unwrap();
+        std::fs::write(repo.join("AGENTS.md"), "conduit's").unwrap();
+        m.scan_files(&f);
+        assert_eq!(edits(&m), vec!["src/new.rs"]);
+        m.scan_files(&f);
+        assert_eq!(edits(&m).len(), 1, "no change, no new record");
+        std::fs::write(repo.join("src/new.rs"), "fn main() { 1; }").unwrap();
+        m.scan_files(&f);
+        assert_eq!(edits(&m).len(), 2, "a second edit of the same file counts");
+        // Claude's edits come from its hooks, never from here.
+        let mut c = facts("s2", false);
+        c.worktree = f.worktree.clone();
+        m.scan_files_baseline(&c);
+        std::fs::write(repo.join("src/other.rs"), "x").unwrap();
+        m.scan_files(&c);
+        assert_eq!(edits(&m).len(), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_session_beside_a_private_one_records_no_worktree_edits() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp();
+        let (repo, _git) = repo_with_git(&d);
+        let mut f = facts("s1", false);
+        f.agent = "codex".into();
+        f.project_path = repo.to_string_lossy().into_owned();
+        f.private_shares_checkout = true;
+        let m = Memory::new(d.join("data"));
+        m.scan_files_baseline(&f);
+        std::fs::write(repo.join("secret-plan.rs"), "x").unwrap();
+        m.scan_files(&f);
+        assert!(edits(&m).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]

@@ -162,6 +162,90 @@ pub fn event_from_hook(
     Some(rec)
 }
 
+/// The most changed files one worktree scan looks at, and the most bytes it hashes of one.
+pub const FILES_PER_SCAN: usize = 200;
+pub const FILE_HASH_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Folders under which a changed file is never an agent's edit: Conduit's own files and
+/// the agents' settings, and `.claude/worktrees`, which holds other sessions' worktrees
+/// (private ones included). Also given to git as `:(exclude)` pathspecs.
+pub const IGNORED_DIRS: &[&str] = &[
+    ".claude",
+    ".conduit",
+    ".conduit-uploads",
+    ".commandcode",
+    ".codex",
+    ".gemini",
+    ".opencode",
+];
+
+/// Files Conduit writes into a worktree itself.
+pub const IGNORED_FILES: &[&str] = &["AGENTS.md", ".mcp.json"];
+
+fn ignored(path: &str) -> bool {
+    IGNORED_FILES.contains(&path)
+        || IGNORED_DIRS
+            .iter()
+            .any(|d| path == *d || path.starts_with(&format!("{d}/")))
+}
+
+/// Paths from `git status --porcelain=v1 -z --untracked-files=all`: for a rename or copy,
+/// the new name (the old one follows it as its own field and is skipped). Conduit's own
+/// files are left out (`IGNORED_DIRS`, `IGNORED_FILES`).
+pub fn parse_porcelain_z(out: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut fields = out.split('\0');
+    while let Some(entry) = fields.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let (status, path) = entry.split_at(3);
+        if status.starts_with('R') || status.starts_with('C') {
+            fields.next();
+        }
+        if !ignored(path) {
+            paths.push(path.to_string());
+        }
+    }
+    paths
+}
+
+/// Paths whose hash is new or differs from the last scan, sorted. A path that left the
+/// changed set (committed, or put back) is not an edit by this rule.
+pub fn changed_since(
+    before: &std::collections::HashMap<String, String>,
+    now: &std::collections::HashMap<String, String>,
+) -> Vec<String> {
+    let mut out: Vec<String> = now
+        .iter()
+        .filter(|(p, h)| before.get(*p) != Some(*h))
+        .map(|(p, _)| p.clone())
+        .collect();
+    out.sort();
+    out
+}
+
+/// A `file.edited` Conduit saw in the session's folder rather than in a tool hook. Marked
+/// `sharedCheckout` when the session has no worktree: another session may have made it.
+pub fn worktree_edit(facts: &SessionFacts, rel: &str, now_ms: i64) -> NewRecord {
+    let mut data = json!({ "observed": "worktree" });
+    if facts.worktree.is_none() {
+        data["sharedCheckout"] = json!(true);
+    }
+    let mut r = base("file.edited", facts, now_ms, data);
+    r.cites.push(Cite {
+        file_path: Some(rel.to_string()),
+        ..Default::default()
+    });
+    r
+}
+
+/// Whether an agent's edits are read from its folder. Claude and Command Code report them in
+/// Claude-schema tool hooks (`EDIT_TOOLS`); every other agent is observed.
+pub fn observes_worktree(agent: &str) -> bool {
+    !matches!(agent, "claude" | "commandcode")
+}
+
 /// One commit, with the files it changed (relative to where git ran, `--relative`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Commit {
@@ -218,6 +302,69 @@ pub(crate) fn test_abs(unix: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn porcelain_z_lists_paths_and_the_new_name_of_a_rename() {
+        let out = " M src/a.rs\0?? notes/new file.md\0R  src/new.rs\0src/old.rs\0 D gone.rs\0";
+        assert_eq!(
+            parse_porcelain_z(out),
+            vec!["src/a.rs", "notes/new file.md", "src/new.rs", "gone.rs"]
+        );
+    }
+
+    #[test]
+    fn conduits_own_files_and_other_worktrees_are_not_edits() {
+        let out = "?? .claude/worktrees/x/a.rs\0?? AGENTS.md\0 M .conduit/board/c.yaml\0?? .mcp.json\0 M src/keep.rs\0?? .conduit-uploads/p.png\0";
+        assert_eq!(parse_porcelain_z(out), vec!["src/keep.rs"]);
+    }
+
+    #[test]
+    fn changed_since_reports_new_and_changed_only() {
+        let before: std::collections::HashMap<String, String> = [
+            ("a".to_string(), "1".to_string()),
+            ("b".to_string(), "2".to_string()),
+        ]
+        .into();
+        let now: std::collections::HashMap<String, String> = [
+            ("a".to_string(), "1".to_string()),
+            ("b".to_string(), "3".to_string()),
+            ("c".to_string(), "4".to_string()),
+        ]
+        .into();
+        assert_eq!(changed_since(&before, &now), vec!["b", "c"]);
+    }
+
+    #[test]
+    fn a_worktree_edit_in_a_shared_folder_is_marked() {
+        let mut f = facts();
+        f.worktree = None;
+        let r = worktree_edit(&f, "src/a.rs", 5);
+        assert_eq!(r.type_, "file.edited");
+        assert_eq!(r.data["observed"], "worktree");
+        assert_eq!(r.data["sharedCheckout"], true);
+        assert_eq!(r.cites[0].file_path.as_deref(), Some("src/a.rs"));
+        f.worktree = Some("/wt".into());
+        assert!(worktree_edit(&f, "src/a.rs", 5)
+            .data
+            .get("sharedCheckout")
+            .is_none());
+    }
+
+    #[test]
+    fn claude_and_command_code_are_not_observed_from_the_worktree() {
+        assert!(!observes_worktree("claude"));
+        assert!(!observes_worktree("commandcode"));
+        for a in [
+            "codex",
+            "gemini",
+            "opencode",
+            "antigravity",
+            "hermes",
+            "conduitcode",
+        ] {
+            assert!(observes_worktree(a), "{a}");
+        }
+    }
     use super::*;
     use serde_json::json;
 

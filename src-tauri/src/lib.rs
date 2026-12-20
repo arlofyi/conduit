@@ -1060,6 +1060,17 @@ fn pty_spawn(
         }
     }
     let sid_for_log = session_id.clone();
+    // What the folder holds before the agent starts, so its first turn's edits are seen
+    // (memory stage 3, `Memory::scan_files`). Git runs on its own thread.
+    if !shell_only {
+        if let (Some(m), Some(facts)) = (
+            app.try_state::<Arc<memory::Memory>>()
+                .map(|m| m.inner().clone()),
+            store.memory_facts(&session_id),
+        ) {
+            std::thread::spawn(move || m.scan_files_baseline(&facts));
+        }
+    }
     let res = pty.spawn(
         session_id,
         cwd,
