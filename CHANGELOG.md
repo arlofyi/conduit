@@ -5,6 +5,13 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — documents in a vault are remembered.** PDF, Word and spreadsheet files you put
+  in a memory vault are read in page by page, so memory search finds them and names the
+  page. Each gets a page under `_conduit/Sources/` saying where it is now, or that it has
+  left the vault; a file you edit becomes a new version that replaces the old one.
+- **Added — read new documents for what matters (off by default).** Per memory, in
+  Settings → Memory: Claude Haiku, with no tools, picks out each new document's decisions,
+  facts and questions, citing its pages. They wait for you under What changed.
 - **Added — memory search.** Sessions get a `memory_search` tool over what they may read,
   best first; a decision that was replaced is listed last and says so.
 - **Added — conflicting decisions are flagged.** A proposed decision that may conflict with

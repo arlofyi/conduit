@@ -249,6 +249,18 @@ impl Memory {
         }
     }
 
+    /// Change one scope's settings (Settings, Memory).
+    pub fn set_scope(
+        &self,
+        scope: &Scope,
+        patch: &crate::memory_settings::ScopePatch,
+    ) -> Result<(), String> {
+        self.settings.update(|s| {
+            let entry = s.scopes.entry(scope.key()).or_default();
+            crate::memory_settings::apply_patch(entry, patch);
+        })
+    }
+
     pub(crate) fn data_dir(&self) -> &std::path::Path {
         &self.data_dir
     }
@@ -1898,6 +1910,8 @@ pub struct ScopeView {
     pub auto_accept: bool,
     /// Ended sessions are read into proposed statements (projects only).
     pub consolidate: bool,
+    /// Documents dropped in the vault are read into proposed statements (memory stage 6).
+    pub enrich: bool,
     pub readers: crate::memory_settings::Readers,
     pub bytes: u64,
     /// Absolute: the folder that holds `_conduit/`.
@@ -1942,6 +1956,7 @@ pub fn memory_settings(memory: MemoryState, store: StoreState) -> Vec<ScopeView>
                 created: stored.created,
                 auto_accept: stored.auto_accept,
                 consolidate: stored.consolidate.unwrap_or(true),
+                enrich: stored.enrich_since.is_some(),
                 readers: stored.readers,
                 bytes,
                 pages_folder: v
@@ -1968,10 +1983,7 @@ pub fn memory_set_scope(
     let scope = Scope::parse(&scope)
         .filter(|s| s.dir_name().is_some() && !matches!(s, Scope::Session(_)))
         .ok_or("There is no such memory.")?;
-    memory.settings.update(|s| {
-        let entry = s.scopes.entry(scope.key()).or_default();
-        crate::memory_settings::apply_patch(entry, &patch);
-    })?;
+    memory.set_scope(&scope, &patch)?;
     if scope == Scope::Global {
         if patch.vault_path.is_some() || patch.clear_vault_path {
             if let Some(v) = memory.vault(&Scope::Global, false) {

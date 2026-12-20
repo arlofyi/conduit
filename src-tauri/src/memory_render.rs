@@ -236,7 +236,27 @@ fn front(view: &str, now: i64) -> String {
 }
 
 fn is_statement(r: &Record) -> bool {
-    r.kind == "statement" || r.kind == "document"
+    (r.kind == "statement" || r.kind == "document") && !is_source(r)
+}
+
+/// A document a person dropped in a vault (memory stage 6): it has its own Sources pages.
+fn is_source(r: &Record) -> bool {
+    r.kind == "document" && r.type_ == "source"
+}
+
+/// A document an agent filed (`memory_document`).
+fn is_filed(r: &Record) -> bool {
+    r.kind == "document" && !is_source(r)
+}
+
+fn strings(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn is_decision(r: &Record) -> bool {
@@ -251,7 +271,7 @@ pub fn pages(input: &RenderInput) -> Vec<Page> {
     let decision_names = decision_names(input.records);
     let mut doc_names: HashMap<&str, String> = HashMap::new();
     let mut taken_docs = HashSet::new();
-    for r in input.records.iter().filter(|r| r.kind == "document") {
+    for r in input.records.iter().filter(|r| is_filed(r)) {
         let name = r.data["name"].as_str().unwrap_or(&r.body).to_string();
         doc_names.insert(&r.id, safe_name(&name, &mut taken_docs));
     }
@@ -349,8 +369,81 @@ pub fn pages(input: &RenderInput) -> Vec<Page> {
         });
     }
 
+    // Sources: what a person dropped in the vault, where it is now, and its pages.
+    let mut where_now: HashMap<&str, &Record> = HashMap::new();
+    for r in input
+        .records
+        .iter()
+        .filter(|r| r.type_ == "source.moved" || r.type_ == "source.gone")
+    {
+        for (rel, to) in &r.links {
+            if rel == "source" {
+                where_now.insert(to.as_str(), r);
+            }
+        }
+    }
+    let mut taken_sources = HashSet::new();
+    let mut index = front("sources", now);
+    index.push_str(&format!("# Sources — {}\n\n", input.scope_label));
+    let mut any = false;
+    for r in input.records.iter().filter(|r| is_source(r)) {
+        let name = r.data["name"].as_str().unwrap_or(&r.body);
+        let file = safe_name(name, &mut taken_sources);
+        let paths: Vec<String> = match where_now.get(r.id.as_str()) {
+            Some(e) if e.type_ == "source.gone" => Vec::new(),
+            Some(e) => strings(&e.data["paths"]),
+            None => strings(&r.data["paths"]),
+        };
+        let replaced = input.closed.contains(&r.id);
+        let place = if replaced {
+            "Replaced by a newer version.".to_string()
+        } else if paths.is_empty() {
+            "No longer in the vault.".to_string()
+        } else {
+            format!("Where: {}", paths.join(", "))
+        };
+        let mut p = front("source", now);
+        p.push_str(&format!(
+            "# {}\n\nRead in{}\n\n{place}\n",
+            first_line(name),
+            evidence(r)
+        ));
+        if let Some(note) = r.data["note"].as_str() {
+            p.push_str(&format!("\n{}\n", first_line(note)));
+        }
+        let pages_list = r.data["pages"].as_array().cloned().unwrap_or_default();
+        if !pages_list.is_empty() {
+            p.push_str("\n## Pages\n\n");
+            for pg in &pages_list {
+                p.push_str(&format!(
+                    "- Page {}: {}\n",
+                    pg["n"].as_u64().unwrap_or(0),
+                    first_line(pg["excerpt"].as_str().unwrap_or_default())
+                ));
+            }
+        }
+        out.push(Page {
+            rel: format!("{PAGES_DIR}/Sources/{file}.md"),
+            text: p,
+        });
+        if !replaced {
+            any = true;
+            index.push_str(&format!(
+                "- [[Sources/{file}|{}]] — {place}\n",
+                first_line(name)
+            ));
+        }
+    }
+    if !any {
+        index.push_str("Nothing yet.\n");
+    }
+    out.push(Page {
+        rel: format!("{PAGES_DIR}/Sources.md"),
+        text: index,
+    });
+
     // Documents.
-    for r in input.records.iter().filter(|r| r.kind == "document") {
+    for r in input.records.iter().filter(|r| is_filed(r)) {
         let name = r.data["name"].as_str().unwrap_or(&r.body);
         let text = r.data["hash"]
             .as_str()
@@ -658,7 +751,8 @@ pub fn render_at(memory: &Memory, scope: &Scope, now_ms: i64) -> RenderReport {
                 names.insert(id.to_string(), n);
             }
         }
-        if r.kind == "document" {
+        // A source's text stays in its blob; only filed documents are drawn whole.
+        if is_filed(r) {
             if let Some(h) = r.data["hash"].as_str() {
                 if let Some(t) = l.blob(h).and_then(|b| String::from_utf8(b).ok()) {
                     documents.insert(h.to_string(), t);
@@ -1032,6 +1126,57 @@ mod tests {
             .iter()
             .any(|p| p.rel == "_conduit/Decisions/Use SQLite.md"));
         assert!(decisions.starts_with("---\ngenerated: true\nview: decisions\nrendered: "));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_source_has_its_own_page_and_stays_out_of_documents_and_the_timeline() {
+        let (d, m, s) = world();
+        let mut src = rec("source", "Report.pdf", NOW);
+        src.kind = "document".into();
+        src.data = json!({ "name": "Report.pdf", "hash": "f".repeat(64), "paths": ["a/Report.pdf"],
+            "pages": [{ "n": 1, "excerpt": "intro words" }, { "n": 2, "excerpt": "budget page" }] });
+        let id = put(&m, &s, src);
+        let mut moved = rec("source.moved", "Report.pdf", NOW);
+        moved.kind = "event".into();
+        moved.data = json!({ "paths": ["b/Report.pdf"] });
+        moved.links = vec![("source".into(), id.clone())];
+        put(&m, &s, moved);
+        let records = stored(&m, &s);
+        let (closed, names, docs) = (HashSet::new(), HashMap::new(), HashMap::new());
+        let all = pages(&input(&records, &closed, &names, &docs));
+        let find = |rel: &str| all.iter().find(|p| p.rel == rel).map(|p| p.text.clone());
+        let page = find("_conduit/Sources/Report.pdf.md").expect("a source page");
+        assert!(page.contains("# Report.pdf"), "{page}");
+        assert!(page.contains("Where: b/Report.pdf"), "{page}");
+        assert!(page.contains("- Page 2: budget page"), "{page}");
+        let index = find("_conduit/Sources.md").expect("a sources index");
+        assert!(
+            index.contains("[[Sources/Report.pdf|Report.pdf]]"),
+            "{index}"
+        );
+        assert!(!all.iter().any(|p| p.rel.starts_with("_conduit/Documents/")));
+        for p in &all {
+            if p.rel.starts_with("_conduit/Timeline") || p.rel == "_conduit/Home.md" {
+                assert!(!p.text.contains("Report.pdf"), "{}: {}", p.rel, p.text);
+            }
+        }
+        // Gone.
+        let mut gone = rec("source.gone", "Report.pdf", NOW);
+        gone.kind = "event".into();
+        gone.links = vec![("source".into(), id)];
+        put(&m, &s, gone);
+        let records = stored(&m, &s);
+        let all = pages(&input(&records, &closed, &names, &docs));
+        let page = all
+            .iter()
+            .find(|p| p.rel == "_conduit/Sources/Report.pdf.md")
+            .unwrap();
+        assert!(
+            page.text.contains("No longer in the vault."),
+            "{}",
+            page.text
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

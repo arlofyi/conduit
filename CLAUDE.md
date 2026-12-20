@@ -582,6 +582,22 @@ work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineD
   `import_hired_agents_once`, `memory.json` `hiredAgents`), the engine's door answers
   `memory_recall`/`memory_subject`/`memory_claims`/`memory_mark_wrong`/`memory_ingest`, and
   the engine switches on `hiredMemory` in the endpoint file (`sidecars/agents` README row).
+- **Stage 6: ingestion** (`2026-12-20-memory-stage-6-ingestion.md`). `memory_ingest.rs`
+  walks each on scope's vault root (global, profiles, projects; never session or `agent:`)
+  every `INGEST_EVERY_SECS` from `setup` (`start_loop`; never under test): PDF, DOCX,
+  XLSX/XLS/ODS only (`memory_text::ingest_kind`), never `_conduit` at any depth, dot
+  folders, another scope's vault inside it, Conduit's data folder or a private worktree
+  (`excludes`, `walkable`). A file unchanged `SETTLE_SECS` is hashed; a new hash is one
+  `document` of type `source` (pages' excerpts in data, the page texts as one blob, at most
+  `BLOB_MAX_BYTES`), indexed `<id>#<n>` per page (`index_pages`, `search_pages`; purge and
+  the rebuild take the page rows). `source.moved` / `source.gone` link to it; an edit
+  supersedes. A purged hash is never read in again (`ingest-state.json` in the scope's state
+  folder). Text comes out in a CHILD process (`--extract-text`, `main.rs`): 1 GiB address
+  space (unix), `CHILD_SECS`, zip entries capped by bytes actually inflated. Pages:
+  `_conduit/Sources.md` and `Sources/<name>.md`; sources stay off Documents, Home and the
+  Timeline. Enrichment is off by default (`ScopeSettings.enrich_since`): documents read in
+  after the switch, `ENRICH_PER_PASS` per pass, cited `page:<n>` with `source_id`, filed as a
+  proposal that carries the document.
 - **Stage 3b: isolation and the private group** (`2026-12-20-memory-stage-3b-isolation.md`,
   addendum 1). `Session.isolated` (absent when off) reads nothing but its own work; privacy
   (`silo || local_only`, `store::is_private`) stays who may read IT. One rule for a session

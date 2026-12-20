@@ -38,3 +38,10 @@ describe("reading ended sessions into proposals", () => {
     expect(patchFor({ kind: "consolidate", value: true })).toEqual({ consolidate: true });
   });
 });
+
+describe("reading dropped documents into proposals", () => {
+  it("is one switch per scope", () => {
+    expect(patchFor({ kind: "enrich", value: true })).toEqual({ enrich: true });
+    expect(patchFor({ kind: "enrich", value: false })).toEqual({ enrich: false });
+  });
+});

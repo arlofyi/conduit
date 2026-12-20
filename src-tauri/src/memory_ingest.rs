@@ -25,6 +25,8 @@ pub const INGEST_FILE_MAX: u64 = 25 * 1024 * 1024;
 pub const INGEST_EVERY_SECS: u64 = 300;
 /// A page's excerpt on the source page and in search answers.
 pub const EXCERPT_CHARS: usize = 200;
+/// Documents read by the model per pass, at most.
+pub const ENRICH_PER_PASS: usize = 3;
 
 pub const STATE_FILE: &str = "ingest-state.json";
 
@@ -53,6 +55,8 @@ struct State {
     purged: BTreeSet<String>,
     /// Path → what it held when last hashed, so an unchanged file is not hashed again.
     files: BTreeMap<String, FileSeen>,
+    /// Documents already read into proposed statements.
+    enriched: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -380,6 +384,123 @@ fn pass_with(
     report
 }
 
+/// Read new documents into proposed statements, when the person switched it on for this
+/// scope: only documents read in since then, at most `ENRICH_PER_PASS`, each once. Every
+/// statement cites its pages and the document (`source_id`); the proposal carries the
+/// document, so purging it takes the proposal too, and waits for the person (an extracted
+/// item is never accepted by itself). Answers how many documents were read.
+pub fn enrich(
+    memory: &Arc<Memory>,
+    scope: &Scope,
+    model: &dyn crate::memory_extract::Model,
+) -> usize {
+    use crate::memory_extract::{chunks_from_start, document_lines, parse, prompt_document};
+    use crate::memory_store::{Cite, Class, Integrity, NewRecord, Origin, Privacy};
+    let Some(since) = memory
+        .settings()
+        .scopes
+        .get(&scope.key())
+        .and_then(|s| s.enrich_since)
+    else {
+        return 0;
+    };
+    let (Some(v), Some(ledger)) = (memory.vault(scope, false), memory.ledger(scope, false)) else {
+        return 0;
+    };
+    let state_file = v.state_dir.join(STATE_FILE);
+    let mut state: State = std::fs::read(&state_file)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let waiting: Vec<String> = state
+        .docs
+        .values()
+        .filter(|d| !d.gone && !state.enriched.contains(&d.id))
+        .map(|d| d.id.clone())
+        .collect();
+    let mut read = 0;
+    for id in waiting {
+        if read >= ENRICH_PER_PASS {
+            break;
+        }
+        let Some(doc) = ledger.get(&id) else {
+            continue;
+        };
+        if doc.recorded_at < since {
+            continue;
+        }
+        let lines = document_lines(&ledger.pages_of(&doc));
+        let mut items = Vec::new();
+        let mut answered = true;
+        for chunk in chunks_from_start(&lines) {
+            let Ok(answer) = model.complete(&prompt_document(&chunk)) else {
+                answered = false;
+                break;
+            };
+            for e in parse(&answer, &chunk) {
+                let mut data = serde_json::json!({ "extractor": model.name() });
+                if let Some(s) = &e.subject {
+                    data["subject"] = serde_json::json!(s);
+                }
+                let mut pages = e.lines.clone();
+                pages.sort();
+                pages.dedup();
+                items.push(NewRecord {
+                    kind: "statement".into(),
+                    type_: e.type_,
+                    body: e.body,
+                    data,
+                    privacy: Privacy::Shared,
+                    class: Class::Model,
+                    integrity: Integrity::External,
+                    origin: Origin {
+                        kind: "vault".into(),
+                        id: None,
+                        agent: None,
+                        parent_session: None,
+                    },
+                    recorded_at: doc.recorded_at,
+                    valid_from: None,
+                    supersedes: None,
+                    retracts: None,
+                    cites: pages
+                        .into_iter()
+                        .map(|n| Cite {
+                            source_id: Some(id.clone()),
+                            locator: Some(format!("page:{n}")),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    links: Vec::new(),
+                });
+            }
+        }
+        read += 1;
+        if !answered {
+            // Tried again at the next pass; it still counts against this one.
+            continue;
+        }
+        if !items.is_empty() {
+            let _ = crate::memory_propose::propose(
+                memory,
+                scope,
+                "vault",
+                "statements",
+                items,
+                &[(ledger.clone(), id.clone())],
+            );
+        }
+        state.enriched.insert(id);
+    }
+    if read > 0 {
+        if let Ok(bytes) = serde_json::to_vec(&state) {
+            let _ = crate::machines::write_private(&state_file, &bytes, 0o600);
+        }
+        memory.after_change(scope.clone());
+    }
+    read
+}
+
 /// For each scope, the folders it never reads: every OTHER scope's vault that sits inside
 /// its own (an enclosing or unrelated one is not in the walk anyway; the same folder is
 /// shared) and every private session's worktree. Pure.
@@ -428,6 +549,16 @@ pub fn start_loop(
                 &crate::memory_text::extract_in_child,
                 now,
             );
+            let model = crate::memory_extract::ClaudeHaiku {
+                scratch: memory
+                    .data_dir()
+                    .join("memory")
+                    .join("tmp")
+                    .join(uuid::Uuid::new_v4().simple().to_string()),
+                config_dir: None,
+            };
+            enrich(&memory, &scope, &model);
+            let _ = std::fs::remove_dir_all(&model.scratch);
         }
         std::thread::sleep(std::time::Duration::from_secs(INGEST_EVERY_SECS));
     });
@@ -628,6 +759,68 @@ mod tests {
             INGEST_FILES_PER_PASS
         );
         assert_eq!(pass(&m, &scope, &[], &local, now()).added, 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    struct Fake(&'static str, std::sync::atomic::AtomicUsize);
+    impl crate::memory_extract::Model for Fake {
+        fn complete(&self, _: &str) -> Result<String, String> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.0.into())
+        }
+        fn name(&self) -> &str {
+            "fake"
+        }
+    }
+
+    #[test]
+    fn a_dropped_document_is_read_into_a_waiting_proposal_only_once_switched_on() {
+        let (d, m, scope, root) = setup();
+        put(&root.join("Old.pdf"), &pdf(&["old policy"]));
+        pass(&m, &scope, &[], &local, now());
+        let model = Fake(
+            r#"{"statements":[{"type":"fact","body":"The budget is set per quarter.","lines":[2]}]}"#,
+            Default::default(),
+        );
+        assert_eq!(enrich(&m, &scope, &model), 0, "off by default");
+        m.set_scope(
+            &scope,
+            &crate::memory_settings::ScopePatch {
+                enrich: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            enrich(&m, &scope, &model),
+            0,
+            "a document from before the switch is not read"
+        );
+        for i in 0..(ENRICH_PER_PASS + 1) {
+            put(
+                &root.join(format!("New{i}.pdf")),
+                &pdf(&["intro", &format!("budget {i}")]),
+            );
+        }
+        pass(&m, &scope, &[], &local, now() + 1);
+        assert_eq!(enrich(&m, &scope, &model), ENRICH_PER_PASS);
+        assert_eq!(enrich(&m, &scope, &model), 1);
+        assert_eq!(enrich(&m, &scope, &model), 0, "each document is read once");
+        let l = m.ledger(&scope, false).unwrap();
+        let props = l.list(&crate::memory_store::Query {
+            types: vec!["promotion.proposed".into()],
+            limit: usize::MAX,
+            ..Default::default()
+        });
+        assert_eq!(props.len(), ENRICH_PER_PASS + 1);
+        let p = &props[0];
+        let doc = &p.links[0];
+        assert_eq!(doc.0, "carries");
+        let item = &p.data["items"][0];
+        assert_eq!(item["cites"][0]["locator"], "page:2");
+        assert_eq!(item["cites"][0]["sourceId"], serde_json::json!(doc.1));
+        assert_eq!(item["data"]["extractor"], "fake");
+        assert_eq!(item["integrity"], "external");
         let _ = std::fs::remove_dir_all(&d);
     }
 

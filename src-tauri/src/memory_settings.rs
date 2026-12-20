@@ -41,6 +41,11 @@ pub struct ScopeSettings {
     /// None: on (measurement 4 passed, 2026-12-20).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consolidate: Option<bool>,
+    /// Documents dropped in this scope's vault are read into proposed statements, from
+    /// this time on (memory stage 6). None: off; the person's files go to a model only when
+    /// they say so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enrich_since: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -101,6 +106,7 @@ impl MemorySettings {
                     },
                     auto_accept: false,
                     consolidate: None,
+                    enrich_since: None,
                     write_pages: false,
                     created: docs.created,
                 },
@@ -122,6 +128,7 @@ pub struct ScopePatch {
     pub auto_accept: Option<bool>,
     pub readers: Option<Readers>,
     pub consolidate: Option<bool>,
+    pub enrich: Option<bool>,
 }
 
 pub fn apply_patch(s: &mut ScopeSettings, p: &ScopePatch) {
@@ -142,6 +149,18 @@ pub fn apply_patch(s: &mut ScopeSettings, p: &ScopePatch) {
     }
     if let Some(c) = p.consolidate {
         s.consolidate = Some(c);
+    }
+    match p.enrich {
+        Some(true) if s.enrich_since.is_none() => {
+            s.enrich_since = Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0),
+            );
+        }
+        Some(false) => s.enrich_since = None,
+        _ => {}
     }
     if let Some(a) = p.auto_accept {
         s.auto_accept = a;
@@ -249,6 +268,41 @@ impl SettingsFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_dropped_documents_is_off_until_switched_on_and_remembers_when() {
+        let mut s = ScopeSettings::default();
+        assert_eq!(s.enrich_since, None);
+        apply_patch(
+            &mut s,
+            &ScopePatch {
+                enrich: Some(true),
+                ..Default::default()
+            },
+        );
+        let since = s.enrich_since.expect("on");
+        apply_patch(
+            &mut s,
+            &ScopePatch {
+                enrich: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            s.enrich_since,
+            Some(since),
+            "switching on again keeps the first time"
+        );
+        apply_patch(
+            &mut s,
+            &ScopePatch {
+                enrich: Some(false),
+                ..Default::default()
+            },
+        );
+        assert_eq!(s.enrich_since, None);
+        assert!(!serde_json::to_string(&s).unwrap().contains("enrich"));
+    }
     use crate::docs_access::AgentAccess;
     use crate::memory_scope::Scope;
     use crate::vault::DocsConfig;

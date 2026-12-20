@@ -120,6 +120,14 @@ function ScopeSection({
           onChange={(on) => onChange({ kind: "consolidate", value: on })}
         />
       )}
+      {view.on && (
+        <SettingRow
+          title="Read documents dropped in this vault"
+          detail="Conduit always reads the text of PDF, Word and spreadsheet files you put in this vault so search can find them, page by page. With this on, it also sends each new one to Claude Haiku, with no tools, to pick out its decisions, facts and questions, each citing its pages. They wait for you under What changed in Docs. Off by default: your documents leave this computer only when you turn this on, and only those added after."
+          checked={view.enrich}
+          onChange={(on) => onChange({ kind: "enrich", value: on })}
+        />
+      )}
       {view.on && kind === "project" && (
         <SettingRow
           title="Accept routine proposals without asking"
