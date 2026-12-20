@@ -379,12 +379,12 @@ impl Memory {
             if !sealed_own {
                 for r in list(l, &["decision", "ruling"]) {
                     if r.kind == "statement" && usable(&r, false) && !l.is_closed(&r.id) {
-                        let first = r.body.lines().next().unwrap_or("");
+                        let title = crate::memory_render::decision_title(&r);
                         decisions.push((
                             r.recorded_at,
                             BriefLine {
                                 date: date_of(r.recorded_at),
-                                text: one_line(first, 160),
+                                text: one_line(&title, 160),
                             },
                         ));
                     }
@@ -1725,6 +1725,42 @@ mod tests {
         );
         assert!(!b.contains("SECRET-SUBJECT"), "{b}");
         assert!(!b.contains("secret.rs"), "{b}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_brief_lists_only_the_ruling_that_replaced_a_decision() {
+        let d = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        let s = Scope::Project("p1".into());
+        let f = facts("s1", false);
+        let l = m.ledger(&s, false).unwrap();
+        let mut dec = event_at(&f, "decision", "Ship Friday", NOW - DAY);
+        dec.kind = "statement".into();
+        l.append(&dec).unwrap();
+        crate::memory_render::render_at(&m, &s, NOW);
+        let v = m.vault(&s, false).unwrap();
+        let p = v.pages_root.join("_conduit/Decisions.md");
+        let text = std::fs::read_to_string(&p).unwrap();
+        let edited: String = text
+            .lines()
+            .map(|l| {
+                if l.contains("Ship Friday") {
+                    "- Ship Monday"
+                } else {
+                    l
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&p, edited).unwrap();
+        crate::memory_render::render_at(&m, &s, NOW);
+        let prop = crate::memory_propose::open_proposals(&m, &|_| true).remove(0);
+        crate::memory_propose::accept(&m, &s, &prop.id).unwrap();
+        let b = m.brief_for(&f, &["this session".into()], true, NOW);
+        assert!(b.contains("Ship Monday"), "{b}");
+        assert!(!b.contains("Ship Friday"), "{b}");
+        assert!(!b.contains("Correction to"), "{b}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -373,15 +373,24 @@ fn accept_other(
     }
 }
 
-/// The person's edit to a rendered page becomes a ruling (`integrity: human`) whose body is
-/// the lines they removed and added; the page then counts as Conduit's again, so the next
-/// render writes it, with the ruling listed among the decisions in force.
+/// The person's edit to a rendered page, in their own words (memory acceptance findings 3
+/// and 4). On `Decisions.md`, each decision line they changed becomes a ruling that
+/// `supersedes` it, so the old decision moves to Replaced and leaves the brief; a decision
+/// line they removed with nothing in its place is withdrawn (a `retracts` record); a line
+/// they added is a new ruling. On a decision's own page, what they added replaces that
+/// decision. On any other page, what they added is a ruling. A ruling's body is the
+/// person's text (`memory_render::person_text`); the raw diff is kept in `data.diff`. The
+/// page then counts as Conduit's again, so the next render writes it.
 fn accept_correction(
     memory: &Arc<Memory>,
     scope: &Scope,
     l: &Ledger,
     r: &Record,
 ) -> Result<(), String> {
+    use crate::memory_render::{
+        changed_line_lists, changed_lines, decision_ids_by_name, in_force_lines, linked_decision,
+        person_text,
+    };
     let item = items_of(r)
         .into_iter()
         .next()
@@ -396,20 +405,99 @@ fn accept_correction(
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default()
     };
+    let (before, after) = (text("before"), text("after"));
     let after_hash = item.data["after"].as_str().unwrap_or("").to_string();
-    let body = format!(
-        "Correction to {page}:\n{}",
-        crate::memory_render::changed_lines(&text("before"), &text("after"))
-    );
-    let mut ruling = event(
-        "ruling",
-        json!({ "page": page }),
-        Integrity::Human,
-        "person",
-    );
-    ruling.kind = "statement".into();
-    ruling.body = body;
-    l.append(&ruling)?;
+    let diff = changed_lines(&before, &after);
+    let (removed, added) = changed_line_lists(&before, &after);
+    let mut records = l.list(&Query {
+        limit: usize::MAX,
+        ..Default::default()
+    });
+    records.reverse();
+    let by_name = decision_ids_by_name(&records);
+    let open_id = |name: &str| by_name.get(name).filter(|id| !l.is_closed(id)).cloned();
+    let words = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|x| !x.trim_start().starts_with('#') && x.trim() != "Nothing yet.")
+            .map(|x| person_text(x))
+            .filter(|x| !x.is_empty())
+            .collect()
+    };
+    // (what it replaces, the person's text); and what is withdrawn.
+    let mut rulings: Vec<(Option<String>, String)> = Vec::new();
+    let mut withdrawn: Vec<String> = Vec::new();
+    let decisions_page = format!("{}/Decisions.md", crate::memory_vault::PAGES_DIR);
+    let one_page = format!("{}/Decisions/", crate::memory_vault::PAGES_DIR);
+    if page == decisions_page {
+        let mut gone: Vec<String> = Vec::new();
+        for id in removed
+            .iter()
+            .filter_map(|x| linked_decision(x))
+            .filter_map(|n| open_id(&n))
+        {
+            if !gone.contains(&id) {
+                gone.push(id);
+            }
+        }
+        let in_force = in_force_lines(&after);
+        let new_lines: Vec<String> = added
+            .iter()
+            .filter(|x| in_force.contains(x))
+            .cloned()
+            .collect();
+        let mut new = words(&new_lines).into_iter();
+        for id in gone {
+            match new.next() {
+                Some(t) => rulings.push((Some(id), t)),
+                None => withdrawn.push(id),
+            }
+        }
+        rulings.extend(new.map(|t| (None, t)));
+    } else if let Some(id) = page
+        .strip_prefix(&one_page)
+        .and_then(|n| n.strip_suffix(".md"))
+        .and_then(open_id)
+    {
+        let mine: Vec<String> = words(&added)
+            .into_iter()
+            .filter(|x| !x.starts_with("In force.") && !x.starts_with("Replaced."))
+            .collect();
+        if !mine.is_empty() {
+            rulings.push((Some(id), mine.join(" ")));
+        }
+    } else {
+        let mine = words(&added);
+        if !mine.is_empty() {
+            rulings.push((None, mine.join(" ")));
+        }
+    }
+    if rulings.is_empty() && withdrawn.is_empty() {
+        // Nothing the person wrote reads as a decision: keep the change itself.
+        rulings.push((None, format!("Correction to {page}:\n{diff}")));
+    }
+    for (supersedes, body) in rulings {
+        let mut ruling = event(
+            "ruling",
+            json!({ "page": page, "diff": diff }),
+            Integrity::Human,
+            "person",
+        );
+        ruling.kind = "statement".into();
+        ruling.body = body;
+        ruling.supersedes = supersedes;
+        l.append(&ruling)?;
+    }
+    for id in withdrawn {
+        let mut w = event(
+            "retraction",
+            json!({ "page": page }),
+            Integrity::Human,
+            "person",
+        );
+        w.retracts = Some(id);
+        l.append(&w)?;
+    }
     crate::memory_render::adopt(memory, scope, page, &after_hash);
     Ok(())
 }

@@ -78,19 +78,115 @@ fn evidence(r: &Record) -> String {
     )
 }
 
+/// The most characters a decision's title keeps before `…`.
+pub const TITLE_MAX: usize = 120;
+
+/// `s` cut to `max` characters on a word boundary, with `…` when anything was cut.
+fn cut_words(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(max).collect();
+    let cut = match head.rfind(' ') {
+        Some(i) if i > 0 => &head[..i],
+        _ => head.as_str(),
+    };
+    format!("{}…", cut.trim_end_matches([' ', ',', ';', ':', '.', '-']))
+}
+
 fn first_line(s: &str) -> String {
     let l = s
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("");
-    let short: String = l.chars().take(120).collect();
-    short.replace(['[', ']'], "")
+    cut_words(&person_text(l).replace(['[', ']'], ""), TITLE_MAX)
 }
 
-/// A ruling made from a page correction is titled by the first line the person added.
+/// A line of a page as the person meant it: no list marker, a wikilink as the text it shows,
+/// a markdown link as its text, without the ` (your ruling)` tag and the evidence link
+/// Conduit adds, spaces collapsed. Pure.
+pub fn person_text(line: &str) -> String {
+    let mut t = line.trim();
+    for m in ["- ", "* ", "+ "] {
+        if let Some(r) = t.strip_prefix(m) {
+            t = r;
+            break;
+        }
+    }
+    let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 {
+        if let Some(r) = t[digits..].strip_prefix(". ") {
+            t = r;
+        }
+    }
+    let mut t = t.to_string();
+    if let Some(i) = t.find(" ([evidence](") {
+        t.truncate(i);
+    }
+    let t = t.replace(" (your ruling)", "");
+    // [[target|shown]] and [[target]].
+    let mut out = String::new();
+    let mut rest = t.as_str();
+    while let Some(i) = rest.find("[[") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        match after.find("]]") {
+            Some(j) => {
+                let inner = &after[..j];
+                let shown = match inner.split_once('|') {
+                    Some((_, shown)) => shown,
+                    None => {
+                        let target = inner.split('#').next().unwrap_or(inner);
+                        target.rsplit('/').next().unwrap_or(target)
+                    }
+                };
+                out.push_str(shown.trim_end_matches(".md"));
+                rest = &after[j + 2..];
+            }
+            None => {
+                out.push_str(&rest[i..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    // [text](address).
+    let mut plain = String::new();
+    let mut rest = out.as_str();
+    while let Some(i) = rest.find('[') {
+        let after = &rest[i + 1..];
+        let link = after
+            .find("](")
+            .filter(|j| !after[..*j].contains('['))
+            .and_then(|j| after[j + 2..].find(')').map(|k| (j, j + 2 + k + 1)));
+        match link {
+            Some((j, end)) => {
+                plain.push_str(&rest[..i]);
+                plain.push_str(&after[..j]);
+                rest = &after[end..];
+            }
+            None => {
+                plain.push_str(&rest[..=i]);
+                rest = after;
+            }
+        }
+    }
+    plain.push_str(rest);
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The decision a line of `Decisions.md` links to, by its page name.
+pub fn linked_decision(line: &str) -> Option<String> {
+    let after = &line[line.find("[[Decisions/")? + "[[Decisions/".len()..];
+    let end = after.find(['|', ']', '#'])?;
+    Some(after[..end].to_string())
+}
+
+/// A ruling made from a page correction before rulings carried the person's words (its body
+/// is "Correction to …" and the changed lines): titled by the first line the person added.
 fn ruling_title(r: &Record) -> Option<String> {
-    if r.type_ != "ruling" {
+    if r.type_ != "ruling" || !r.body.starts_with("Correction to ") {
         return None;
     }
     r.body
@@ -98,6 +194,30 @@ fn ruling_title(r: &Record) -> Option<String> {
         .find_map(|l| l.strip_prefix("+ "))
         .map(first_line)
         .filter(|t| !t.is_empty())
+}
+
+/// What a decision or ruling is called on its pages and in the brief.
+pub fn decision_title(r: &Record) -> String {
+    ruling_title(r).unwrap_or_else(|| first_line(&r.body))
+}
+
+/// Each decision's page name by its id, given in record order (oldest first) so names never
+/// swap between renders.
+fn decision_names(records: &[Record]) -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    let mut taken = HashSet::new();
+    for r in records.iter().filter(|r| is_decision(r)) {
+        names.insert(r.id.clone(), safe_name(&decision_title(r), &mut taken));
+    }
+    names
+}
+
+/// The other way round: a decision's id by its page name.
+pub fn decision_ids_by_name(records: &[Record]) -> HashMap<String, String> {
+    decision_names(records)
+        .into_iter()
+        .map(|(id, name)| (name, id))
+        .collect()
 }
 
 fn front(view: &str, now: i64) -> String {
@@ -120,12 +240,7 @@ pub fn pages(input: &RenderInput) -> Vec<Page> {
     let now = input.now_ms;
     let mut out = Vec::new();
     // Names, given in record order so they never swap between renders.
-    let mut decision_names: HashMap<&str, String> = HashMap::new();
-    let mut taken = HashSet::new();
-    for r in input.records.iter().filter(|r| is_decision(r)) {
-        let t = ruling_title(r).unwrap_or_else(|| first_line(&r.body));
-        decision_names.insert(&r.id, safe_name(&t, &mut taken));
-    }
+    let decision_names = decision_names(input.records);
     let mut doc_names: HashMap<&str, String> = HashMap::new();
     let mut taken_docs = HashSet::new();
     for r in input.records.iter().filter(|r| r.kind == "document") {
@@ -133,7 +248,7 @@ pub fn pages(input: &RenderInput) -> Vec<Page> {
         doc_names.insert(&r.id, safe_name(&name, &mut taken_docs));
     }
     let by_id: HashMap<&str, &Record> = input.records.iter().map(|r| (r.id.as_str(), r)).collect();
-    let title = |r: &Record| ruling_title(r).unwrap_or_else(|| first_line(&r.body));
+    let title = decision_title;
 
     // Decisions.
     let mut d = front("decisions", now);
@@ -694,6 +809,19 @@ pub fn adopt(memory: &Memory, scope: &Scope, rel: &str, hash: &str) {
 
 /// Lines removed and added between two texts, frontmatter left out: a ruling's body.
 pub fn changed_lines(before: &str, after: &str) -> String {
+    let (removed, added) = changed_line_lists(before, after);
+    let mut out = String::new();
+    for l in removed {
+        out.push_str(&format!("- {l}\n"));
+    }
+    for l in added {
+        out.push_str(&format!("+ {l}\n"));
+    }
+    out
+}
+
+/// The lines removed and the lines added, in order, frontmatter and blank lines left out.
+pub fn changed_line_lists(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
     let strip = |t: &str| -> Vec<String> {
         let mut lines: Vec<&str> = t.lines().collect();
         if lines.first() == Some(&"---") {
@@ -704,14 +832,27 @@ pub fn changed_lines(before: &str, after: &str) -> String {
         lines.into_iter().map(str::to_string).collect()
     };
     let (b, a) = (strip(before), strip(after));
-    let mut out = String::new();
-    for l in b.iter().filter(|l| !a.contains(l) && !l.trim().is_empty()) {
-        out.push_str(&format!("- {l}\n"));
-    }
-    for l in a.iter().filter(|l| !b.contains(l) && !l.trim().is_empty()) {
-        out.push_str(&format!("+ {l}\n"));
-    }
-    out
+    let removed = b
+        .iter()
+        .filter(|l| !a.contains(l) && !l.trim().is_empty())
+        .cloned()
+        .collect();
+    let added = a
+        .iter()
+        .filter(|l| !b.contains(l) && !l.trim().is_empty())
+        .cloned()
+        .collect();
+    (removed, added)
+}
+
+/// The lines of `Decisions.md`'s "In force" section.
+pub fn in_force_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .skip_while(|l| !l.starts_with("## In force"))
+        .skip(1)
+        .take_while(|l| !l.starts_with("## "))
+        .map(str::to_string)
+        .collect()
 }
 
 #[cfg(test)]
@@ -924,6 +1065,153 @@ mod tests {
         assert_eq!(render_at(&m, &s, NOW).corrections, 0);
         assert!(crate::memory_propose::open_proposals(&m, &|_| true).is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Accept the one open correction.
+    fn accept_open_correction(m: &Arc<Memory>, s: &Scope) {
+        let p = crate::memory_propose::open_proposals(m, &|_| true)
+            .into_iter()
+            .find(|p| p.kind == "correction")
+            .expect("a correction");
+        crate::memory_propose::accept(m, s, &p.id).unwrap();
+    }
+
+    /// The page with the line holding `needle` replaced by `with` (None: removed).
+    fn with_line(text: &str, needle: &str, with: Option<&str>) -> String {
+        text.lines()
+            .filter_map(|l| {
+                if l.contains(needle) {
+                    with.map(str::to_string)
+                } else {
+                    Some(l.to_string())
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    }
+
+    #[test]
+    fn accepting_a_correction_of_a_decision_replaces_it() {
+        let (d, m, s) = world();
+        let old = put(&m, &s, rec("decision", "Ship Friday", NOW));
+        render_at(&m, &s, NOW);
+        let ours = page(&m, &s, "_conduit/Decisions.md");
+        edit_page(
+            &m,
+            &s,
+            "_conduit/Decisions.md",
+            &with_line(&ours, "Ship Friday", Some("- Ship Monday instead")),
+        );
+        render_at(&m, &s, NOW);
+        accept_open_correction(&m, &s);
+        let l = m.ledger(&s, false).unwrap();
+        assert!(l.is_closed(&old), "the corrected decision is closed");
+        let ruling = stored(&m, &s)
+            .into_iter()
+            .find(|r| r.type_ == "ruling")
+            .unwrap();
+        assert_eq!(ruling.supersedes.as_deref(), Some(old.as_str()));
+        assert_eq!(ruling.body, "Ship Monday instead");
+        assert!(!l.is_closed(&ruling.id));
+        render_at(&m, &s, NOW);
+        let now = page(&m, &s, "_conduit/Decisions.md");
+        let in_force = now.split("## Replaced").next().unwrap();
+        assert!(in_force.contains("Ship Monday instead"), "{now}");
+        assert!(!in_force.contains("Ship Friday"), "{now}");
+        assert!(
+            now.contains("Ship Friday — replaced by Ship Monday instead"),
+            "{now}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_rulings_text_is_the_persons_words() {
+        let (d, m, s) = world();
+        put(&m, &s, rec("decision", "Use SQLite for the ledger", NOW));
+        render_at(&m, &s, NOW);
+        let ours = page(&m, &s, "_conduit/Decisions.md");
+        let line = ours
+            .lines()
+            .find(|l| l.contains("Use SQLite"))
+            .unwrap()
+            .to_string();
+        // The person edits the rendered line in place: the link and the evidence stay.
+        let long = "Use SQLite for the ledger, with WAL and a checkpoint after every session so the log never grows past a few hundred kilobytes on any machine we ship to";
+        let edited = line.replace("|Use SQLite for the ledger]]", &format!("|{long}]]"));
+        assert_ne!(edited, line);
+        edit_page(
+            &m,
+            &s,
+            "_conduit/Decisions.md",
+            &ours.replace(&line, &edited),
+        );
+        render_at(&m, &s, NOW);
+        accept_open_correction(&m, &s);
+        let ruling = stored(&m, &s)
+            .into_iter()
+            .find(|r| r.type_ == "ruling")
+            .unwrap();
+        assert_eq!(ruling.body, long);
+        let t = decision_title(&ruling);
+        for bad in ["[[", "]]", "evidence", "conduit:record", "- "] {
+            assert!(!t.contains(bad), "{t}");
+        }
+        assert!(t.chars().count() <= TITLE_MAX + 1, "{t}");
+        assert!(t.ends_with('…'), "{t}");
+        let words: Vec<&str> = long.split(' ').collect();
+        let kept = t.trim_end_matches('…');
+        assert!(
+            words.contains(&kept.split(' ').next_back().unwrap()),
+            "cut on a word: {t}"
+        );
+        render_at(&m, &s, NOW);
+        let v = m.vault(&s, false).unwrap();
+        let mut taken = HashSet::new();
+        let name = safe_name(&t, &mut taken);
+        assert!(
+            v.pages_root
+                .join(format!("_conduit/Decisions/{name}.md"))
+                .exists(),
+            "{name}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn deleting_a_decision_line_withdraws_it() {
+        let (d, m, s) = world();
+        let keep = put(&m, &s, rec("decision", "Keep tabs", NOW));
+        let gone = put(&m, &s, rec("decision", "Drop the cache", NOW));
+        render_at(&m, &s, NOW);
+        let ours = page(&m, &s, "_conduit/Decisions.md");
+        edit_page(
+            &m,
+            &s,
+            "_conduit/Decisions.md",
+            &with_line(&ours, "Drop the cache", None),
+        );
+        render_at(&m, &s, NOW);
+        accept_open_correction(&m, &s);
+        let l = m.ledger(&s, false).unwrap();
+        assert!(l.is_closed(&gone));
+        assert!(!l.is_closed(&keep));
+        assert!(stored(&m, &s).iter().all(|r| r.type_ != "ruling"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn person_text_strips_page_syntax() {
+        assert_eq!(
+            person_text("- [[Decisions/Use X|Use X, really]] (your ruling) ([evidence](conduit:record/abc) 2026-12-20)"),
+            "Use X, really"
+        );
+        assert_eq!(
+            person_text("* see [[Decisions/Plan B]] and [docs](http://x)"),
+            "see Plan B and docs"
+        );
+        assert_eq!(person_text("  1. plain   words  "), "plain words");
     }
 
     #[test]
