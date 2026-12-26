@@ -27,6 +27,11 @@ describe("settings nav", () => {
     expect(ids("ssh")).toEqual(["machines"]);
   });
 
+  it("finds Memory by what it holds", () => {
+    expect(ids("promotion")).toContain("memory");
+    expect(ids("auto accept")).toContain("memory");
+  });
+
   it("needs every typed word, in any order and case", () => {
     // Both pages hold an OpenRouter preset and an API key field.
     expect(ids("KEY openrouter")).toEqual(["localmodels", "endpoints"]);

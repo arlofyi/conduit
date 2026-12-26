@@ -1,6 +1,39 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+// @ts-expect-error node builtins are deliberately untyped (see tsconfig.json "types")
+import { readdirSync, readFileSync } from "node:fs";
+
+/**
+ * PDF.js's character maps and standard fonts, served from the app itself (`/pdfjs/...`):
+ * the PDF viewer fetches nothing from the network (stage 5). Emitted into the build, and
+ * served from node_modules by the dev server.
+ */
+function pdfjsAssets() {
+  const base = "node_modules/pdfjs-dist";
+  const dirs = ["cmaps", "standard_fonts"];
+  return {
+    name: "conduit-pdfjs-assets",
+    configureServer(server: { middlewares: { use: (fn: (req: { url?: string }, res: { end: (b: unknown) => void }, next: () => void) => void) => void } }) {
+      server.middlewares.use((req, res, next) => {
+        const m = /^\/pdfjs\/(cmaps|standard_fonts)\/([A-Za-z0-9_.-]+)$/.exec((req.url ?? "").split("?")[0]);
+        if (!m) return next();
+        try {
+          res.end(readFileSync(`${base}/${m[1]}/${m[2]}`));
+        } catch {
+          next();
+        }
+      });
+    },
+    generateBundle(this: { emitFile: (f: { type: "asset"; fileName: string; source: Uint8Array }) => void }) {
+      for (const d of dirs) {
+        for (const f of readdirSync(`${base}/${d}`) as string[]) {
+          this.emitFile({ type: "asset", fileName: `pdfjs/${d}/${f}`, source: readFileSync(`${base}/${d}/${f}`) });
+        }
+      }
+    },
+  };
+}
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
@@ -12,7 +45,7 @@ const port = Number(process.env.CONDUIT_DEV_PORT) || 1420;
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), pdfjsAssets()],
 
   resolve: {
     alias: {

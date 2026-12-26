@@ -1,3 +1,5 @@
+import { openSidecar } from "./sidecarOpen";
+import { sidecarPath } from "./sidecar";
 import { explain, tellError } from "../tell";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -46,7 +48,8 @@ export function NotePane() {
       const t = activeTab(useDocsStore.getState().tabs);
       if (!t) return;
       const key = e.key.toLowerCase();
-      if (key === "e" && graphOf(pathOf(t))) return; // a graph has no reading mode
+      // A graph, or any file that is not a note, has no reading mode.
+      if (key === "e" && (graphOf(pathOf(t)) || !/\.md$/i.test(pathOf(t)))) return;
       if (key === "e") {
         e.preventDefault();
         e.stopPropagation();
@@ -149,6 +152,9 @@ export function NotePane() {
                 <button onClick={() => (setMenu(null), useDocsStore.getState().open(localGraphTab(path), null, { newTab: true }))}>
                   Open local graph
                 </button>
+              )}
+              {!isNote && sidecarPath(path) && !/^_conduit\//i.test(path) && (
+                <button onClick={() => (setMenu(null), void openSidecar(path))}>Notes on this file</button>
               )}
               <button onClick={() => (setMenu(null), invoke("vault_open_in_obsidian", { path }).catch(fail))}>Open in Obsidian</button>
               <button

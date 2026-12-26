@@ -78,10 +78,12 @@ pub fn session_caller(
 }
 
 /// A root chat. One a phone can reach never writes, whatever the switch says: nobody is at
-/// the computer to see what it wrote.
+/// the computer to see what it wrote. Nor does one that has read a private session
+/// (`peeked_private`): what it writes into the shared vault could carry that session's
+/// content out of it.
 pub fn chat_caller(chats: &[RootChat], access: &AgentAccess, chat_id: &str) -> Option<Caller> {
     let chat = chats.iter().find(|c| c.id == chat_id)?;
-    let level = if chat.phone {
+    let level = if chat.phone || chat.peeked_private {
         access.root_chat.min(Level::Read)
     } else {
         access.root_chat
@@ -219,6 +221,53 @@ mod tests {
         );
         assert_eq!(chat_caller(&chats, &with(Level::Off), "phone"), None);
         assert_eq!(chat_caller(&chats, &with(Level::Write), "gone"), None);
+    }
+
+    fn chat(id: &str) -> RootChat {
+        RootChat {
+            id: id.into(),
+            ..RootChat::default()
+        }
+    }
+
+    #[test]
+    fn a_chat_that_read_a_private_session_never_writes() {
+        let access = AgentAccess {
+            root_chat: Level::Write,
+            ..Default::default()
+        };
+        let chat = RootChat {
+            peeked_private: true,
+            ..chat("c1")
+        };
+        assert_eq!(
+            chat_caller(&[chat], &access, "c1").unwrap().level,
+            Level::Read
+        );
+    }
+
+    #[test]
+    fn a_phone_chat_that_read_a_private_session_is_still_read_and_off_stays_off() {
+        let chat = RootChat {
+            phone: true,
+            peeked_private: true,
+            ..chat("c1")
+        };
+        let write = AgentAccess {
+            root_chat: Level::Write,
+            ..Default::default()
+        };
+        assert_eq!(
+            chat_caller(std::slice::from_ref(&chat), &write, "c1")
+                .unwrap()
+                .level,
+            Level::Read
+        );
+        let off = AgentAccess {
+            root_chat: Level::Off,
+            ..Default::default()
+        };
+        assert!(chat_caller(&[chat], &off, "c1").is_none());
     }
 
     #[test]

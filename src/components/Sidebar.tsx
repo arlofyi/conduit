@@ -1,3 +1,4 @@
+import { ISOLATION_CAVEAT, isolationNotice, isolationOffer } from "../isolation";
 import { shareMenuLabel, shareNotice, shareTiming } from "../shareInProject";
 import { accountOptionLabel } from "../accountHealth";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -81,6 +82,7 @@ import { reportPluginError } from "../plugins/app/host";
 import { useRoute } from "../router/useRoute";
 import { ClaudeStatusWarning } from "./ClaudeStatusWarning";
 import { needsLabel, type NeedsKind } from "../statusRules";
+import { trustChipOf } from "../trustChip";
 
 // Collapsed projects persist as a list of project ids in localStorage — a pure
 // sidebar UI preference, mirroring conduit.sidebarWidth / conduit.topH (no backend
@@ -1617,13 +1619,12 @@ function ProjectRenameInput({
   );
 }
 
-/** Trust-boundary badge (Feature 4). Only shown while private mode is on, since the marking is
- *  inert otherwise: a lock for a siloed (confidential, unreadable-by-others) session, or a small
- *  clearance tag. */
+/** Trust-boundary badge (Feature 4): a lock for a siloed session in either mode, or a small
+ *  clearance tag while private mode is on (`trustChipOf`). */
 function TrustChip({ session }: { session: Session }) {
   const privateMode = useStore((s) => s.privateMode);
-  if (!privateMode) return null;
-  if (session.silo)
+  const kind = trustChipOf(session, privateMode);
+  if (kind === "silo")
     return (
       <span
         className="trust-chip silo"
@@ -1632,13 +1633,13 @@ function TrustChip({ session }: { session: Session }) {
         🔒
       </span>
     );
-  if (session.clearance === "confidential")
+  if (kind === "conf")
     return (
       <span className="trust-chip conf" title="Confidential clearance">
         conf
       </span>
     );
-  if (session.clearance === "internal")
+  if (kind === "internal")
     return (
       <span className="trust-chip internal" title="Internal clearance">
         int
@@ -1699,7 +1700,6 @@ function SessionContextMenu() {
   // The project whose panes are on screen -- the HOST for a cross-project split.
   const selectedProjectId = useStore((s) => s.selectedProjectId);
   const setSessionTrust = useStore((s) => s.setSessionTrust);
-  const privateMode = useStore((s) => s.privateMode);
   const accounts = useStore((s) => s.accounts);
   const setSessionAccount = useStore((s) => s.setSessionAccount);
   const missingAccounts = useStore((s) => s.missingAccounts);
@@ -1946,7 +1946,6 @@ function SessionContextMenu() {
               localOnly: false,
               channels: [],
               modelTier: null,
-              seedMemory: null,
               effort: null,
             }
           : {
@@ -1955,20 +1954,41 @@ function SessionContextMenu() {
               localOnly: true,
               channels: menuSession.channels ?? [],
               modelTier: menuSession.modelTier ?? null,
-              seedMemory: menuSession.seedMemory ?? null,
               effort: menuSession.effort ?? null,
             },
       );
-      if (!privateMode && !siloed) {
-        pushToast("Marked sensitive. Turn on Private mode (Settings, Security) for the silo to take effect.");
-      }
     }
     closeMenu();
   };
-  // SPEC-F: a custom/manual session is isolated by default (no fleet MCP, no board access
+  // SPEC-F: a custom/manual session is cut off from the board by default (no fleet MCP, no board access
   // at all) -- this is the one opt-in toggle that joins it to the project's mailbox, still
   // scoped to that one project. Full-overwrite semantics on set_session_trust mean every
   // other trust field must be resent unchanged, same as toggleSensitive above.
+  // Isolated (memory addendum 1): the session reads nothing but its own work. Sent alone
+  // (`isolated`), every other mark resent unchanged; Rust refuses a Conductor or a session
+  // with no worktree, and the store shows its sentence.
+  const offer = menuSession ? isolationOffer(menuSession) : { show: false };
+  const toggleIsolated = () => {
+    if (menuSession) {
+      const on = !menuSession.isolated;
+      const target = menuSession;
+      void setSessionTrust(sid, {
+        clearance: target.clearance ?? "public",
+        silo: target.silo ?? false,
+        localOnly: target.localOnly ?? false,
+        channels: target.channels ?? [],
+        modelTier: target.modelTier ?? null,
+        effort: target.effort ?? null,
+        isolated: on,
+      }).then(() => {
+        const st = useStore.getState();
+        if (!!findSession(st.projects, sid)?.session.isolated === on) {
+          st.pushToast(isolationNotice(target.name, on), "info");
+        }
+      });
+    }
+    closeMenu();
+  };
   const sharedInProject = !!menuSession?.channels?.includes("project");
   const toggleShareInProject = () => {
     if (menuSession) {
@@ -1981,7 +2001,6 @@ function SessionContextMenu() {
         localOnly: menuSession.localOnly ?? false,
         channels,
         modelTier: menuSession.modelTier ?? null,
-        seedMemory: menuSession.seedMemory ?? null,
         effort: menuSession.effort ?? null,
       });
       // Rust reads the switch at spawn, so say when it takes hold, and offer the restart
@@ -2120,6 +2139,15 @@ function SessionContextMenu() {
       <button onClick={toggleSensitive} title="Silo this session: no other agent can read it">
         {siloed ? "Clear sensitive mark" : "Mark sensitive (silo)"}
       </button>
+      {offer.show && (
+        <button
+          onClick={toggleIsolated}
+          disabled={!!offer.disabled}
+          title={offer.disabled ?? `Reads only its own work. ${ISOLATION_CAVEAT}`}
+        >
+          {menuSession?.isolated ? "✓ Isolated" : "Isolate (reads only its own work)"}
+        </button>
+      )}
       <button
         onClick={toggleShareInProject}
         title="Join this project's horizontal mailbox: post/read short data-only notes with other opted-in sessions via fleet_note/fleet_inbox"

@@ -35,6 +35,8 @@ export interface Link {
 export interface ResolvedLink extends Link {
   /** The vault path this points at, or null for a note that does not exist yet. */
   resolved: string | null;
+  /** The frontmatter property holding this link; absent for a link in the body. */
+  via?: string;
 }
 
 export interface NoteMeta {
@@ -52,6 +54,8 @@ export interface NoteMeta {
   tags: string[];
   links: ResolvedLink[];
   headings: Heading[];
+  /** Every frontmatter property, as the index read it (capped in Rust). */
+  properties: Record<string, unknown>;
 }
 
 export interface FileMeta {

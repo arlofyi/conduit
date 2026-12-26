@@ -77,6 +77,7 @@ import { WorkSessionBridge } from "./components/WorkSessionBridge";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { TmuxNotice } from "./components/TmuxNotice";
 import { ConversationRepairNotice } from "./components/ConversationRepairNotice";
+import { CloudConsentDialog } from "./components/CloudConsentDialog";
 import { Toasts } from "./components/Toasts";
 import { AskDock } from "./components/AskDock";
 import { PermissionDock } from "./components/PermissionCard";
@@ -1203,6 +1204,27 @@ export default function App() {
     };
   }, []);
 
+  // An agent proposed a change to a note (memory spec D3): nothing is written until the person
+  // accepts it under What changed. Main window only, as for the write toast below.
+  useEffect(() => {
+    const un = listen<{ who: string; tool: string; path: string }>("docs-agent-proposed", ({ payload }) => {
+      const st = useStore.getState();
+      if (!st.windowProfile.isMain) return;
+      st.pushToast(`${payload.who} proposed a change to ${payload.path}.`, "info", {
+        label: "Open What changed",
+        run: () => {
+          void useDocsStore
+            .getState()
+            .openWhatChanged()
+            .then(() => useStore.getState().openGlobalView("docs"));
+        },
+      });
+    });
+    return () => {
+      void un.then((f) => f());
+    };
+  }, []);
+
   // An agent changed a note in the vault (docs_mcp.rs). Heard here, not on the Docs page:
   // an agent mostly writes while the person is in a project, and two of the three kinds of
   // caller write with nobody watching. The toast's button opens the note in Docs.
@@ -1210,7 +1232,7 @@ export default function App() {
     const un = listen<{ who: string; tool: string; path: string }>("docs-agent-wrote", ({ payload }) => {
       const st = useStore.getState();
       if (!st.windowProfile.isMain) return;
-      st.pushToast(`${writeLine(payload)}. Settings → Docs can put the earlier text back.`, "info", {
+      st.pushToast(`${writeLine(payload)}. What changed, in Docs, can undo it.`, "info", {
         label: "Open",
         run: () => {
           void useDocsStore
@@ -1560,6 +1582,7 @@ export default function App() {
       <UpdateNotice />
       <TmuxNotice />
       <ConversationRepairNotice />
+      <CloudConsentDialog />
       <Lightbox />
       <Toasts />
       {/* One bottom-right column: permissions above the docked question. A sibling overlay,

@@ -8,6 +8,8 @@
  * project just to get round it. Nothing needs a terminal now, so a fleet worker in a
  * background project runs its brief. `launchMode === "project"` keeps the current-project gate.
  */
+
+import { isCloudConsentError } from "./cloudConsent";
 export type StartInput = {
   shellOnly: boolean;
   stopped: boolean;
@@ -59,4 +61,10 @@ export function mayAttempt(
   if (!prev) return true;
   if (prev.attempts >= MAX_START_ATTEMPTS) return false;
   return now - prev.lastAt >= START_RETRY_MS;
+}
+
+/** Whether the headless starter tries again after this failure. A private session that is
+ *  waiting for the person's yes (`cloudConsent.ts`) is not retried: it asks instead. */
+export function retriesAfter(e: unknown): boolean {
+  return !isCloudConsentError(e);
 }

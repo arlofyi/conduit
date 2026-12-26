@@ -15,6 +15,7 @@
 
 import { Marked } from "marked";
 import { enrichTables } from "./richTables";
+import { isRemoteImageSrc, parkRemoteImage } from "./remoteImage";
 
 /** Per-tag attribute whitelist. A tag's presence makes the tag itself allowed. */
 export const ALLOWED: Readonly<Record<string, readonly string[]>> = {
@@ -113,6 +114,9 @@ function filterAttrs(el: Element): void {
       el.removeAttribute(attr.name);
     }
   }
+  // A remote image waits for a click (`remoteImage.ts`). Parked after the allow-list pass,
+  // so its `data-remote-src` and `remote-image` class are never filtered away.
+  if (tag === "img" && isRemoteImageSrc(el.getAttribute("src") ?? "")) parkRemoteImage(el);
   if (tag === "input") {
     // Only GFM task-list checkboxes, always inert.
     el.setAttribute("type", "checkbox");

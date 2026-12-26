@@ -6,9 +6,8 @@ import { ChevronRightIcon, FileIcon, FolderIcon } from "../components/Icons";
 import { desktopOs, revealLabel } from "../platform";
 import { useStore } from "../store";
 import { useDocsStore } from "./docsStore";
-import { backlinks, buildTree, folderOf, renamedPath, type TreeNode } from "./vaultTree";
+import { DRAG_MIME, backlinks, buildTree, folderOf, renamedPath, type TreeNode } from "./vaultTree";
 
-const DRAG_MIME = "application/x-conduit-vault-path";
 
 type Menu = { x: number; y: number; node: TreeNode | null } | null;
 
@@ -96,10 +95,11 @@ export function VaultTree() {
     if (to !== null) await move(node.path, to);
   };
 
-  const newNote = async (folder: string | null) => {
+  const newNote = async (folder: string | null, canvas = false) => {
     try {
       const created = await invoke<string>("vault_create_note", {
         folder,
+        canvas,
         activeNote: useDocsStore.getState().openPath,
       });
       open(created);
@@ -233,6 +233,7 @@ export function VaultTree() {
           onMouseDown={(e) => e.stopPropagation()}
         >
           <button onClick={() => (setMenu(null), void newNote(targetFolder))}>New note</button>
+          <button onClick={() => (setMenu(null), void newNote(targetFolder, true))}>New canvas</button>
           <button onClick={() => (setMenu(null), void newFolder(targetFolder))}>New folder</button>
           {target && (
             <>

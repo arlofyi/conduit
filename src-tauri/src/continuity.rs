@@ -10,29 +10,41 @@ use tauri::Manager; // for app.path()
 pub fn continuity_asset_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     // Packaged: `bundle.resources` in tauri.conf.json is array-notation
     // (`"resources/continuity-plugin/**/*"`), which Tauri v2 stages by reconstructing the
-    // *original relative path* under $RESOURCE — i.e. `$RESOURCE/resources/continuity-plugin/...`,
-    // not `$RESOURCE/continuity-plugin/...`. See
-    // https://v2.tauri.app/develop/resources/#source-path-syntax ("array notation" vs. map
-    // notation with an explicit target). Try that shape first, then the flattened shape as a
-    // defensive fallback in case bundling behavior differs across Tauri versions/platforms.
-    for candidate in ["resources/continuity-plugin", "continuity-plugin"] {
-        if let Ok(p) = app
-            .path()
-            .resolve(candidate, tauri::path::BaseDirectory::Resource)
-        {
-            if p.join("mcp").join("launch.mjs").exists() {
-                return Some(strip_verbatim_prefix(p));
-            }
-        }
-    }
-    // Dev fallback: the source tree.
+    // *original relative path* under $RESOURCE (`$RESOURCE/resources/continuity-plugin/...`).
+    // The flattened shape is a defensive fallback in case bundling behaviour differs.
+    // https://v2.tauri.app/develop/resources/#source-path-syntax
+    let ok = |p: &std::path::Path| p.join("mcp").join("launch.mjs").exists();
+    let resolved = ["resources/continuity-plugin", "continuity-plugin"]
+        .into_iter()
+        .filter_map(|c| {
+            app.path()
+                .resolve(c, tauri::path::BaseDirectory::Resource)
+                .ok()
+        })
+        .find(|p| ok(p))
+        .map(strip_verbatim_prefix);
+    // Dev: the source tree.
     let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("resources")
         .join("continuity-plugin");
-    if dev.join("mcp").join("launch.mjs").exists() {
-        return Some(dev);
+    pick_plugin_dir(cfg!(debug_assertions), ok(&dev).then_some(dev), resolved)
+}
+
+/// Which copy of a bundled plugin a session gets. A debug build takes its own checkout's
+/// (`dev`) first: unbundled, Tauri's resource folder can resolve to the INSTALLED app's
+/// (`/usr/lib/Conduit/resources`), and a dev build's sessions then ran the installed
+/// version's skills (memory acceptance finding 10). A release build takes its resource
+/// folder first. Each falls back to the other. Pure.
+fn pick_plugin_dir(
+    debug: bool,
+    dev: Option<PathBuf>,
+    resolved: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if debug {
+        dev.or(resolved)
+    } else {
+        resolved.or(dev)
     }
-    None
 }
 
 /// One of Conduit's own bundled skill plugins (`conduit-plugin`, `conduit-machines-plugin`),
@@ -40,20 +52,23 @@ pub fn continuity_asset_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
 /// the directory is not there: a session then simply starts without the skill.
 pub fn bundled_plugin_dir(app: &tauri::AppHandle, name: &str) -> Option<PathBuf> {
     let has_manifest = |p: &std::path::Path| p.join(".claude-plugin").join("plugin.json").exists();
-    for candidate in [format!("resources/{name}"), name.to_string()] {
-        if let Ok(p) = app
-            .path()
-            .resolve(&candidate, tauri::path::BaseDirectory::Resource)
-        {
-            if has_manifest(&p) {
-                return Some(strip_verbatim_prefix(p));
-            }
-        }
-    }
+    let resolved = [format!("resources/{name}"), name.to_string()]
+        .into_iter()
+        .filter_map(|c| {
+            app.path()
+                .resolve(&c, tauri::path::BaseDirectory::Resource)
+                .ok()
+        })
+        .find(|p| has_manifest(p))
+        .map(strip_verbatim_prefix);
     let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("resources")
         .join(name);
-    has_manifest(&dev).then_some(dev)
+    pick_plugin_dir(
+        cfg!(debug_assertions),
+        has_manifest(&dev).then_some(dev),
+        resolved,
+    )
 }
 
 /// Strip Windows' extended-length (`\\?\`) prefix from a resolved path.
@@ -99,14 +114,22 @@ pub fn node_supports_sqlite(v: (u32, u32)) -> bool {
 }
 
 /// Continuity is enabled for a spawn iff: a board-enabled project, a real (non-shell) Claude
-/// session, and Node supports node:sqlite. Pure so it's unit-testable.
+/// session that is not private (`silo || local_only`), and Node supports node:sqlite. A
+/// private session never gets it: Continuity's database is shared by every session that
+/// loads it, so what a private session wrote there would be readable by the others. Pure so
+/// it's unit-testable.
 pub fn continuity_enabled(
     board_enabled: bool,
     is_claude: bool,
     shell_only: bool,
+    private: bool,
     node: Option<(u32, u32)>,
 ) -> bool {
-    board_enabled && is_claude && !shell_only && node.map(node_supports_sqlite).unwrap_or(false)
+    board_enabled
+        && is_claude
+        && !shell_only
+        && !private
+        && node.map(node_supports_sqlite).unwrap_or(false)
 }
 
 /// Run `node --version` and parse it; None if node is missing/unparseable. Scrubs
@@ -139,18 +162,51 @@ mod probe_tests {
     }
     #[test]
     fn continuity_gate() {
-        assert!(continuity_enabled(true, true, false, Some((22, 5))));
-        assert!(!continuity_enabled(false, true, false, Some((24, 0)))); // board off
-        assert!(!continuity_enabled(true, false, false, Some((24, 0)))); // not claude
-        assert!(!continuity_enabled(true, true, true, Some((24, 0)))); // shell
-        assert!(!continuity_enabled(true, true, false, None)); // node absent
-        assert!(!continuity_enabled(true, true, false, Some((22, 4)))); // node too old
+        assert!(continuity_enabled(true, true, false, false, Some((22, 5))));
+        assert!(!continuity_enabled(
+            false,
+            true,
+            false,
+            false,
+            Some((24, 0))
+        )); // board off
+        assert!(!continuity_enabled(
+            true,
+            false,
+            false,
+            false,
+            Some((24, 0))
+        )); // not claude
+        assert!(!continuity_enabled(true, true, true, false, Some((24, 0)))); // shell
+        assert!(!continuity_enabled(true, true, false, false, None)); // node absent
+        assert!(!continuity_enabled(true, true, false, false, Some((22, 4)))); // node too old
+    }
+    #[test]
+    fn continuity_is_off_for_a_private_session() {
+        assert!(!continuity_enabled(true, true, false, true, Some((24, 0))));
+        assert!(continuity_enabled(true, true, false, false, Some((24, 0))));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_debug_build_takes_its_own_checkouts_plugin_first() {
+        let dev = || {
+            Some(PathBuf::from(
+                "/checkout/src-tauri/resources/conduit-plugin",
+            ))
+        };
+        let installed = || Some(PathBuf::from("/usr/lib/Conduit/resources/conduit-plugin"));
+        assert_eq!(pick_plugin_dir(true, dev(), installed()), dev());
+        assert_eq!(pick_plugin_dir(false, dev(), installed()), installed());
+        assert_eq!(pick_plugin_dir(true, None, installed()), installed());
+        assert_eq!(pick_plugin_dir(false, dev(), None), dev());
+        assert_eq!(pick_plugin_dir(true, None, None), None);
+    }
+
     #[test]
     fn verbatim_prefix_is_stripped() {
         // The exact shape Tauri handed `--plugin-dir` on the installed Windows build.

@@ -177,7 +177,7 @@ pub struct Caller {
 pub fn caller_for(projects: &[crate::store::Project], session_id: &str) -> Option<Caller> {
     projects.iter().find_map(|p| {
         let s = p.sessions.iter().find(|s| s.id == session_id)?;
-        (!(s.silo || s.local_only)).then(|| Caller {
+        (!crate::store::is_private(s) && !s.isolated).then(|| Caller {
             session_id: s.id.clone(),
             project_id: p.id.clone(),
         })
@@ -1842,7 +1842,8 @@ mod tests {
             { "id": "p1", "name": "p", "path": "/p", "sessions": [
                 { "id": "open", "name": "a" },
                 { "id": "silo", "name": "b", "silo": true },
-                { "id": "local", "name": "c", "localOnly": true }
+                { "id": "local", "name": "c", "localOnly": true },
+                { "id": "iso", "name": "d", "isolated": true }
             ]}
         ]))
         .unwrap();
@@ -1856,6 +1857,7 @@ mod tests {
         assert_eq!(caller_for(&projects, "silo"), None);
         assert_eq!(caller_for(&projects, "local"), None);
         assert_eq!(caller_for(&projects, "nobody"), None);
+        assert_eq!(caller_for(&projects, "iso"), None, "isolated: no machines");
     }
 
     #[test]

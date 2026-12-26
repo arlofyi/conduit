@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { createChannelService } from "./chat/channelService";
-import { createVaultDocs } from "./conduit/vaultDocs";
+import { createVaultDocs, memoryCaller, readVaultEndpoint } from "./conduit/vaultDocs";
 import { setPromptsHost } from "./leads/prompts";
 import { createConversationBus } from "./chat/conversationBus";
 import { createDirectChatService } from "./chat/directChatService";
@@ -39,6 +39,7 @@ import { newToken, removeRuntimeFile, writeRuntimeFile } from "./runtimeFile";
 import { createSettings } from "./settings/settings";
 import { createSessionWatcher, type SessionWatcher } from "./sessions/sessionWatch";
 import { sessionEnv } from "./sessions/agents";
+import { onLedger } from "./conduit/ledgerMemory";
 import { createAgentMemory } from "./memory/agentMemory";
 import { extractorChat, ollamaEmbed } from "./memory/models";
 import { createScheduler } from "./schedules/scheduler";
@@ -152,14 +153,29 @@ async function main(): Promise<void> {
 
   const docs = createDocs({ db, bus });
 
-  const memory = createAgentMemory({
+  // Inside Conduit, hired agents' memory moves onto Conduit's ledger once Conduit has
+  // imported it (README: "Hired agents' memory").
+  const onConduitLedger = () => config.embedded && readVaultEndpoint(config.conduitDataDir)?.hiredMemory === "ledger";
+  const door = memoryCaller(config.conduitDataDir);
+  const ogmMemory = createAgentMemory({
     db,
     bus,
     dataDir: config.dataDir,
     chat: extractorChat(runtime),
     embed: ollamaEmbed(config.memory),
     embedModel: config.memory.embedModel,
+    elsewhere: config.embedded
+      ? {
+          on: onConduitLedger,
+          ingest: (agent, sources) => {
+            door(agent.id, "memory_ingest", { sources }).catch((error) =>
+              console.error(`[sidecar] ${agent.handle} did not remember an exchange:`, error),
+            );
+          },
+        }
+      : undefined,
   });
+  const memory = config.embedded ? onLedger(ogmMemory, door, onConduitLedger) : ogmMemory;
   const stopRemembering = memory.start();
 
   // Making it starts nothing; a browser only opens when a tool or a route asks, and

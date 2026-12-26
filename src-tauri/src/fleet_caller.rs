@@ -72,8 +72,16 @@ impl Caller {
 
 /// A session nothing outside Conduit's privacy rules may learn about.
 pub fn is_private(s: &Session) -> bool {
-    s.silo || s.local_only
+    crate::store::is_private(s)
 }
+
+/// What an isolated session may call (memory addendum 1.4): it hands back its result and
+/// reads nothing of the fleet. Its Conductor's messages reach it typed (`fleet_send`).
+pub const ISOLATED_ALLOWED: &[&str] = &["fleet_result"];
+
+/// Said to an isolated session that calls anything else.
+pub const ISOLATED_REFUSED: &str =
+    "isolated-session: an isolated session can only hand back its result";
 
 /// The caller's own project. For a Lead, private sessions are left out of `sessions`.
 pub fn snapshot(store: &Store, caller: &Caller) -> Option<FleetSnapshot> {
@@ -137,6 +145,13 @@ pub fn authorize(store: &Store, caller: &Caller, tool: &str) -> Result<(), Strin
                 .iter()
                 .find(|s| &s.id == id)
                 .ok_or("caller-not-found")?;
+            if me.isolated {
+                return if ISOLATED_ALLOWED.contains(&tool) {
+                    Ok(())
+                } else {
+                    Err(ISOLATED_REFUSED.into())
+                };
+            }
             match me.role {
                 SessionRole::Conductor => Ok(()),
                 SessionRole::Worker if WORKER_ALLOWED.contains(&tool) => Ok(()),
@@ -204,20 +219,24 @@ mod tests {
         let silo = add(&p1.id, "silo");
         let local = add(&p1.id, "local");
         add(&p2.id, "other");
-        store.set_session_trust(
-            &silo,
-            SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
-        store.set_session_trust(
-            &local,
-            SessionTrust {
-                local_only: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &silo,
+                SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .set_session_trust(
+                &local,
+                SessionTrust {
+                    local_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         World {
             store,
             p1: p1.id,

@@ -132,6 +132,14 @@ pub struct Session {
     /// the local-OpenCode feature; Phase 1 enforces "no cloud MCP" + remote-stream suppression.
     #[serde(default)]
     pub local_only: bool,
+    /// The reasons (`StartReason::wire`) the person said yes to when starting this private
+    /// session (`private_start_reasons`). A reason not in the list is asked again, so a yes
+    /// about the agent's own memory does not cover a later move to a cloud model. Strings,
+    /// not the enum, so an unknown value can never make `state.json` fail to parse.
+    /// Forgotten when the session is marked private again (`set_session_trust`). Absent when
+    /// empty, so an older build reads the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_consent: Vec<String>,
     /// Named collaboration channels this session belongs to. Reserved for the Phase 3 policy
     /// editor; not yet consulted by `can_read` / `can_inject`.
     #[serde(default)]
@@ -146,9 +154,6 @@ pub struct Session {
     /// concrete per-adapter model id by `agent::model_for_tier`.
     #[serde(default)]
     pub model_tier: Option<String>,
-    /// Seeded / "prefixed" memory injected at spawn as an appended system prompt. Phase 5.
-    #[serde(default)]
-    pub seed_memory: Option<String>,
     /// The ENDPOINT this session is on, as the agent's own provider slug
     /// (`custom:conduit-openrouter`, or a first-class name like `openrouter`).
     ///
@@ -223,6 +228,88 @@ pub struct Session {
     /// false so older state.json files stay byte-identical.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_teams: bool,
+    /// The session that started this one: a fleet worker's Conductor. Absent when there is
+    /// none (every session made by a person, and a worker a project Lead started). Skipped
+    /// when absent so a state.json without parents is what an older build writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    /// Isolated (memory addendum 1): the session reads nothing but its own work and what is
+    /// addressed to it. Independent of privacy, which says who may read IT. Never a
+    /// Conductor, always in its own worktree. Not containment: Conduit withholds its own
+    /// doors and Claude's file tools refuse the rest. Skipped when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
+    /// A Conductor that has started a private worker: its conversation holds what that worker
+    /// produced, so it may not be made shared again, even after the worker is gone
+    /// (addendum 1.3). Skipped when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept_private: bool,
+}
+
+/// Nothing outside Conduit's privacy rules may read this session: `silo || local_only`.
+pub fn is_private(s: &Session) -> bool {
+    s.silo || s.local_only
+}
+
+/// A private Conductor and a worker it started (addendum 1.3). Decided at the moment of the
+/// read: a Conductor that is not private right now has no group.
+pub fn in_private_group(reader: &Session, target: &Session) -> bool {
+    is_private(reader)
+        && reader.role == SessionRole::Conductor
+        && target.parent_session_id.as_deref() == Some(reader.id.as_str())
+}
+
+/// The one rule for a session reading another session's output (addendum 1.2): itself
+/// always; an isolated reader nothing else; a private Conductor its own workers; a private
+/// target nobody outside its group; otherwise the clearance ceiling under private mode.
+pub fn session_reads(private_mode: bool, reader: &Session, target: &Session) -> bool {
+    if reader.id == target.id {
+        return true;
+    }
+    if reader.isolated {
+        return false;
+    }
+    if in_private_group(reader, target) {
+        return true;
+    }
+    if is_private(target) {
+        return false;
+    }
+    !private_mode || can_read(reader, target)
+}
+
+/// `session_reads` for board records (results, notes, missions), which keep the clearance
+/// ceiling in both modes (`can_read`).
+pub fn session_reads_board(reader: &Session, target: &Session) -> bool {
+    session_reads(true, reader, target)
+}
+
+/// Refusals of a trust update (addendum 1; `src/isolation.ts` holds the same sentences).
+pub const ISOLATED_CONDUCTOR: &str = "A Conductor cannot be isolated: it must read its workers.";
+pub const ISOLATED_NEEDS_WORKTREE: &str =
+    "An isolated session needs its own worktree, and this one runs in the project folder.";
+pub const KEEPS_PRIVATE: &str = "This Conductor started private workers, and its conversation now holds what they produced, so it stays private.";
+
+/// The trust a new fleet worker starts with. A worker is never less private than the session
+/// that started it: with a parent it takes the parent's clearance, silo and local-only flags,
+/// so a private Conductor cannot hand private work to a shared worker. Without a parent (a
+/// Lead's worker) those stay at their defaults. The tier and effort are the caller's own.
+pub fn inherited_trust(
+    parent: Option<&Session>,
+    model_tier: Option<String>,
+    effort: Option<String>,
+) -> SessionTrust {
+    let mut trust = SessionTrust {
+        model_tier,
+        effort,
+        ..Default::default()
+    };
+    if let Some(p) = parent {
+        trust.clearance = p.clearance;
+        trust.silo = p.silo;
+        trust.local_only = p.local_only;
+    }
+    trust
 }
 
 /// Directed READ policy: may `caller` read `target`'s output? The single source of truth for
@@ -237,6 +324,20 @@ pub fn can_read(caller: &Session, target: &Session) -> bool {
         return false; // asymmetric: no readback of a siloed session, ever
     }
     caller.clearance >= target.clearance
+}
+
+/// May `caller` read `target`'s output, given whether private mode is on? A session may
+/// always read itself. A siloed target is never readable by anyone else, whatever
+/// `private_mode` says: "sensitive" means the same with private mode on or off. Private mode
+/// switches only the clearance ceiling (`can_read`).
+pub fn may_read_session(private_mode: bool, caller: &Session, target: &Session) -> bool {
+    if caller.id == target.id {
+        return true;
+    }
+    if target.silo {
+        return false;
+    }
+    !private_mode || can_read(caller, target)
 }
 
 /// Directed INJECT policy: may `caller` type into `target`? Phase 1 keeps the existing
@@ -263,9 +364,61 @@ pub struct SessionTrust {
     #[serde(default)]
     pub model_tier: Option<String>,
     #[serde(default)]
-    pub seed_memory: Option<String>,
-    #[serde(default)]
     pub effort: Option<String>,
+    /// None keeps the stored value: callers that know nothing of isolation (the phone, a
+    /// worker's inherited trust) never clear it.
+    #[serde(default)]
+    pub isolated: Option<bool>,
+}
+
+/// What a private session's start is refused with until the person says yes. The reasons
+/// travel separately (`session_start_reasons`); `src/cloudConsent.ts` holds the same text.
+pub const CLOUD_CONSENT_NEEDED: &str = "This private session needs your yes before it starts.";
+
+/// Why a private session asks before it starts.
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum StartReason {
+    /// Marked local only, but the agent has no local model here: its work goes to a cloud.
+    CloudModel,
+    /// The agent keeps a memory of its own that Conduit cannot switch off (memory spec 6.12).
+    OwnMemory,
+}
+
+impl StartReason {
+    /// The name stored in `Session::start_consent` (the same as its JSON spelling).
+    pub fn wire(self) -> &'static str {
+        match self {
+            StartReason::CloudModel => "cloudModel",
+            StartReason::OwnMemory => "ownMemory",
+        }
+    }
+}
+
+/// Why a private session (`silo || local_only`) must ask the person before it starts; empty
+/// when it may start. `local_endpoint` is whether the agent runs on a local endpoint
+/// Conduit configures (OpenCode and Hermes only).
+pub fn private_start_reasons(
+    agent: crate::agent::AgentId,
+    local_only: bool,
+    own_memory_off: bool,
+    consented: &[String],
+    local_endpoint: bool,
+) -> Vec<StartReason> {
+    use crate::agent::AgentId::*;
+    // A private or isolated session (`session_doors::Doors::ask_for_own_memory`).
+    if !own_memory_off {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if local_only && !(matches!(agent, OpenCode | Hermes) && local_endpoint) {
+        out.push(StartReason::CloudModel);
+    }
+    if matches!(agent, Hermes | Gemini | Antigravity | CommandCode) {
+        out.push(StartReason::OwnMemory);
+    }
+    out.retain(|r| !consented.iter().any(|c| c == r.wire()));
+    out
 }
 
 /// A hit from the local sensitivity scanner. Surfaced to the UI as an ASSIST for the manual
@@ -603,9 +756,10 @@ pub fn detect_account_agents(_config_dir: &str) -> Vec<AgentId> {
     vec![AgentId::Claude]
 }
 
-/// Opt-in trust-boundary settings (Feature 4). When `private_mode` is false the entire regime
-/// is inert: the `can_read` / `can_inject` gates are skipped and a session's silo / local_only
-/// flags have no effect, so OpenCode and every other agent behave like normal sessions.
+/// Opt-in trust-boundary settings (Feature 4). `private_mode` switches only the clearance
+/// ceiling (`may_read_session`): a session's silo and local_only flags apply whether it is on
+/// or off. A siloed session is never readable by another and never streams to a phone; a
+/// local-only session must run on a local endpoint.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TrustSettings {
@@ -665,7 +819,7 @@ pub const LOCAL_PRESETS: &[&str] = &["ollama", "lmstudio", "vllm", "llamacpp", "
 
 impl ProviderSettings {
     /// Whether this endpoint keeps inference on the machine. This is what a `local_only`
-    /// session under private mode checks — NOT `enabled`, and NOT `pin_local`, which only
+    /// session checks (private mode or not) — NOT `enabled`, and NOT `pin_local`, which only
     /// says "don't fall back elsewhere" and is equally true of a cloud aggregator.
     pub fn is_local(&self) -> bool {
         LOCAL_PRESETS.contains(&self.preset.as_str())
@@ -1968,6 +2122,25 @@ impl Store {
             .and_then(|s| s.provider.clone())
     }
 
+    /// Record which session started this one (`Session::parent_session_id`).
+    pub fn set_session_parent(&self, session_id: &str, parent_id: &str) {
+        {
+            let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(s) = projects
+                .iter_mut()
+                .flat_map(|p| &mut p.sessions)
+                .find(|s| s.id == session_id)
+            else {
+                return;
+            };
+            if s.parent_session_id.as_deref() == Some(parent_id) {
+                return;
+            }
+            s.parent_session_id = Some(parent_id.to_string());
+        }
+        self.persist();
+    }
+
     pub fn set_session_model(&self, session_id: &str, model: Option<String>) {
         {
             let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
@@ -2872,21 +3045,163 @@ impl Store {
 
     /// Apply a trust update to one session (the "mark sensitive" action; later, the policy
     /// editor). Overwrites the session's clearance / silo / local_only / channels / tier / seed.
-    pub fn set_session_trust(&self, session_id: &str, trust: SessionTrust) {
+    pub fn set_session_trust(&self, session_id: &str, trust: SessionTrust) -> Result<(), String> {
         let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
-        for p in projects.iter_mut() {
-            if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
-                s.clearance = trust.clearance;
-                s.silo = trust.silo;
-                s.local_only = trust.local_only;
-                s.channels = trust.channels;
-                s.model_tier = trust.model_tier;
-                s.seed_memory = trust.seed_memory;
-                s.effort = trust.effort;
-                break;
+        // A private group (addendum 1.3) keeps its Conductor private however it formed: by
+        // fleet_spawn (`kept_private`), by hand, or in a state.json older than the flag.
+        let (has_private_child, private_parent) = {
+            let all = || projects.iter().flat_map(|p| &p.sessions);
+            let parent = all()
+                .find(|x| x.id == session_id)
+                .and_then(|m| m.parent_session_id.clone());
+            (
+                all().any(|x| x.parent_session_id.as_deref() == Some(session_id) && is_private(x)),
+                parent.filter(|pid| {
+                    all().any(|x| &x.id == pid && is_private(x) && x.role == SessionRole::Conductor)
+                }),
+            )
+        };
+        let Some(s) = projects
+            .iter_mut()
+            .flat_map(|p| p.sessions.iter_mut())
+            .find(|s| s.id == session_id)
+        else {
+            return Ok(());
+        };
+        let isolated = trust.isolated.unwrap_or(s.isolated);
+        if isolated && !s.isolated {
+            if s.role == SessionRole::Conductor {
+                return Err(ISOLATED_CONDUCTOR.into());
+            }
+            if !s.use_worktree {
+                return Err(ISOLATED_NEEDS_WORKTREE.into());
+            }
+        }
+        let private_after = trust.silo || trust.local_only;
+        if !private_after && is_private(s) && (s.kept_private || has_private_child) {
+            return Err(KEEPS_PRIVATE.into());
+        }
+        // The group forms now: remember it, so it outlives a worker's mark or the worker.
+        if private_after && s.role == SessionRole::Conductor && has_private_child {
+            s.kept_private = true;
+        }
+        let was_private = is_private(s);
+        if (!was_private && private_after) || (!s.isolated && isolated) {
+            s.start_consent.clear();
+        }
+        s.clearance = trust.clearance;
+        s.silo = trust.silo;
+        s.local_only = trust.local_only;
+        s.channels = trust.channels;
+        s.model_tier = trust.model_tier;
+        s.effort = trust.effort;
+        s.isolated = isolated;
+        // A worker made private under a private Conductor joins its group.
+        if let Some(pid) = private_parent.filter(|_| private_after) {
+            if let Some(parent) = projects
+                .iter_mut()
+                .flat_map(|p| p.sessions.iter_mut())
+                .find(|x| x.id == pid)
+            {
+                parent.kept_private = true;
             }
         }
         self.save(&projects);
+        Ok(())
+    }
+
+    /// What `session_doors` decides a session's doors from. Unknown: a shared session.
+    pub fn door_input(&self, session_id: &str) -> crate::session_doors::DoorInput {
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        projects
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .find(|s| s.id == session_id)
+            .map(|s| crate::session_doors::DoorInput {
+                private: is_private(s),
+                isolated: s.isolated,
+                has_worktree: s.use_worktree,
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn is_session_isolated(&self, session_id: &str) -> bool {
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        projects
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .any(|s| s.id == session_id && s.isolated)
+    }
+
+    /// A Conductor started a private worker: it stays private from now on (addendum 1.3).
+    pub fn mark_kept_private(&self, session_id: &str) {
+        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = projects
+            .iter_mut()
+            .flat_map(|p| p.sessions.iter_mut())
+            .find(|s| s.id == session_id && !s.kept_private)
+        {
+            s.kept_private = true;
+            self.save(&projects);
+        }
+    }
+
+    /// The sessions `reader_id` started that it may read now (`session_reads_board`), each
+    /// with whether it is private (its memory is then its sealed compartment).
+    pub fn readable_children(&self, reader_id: &str) -> Vec<(String, bool)> {
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(p) = projects
+            .iter()
+            .find(|p| p.sessions.iter().any(|s| s.id == reader_id))
+        else {
+            return Vec::new();
+        };
+        let Some(reader) = p.sessions.iter().find(|s| s.id == reader_id) else {
+            return Vec::new();
+        };
+        p.sessions
+            .iter()
+            .filter(|s| s.id != reader_id)
+            .filter(|s| s.parent_session_id.as_deref() == Some(reader_id))
+            .filter(|s| session_reads_board(reader, s))
+            .map(|s| (s.id.clone(), is_private(s)))
+            .collect()
+    }
+
+    /// What the memory work record needs about a session (`memory_record::SessionFacts`), or
+    /// None for an unknown id. Private is `silo || local_only`.
+    pub fn memory_facts(&self, session_id: &str) -> Option<crate::memory_record::SessionFacts> {
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        projects.iter().find_map(|p| {
+            let s = p.sessions.iter().find(|s| s.id == session_id)?;
+            let dir_of = |x: &Session| {
+                x.worktree_path
+                    .clone()
+                    .filter(|w| !w.is_empty())
+                    .unwrap_or_else(|| p.path.clone())
+            };
+            let private = s.silo || s.local_only;
+            let private_shares_checkout = !private
+                && p.sessions
+                    .iter()
+                    .any(|o| o.id != s.id && (o.silo || o.local_only) && dir_of(o) == dir_of(s));
+            Some(crate::memory_record::SessionFacts {
+                session_id: s.id.clone(),
+                project_id: p.id.clone(),
+                project_path: p.path.clone(),
+                worktree: s.worktree_path.clone().filter(|w| !w.is_empty()),
+                agent: serde_json::to_value(s.agent)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default(),
+                private,
+                isolated: s.isolated,
+                transcript: None,
+                conversation_id: None,
+                parent_session: s.parent_session_id.clone(),
+                private_shares_checkout,
+            })
+        })
     }
 
     /// Whether a session is siloed. Read by the spawner to suppress its remote (bridge) stream.
@@ -2901,8 +3216,36 @@ impl Store {
             .unwrap_or(false)
     }
 
-    /// Whether a session is marked local-only (trust boundaries). Under private mode this makes the
+    /// Whether a session is marked local-only (trust boundaries). With private mode on or off this makes the
     /// OpenCode spawner pin the injected local provider as the ONLY enabled provider.
+    /// The reasons the person allowed this private session to start for (`start_consent`).
+    pub fn session_start_consent(&self, session_id: &str) -> Vec<String> {
+        self.projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .find(|s| s.id == session_id)
+            .map(|s| s.start_consent.clone())
+            .unwrap_or_default()
+    }
+
+    /// Add the person's yes to `reasons` for this session.
+    pub fn add_session_start_consent(&self, session_id: &str, reasons: &[StartReason]) {
+        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        for p in projects.iter_mut() {
+            if let Some(s) = p.sessions.iter_mut().find(|s| s.id == session_id) {
+                for r in reasons {
+                    if !s.start_consent.iter().any(|c| c == r.wire()) {
+                        s.start_consent.push(r.wire().to_string());
+                    }
+                }
+                break;
+            }
+        }
+        self.save(&projects);
+    }
+
     pub fn is_session_local_only(&self, session_id: &str) -> bool {
         self.projects
             .lock()
@@ -3426,13 +3769,15 @@ mod tests {
         let moved = mk(&a.id, "mover");
         let stays = mk(&a.id, "stays");
         let already = mk(&b.id, "already there");
-        store.set_session_trust(
-            &moved.id,
-            SessionTrust {
-                channels: vec!["team".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &moved.id,
+                SessionTrust {
+                    channels: vec!["team".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
 
         assert_eq!(store.move_session(&moved.id, &b.id), Some(a.id.clone()));
 
@@ -3739,6 +4084,103 @@ mod tests {
         let json = r#"{"id":"x","name":"n","useWorktree":false}"#;
         let s: Session = serde_json::from_str(json).unwrap();
         assert_eq!(s.agent, crate::agent::AgentId::Claude);
+    }
+
+    #[test]
+    fn start_reasons_follow_the_agent_and_the_endpoint() {
+        use crate::agent::AgentId::*;
+        use StartReason::*;
+        let none: &[String] = &[];
+        let cloud = ["cloudModel".to_string()];
+        assert_eq!(
+            private_start_reasons(Claude, true, true, none, false),
+            vec![CloudModel]
+        );
+        assert!(private_start_reasons(Claude, false, false, none, false).is_empty());
+        assert!(private_start_reasons(Claude, true, true, &cloud, false).is_empty());
+        assert!(private_start_reasons(OpenCode, true, true, none, true).is_empty());
+        assert_eq!(
+            private_start_reasons(OpenCode, true, true, none, false),
+            vec![CloudModel]
+        );
+        assert_eq!(
+            private_start_reasons(Hermes, true, true, none, true),
+            vec![OwnMemory]
+        );
+        assert_eq!(
+            private_start_reasons(Hermes, false, true, none, false),
+            vec![OwnMemory]
+        );
+        assert_eq!(
+            private_start_reasons(Codex, true, true, none, true),
+            vec![CloudModel]
+        );
+        assert_eq!(
+            private_start_reasons(Gemini, true, true, none, false),
+            vec![CloudModel, OwnMemory]
+        );
+        assert_eq!(
+            private_start_reasons(Gemini, true, true, &cloud, false),
+            vec![OwnMemory]
+        );
+    }
+
+    #[test]
+    fn marking_a_session_private_again_forgets_its_consent() {
+        let dir = temp_dir("consent");
+        let store = Store::for_test(&dir);
+        let p = store.add_project("/tmp/p".into(), None);
+        let s = store
+            .add_session(
+                &p.id,
+                "s".into(),
+                false,
+                crate::agent::AgentId::Claude,
+                SessionRole::Worker,
+            )
+            .unwrap();
+        let private = SessionTrust {
+            local_only: true,
+            silo: true,
+            ..Default::default()
+        };
+        store.set_session_trust(&s.id, private.clone()).unwrap();
+        store.add_session_start_consent(&s.id, &[StartReason::CloudModel]);
+        store.set_session_trust(&s.id, private.clone()).unwrap();
+        assert_eq!(store.session_start_consent(&s.id), vec!["cloudModel"]);
+        store
+            .set_session_trust(&s.id, SessionTrust::default())
+            .unwrap();
+        store.set_session_trust(&s.id, private).unwrap();
+        assert!(store.session_start_consent(&s.id).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_consent_round_trips_and_is_absent_when_empty() {
+        let json = r#"{"id":"x","name":"n","useWorktree":false}"#;
+        let mut s: Session = serde_json::from_str(json).unwrap();
+        assert!(!serde_json::to_string(&s).unwrap().contains("startConsent"));
+        s.start_consent = vec!["cloudModel".into(), "somethingNew".into()];
+        let out = serde_json::to_string(&s).unwrap();
+        assert!(
+            out.contains("\"startConsent\":[\"cloudModel\",\"somethingNew\"]"),
+            "{out}"
+        );
+        let back: Session = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            back.start_consent.len(),
+            2,
+            "an unknown reason still parses"
+        );
+    }
+
+    #[test]
+    fn a_state_file_with_seed_memory_still_loads_and_no_longer_writes_it() {
+        let json = r#"{"id":"x","name":"n","useWorktree":false,"seedMemory":"remember this"}"#;
+        let s: Session = serde_json::from_str(json).unwrap();
+        let out = serde_json::to_string(&s).unwrap();
+        assert!(!out.contains("seedMemory"), "{out}");
     }
 
     #[test]
@@ -4331,6 +4773,55 @@ mod tests {
     }
 
     #[test]
+    fn memory_facts_name_the_project_folder_and_privacy() {
+        let dir = temp_dir("memory_facts");
+        let store = Store::for_test(&dir);
+        let p = store.add_project("/repo".into(), None);
+        let s = store
+            .add_session(
+                &p.id,
+                "a".into(),
+                false,
+                AgentId::Claude,
+                SessionRole::Worker,
+            )
+            .unwrap();
+        let f = store.memory_facts(&s.id).unwrap();
+        assert_eq!(f.project_id, p.id);
+        assert_eq!(f.project_path, "/repo");
+        assert_eq!(f.agent, "claude");
+        assert!(!f.private);
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    local_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(store.memory_facts(&s.id).unwrap().private);
+        assert!(store.memory_facts("nobody").is_none());
+        // A shared session in the folder a private session also runs in knows it.
+        let other = store
+            .add_session(
+                &p.id,
+                "b".into(),
+                false,
+                AgentId::Claude,
+                SessionRole::Worker,
+            )
+            .unwrap();
+        assert!(
+            store
+                .memory_facts(&other.id)
+                .unwrap()
+                .private_shares_checkout
+        );
+        assert!(!store.memory_facts(&s.id).unwrap().private_shares_checkout);
+    }
+
+    #[test]
     fn silo_is_never_readable_by_others_but_reads_others() {
         let conductor = mk("c");
         let mut opencode = mk("oc");
@@ -4357,6 +4848,29 @@ mod tests {
     }
 
     #[test]
+    fn a_siloed_session_is_unreadable_with_private_mode_off() {
+        let a = mk("a");
+        let silo = Session {
+            silo: true,
+            ..mk("s")
+        };
+        assert!(!may_read_session(false, &a, &silo));
+        assert!(may_read_session(false, &silo, &silo));
+        assert!(!may_read_session(true, &a, &silo));
+    }
+
+    #[test]
+    fn clearance_applies_only_under_private_mode() {
+        let low = mk("l");
+        let high = Session {
+            clearance: Clearance::Confidential,
+            ..mk("h")
+        };
+        assert!(may_read_session(false, &low, &high));
+        assert!(!may_read_session(true, &low, &high));
+    }
+
+    #[test]
     fn can_inject_blocks_only_self() {
         let a = mk("a");
         let b = mk("b");
@@ -4368,6 +4882,43 @@ mod tests {
     fn clearance_orders_low_to_high() {
         assert!(Clearance::Public < Clearance::Internal);
         assert!(Clearance::Internal < Clearance::Confidential);
+    }
+
+    #[test]
+    fn a_worker_inherits_its_parents_privacy() {
+        let parent = Session {
+            silo: true,
+            local_only: true,
+            clearance: Clearance::Confidential,
+            ..mk("p")
+        };
+        let t = inherited_trust(Some(&parent), Some("cheap".into()), None);
+        assert!(t.silo && t.local_only);
+        assert_eq!(t.clearance, Clearance::Confidential);
+        assert_eq!(t.model_tier.as_deref(), Some("cheap"));
+    }
+
+    #[test]
+    fn a_worker_with_no_parent_session_gets_defaults() {
+        let t = inherited_trust(None, None, None);
+        assert!(!t.silo && !t.local_only);
+        assert_eq!(t.clearance, Clearance::Public);
+    }
+
+    #[test]
+    fn a_session_without_a_parent_writes_no_parent_key_and_old_state_loads() {
+        const OLD_SESSION_JSON: &str = r#"{"id":"x","name":"n","useWorktree":false}"#;
+        let s: Session = serde_json::from_str(OLD_SESSION_JSON).unwrap();
+        assert!(s.parent_session_id.is_none());
+        assert!(!serde_json::to_string(&s)
+            .unwrap()
+            .contains("parentSessionId"));
+        let child = Session {
+            parent_session_id: Some("p".into()),
+            ..mk("c")
+        };
+        let back: Session = serde_json::from_str(&serde_json::to_string(&child).unwrap()).unwrap();
+        assert_eq!(back.parent_session_id.as_deref(), Some("p"));
     }
 
     #[test]
@@ -4409,6 +4960,236 @@ mod tests {
             .all(|h| h.kind != "api-key"));
     }
 
+    fn sess(id: &str) -> Session {
+        Session {
+            id: id.into(),
+            name: id.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_build_that_knows_nothing_of_isolation_still_reads_the_file() {
+        // `main` (d980430) has neither field; serde ignores keys it does not know as long as
+        // the structs never refuse unknown keys, a serde attribute this source must never gain.
+        let src = include_str!("store.rs");
+        let needle = ["deny", "unknown", "fields"].join("_");
+        assert!(!src.contains(&needle));
+        let mut s = sess("a");
+        s.isolated = true;
+        s.kept_private = true;
+        let mut v = serde_json::to_value(&s).unwrap();
+        v["someFutureField"] = serde_json::json!(true);
+        let back: Session = serde_json::from_value(v).unwrap();
+        assert!(back.isolated);
+        let t: SessionTrust =
+            serde_json::from_value(serde_json::json!({"silo": true, "isolated": true})).unwrap();
+        assert_eq!(t.isolated, Some(true));
+        let old: SessionTrust = serde_json::from_value(serde_json::json!({"silo": true})).unwrap();
+        assert_eq!(old.isolated, None, "an older caller keeps the stored value");
+    }
+
+    #[test]
+    fn a_conductor_stays_private_however_its_group_formed() {
+        let dir = temp_dir("group3b");
+        let store = Store::for_test(&dir);
+        let p = store.add_project("/repo".into(), store.active_profile());
+        let add = |n: &str, role| {
+            store
+                .add_session(&p.id, n.into(), true, crate::agent::AgentId::Claude, role)
+                .unwrap()
+        };
+        let c = add("c", SessionRole::Conductor);
+        let w = add("w", SessionRole::Worker);
+        store.set_session_parent(&w.id, &c.id);
+        let private = SessionTrust {
+            silo: true,
+            ..Default::default()
+        };
+        // Worker marked by hand first, then the Conductor.
+        store.set_session_trust(&w.id, private.clone()).unwrap();
+        store.set_session_trust(&c.id, private.clone()).unwrap();
+        assert_eq!(
+            store.set_session_trust(&c.id, SessionTrust::default()),
+            Err(KEEPS_PRIVATE.to_string())
+        );
+        // The group formed, so it outlives the worker's privacy.
+        store
+            .set_session_trust(&w.id, SessionTrust::default())
+            .unwrap();
+        assert_eq!(
+            store.set_session_trust(&c.id, SessionTrust::default()),
+            Err(KEEPS_PRIVATE.to_string())
+        );
+        // An older state.json: a private Conductor and a private worker, no flag at all.
+        let c2 = add("c2", SessionRole::Worker);
+        {
+            let mut projects = store.projects.lock().unwrap();
+            for s in projects.iter_mut().flat_map(|p| p.sessions.iter_mut()) {
+                if s.id == c2.id {
+                    s.role = SessionRole::Conductor;
+                    s.silo = true;
+                }
+                if s.id == w.id {
+                    s.parent_session_id = Some(c2.id.clone());
+                    s.silo = true;
+                }
+            }
+        }
+        assert_eq!(
+            store.set_session_trust(&c2.id, SessionTrust::default()),
+            Err(KEEPS_PRIVATE.to_string())
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn isolated_is_absent_when_off_and_round_trips_when_on() {
+        let old: Session =
+            serde_json::from_value(serde_json::json!({"id": "a", "name": "a"})).unwrap();
+        assert!(!old.isolated && !old.kept_private);
+        let v = serde_json::to_value(sess("a")).unwrap();
+        assert!(
+            v.get("isolated").is_none() && v.get("keptPrivate").is_none(),
+            "{v}"
+        );
+        let mut s = sess("a");
+        s.isolated = true;
+        s.kept_private = true;
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["isolated"], true);
+        assert_eq!(v["keptPrivate"], true);
+        let back: Session = serde_json::from_value(v).unwrap();
+        assert!(back.isolated && back.kept_private);
+    }
+
+    #[test]
+    fn the_session_read_rule_follows_the_addendum() {
+        let mut conductor = sess("c");
+        conductor.role = SessionRole::Conductor;
+        conductor.silo = true;
+        let mut worker = sess("w");
+        worker.silo = true;
+        worker.parent_session_id = Some("c".into());
+        let mut sibling = sess("w2");
+        sibling.silo = true;
+        sibling.parent_session_id = Some("c".into());
+        let mut stranger = sess("x");
+        stranger.local_only = true;
+        let shared = sess("s");
+        let mut shared_child = sess("sc");
+        shared_child.parent_session_id = Some("c".into());
+        for pm in [false, true] {
+            assert!(session_reads(pm, &conductor, &worker), "private group");
+            assert!(session_reads_board(&conductor, &worker));
+            assert!(!session_reads(pm, &conductor, &stranger), "not its worker");
+            assert!(
+                !session_reads(pm, &worker, &sibling),
+                "workers do not read each other"
+            );
+            assert!(
+                !session_reads(pm, &worker, &conductor),
+                "a worker does not read its Conductor"
+            );
+            assert!(
+                !session_reads(pm, &shared, &worker),
+                "shared never reads private"
+            );
+            assert!(
+                !session_reads(pm, &shared, &stranger),
+                "local only is private"
+            );
+            assert!(
+                session_reads(pm, &conductor, &shared_child),
+                "a private session reads shared"
+            );
+            assert!(session_reads(pm, &worker, &worker), "itself");
+            // A shared Conductor does not read its private worker.
+            let mut shared_conductor = conductor.clone();
+            shared_conductor.silo = false;
+            assert!(!session_reads(pm, &shared_conductor, &worker));
+            assert!(!session_reads_board(&shared_conductor, &worker));
+            // Private but not a Conductor: no group.
+            let mut private_worker_role = conductor.clone();
+            private_worker_role.role = SessionRole::Worker;
+            assert!(!session_reads(pm, &private_worker_role, &worker));
+            // An isolated reader reads nothing but itself.
+            let mut iso = shared.clone();
+            iso.isolated = true;
+            assert!(!session_reads(pm, &iso, &shared_child));
+            assert!(!session_reads_board(&iso, &shared_child));
+            assert!(session_reads(pm, &iso, &iso));
+        }
+    }
+
+    #[test]
+    fn trust_updates_refuse_what_the_addendum_forbids_and_keep_the_store() {
+        let dir = temp_dir("trust3b");
+        let store = Store::for_test(&dir);
+        let p = store.add_project("/repo".into(), store.active_profile());
+        let add = |name: &str, wt: bool, role: SessionRole| {
+            store
+                .add_session(&p.id, name.into(), wt, crate::agent::AgentId::Claude, role)
+                .unwrap()
+        };
+        let c = add("c", false, SessionRole::Conductor);
+        let iso = |on| SessionTrust {
+            isolated: Some(on),
+            ..Default::default()
+        };
+        assert_eq!(
+            store.set_session_trust(&c.id, iso(true)),
+            Err(ISOLATED_CONDUCTOR.to_string())
+        );
+        let plain = add("plain", false, SessionRole::Worker);
+        assert_eq!(
+            store.set_session_trust(&plain.id, iso(true)),
+            Err(ISOLATED_NEEDS_WORKTREE.to_string())
+        );
+        let wt = add("wt", true, SessionRole::Worker);
+        store.set_session_trust(&wt.id, iso(true)).unwrap();
+        assert!(store.is_session_isolated(&wt.id));
+        // None keeps it.
+        store
+            .set_session_trust(
+                &wt.id,
+                SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(store.is_session_isolated(&wt.id));
+        // A Conductor that started a private worker stays private.
+        let private = SessionTrust {
+            silo: true,
+            ..Default::default()
+        };
+        store.set_session_trust(&c.id, private.clone()).unwrap();
+        store.mark_kept_private(&c.id);
+        assert_eq!(
+            store.set_session_trust(&c.id, SessionTrust::default()),
+            Err(KEEPS_PRIVATE.to_string())
+        );
+        assert!(store.is_session_siloed(&c.id), "unchanged");
+        store.set_session_trust(&c.id, private).unwrap();
+        // Readable children: a private Conductor reads its private worker.
+        let w = add("w", true, SessionRole::Worker);
+        store.set_session_parent(&w.id, &c.id);
+        store
+            .set_session_trust(
+                &w.id,
+                SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(store.readable_children(&c.id), vec![(w.id.clone(), true)]);
+        assert!(store.readable_children(&w.id).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn set_session_trust_marks_sensitive_and_persists_private_mode() {
         let dir = temp_dir("trust");
@@ -4428,16 +5209,18 @@ mod tests {
             )
             .unwrap();
         assert!(!store.is_session_siloed(&s.id));
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                clearance: Clearance::Confidential,
-                silo: true,
-                local_only: true,
-                channels: vec!["collab".into()],
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    clearance: Clearance::Confidential,
+                    silo: true,
+                    local_only: true,
+                    channels: vec!["collab".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         assert!(store.is_session_siloed(&s.id));
         assert!(store.is_session_local_only(&s.id));
         assert!(!store.is_session_local_only("missing"));

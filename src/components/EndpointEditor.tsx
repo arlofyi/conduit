@@ -433,7 +433,7 @@ export function EndpointEditor({
           {sessionLocalOnly && !allowedForLocalOnly(endpoint) ? (
             <Notice tone="error">
               This session is marked local-only, but {def?.label ?? "this endpoint"} is not local
-              inference. Under private mode its routing is dropped and the session runs on{" "}
+              inference, so its routing is dropped and the session runs on{" "}
               {meta.label}'s own configuration.
             </Notice>
           ) : null}

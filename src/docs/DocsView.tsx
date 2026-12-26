@@ -7,6 +7,9 @@ import { QuickSwitcher } from "./QuickSwitcher";
 import type { VaultDiff } from "./types";
 import { VaultGate } from "./VaultGate";
 import { VaultSidebar } from "./VaultSidebar";
+import { WhatChanged } from "./WhatChanged";
+import { docsScreen } from "./docsScreen";
+import { VaultPicker } from "./VaultPicker";
 import "./docs.css";
 
 /**
@@ -21,6 +24,7 @@ export function DocsView() {
   const status = useDocsStore((s) => s.status);
   const error = useDocsStore((s) => s.error);
   const [switcher, setSwitcher] = useState(false);
+  const whatChanged = useDocsStore((s) => s.whatChanged);
 
   useEffect(() => {
     const docs = useDocsStore.getState();
@@ -34,6 +38,11 @@ export function DocsView() {
     const unlistenStatus = listen("vault-status", () => {
       void useDocsStore.getState().load();
     });
+    // The "What changed" count follows every agent write. (The toast for one is App.tsx's.)
+    void docs.loadChanges();
+    const unlistenWrote = listen("docs-agent-wrote", () => {
+      void useDocsStore.getState().loadChanges();
+    });
     // An agent changing a note is told by App.tsx (`docs-agent-wrote`), which is mounted on
     // every page: an agent mostly writes while the person is somewhere else. Not here too,
     // or it would be said twice. The open note follows through `vault-changed`.
@@ -46,6 +55,7 @@ export function DocsView() {
       window.removeEventListener("focus", onFocus);
       void unlisten.then((off) => off());
       void unlistenStatus.then((off) => off());
+      void unlistenWrote.then((off) => off());
     };
   }, []);
 
@@ -64,6 +74,15 @@ export function DocsView() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [attached]);
 
+  const screen = docsScreen(status?.state ?? null, whatChanged);
+  // What changed stands on its own when there is no vault to show beside it.
+  if (screen === "changes" && status?.state !== "attached") {
+    return (
+      <div className="docs-view">
+        <WhatChanged />
+      </div>
+    );
+  }
   if (status === null) {
     return (
       <div className="global-view docs-gate">
@@ -71,12 +90,28 @@ export function DocsView() {
       </div>
     );
   }
-  if (status.state !== "attached") return <VaultGate status={status} />;
+  if (status.state !== "attached") {
+    return (
+      <div className="docs-gate-with-memory">
+        <VaultGate status={status} />
+        <div className="docs-gate-memory">
+          <button className="docs-btn" onClick={() => useDocsStore.getState().setWhatChanged(true)}>
+            What changed in memory
+          </button>
+          <VaultPicker vaultName="Open a memory folder" />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="docs-view">
       <VaultSidebar vaultName={status.name} />
-      <NotePane />
+      {/* The notes stay mounted under "What changed": one editor per tab, never remounted. */}
+      <div className={whatChanged ? "docs-notes-hidden" : "docs-notes"}>
+        <NotePane />
+      </div>
+      {whatChanged && <WhatChanged />}
       {switcher && <QuickSwitcher onClose={() => setSwitcher(false)} />}
     </div>
   );

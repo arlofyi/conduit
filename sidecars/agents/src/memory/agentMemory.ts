@@ -36,7 +36,7 @@ export interface AgentMemory {
   /** What the agent's memory holds on a question, in words for the agent. */
   recall(agent: Project, question: string, asOf?: string): Promise<string>;
   /** Everything claimed about a subject over time, in words for the agent. */
-  history(agent: Project, subject: string): string;
+  history(agent: Project, subject: string): string | Promise<string>;
   /** What it holds true now, for the app. */
   view(agent: Project): Promise<AgentMemoryResponse>;
   /** Marks a claim as wrong, in your name. It stays on record as once believed. */
@@ -54,6 +54,11 @@ interface Deps {
   chat: ReturnType<typeof extractorChat>;
   embed: ReturnType<typeof ollamaEmbed>;
   embedModel: string;
+  /**
+   * Conduit only (`CONDUIT_EMBEDDED=1`): while `on()` says so, an exchange is handed to
+   * Conduit's ledger instead of being read into Open Graph Memory (`conduit/ledgerMemory.ts`).
+   */
+  elsewhere?: { on: () => boolean; ingest: (agent: Project, sources: (Source & { where: string })[]) => void };
 }
 
 /** How far back in a conversation an exchange can reach: what was said since the agent last spoke, up to this many messages. */
@@ -70,7 +75,7 @@ const EXCERPT_CHARS = 220;
 /** How the person is named in what is read, since the extractor needs a name and a claim cannot say "you". */
 const PERSON = "The owner";
 
-export function createAgentMemory({ db, bus, dataDir, chat, embed, embedModel }: Deps): AgentMemory {
+export function createAgentMemory({ db, bus, dataDir, chat, embed, embedModel, elsewhere }: Deps): AgentMemory {
   const memory: GraphMemory = createGraphMemory({ path: join(dataDir, "memory.db"), chat, embed, model: EXTRACTOR_MODEL, embedModel });
 
   /** Answers gathered during the reply an agent is writing, by agent id. */
@@ -119,6 +124,10 @@ export function createAgentMemory({ db, bus, dataDir, chat, embed, embedModel }:
   function read(agent: Project, reply: Message): void {
     const sources = exchangeOf(agent, reply);
     if (sources.length === 0) return;
+    if (elsewhere?.on()) {
+      elsewhere.ingest(agent, sources.map((source) => ({ ...source, where: whereOf(source) })));
+      return;
+    }
 
     reading = reading
       .then(() => memory.ingest(agent.id, sources))

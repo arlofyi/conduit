@@ -48,6 +48,13 @@ pub fn matches(scope: &str, id: &str, supplied: Option<&str>) -> bool {
     !id.is_empty() && supplied.is_some_and(|k| same_key(k, &key(scope, id)))
 }
 
+/// Whether `s` has the shape of a key `key` makes: 64 lowercase hex digits.
+pub fn looks_like_key(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn secret() -> &'static str {
     static SECRET: OnceLock<String> = OnceLock::new();
     SECRET.get_or_init(|| {

@@ -186,13 +186,16 @@ export interface Session {
   silo?: boolean;
   /** Must run against a local model and receive no cloud MCP (siloed sensitive-data agent). */
   localOnly?: boolean;
+  /** Reads nothing but its own work (memory addendum 1; `src/isolation.ts`). Absent = off. */
+  isolated?: boolean;
+  /** A Conductor that started private workers: it stays private. */
+  keptPrivate?: boolean;
   channels?: string[];
   /** A CONCRETE model id pinned for this session, as chosen by a route or by hand. Takes
    *  precedence over `modelTier`. Only acted on for agents whose `supportsModelFlags` is
    *  true, and only at the next spawn. */
   model?: string | null;
   modelTier?: string | null;
-  seedMemory?: string | null;
   effort?: string | null;
   /** The endpoint this session was switched to, as the agent's own provider slug. Absent =
    *  follow the agent's active endpoint, which is every session never switched. */
@@ -202,6 +205,9 @@ export interface Session {
   /** User stopped this session's processes without deleting it (persisted). Its terminal
    *  stays mounted and keeps its scrollback; starting it resumes the conversation. */
   stopped?: boolean;
+  /** The person allowed this private session to start although its agent uses a cloud model
+   *  or keeps its own memory (`cloudConsent.ts`). Rust owns it; mirrored here. */
+  cloudConsent?: boolean;
   /** The agent's last persisted activity (running | needsInput | done | idle), written by
    *  the Rust hook listener on every change. Decides what resumes at launch. */
   agentState?: string | null;
@@ -242,8 +248,9 @@ export interface SessionTrust {
   localOnly: boolean;
   channels: string[];
   modelTier?: string | null;
-  seedMemory?: string | null;
   effort?: string | null;
+  /** Absent or null keeps the stored value (Rust's `SessionTrust.isolated`). */
+  isolated?: boolean | null;
 }
 
 /** A local sensitivity-scanner hit (offline; assists the manual "mark sensitive" decision). */
@@ -1865,6 +1872,8 @@ interface AppState {
   parkedSessions: Record<string, true>;
   /** Sessions the launch rule starts by itself (their agent was mid-task at exit). */
   launchResume: Record<string, true>;
+  /** Private sessions whose start waits for the person's yes, oldest first (`cloudConsent.ts`). */
+  cloudConsentAsks: { projectId: string; sessionId: string }[];
   /** Session ids that existed at launch. Anything else was created this run. */
   launchSessionIds: Record<string, true>;
   unparkSession: (sessionId: string) => void;
@@ -2154,7 +2163,7 @@ interface AppState {
 
   addProject: (path: string) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
-  addSession: (projectId: string, opts?: { name?: string; useWorktree?: boolean; worktreeSlug?: string | null; prompt?: string | null; agent?: AgentId; role?: SessionRole; account?: string | null; mcpServers?: string[] | null; agentTeams?: boolean; model?: string | null; provider?: string | null; effort?: string | null; sensitive?: boolean }) => Promise<void>;
+  addSession: (projectId: string, opts?: { name?: string; useWorktree?: boolean; worktreeSlug?: string | null; prompt?: string | null; agent?: AgentId; role?: SessionRole; account?: string | null; mcpServers?: string[] | null; agentTeams?: boolean; model?: string | null; provider?: string | null; effort?: string | null; sensitive?: boolean; isolated?: boolean }) => Promise<void>;
   renameSession: (projectId: string, sessionId: string, name: string) => Promise<void>;
   /** Rename a project's display label only (not the directory on disk). */
   renameProject: (projectId: string, name: string) => Promise<void>;
@@ -2176,6 +2185,13 @@ interface AppState {
   /** An agent asked for this session to start (`session_start`, app_mcp.rs). Starts it
    *  wherever it lives, without moving the selection or focus. */
   requestSessionStart: (projectId: string, sessionId: string) => Promise<void>;
+  /** Rust refused this session's start until the person says yes: mirror its `stopped` and
+   *  ask (once per session in the queue). */
+  holdForCloudConsent: (sessionId: string) => void;
+  /** The person's yes: Rust keeps it, then the session starts where it sits. */
+  allowCloudAndStart: (sessionId: string) => Promise<void>;
+  /** "Not now": the session stays stopped and is asked about again when next started. */
+  dismissCloudConsent: (sessionId: string) => void;
   /** An agent moved a session to another project (`session_move`). Rust already moved the
    *  record; this brings layouts and the board into line. */
   sessionMoved: (sessionId: string, toProjectId: string) => Promise<void>;
@@ -2785,6 +2801,7 @@ export const useStore = create<AppState>((set, get) => {
     sessionLifecycle: readSessionLifecycle(),
     parkedSessions: {},
     launchResume: {},
+    cloudConsentAsks: [],
     launchSessionIds: {},
     announceAsIde: readAnnounceAsIde(),
     hiddenDiffs: {},
@@ -3450,12 +3467,18 @@ export const useStore = create<AppState>((set, get) => {
     setSessionTrust: async (sessionId, trust) => {
       // A failed write must not show as applied: "sensitive" that Rust never stored would
       // read as protected here while phones and other agents could still see the session.
-      const ok = await invoke("set_session_trust", { sessionId, trust }).then(
-        () => true,
-        () => false,
+      // Rust's refusals are sentences for a person (an isolated Conductor, isolation without
+      // a worktree, a Conductor that must stay private): show them as written.
+      const err = await invoke("set_session_trust", { sessionId, trust }).then(
+        () => null,
+        (e: unknown) => e,
       );
-      if (!ok) {
-        get().pushToast("That could not be saved. The session's marks are unchanged.", "error");
+      if (err !== null) {
+        reportError("error", err, "set_session_trust");
+        get().pushToast(
+          `${sayFailure("save that", err)} The session's marks are unchanged.`,
+          "error",
+        );
         return;
       }
       set((s) => ({
@@ -3470,7 +3493,7 @@ export const useStore = create<AppState>((set, get) => {
                   localOnly: trust.localOnly,
                   channels: trust.channels,
                   modelTier: trust.modelTier ?? undefined,
-                  seedMemory: trust.seedMemory ?? undefined,
+                  isolated: trust.isolated ?? x.isolated,
                 }
               : x,
           ),
@@ -3938,18 +3961,40 @@ export const useStore = create<AppState>((set, get) => {
         );
         if (ok) session.effort = effort;
       }
-      if (opts?.sensitive) {
-        const trust = sensitiveTrust(session.effort ?? null);
+      if (opts?.sensitive || opts?.isolated) {
+        const trust = {
+          ...(opts?.sensitive
+            ? sensitiveTrust(session.effort ?? null)
+            : {
+                clearance: "public" as Clearance,
+                silo: false,
+                localOnly: false,
+                channels: [],
+                modelTier: null,
+                effort: session.effort ?? null,
+              }),
+          isolated: opts?.isolated ? true : null,
+        };
         const ok = await invoke("set_session_trust", { sessionId: session.id, trust }).then(
           () => true,
           () => false,
         );
         if (ok) {
-          Object.assign(session, { clearance: trust.clearance, silo: true, localOnly: true });
+          Object.assign(session, {
+            clearance: trust.clearance,
+            silo: trust.silo,
+            localOnly: trust.localOnly,
+            isolated: !!opts?.isolated,
+          });
         } else {
-          // Never start a session the person asked to be private as an ordinary one.
+          // Never start a session the person asked to be private or isolated as an ordinary one.
           await invoke("remove_session", { projectId, sessionId: session.id }).catch(() => {});
-          get().pushToast("The session could not be marked sensitive, so it was not started.", "error");
+          get().pushToast(
+            opts?.isolated
+              ? "The session could not be isolated, so it was not started."
+              : "The session could not be marked sensitive, so it was not started.",
+            "error",
+          );
           return;
         }
       }
@@ -4119,6 +4164,45 @@ export const useStore = create<AppState>((set, get) => {
       set((s) => ({ launchResume: { ...s.launchResume, [sessionId]: true } }));
       get().unparkSession(sessionId);
       await get().startSession(projectId, sessionId);
+    },
+
+    holdForCloudConsent: (sessionId) => {
+      const project = get().projects.find((p) => p.sessions.some((x) => x.id === sessionId));
+      if (!project) return;
+      set((s) => ({
+        projects: s.projects.map((p) =>
+          p.id === project.id
+            ? {
+                ...p,
+                sessions: p.sessions.map((x) =>
+                  x.id === sessionId ? { ...x, stopped: true } : x,
+                ),
+              }
+            : p,
+        ),
+        cloudConsentAsks: s.cloudConsentAsks.some((a) => a.sessionId === sessionId)
+          ? s.cloudConsentAsks
+          : [...s.cloudConsentAsks, { projectId: project.id, sessionId }],
+      }));
+    },
+
+    allowCloudAndStart: async (sessionId) => {
+      const ask = get().cloudConsentAsks.find((a) => a.sessionId === sessionId);
+      await invoke("session_allow_cloud", { sessionId });
+      set((s) => ({
+        cloudConsentAsks: s.cloudConsentAsks.filter((a) => a.sessionId !== sessionId),
+        projects: s.projects.map((p) => ({
+          ...p,
+          sessions: p.sessions.map((x) => (x.id === sessionId ? { ...x, cloudConsent: true } : x)),
+        })),
+      }));
+      if (ask) await get().requestSessionStart(ask.projectId, sessionId);
+    },
+
+    dismissCloudConsent: (sessionId) => {
+      set((s) => ({
+        cloudConsentAsks: s.cloudConsentAsks.filter((a) => a.sessionId !== sessionId),
+      }));
     },
 
     sessionMoved: async (sessionId, toProjectId) => {

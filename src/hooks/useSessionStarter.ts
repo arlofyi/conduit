@@ -8,6 +8,7 @@ import {
   newlyStopped,
   removedIds,
   MAX_START_ATTEMPTS,
+  retriesAfter,
   START_RETRY_MS,
 } from "../sessionStart";
 import { ensureSpawned } from "../sessionSpawn";
@@ -116,6 +117,13 @@ export function useSessionStarter(): void {
             else attempts.delete(id);
           })
           .catch((e) => {
+            // A private session waiting for the person's yes is not a failure to retry: it
+            // is stopped now, and the window asks (`cloudConsent.ts`).
+            if (!retriesAfter(e)) {
+              attempts.delete(id);
+              useStore.getState().holdForCloudConsent(id);
+              return;
+            }
             // Only session id and error text are logged: the first failure and the give-up.
             if (n === 1) reportError("error", e, `session-start:${id}`);
             if (n >= MAX_START_ATTEMPTS) {

@@ -355,7 +355,7 @@ struct PtySession {
     size: Arc<(AtomicU16, AtomicU16)>,
     /// Recent raw output, for the Conductor's `fleet_peek`.
     output: Arc<RingBuffer>,
-    /// Feature 4 silo: when true (a siloed session under private mode), output is NOT fanned
+    /// Feature 4 silo: when true (a siloed session, private mode or not), output is NOT fanned
     /// out to remote (mobile-bridge) subscribers and new subscriptions are refused. Kept as an
     /// atomic so marking a *running* session sensitive can cut its remote stream immediately.
     suppress_remote: Arc<AtomicBool>,
@@ -651,6 +651,13 @@ impl PtyManager {
         account_config_dir: Option<String>,
         agent: crate::agent::AgentId,
         suppress_remote: bool,
+        // Switch off the agent's own shared memory: a private or an isolated session
+        // (`session_doors::Doors::own_memory_off`; see `private_session_env`). Not privacy:
+        // the phone and the work record decide that elsewhere.
+        own_memory_off: bool,
+        // The session gets the docs server (memory stage 3). Codex takes it through `-c`
+        // overrides and its key through the environment (`codex_memory_overrides`).
+        memory_docs: bool,
         opencode: Option<crate::agent::OpenCodeSpawnConfig>,
         // Hermes: the per-session managed-config overlay (status hooks, and the endpoint
         // block when provider routing is on). None = spawn untouched.
@@ -707,6 +714,16 @@ impl PtyManager {
             .map_err(|e| format!("openpty: {e}"))?;
 
         let adapter = crate::agent::adapter_for(agent);
+        // Codex's memory overrides (memory stage 3): the docs server, and its own memories
+        // off for a private session. Empty for every other agent.
+        let codex_config = if agent == crate::agent::AgentId::Codex && !shell_only {
+            let url = memory_docs
+                .then(|| crate::docs_mcp::session_url_without_key(&session_id))
+                .flatten();
+            crate::agent::codex_memory_overrides(url.as_deref(), own_memory_off)
+        } else {
+            Vec::new()
+        };
 
         // The prompt rides a file, never the command line (see `write_prompt_file_in`). A
         // spawn without one clears any file a spawn that never ran its script left behind,
@@ -759,6 +776,7 @@ impl PtyManager {
                     resume_token.as_deref(),
                     strict_mcp,
                     &denied_mcp,
+                    &codex_config,
                 );
                 // Never pass `inner` itself: a quoted argument inside it does not survive
                 // cmd's re-parse (see `write_spawn_script`). Route through a generated
@@ -810,6 +828,20 @@ impl PtyManager {
                 // an unsalted cwd-hash label.
                 session_env.extend(continuity_env(&session_id, plugin_dir.is_some()));
                 session_env.extend(self.preference_env(agent));
+                session_env.extend(private_session_env(agent, own_memory_off));
+                // Secrets and per-session config: a 0600 file the script sources, never the
+                // command line (which `ps` shows) and never the tmux server's environment.
+                let secrets = agent_secret_env(
+                    agent,
+                    memory_docs,
+                    &session_id,
+                    opencode.as_ref(),
+                    hermes.as_ref(),
+                );
+                let warm = self
+                    .persistence_active()
+                    .is_some_and(|tmux| crate::tmux::has_session(tmux, &session_id));
+                let source = env_delivery(&secrets, warm, |env| write_env_file(&session_id, env));
                 let script = build_script(
                     adapter.as_ref(),
                     &session_id,
@@ -831,12 +863,13 @@ impl PtyManager {
                     strict_mcp,
                     &denied_mcp,
                     ide_port,
+                    &codex_config,
                 );
                 // The fallback PATH rides the same line, so an agent that detection found in
                 // `~/.local/bin` (or nvm, bun...) also starts when the login shell's own
                 // PATH lacks that folder.
                 format!(
-                    "{}{}{}{script}",
+                    "{}{}{}{source}{script}",
                     crate::agent::posix_path_fallback(),
                     sudo_path_export(),
                     env_export_prefix(&session_env)
@@ -894,10 +927,14 @@ impl PtyManager {
         if !shell_only {
             cmd.env("CONDUIT_SESSION_ID", &session_id);
             cmd.env("CONDUIT_HOOK_PORT", hook_port.to_string());
-            cmd.env(
-                "CONDUIT_HOOK_KEY",
-                crate::url_key::key(crate::url_key::HOOK, &session_id),
-            );
+            // Under tmux the env file carries the key: a value set on the tmux client stays in
+            // the server's environment for every later session.
+            if !tmux_wrapped {
+                cmd.env(
+                    "CONDUIT_HOOK_KEY",
+                    crate::url_key::key(crate::url_key::HOOK, &session_id),
+                );
+            }
             // IDE announce. On Windows this is the real delivery path (no tmux). On
             // POSIX it only reaches the tmux CLIENT — the copy that matters rides
             // build_script's export line — but setting it here too keeps the direct
@@ -928,6 +965,19 @@ impl PtyManager {
             for (k, v) in self.preference_env(agent) {
                 cmd.env(k, v);
             }
+            // Never under tmux: see `private_client_env`. Windows has no tmux, so this is
+            // what reaches the agent there.
+            for (k, v) in private_client_env(agent, own_memory_off, tmux_wrapped)
+                .into_iter()
+                .chain(memory_client_env(
+                    agent,
+                    memory_docs,
+                    &session_id,
+                    tmux_wrapped,
+                ))
+            {
+                cmd.env(k, v);
+            }
             if adapter.id() == crate::agent::AgentId::Codex {
                 cmd.env(
                     "CONDUIT_CODEX_HOOK_RELAY",
@@ -939,8 +989,11 @@ impl PtyManager {
             // Route OpenCode to the configured local/self-hosted provider:
             // an inline config env var that outranks the user's opencode.json files, plus
             // the endpoint key in its own env var (referenced from the config as
-            // {env:CONDUIT_OC_APIKEY}). Env-only by design — never written to disk.
-            if let Some(oc) = &opencode {
+            // {env:CONDUIT_OC_APIKEY}). Never in a config file; under tmux the values ride the
+            // session's env file, which the script removes once it has read it.
+            // Under tmux the env file carries these (`agent_secret_env`); a value set on the
+            // tmux client would stay on the server for every later session.
+            if let Some(oc) = opencode.as_ref().filter(|_| !tmux_wrapped) {
                 cmd.env("OPENCODE_CONFIG_CONTENT", &oc.config_json);
                 if let Some(key) = &oc.api_key {
                     cmd.env("CONDUIT_OC_APIKEY", key);
@@ -952,8 +1005,8 @@ impl PtyManager {
             // routing is on, the endpoint) without writing a byte to the user's Hermes
             // home. Keys are never written into that file -- every one of them rides in an
             // environment variable the file merely NAMES, so the secret lives in this
-            // process env and nowhere on disk.
-            if let Some(h) = &hermes {
+            // process env (under tmux: the session's env file, removed once read).
+            if let Some(h) = hermes.as_ref().filter(|_| !tmux_wrapped) {
                 cmd.env(crate::hermes::MANAGED_DIR_ENV, &h.managed_dir);
                 // The ACTIVE endpoint's key goes in the PROVIDER's own variable name, not a
                 // Conduit-private one: Hermes' startup credential gate only reads the
@@ -1746,6 +1799,22 @@ pub(crate) fn transcript_exists(session_id: &str, projects_dir: &Path) -> bool {
         .any(|entry| entry.path().join(&file).exists())
 }
 
+/// `facts` with its Claude transcript filled in from the store (memory stage 4's mirror).
+/// Only for a Claude session; never from anything a hook body says.
+pub(crate) fn with_transcript(
+    store: &crate::store::Store,
+    mut facts: crate::memory_record::SessionFacts,
+) -> crate::memory_record::SessionFacts {
+    if facts.agent == "claude" {
+        let conversation = store.claude_conversation_id(&facts.session_id);
+        facts.transcript = session_projects_dir(store, &facts.session_id)
+            .and_then(|dir| transcript_path(&conversation, &dir))
+            .map(|p| p.to_string_lossy().into_owned());
+        facts.conversation_id = Some(conversation);
+    }
+    facts
+}
+
 /// Path to `<session_id>.jsonl` under whichever project-slug dir holds it. None if absent.
 pub(crate) fn transcript_path(session_id: &str, projects_dir: &Path) -> Option<PathBuf> {
     let file = format!("{session_id}.jsonl");
@@ -1979,7 +2048,7 @@ pub(crate) fn cmd_caret_escape(s: &str) -> String {
 ///
 /// One file per session id, overwritten on each cold spawn, so the set is bounded by the
 /// session count rather than growing per launch (same convention as
-/// `fleet::write_persona_file`). Returns None on any I/O failure; the caller then falls
+/// `fleet::write_prompt_file`). Returns None on any I/O failure; the caller then falls
 /// back to the inline command, which is still correct for a quote-free invocation.
 #[cfg(windows)]
 fn write_spawn_script(session_id: &str, invocation: &str) -> Option<String> {
@@ -2000,7 +2069,7 @@ fn prompt_file_path_in(dir: &Path, session_id: &str) -> PathBuf {
 /// The prompt goes through a file because it can be 64 KB (`conduit --prompt-file`), and
 /// inlined into the spawn command -- twice, once per `||` branch -- it overruns cmd.exe's
 /// 8191-char line limit, tmux's command size and Linux's 128 KB per-argument cap. Same
-/// fix, same reason, as the Conductor persona (`fleet::write_persona_file`).
+/// fix, same reason, as the Conductor persona (`fleet::write_prompt_file`).
 ///
 /// The old file is removed first so the 0600 mode applies even when one was left behind
 /// with looser permissions. Returns None on any I/O failure; the caller then inlines the
@@ -2206,6 +2275,8 @@ fn build_script(
     // tmux server boundary — `cmd.env` reaches the tmux CLIENT, and the server keeps
     // its own environment for every session after the one that started it.
     ide_port: Option<u16>,
+    // Codex's memory `-c` overrides (`agent::codex_memory_overrides`); Codex only.
+    codex_config: &[String],
 ) -> String {
     let mut flags = String::new();
     if adapter.id() == crate::agent::AgentId::Codex {
@@ -2213,6 +2284,9 @@ fn build_script(
             for config in crate::hooks::codex_hook_overrides(&profile.rows) {
                 flags.push_str(&format!(" -c {}", shell_quote(&config)));
             }
+        }
+        for config in codex_config {
+            flags.push_str(&format!(" -c {}", shell_quote(config)));
         }
     }
     if let Some(name) = worktree {
@@ -2250,7 +2324,7 @@ fn build_script(
     for dir in extra_plugin_dirs {
         flags.push_str(&format!(" --plugin-dir {}", shell_quote(dir)));
     }
-    // File, not inline text: see `fleet::write_persona_file` for the Windows
+    // File, not inline text: see `fleet::write_prompt_file` for the Windows
     // command-line-length reason. `flags` is duplicated by build_invocation's `||`
     // fallback, so keeping the persona out of it is what stays under cmd.exe's 8191 limit.
     if let Some(path) = system_prompt_file {
@@ -2299,10 +2373,9 @@ fn build_script(
         )
     };
     format!(
-        "export CONDUIT_SESSION_ID={sid} CONDUIT_HOOK_PORT={port} CONDUIT_HOOK_KEY={key} CONDUIT_HOOK_ENDPOINT={endpoint}{relay}{ide}; cd {dir} && {invocation}; exec {shell} -i -l",
-        // The session's proof to the hook server that a post is its own (`hooks.rs`,
-        // `hook_post_admitted`). Hex, so it needs no quoting.
-        key = crate::url_key::key(crate::url_key::HOOK, session_id),
+        "export CONDUIT_SESSION_ID={sid} CONDUIT_HOOK_PORT={port} CONDUIT_HOOK_ENDPOINT={endpoint}{relay}{ide}; cd {dir} && {invocation}; exec {shell} -i -l",
+        // The hook key is NOT here: this line is visible in `ps` to every account. It rides
+        // the session's env file (`agent_secret_env`).
         sid = shell_quote(session_id),
         port = port,
         // The hook command SOURCES this file before posting, and the file's port wins over
@@ -2376,6 +2449,170 @@ fn env_export_prefix(env: &[(String, String)]) -> String {
     }
 }
 
+/// Env for a private (silo or local-only) session. Claude keeps "auto memory" per
+/// repository (`~/.claude/projects/<project>/memory/`), shared by every session in that
+/// repository and its worktrees, so a private Claude session runs with it off. The switch is
+/// Claude Code's own ("To disable auto memory via environment variable, set
+/// CLAUDE_CODE_DISABLE_AUTO_MEMORY=1."). Other agents: nothing measured yet (stage 3).
+/// Shared by the POSIX export line (the tmux boundary) and `cmd.env` (Windows).
+fn private_session_env(agent: crate::agent::AgentId, private: bool) -> Vec<(String, String)> {
+    if private && agent == crate::agent::AgentId::Claude {
+        vec![(
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(),
+            "1".to_string(),
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Per-session values that must reach the agent but not the command line or the tmux
+/// server (memory stage 3): the hook key (every agent), the docs key (Codex), OpenCode's config and endpoint key, and
+/// Hermes' overlay folder and keys. On POSIX they ride a 0600 file the script sources
+/// (`write_env_file`); `cmd.env` carries them only where there is no tmux server to keep
+/// one session's values for every later one.
+#[cfg_attr(windows, allow(dead_code))]
+fn agent_secret_env(
+    agent: crate::agent::AgentId,
+    docs: bool,
+    session_id: &str,
+    opencode: Option<&crate::agent::OpenCodeSpawnConfig>,
+    hermes: Option<&crate::hermes::HermesSpawnConfig>,
+) -> Vec<(String, String)> {
+    // The session's proof to the hook server that a post is its own (`hooks.rs`,
+    // `hook_post_admitted`). Never on the command line (memory acceptance finding 2).
+    let mut env = vec![(
+        "CONDUIT_HOOK_KEY".to_string(),
+        crate::url_key::key(crate::url_key::HOOK, session_id),
+    )];
+    env.extend(memory_env(agent, docs, session_id));
+    if let Some(oc) = opencode {
+        env.push(("OPENCODE_CONFIG_CONTENT".into(), oc.config_json.clone()));
+        if let Some(key) = &oc.api_key {
+            env.push(("CONDUIT_OC_APIKEY".into(), key.clone()));
+        }
+    }
+    if let Some(h) = hermes {
+        env.push((
+            crate::hermes::MANAGED_DIR_ENV.into(),
+            h.managed_dir.to_string_lossy().into_owned(),
+        ));
+        env.extend(h.api_key.iter().cloned());
+        env.extend(h.pool_keys.iter().cloned());
+    }
+    env
+}
+
+/// Write `env` as `export K='v'` lines into `<dir>/session-env-<id>.sh`, 0600. None when there
+/// is nothing to write or the write failed. Keys that are not plain names are dropped, as on
+/// the export line.
+#[cfg_attr(windows, allow(dead_code))]
+fn write_env_file_in(
+    dir: &Path,
+    session_id: &str,
+    env: &[(String, String)],
+) -> Option<std::path::PathBuf> {
+    let text: String = env
+        .iter()
+        .filter(|(k, _)| {
+            !k.is_empty()
+                && !k.starts_with(|c: char| c.is_ascii_digit())
+                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .map(|(k, v)| format!("export {k}={}\n", shell_quote(v)))
+        .collect();
+    if text.is_empty() {
+        return None;
+    }
+    let path = dir.join(format!("session-env-{session_id}.sh"));
+    crate::machines::write_private(&path, text.as_bytes(), 0o600).ok()?;
+    Some(path)
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn write_env_file(session_id: &str, env: &[(String, String)]) -> Option<std::path::PathBuf> {
+    write_env_file_in(&crate::store::data_dir(), session_id, env)
+}
+
+/// How `secrets` reach the session's script: the line that sources their file, or nothing.
+/// Nothing on a warm attach (tmux ignores the script, so nothing would read or remove the
+/// file) and nothing when the file cannot be written: the values are then left out rather
+/// than put on a command line every process can list.
+#[cfg_attr(windows, allow(dead_code))]
+fn env_delivery(
+    secrets: &[(String, String)],
+    warm: bool,
+    write: impl FnOnce(&[(String, String)]) -> Option<std::path::PathBuf>,
+) -> String {
+    if secrets.is_empty() || warm {
+        return String::new();
+    }
+    match write(secrets) {
+        Some(path) => source_line(&path),
+        None => {
+            crate::diag::warn(
+                "spawn",
+                "the session's env file could not be written; its hook key, endpoint settings and memory key are left out",
+            );
+            String::new()
+        }
+    }
+}
+
+/// The script's first words: read the session's env file, then remove it, so a provider key
+/// sits on disk only between the write and the shell's start (an attach to a live tmux
+/// session runs no script; `session_files` sweeps what is left).
+#[cfg_attr(windows, allow(dead_code))]
+fn source_line(path: &Path) -> String {
+    let p = shell_quote(&path.to_string_lossy());
+    format!(". {p}; rm -f {p}; ")
+}
+
+/// The docs server's key for a Codex session that gets the server (memory stage 3): Codex
+/// sends it as a bearer header (`agent::codex_memory_overrides`), so it is never in argv.
+/// Rides the export line on POSIX; `cmd.env` only when not under tmux (`memory_client_env`).
+fn memory_env(agent: crate::agent::AgentId, docs: bool, session_id: &str) -> Vec<(String, String)> {
+    if docs && agent == crate::agent::AgentId::Codex {
+        vec![(
+            crate::agent::CODEX_DOCS_KEY_ENV.to_string(),
+            crate::docs_mcp::session_key(session_id),
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
+/// `memory_env` for `cmd.env`: nothing under tmux, whose server would keep one session's key
+/// for every later session (the same reason as `private_client_env`).
+fn memory_client_env(
+    agent: crate::agent::AgentId,
+    docs: bool,
+    session_id: &str,
+    tmux_wrapped: bool,
+) -> Vec<(String, String)> {
+    if tmux_wrapped {
+        Vec::new()
+    } else {
+        memory_env(agent, docs, session_id)
+    }
+}
+
+/// `private_session_env` for `cmd.env`, which is the tmux CLIENT's environment when the
+/// spawn is wrapped. A tmux server keeps the environment of the client that started it, so
+/// a private session that happened to start the server would switch auto memory off for
+/// every later session on it. Under tmux the export line carries the switch; nothing here.
+fn private_client_env(
+    agent: crate::agent::AgentId,
+    private: bool,
+    tmux_wrapped: bool,
+) -> Vec<(String, String)> {
+    if tmux_wrapped {
+        Vec::new()
+    } else {
+        private_session_env(agent, private)
+    }
+}
+
 /// Continuity identity env for a spawn: empty unless continuity is on. Shared by the POSIX
 /// export line (the only channel that crosses the tmux server) and unit tests.
 #[cfg_attr(windows, allow(dead_code))]
@@ -2416,6 +2653,8 @@ fn build_script_win(
     strict_mcp: bool,
     // Servers the session may not call; see `spawn`. Claude only: the flag is its own.
     denied_mcp: &[String],
+    // Codex's memory `-c` overrides (`agent::codex_memory_overrides`); Codex only.
+    codex_config: &[String],
 ) -> String {
     let mut flags = String::new();
     if adapter.id() == crate::agent::AgentId::Codex {
@@ -2423,6 +2662,9 @@ fn build_script_win(
             for config in crate::hooks::codex_hook_overrides(&profile.rows) {
                 flags.push_str(&format!(" -c {}", quote_arg(&config)));
             }
+        }
+        for config in codex_config {
+            flags.push_str(&format!(" -c {}", quote_arg(config)));
         }
     }
     if let Some(name) = worktree {
@@ -2454,7 +2696,7 @@ fn build_script_win(
         flags.push_str(&format!(" --plugin-dir {}", quote_arg(dir)));
     }
     // File, not inline text -- this is the actual fix for the Windows "command line is too
-    // long" Conductor failure (see `fleet::write_persona_file`): the ~5 KB persona must not
+    // long" Conductor failure (see `fleet::write_prompt_file`): the ~5 KB persona must not
     // ride on the cmd.exe command line, doubly so because build_invocation repeats `flags`.
     if let Some(path) = system_prompt_file {
         flags.push_str(&format!(" --append-system-prompt-file {}", quote_arg(path)));
@@ -2488,6 +2730,213 @@ mod tests {
     // `super::*` brings in `fs`, `Path`, and `PathBuf` from the file's top-level
     // imports (same pattern as the hooks.rs test module).
     use super::*;
+
+    #[test]
+    fn only_a_private_claude_session_turns_auto_memory_off() {
+        use crate::agent::AgentId;
+        let on = private_session_env(AgentId::Claude, true);
+        assert_eq!(
+            on,
+            vec![(
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(),
+                "1".to_string()
+            )]
+        );
+        assert!(private_session_env(AgentId::Claude, false).is_empty());
+        assert!(private_session_env(AgentId::Codex, true).is_empty());
+    }
+
+    #[test]
+    fn codex_gets_its_docs_key_in_the_environment_and_never_under_tmux_on_the_client() {
+        use crate::agent::AgentId;
+        let env = memory_env(AgentId::Codex, true, "s1");
+        assert_eq!(
+            env,
+            vec![(
+                crate::agent::CODEX_DOCS_KEY_ENV.to_string(),
+                crate::docs_mcp::session_key("s1")
+            )]
+        );
+        assert!(memory_env(AgentId::Codex, false, "s1").is_empty());
+        assert!(memory_env(AgentId::Claude, true, "s1").is_empty());
+        assert!(memory_client_env(AgentId::Codex, true, "s1", true).is_empty());
+        assert_eq!(memory_client_env(AgentId::Codex, true, "s1", false), env);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn codex_script_carries_the_memory_overrides_and_no_key() {
+        let overrides = crate::agent::codex_memory_overrides(
+            Some("http://127.0.0.1:8444/mcp?session=sid-1"),
+            true,
+        );
+        let script = build_script(
+            &*crate::agent::adapter_for(crate::agent::AgentId::Codex),
+            "sid-1",
+            8423,
+            "/repo",
+            "/bin/sh",
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            &[],
+            None,
+            &overrides,
+        );
+        assert!(
+            script.contains(
+                " -c 'mcp_servers.conduit-docs.url=http://127.0.0.1:8444/mcp?session=sid-1'"
+            ),
+            "{script}"
+        );
+        assert!(script.contains(" -c 'features.memories=false'"), "{script}");
+        let docs_key = crate::docs_mcp::session_key("sid-1");
+        assert!(!script.contains(&docs_key), "{script}");
+        // Another agent ignores them.
+        let claude = build_script(
+            &*crate::agent::adapter_for(crate::agent::AgentId::Claude),
+            "sid-1",
+            8423,
+            "/repo",
+            "/bin/sh",
+            None,
+            None,
+            None,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            &[],
+            None,
+            &overrides,
+        );
+        assert!(!claude.contains("mcp_servers"), "{claude}");
+    }
+
+    #[test]
+    fn agent_secrets_name_opencode_and_hermes_and_the_docs_key() {
+        use crate::agent::AgentId;
+        let oc = crate::agent::OpenCodeSpawnConfig {
+            config_json: "{\"mcp\":{}}".into(),
+            api_key: Some("sk-oc".into()),
+        };
+        let h = crate::hermes::HermesSpawnConfig {
+            managed_dir: std::path::PathBuf::from("/d/hermes/s1"),
+            api_key: Some(("OPENROUTER_API_KEY".into(), "sk-or".into())),
+            pool_keys: vec![("CONDUIT_HERMES_KEY_X".into(), "sk-x".into())],
+        };
+        let env = agent_secret_env(AgentId::Codex, true, "s1", Some(&oc), Some(&h));
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "CONDUIT_HOOK_KEY",
+                crate::agent::CODEX_DOCS_KEY_ENV,
+                "OPENCODE_CONFIG_CONTENT",
+                "CONDUIT_OC_APIKEY",
+                crate::hermes::MANAGED_DIR_ENV,
+                "OPENROUTER_API_KEY",
+                "CONDUIT_HERMES_KEY_X",
+            ]
+        );
+        // Every agent session gets its hook key here, and only here.
+        assert_eq!(
+            agent_secret_env(AgentId::Claude, false, "s1", None, None),
+            vec![(
+                "CONDUIT_HOOK_KEY".to_string(),
+                crate::url_key::key(crate::url_key::HOOK, "s1")
+            )]
+        );
+    }
+
+    #[test]
+    fn a_warm_attach_writes_no_env_file_and_a_failed_write_puts_nothing_on_the_line() {
+        let secrets = vec![("CONDUIT_OC_APIKEY".to_string(), "sk-secret".to_string())];
+        let mut wrote = false;
+        assert_eq!(
+            env_delivery(&secrets, true, |_| {
+                wrote = true;
+                Some(std::path::PathBuf::from("/d/session-env-s1.sh"))
+            }),
+            ""
+        );
+        assert!(
+            !wrote,
+            "tmux ignores the script on a warm attach: nothing would remove it"
+        );
+        assert_eq!(env_delivery(&secrets, false, |_| None), "");
+        let line = env_delivery(&secrets, false, |_| {
+            Some(std::path::PathBuf::from("/d/session-env-s1.sh"))
+        });
+        assert!(line.starts_with(". '/d/session-env-s1.sh'"), "{line}");
+        assert!(!line.contains("sk-secret"));
+        assert_eq!(env_delivery(&[], false, |_| panic!("nothing to write")), "");
+    }
+
+    #[test]
+    fn the_env_file_is_private_and_holds_the_values_out_of_the_command_line() {
+        let dir = std::env::temp_dir().join(format!("envfile-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = vec![
+            (
+                "OPENCODE_CONFIG_CONTENT".to_string(),
+                "{\"a\":\"it's\"}".to_string(),
+            ),
+            ("BAD;rm".to_string(), "x".to_string()),
+        ];
+        let path = write_env_file_in(&dir, "s1", &env).unwrap();
+        assert!(path.ends_with("session-env-s1.sh"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            "export OPENCODE_CONFIG_CONTENT='{\"a\":\"it'\\''s\"}'\n"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let line = source_line(&path);
+        assert!(
+            line.starts_with(". '") && line.contains("; rm -f '"),
+            "{line}"
+        );
+        assert!(!line.contains("it's"));
+        assert!(write_env_file_in(&dir, "s2", &[]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn under_tmux_the_auto_memory_switch_never_reaches_the_client() {
+        // A tmux server keeps the environment of the client that started it, so a switch
+        // set on the client would reach every later session (measured on tmux 3.6,
+        // stage 0 review). Under tmux only the export line carries it.
+        use crate::agent::AgentId;
+        assert!(private_client_env(AgentId::Claude, true, true).is_empty());
+        assert_eq!(
+            private_client_env(AgentId::Claude, true, false),
+            private_session_env(AgentId::Claude, true)
+        );
+    }
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
@@ -2893,15 +3342,19 @@ mod tests {
             false, // strict_mcp
             &[],   // denied_mcp
             None,  // ide_port
+            &[],
         );
         assert!(script.contains("export CONDUIT_SESSION_ID='sid-1' CONDUIT_HOOK_PORT=7777"));
         // The endpoint file rides the export line too, or a tmux server started by another
         // Conduit instance hands its sessions that instance's hook port.
         let endpoint = shell_quote(&crate::hooks::endpoint_file_path().to_string_lossy());
         assert!(script.contains(&format!(
-            "CONDUIT_HOOK_PORT=7777 CONDUIT_HOOK_KEY={key} CONDUIT_HOOK_ENDPOINT={endpoint}",
-            key = crate::url_key::key(crate::url_key::HOOK, "sid-1")
+            "CONDUIT_HOOK_PORT=7777 CONDUIT_HOOK_ENDPOINT={endpoint}"
         )));
+        // The hook key is a secret: it rides the session's env file, never the command line
+        // every account can list (memory acceptance finding 2).
+        assert!(!script.contains("CONDUIT_HOOK_KEY"), "{script}");
+        assert!(!script.contains(&crate::url_key::key(crate::url_key::HOOK, "sid-1")));
         assert!(script.contains("claude --session-id 'sid-1' || claude"));
         assert!(script.contains("cd '/repo' &&"));
         // No IDE announce → neither env var appears anywhere.
@@ -2991,12 +3444,12 @@ mod tests {
             false, // strict_mcp
             &[],   // denied_mcp
             Some(61234),
+            &[],
         );
         let endpoint = shell_quote(&crate::hooks::endpoint_file_path().to_string_lossy());
         assert!(script.contains(&format!(
-            "export CONDUIT_SESSION_ID='sid-1' CONDUIT_HOOK_PORT=7777 CONDUIT_HOOK_KEY={key} \
-             CONDUIT_HOOK_ENDPOINT={endpoint} CLAUDE_CODE_SSE_PORT=61234 ENABLE_IDE_INTEGRATION=true;",
-            key = crate::url_key::key(crate::url_key::HOOK, "sid-1")
+            "export CONDUIT_SESSION_ID='sid-1' CONDUIT_HOOK_PORT=7777 \
+             CONDUIT_HOOK_ENDPOINT={endpoint} CLAUDE_CODE_SSE_PORT=61234 ENABLE_IDE_INTEGRATION=true;"
         )));
     }
 
@@ -3025,6 +3478,7 @@ mod tests {
             false, // strict_mcp
             &denied,
             None, // ide_port
+            &[],
         );
         assert!(
             script.contains("--disallowedTools 'mcp__sentry mcp__linear'"),
@@ -3053,6 +3507,7 @@ mod tests {
             false, // strict_mcp
             &[],
             None, // ide_port
+            &[],
         );
         assert!(!script.contains("--disallowedTools"), "{script}");
 
@@ -3078,6 +3533,7 @@ mod tests {
             false, // strict_mcp
             &denied,
             None, // ide_port
+            &[],
         );
         assert!(!script.contains("--disallowedTools"), "{script}");
     }
@@ -3106,6 +3562,7 @@ mod tests {
             true, // strict_mcp
             &[],  // denied_mcp
             None, // ide_port
+            &[],
         );
         assert!(script.contains("--mcp-config '/cfg/mcp.json'"));
         assert!(script.contains("--strict-mcp-config"));
@@ -3137,6 +3594,7 @@ mod tests {
             false, // strict_mcp
             &[],   // denied_mcp
             None,  // ide_port
+            &[],
         );
         assert!(script.contains("--mcp-config '/cfg/mcp.json'"));
         assert!(!script.contains("--strict-mcp-config"));
@@ -3167,10 +3625,11 @@ mod tests {
             false, // strict_mcp
             &[],   // denied_mcp
             None,  // ide_port
+            &[],
         );
         assert!(script.contains("--settings '/cfg/hooks.json'"), "{script}");
         assert!(script.contains("--mcp-config '/cfg/mcp.json'"), "{script}");
-        // The persona rides as a FILE path, never inline text (see write_persona_file):
+        // The persona rides as a FILE path, never inline text (see write_prompt_file):
         // the bare `--append-system-prompt` (no `-file`) must not appear.
         assert!(
             script.contains("--append-system-prompt-file '/cfg/persona.txt'"),
@@ -3208,6 +3667,7 @@ mod tests {
             None,
             false,
             &[], // denied_mcp
+            &[],
         );
         assert!(
             inner.contains('"'),
@@ -3274,6 +3734,7 @@ mod tests {
                 false, // strict_mcp
                 &[],   // denied_mcp
                 None,  // ide_port
+                &[],
             )
         };
         // The normal path: the script reads the prompt file into a variable, deletes the
@@ -3359,6 +3820,7 @@ mod tests {
             false,
             &[], // denied_mcp
             None,
+            &[],
         );
         assert!(script.len() < 1024, "{} bytes: {script}", script.len());
         assert!(script.contains(&shell_quote(&file)), "{script}");
@@ -3413,6 +3875,7 @@ mod tests {
             false,
             &[], // denied_mcp
             None,
+            &[],
         );
         let path = format!(
             "{}:{}",
@@ -3670,6 +4133,7 @@ mod tests {
             None,
             false,
             &[], // denied_mcp
+            &[],
         );
         assert_eq!(script, format!("claude --session-id {ID} || claude"));
         assert!(!script.contains("cd "));
@@ -3696,6 +4160,7 @@ mod tests {
             None,
             false,
             &[], // denied_mcp
+            &[],
         );
         assert!(
             script.contains("--settings \"C:\\cfg dir\\hooks.json\""),
@@ -3733,6 +4198,7 @@ mod tests {
             None,
             true, // strict_mcp
             &[],  // denied_mcp
+            &[],
         );
         assert!(script.contains("--strict-mcp-config"), "{script}");
     }
@@ -3761,6 +4227,7 @@ mod tests {
             None,
             false,
             &[], // denied_mcp
+            &[],
         );
         assert!(script.len() < 8000, "len={}: {script}", script.len());
         // Sanity: inlining the real persona twice (the OLD behavior) WOULD have overflowed
@@ -3793,6 +4260,7 @@ mod tests {
             false, // strict_mcp
             &[],   // denied_mcp
             None,  // ide_port
+            &[],
         );
         assert!(script.contains("--model 'claude-opus-4-8'"), "{script}");
         assert!(script.contains("--effort 'high'"), "{script}");
@@ -3822,6 +4290,7 @@ mod tests {
             false,
             &[], // denied_mcp
             None,
+            &[],
         );
         // The per-launch hook overrides lead and the pin follows them; the retry after
         // `||` keeps the hooks and drops only the pin (same contract as the Windows test).
@@ -3855,6 +4324,7 @@ mod tests {
             None,
             false,
             &[], // denied_mcp
+            &[],
         );
         assert!(script.contains("--model claude-opus-4-8"), "{script}");
         assert!(script.contains("--effort high"), "{script}");
@@ -3880,6 +4350,7 @@ mod tests {
             None,
             false,
             &[], // denied_mcp
+            &[],
         );
         // The per-launch hook overrides lead; the pin follows them. The retry after `||`
         // keeps the hooks (structural) and drops only the model pin.
@@ -3918,6 +4389,7 @@ mod tests {
             false, // strict_mcp
             &[],   // denied_mcp
             None,  // ide_port
+            &[],
         );
         assert!(
             with_plugin.contains("--plugin-dir '/opt/continuity-plugin'"),
@@ -3946,6 +4418,7 @@ mod tests {
             false,
             &[], // denied_mcp
             None,
+            &[],
         );
         assert!(!without_plugin.contains("--plugin-dir"), "{without_plugin}");
     }
@@ -3971,6 +4444,7 @@ mod tests {
             None,
             false,
             &[], // denied_mcp
+            &[],
         );
         assert!(
             with_plugin.contains("--plugin-dir C:\\continuity-plugin"),
@@ -3995,6 +4469,7 @@ mod tests {
             None,
             false,
             &[], // denied_mcp
+            &[],
         );
         assert!(!without_plugin.contains("--plugin-dir"), "{without_plugin}");
     }

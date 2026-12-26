@@ -11,6 +11,7 @@
 // (markdown.test.ts); only sanitizeHtml/renderMarkdown need a browser DOM.
 
 import { Marked } from "marked";
+import { isRemoteImageSrc, parkRemoteImage } from "./remoteImage";
 
 /** A sanitizer policy: tag -> the attributes it may keep. */
 export type AllowList = Readonly<Record<string, readonly string[]>>;
@@ -124,6 +125,9 @@ function filterAttrs(el: Element, policy: AllowList): void {
       el.removeAttribute(attr.name);
     }
   }
+  // A remote image waits for a click (`remoteImage.ts`). Parked after the allow-list pass,
+  // so its `data-remote-src` and `remote-image` class are never filtered away.
+  if (tag === "img" && isRemoteImageSrc(el.getAttribute("src") ?? "")) parkRemoteImage(el);
   if (tag === "input") {
     // Only GFM task-list checkboxes, always inert.
     el.setAttribute("type", "checkbox");

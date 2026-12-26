@@ -8514,3 +8514,44 @@ span.srch-twist {
 .gutter-deleted {
   cursor: pointer;
 }
+
+/* A remote image waiting for a click (`src/remoteImage.ts`): the alt text is the control,
+   so it is drawn as one. */
+img.remote-image {
+  display: inline-block;
+  padding: 4px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  color: var(--text-mid);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* Settings, Memory: find and purge (memory stage 4). */
+.memory-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.memory-search-input {
+  flex: 1;
+  min-width: 0;
+}
+.memory-search-hit {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+.memory-search-line {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.memory-purge-reasons {
+  border: none;
+  margin: 8px 0;
+  padding: 0;
+}

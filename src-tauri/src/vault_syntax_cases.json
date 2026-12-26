@@ -294,5 +294,17 @@
     { "name": "empty target is the note itself", "files": ["a/b.md"], "from": "a/b.md", "target": "", "expect": "a/b.md" },
     { "name": "odd characters", "files": ["100% done 🙂.md"], "from": "x.md", "target": "100% done 🙂", "expect": "100% done 🙂.md" },
     { "name": "leading slash means the vault root", "files": ["a/Note.md", "x/a/Note.md"], "from": "x/y.md", "target": "/a/Note", "expect": "a/Note.md" }
+  ],
+  "properties": [
+    {"name": "a scalar", "text": "---\nstatus: draft\n---\nBody", "properties": {"status": "draft"}, "propertyLinks": []},
+    {"name": "a list", "text": "---\nowners:\n  - ana\n  - bo\n---\n", "properties": {"owners": ["ana", "bo"]}, "propertyLinks": []},
+    {"name": "a nested map", "text": "---\nreview:\n  due: 2026-12-20\n  done: false\n---\n", "properties": {"review": {"due": "2026-12-20", "done": false}}, "propertyLinks": []},
+    {"name": "a property that is one link", "text": "---\nrelated: \"[[X]]\"\n---\n", "properties": {"related": "[[X]]"}, "propertyLinks": [{"property": "related", "target": "X", "heading": null, "alias": null}]},
+    {"name": "a list of links, one with a label", "text": "---\nup: [\"[[A]]\", \"[[B|label]]\"]\n---\n", "properties": {"up": ["[[A]]", "[[B|label]]"]}, "propertyLinks": [{"property": "up", "target": "A", "heading": null, "alias": null}, {"property": "up", "target": "B", "heading": null, "alias": "label"}]},
+    {"name": "a link to a heading", "text": "---\nsee: \"[[Plan#Q1]]\"\n---\n", "properties": {"see": "[[Plan#Q1]]"}, "propertyLinks": [{"property": "see", "target": "Plan", "heading": "Q1", "alias": null}]},
+    {"name": "a sentence that contains a link is not a property link", "text": "---\nnote: \"see [[X]] later\"\n---\n", "properties": {"note": "see [[X]] later"}, "propertyLinks": []},
+    {"name": "tags and aliases are properties too", "text": "---\ntags: [a]\naliases: Other\n---\n", "properties": {"tags": ["a"], "aliases": "Other"}, "propertyLinks": []},
+    {"name": "frontmatter that is not a map has no properties", "text": "---\n- a\n- b\n---\n", "properties": {}, "propertyLinks": []},
+    {"name": "no frontmatter", "text": "# Title\nstatus: draft", "properties": {}, "propertyLinks": []}
   ]
 }

@@ -1,0 +1,12 @@
+{
+  "note": ["md"],
+  "image": ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"],
+  "csv": ["csv", "tsv"],
+  "canvas": ["canvas"],
+  "pdf": ["pdf"],
+  "docx": ["docx"],
+  "xlsx": ["xlsx"],
+  "audio": ["mp3", "wav", "ogg", "m4a", "flac"],
+  "video": ["mp4", "webm", "mov"],
+  "office": ["doc", "xls", "ppt", "pptx", "odt", "ods", "odp", "rtf"]
+}

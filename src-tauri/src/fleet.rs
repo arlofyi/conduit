@@ -308,6 +308,24 @@ start them with `conduit run --bg --name <name> -- <command>` and collect them w
 they end. You stay free to work and to be reached, the job shows in Conduit's Jobs tab, and \
 it keeps this session from being stopped as idle. `conduit --skill` prints the full manual.";
 
+/// The brief of an ISOLATED worker (memory addendum 1.4): it may only hand back its result
+/// (`fleet_caller::ISOLATED_ALLOWED`), and its Conductor's messages arrive typed.
+pub const ISOLATED_WORKER_BRIEF: &str = "\
+You are an isolated worker: you read nothing but your own work and what your Conductor \
+sends you, which arrives as a message in this conversation. Your one fleet tool is \
+fleet_result(status, summary, artifactPaths?, tokens?): call it once, right before you \
+finish, to report your outcome (status is \"success\", \"failure\", or \"partial\"). Other \
+sessions, Conduit's memory beyond your own and the project's notes are not yours to read.";
+
+/// The brief a worker with fleet tools gets: the isolated one or the usual one.
+pub fn worker_brief(isolated: bool) -> &'static str {
+    if isolated {
+        ISOLATED_WORKER_BRIEF
+    } else {
+        WORKER_BRIEF_SUFFIX
+    }
+}
+
 /// The `--mcp-config` JSON pointing the Conductor at the in-app fleet MCP server.
 /// The `conductor` query param scopes every tool call to this session's project.
 pub fn mcp_config_json(mcp_port: u16, conductor_id: &str) -> String {
@@ -395,9 +413,30 @@ pub fn write_project_mcp_config(dir: &str, rel_path: &str, mcp_port: u16, sessio
 /// only Windows hit the bug. A file path keeps the command line tiny and is
 /// persona-length-proof going forward. `session_id` scopes the filename so a Conductor and
 /// its workers never clobber each other's file.
-pub fn write_persona_file(session_id: &str, persona: &str) -> Option<String> {
-    let path = crate::store::data_dir().join(format!("conductor-persona-{session_id}.txt"));
-    std::fs::write(&path, persona).ok()?;
+///
+/// The session's `--append-system-prompt-file`: its non-empty parts (persona, then the
+/// memory brief) joined by a blank line, 0600 (the brief names files and decisions). None
+/// when every part is empty. One file, because the flag is given once.
+pub fn write_prompt_file(session_id: &str, parts: &[&str]) -> Option<String> {
+    write_prompt_file_in(&crate::store::data_dir(), session_id, parts)
+}
+
+pub fn write_prompt_file_in(
+    dir: &std::path::Path,
+    session_id: &str,
+    parts: &[&str],
+) -> Option<String> {
+    let text = parts
+        .iter()
+        .filter(|p| !p.trim().is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if text.is_empty() {
+        return None;
+    }
+    let path = dir.join(format!("conductor-persona-{session_id}.txt"));
+    crate::machines::write_private(&path, text.as_bytes(), 0o600).ok()?;
     Some(path.to_string_lossy().to_string())
 }
 
@@ -758,6 +797,31 @@ pub fn request_stop_confirmation(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_prompt_file_holds_the_persona_then_the_brief() {
+        let dir = std::env::temp_dir().join(format!("prompt-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_prompt_file_in(&dir, "s1", &["PERSONA", "", "BRIEF"]).unwrap();
+        assert!(path.ends_with("conductor-persona-s1.txt"), "{path}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "PERSONA\n\nBRIEF");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_parts_writes_no_file() {
+        let dir = std::env::temp_dir().join(format!("prompt-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(write_prompt_file_in(&dir, "s1", &["", "  "]).is_none());
+        assert!(!dir.join("conductor-persona-s1.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use super::*;
 
     #[test]
@@ -1100,6 +1164,16 @@ mod tests {
         assert!(fleet.wait_changed(seen, Duration::from_secs(5)));
         assert!(started.elapsed() < Duration::from_secs(2));
         t.join().unwrap();
+    }
+
+    #[test]
+    fn an_isolated_worker_is_told_of_its_one_tool_only() {
+        let b = worker_brief(true);
+        assert!(b.contains("fleet_result"));
+        for other in ["fleet_note", "fleet_inbox", "task_"] {
+            assert!(!b.contains(other), "{other}");
+        }
+        assert_eq!(worker_brief(false), WORKER_BRIEF_SUFFIX);
     }
 
     #[test]

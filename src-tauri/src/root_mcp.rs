@@ -139,19 +139,15 @@ pub fn mcp_config_json(port: u16, chat_id: &str) -> String {
 }
 
 /// May root chat read this session's output? Root chat is a CLOUD agent with no clearance
-/// of its own, so under private mode it is treated as `Clearance::Public`: a siloed or
-/// above-public session is never readable. Off private mode the regime is inert, exactly
-/// like every other trust consumer.
+/// of its own, so it is treated as `Clearance::Public`: a siloed session is never readable,
+/// and under private mode neither is one above public (`may_read_session`).
 pub(crate) fn peek_allowed(store: &Store, session: &Session) -> bool {
-    if !store.is_private_mode() {
-        return true;
-    }
     // A default `Session` IS the cloud caller root chat is: `Clearance::Public`, and an id
     // no real session shares so the self-read arm never fires. Delegating rather than
     // open-coding the two conditions means a third one added to the read policy applies
     // here automatically -- this is a security gate, so drift is the failure mode that
     // matters.
-    crate::store::can_read(&Session::default(), session)
+    crate::store::may_read_session(store.is_private_mode(), &Session::default(), session)
 }
 
 /// May this CHAT read this session? `peek_allowed`, and never a private session (silo or
@@ -921,24 +917,27 @@ mod tests {
                 crate::store::SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
-        let siloed = store
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    local_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let local_only = store
             .list()
             .into_iter()
             .flat_map(|p| p.sessions)
             .find(|x| x.id == s.id)
             .unwrap();
         let chat = store.add_root_chat(None);
-        // Private mode off and a desktop-only chat: unchanged behaviour.
-        assert!(chat_may_peek(&store, &chat.id, &siloed));
+        // A desktop-only chat may read a local-only session (and is then marked); a siloed
+        // one it never reads, whatever private mode says (`peek_allowed`).
+        assert!(chat_may_peek(&store, &chat.id, &local_only));
         store.mark_root_chat_phone(&chat.id);
-        assert!(!chat_may_peek(&store, &chat.id, &siloed));
+        assert!(!chat_may_peek(&store, &chat.id, &local_only));
         // Scope: only the named project is visible; the other is unknown to the chat.
         store.set_root_chat_scope(
             &chat.id,
@@ -1025,7 +1024,7 @@ mod tests {
     }
 
     #[test]
-    fn peek_is_refused_for_a_siloed_session_only_under_private_mode() {
+    fn peek_is_refused_for_a_siloed_session_with_private_mode_on_or_off() {
         let dir = temp_dir("peek");
         let store = Store::for_test(&dir);
         let p = store.add_project("/repo".into(), store.active_profile());
@@ -1038,24 +1037,26 @@ mod tests {
                 crate::store::SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                clearance: Clearance::Confidential,
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    clearance: Clearance::Confidential,
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let siloed = store
             .list()
             .into_iter()
             .flat_map(|p| p.sessions)
             .find(|x| x.id == s.id)
             .unwrap();
-        // Private mode off: the whole regime is inert, so peeking is allowed.
-        assert!(peek_allowed(&store, &siloed));
+        // Root chat is a cloud agent and must never receive silo output, with private mode
+        // off or on: "sensitive" means the same either way.
+        assert!(!peek_allowed(&store, &siloed));
         store.set_trust_settings(crate::store::TrustSettings { private_mode: true });
-        // Private mode on: root chat is a cloud agent and must never receive silo output.
         assert!(!peek_allowed(&store, &siloed));
     }
 
@@ -1080,7 +1081,7 @@ mod tests {
     // The two tests below pin the `&&`, not just the two extremes: marking a session
     // sensitive sets `silo` without necessarily raising `clearance` (and vice versa), so
     // each half of the guard must independently block under private mode. A `||` in place
-    // of the `&&` would pass both `peek_is_refused_for_a_siloed_session_only_under_private_mode`
+    // of the `&&` would pass both `peek_is_refused_for_a_siloed_session_with_private_mode_on_or_off`
     // and `a_public_session_stays_peekable_under_private_mode` above -- neither exercises a
     // session where exactly one of the two conditions is true.
 
@@ -1100,14 +1101,16 @@ mod tests {
             .unwrap();
         // Silo set, clearance left at its default (Public) -- exactly what "mark sensitive"
         // does when the user doesn't also raise the clearance.
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                clearance: Clearance::Public,
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    clearance: Clearance::Public,
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let siloed = store
             .list()
             .into_iter()
@@ -1134,20 +1137,24 @@ mod tests {
             .unwrap();
         // Clearance raised, silo left false -- not the asymmetric-silo case at all, but
         // still above Public and so still not root chat's to read.
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                clearance: Clearance::Confidential,
-                silo: false,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    clearance: Clearance::Confidential,
+                    silo: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let confidential = store
             .list()
             .into_iter()
             .flat_map(|p| p.sessions)
             .find(|x| x.id == s.id)
             .unwrap();
+        // The clearance ceiling is the one rule private mode switches.
+        assert!(peek_allowed(&store, &confidential));
         store.set_trust_settings(crate::store::TrustSettings { private_mode: true });
         assert!(!peek_allowed(&store, &confidential));
     }
@@ -1393,13 +1400,15 @@ mod tests {
                 crate::store::SessionRole::Worker,
             )
             .unwrap();
-        store.set_session_trust(
-            &s.id,
-            SessionTrust {
-                silo: true,
-                ..Default::default()
-            },
-        );
+        store
+            .set_session_trust(
+                &s.id,
+                SessionTrust {
+                    silo: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         store.set_trust_settings(crate::store::TrustSettings { private_mode: true });
 
         let (emit, _log) = capturing_sink();

@@ -1,3 +1,4 @@
+import { MemorySettings } from "./MemorySettings";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { CloseIcon, SearchIcon } from "./Icons";
 import {
@@ -219,12 +220,22 @@ export function Settings({
                 <DocsSettings />
               </>
             )}
+            {tab === "memory" && (
+              <>
+                <p className="settings-intro">
+                  What Conduit remembers, per scope: a session, its project, the project&rsquo;s
+                  profile, and your notes. Agents record into their own session; wider scopes
+                  receive only what you accept.
+                </p>
+                <MemorySettings />
+              </>
+            )}
             {tab === "security" && (
               <>
                 <p className="settings-intro">
-                  Multi-agent trust boundaries. Turn on private mode to run sensitive work in a
-                  local silo that no other agent can read. Off by default; when off, every
-                  agent behaves normally.
+                  Multi-agent trust boundaries. A session marked sensitive runs in a silo no
+                  other agent can read, whether or not private mode is on. Private mode adds
+                  clearance levels; it is off by default.
                 </p>
                 <TrustPanel />
               </>

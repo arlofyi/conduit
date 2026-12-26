@@ -6,6 +6,9 @@ import type { SearchHit } from "./types";
 import { buildTagTree, displayName, folderOf, notesWithTag, type TagNode } from "./vaultTree";
 import { VaultTree } from "./VaultFiles";
 import { GRAPH_TAB } from "./tabs";
+import { needsLookCount } from "./changes";
+import { VaultPicker } from "./VaultPicker";
+import { ClockIcon } from "../components/Icons";
 
 const SEARCH_DEBOUNCE_MS = 200;
 const TABS: { id: LeftTab; label: string }[] = [
@@ -20,14 +23,14 @@ export function VaultSidebar({ vaultName }: { vaultName: string }) {
   const setLeftTab = useDocsStore((s) => s.setLeftTab);
   const indexing = useDocsStore((s) => s.indexing);
   const count = useDocsStore((s) => s.index?.notes.length ?? null);
+  const unseen = useDocsStore((s) => needsLookCount(s.changes, s.changesSeen, s.proposals));
+  const whatChanged = useDocsStore((s) => s.whatChanged);
 
   return (
     <aside className="docs-side">
       <div className="docs-side-head">
-        <span className="docs-vault-name" title={vaultName}>
-          {vaultName}
-        </span>
-        <span className="docs-vault-count">{indexing ? "reading…" : count === null ? "" : `${count} notes`}</span>
+        <VaultPicker vaultName={vaultName} />
+        <span className="docs-vault-count">{indexing ? "reading…" : count === null ? "" : `${count} ${count === 1 ? "note" : "notes"}`}</span>
         <button
           className="docs-graph-open"
           onClick={() => useDocsStore.getState().open(GRAPH_TAB, null, { newTab: true })}
@@ -42,6 +45,15 @@ export function VaultSidebar({ vaultName }: { vaultName: string }) {
           </svg>
         </button>
       </div>
+      <button
+        className={`docs-changes-entry${whatChanged ? " on" : ""}`}
+        aria-pressed={whatChanged}
+        onClick={() => useDocsStore.getState().setWhatChanged(!whatChanged)}
+      >
+        <ClockIcon size={14} />
+        <span>What changed</span>
+        {unseen > 0 && <span className="docs-changes-count">{unseen}</span>}
+      </button>
       <div className="docs-side-tabs" role="tablist">
         {TABS.map((t) => (
           <button

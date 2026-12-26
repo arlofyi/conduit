@@ -15,6 +15,7 @@ function note(path: string, extra: Partial<NoteMeta> = {}): NoteMeta {
     tags: [],
     links: [],
     headings: [],
+    properties: {},
     ...extra,
   };
 }

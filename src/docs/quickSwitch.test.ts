@@ -16,6 +16,7 @@ function note(path: string, aliases: string[] = []): NoteMeta {
     tags: [],
     links: [],
     headings: [],
+    properties: {},
   };
 }
 

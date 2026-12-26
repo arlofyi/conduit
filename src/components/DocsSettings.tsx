@@ -1,7 +1,7 @@
 import { explain } from "../tell";
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { desktopOs, revealLabel } from "../platform";
 import { useStore } from "../store";
@@ -73,12 +73,35 @@ function AgentAccessSection() {
       />
       {error && <Notice tone="error">{error}</Notice>}
       <AgentWrites />
+      <EarlierAgentWrites />
     </SettingsSection>
   );
 }
 
-/** What agents changed in the vault, newest first, each with a way back. */
+/** What agents changed in the vault lives in Docs, "What changed": the ledger keeps all of it. */
 function AgentWrites() {
+  return (
+    <SettingRow
+      title="Changed by agents"
+      detail="Every note an agent changed, with what it changed and a way to undo it, is under What changed in Docs."
+      trailing={
+        <button
+          className="docs-btn"
+          onClick={() => {
+            useDocsStore.getState().setWhatChanged(true);
+            useStore.getState().openGlobalView("docs");
+            useStore.getState().setShowSettings(false);
+          }}
+        >
+          Open What changed
+        </button>
+      }
+    />
+  );
+}
+
+/** Agent writes from before the memory ledger, from the old journal, each with its restore. */
+function EarlierAgentWrites() {
   const [writes, setWrites] = useState<AgentWrite[]>([]);
   const [shown, setShown] = useState(8);
   const [note, setNote] = useState<string | null>(null);
@@ -105,7 +128,7 @@ function AgentWrites() {
   const now = Date.now();
   return (
     <div className="docs-writes">
-      <div className="docs-settings-label">Changed by agents</div>
+      <div className="docs-settings-label">Earlier agent changes</div>
       {writes.slice(0, shown).map((w) => (
         <div className="docs-write" key={w.id}>
           <div className="docs-write-text">
@@ -148,6 +171,8 @@ function AgentWrites() {
     </div>
   );
 }
+
+/** Settings -> Docs: which vault the Docs view opens. */
 
 /** Settings -> Docs: which vault the Docs view opens. */
 export function DocsSettings() {

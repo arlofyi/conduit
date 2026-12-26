@@ -2,6 +2,9 @@
 
 import type { NoteMeta, VaultIndex } from "./types";
 
+/** A vault path being dragged from the tree (to a folder, or onto a canvas). */
+export const DRAG_MIME = "application/x-conduit-vault-path";
+
 export interface TreeNode {
   /** Vault-relative path. */
   path: string;

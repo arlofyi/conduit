@@ -7,6 +7,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import type { ObsidianSettings, VaultDiff, VaultIndex, VaultStatus } from "./types";
+import type { ChangeRow, Proposal } from "./changes";
+import { reportError } from "../reportError";
 import {
   activePath,
   back as tabBack,
@@ -38,6 +40,8 @@ interface Prefs {
   /** The graph's settings once changed here; null while the vault's own are in use. */
   graph: GraphSettings | null;
   localGraph: LocalOptions;
+  /** The newest "What changed" row the person has seen. */
+  changesSeen: number;
 }
 
 const PREFS_KEY = "conduit.docs";
@@ -83,9 +87,10 @@ function readPrefs(vault: string): Prefs {
       sideOpen: p.sideOpen !== false,
       graph: p.graph && typeof p.graph === "object" ? fromStored(p.graph, DEFAULT_SETTINGS) : null,
       localGraph: localFromStored(p.localGraph),
+      changesSeen: typeof p.changesSeen === "number" && Number.isFinite(p.changesSeen) ? p.changesSeen : 0,
     };
   } catch {
-    return { expanded: {}, recent: [], leftTab: "files", tabs: EMPTY_TABS, sideOpen: true, graph: null, localGraph: { ...DEFAULT_LOCAL } };
+    return { expanded: {}, recent: [], leftTab: "files", tabs: EMPTY_TABS, sideOpen: true, graph: null, localGraph: { ...DEFAULT_LOCAL }, changesSeen: 0 };
   }
 }
 
@@ -130,6 +135,21 @@ interface DocsState {
   searchQuery: string;
   /** Paths the last `vault-changed` named; an editor checks its note against them. */
   lastDiff: VaultDiff | null;
+  /** Agent writes the ledger recorded (`memory_changes`), newest first. */
+  changes: ChangeRow[];
+  /** Proposals waiting for the person (`memory_proposals`). */
+  proposals: Proposal[];
+  changesSeen: number;
+  /** Text to add at the end of a note once its tab has loaded it (a PDF page's section). */
+  pendingInsert: { path: string; text: string } | null;
+  /** The "What changed" screen shows in place of the notes. */
+  whatChanged: boolean;
+  loadChanges(): Promise<void>;
+  setWhatChanged(on: boolean): void;
+  /** From outside Docs (a toast): load the vault if needed and show What changed. */
+  openWhatChanged(): Promise<void>;
+  /** Everything listed now has been seen. */
+  markChangesSeen(): void;
 
   load(): Promise<void>;
   attach(path: string): Promise<void>;
@@ -186,8 +206,8 @@ export const useDocsStore = create<DocsState>((set, get) => {
   const persist = () => {
     const vault = vaultPath(get().status);
     if (!vault) return;
-    const { expanded, recent, leftTab, tabs, sideOpen, graphSettings, localGraph } = get();
-    writePrefs(vault, { expanded, recent, leftTab, tabs, sideOpen, graph: graphSettings, localGraph });
+    const { expanded, recent, leftTab, tabs, sideOpen, graphSettings, localGraph, changesSeen } = get();
+    writePrefs(vault, { expanded, recent, leftTab, tabs, sideOpen, graph: graphSettings, localGraph, changesSeen });
   };
 
   const adopt = async (status: VaultStatus) => {
@@ -213,6 +233,7 @@ export const useDocsStore = create<DocsState>((set, get) => {
         recent: prefs.recent,
         graphSettings: prefs.graph,
         localGraph: prefs.localGraph,
+        changesSeen: prefs.changesSeen,
         searchQuery: "",
       });
     } else {
@@ -240,6 +261,39 @@ export const useDocsStore = create<DocsState>((set, get) => {
     localGraph: { ...DEFAULT_LOCAL },
     searchQuery: "",
     lastDiff: null,
+    pendingInsert: null,
+    changes: [],
+    proposals: [],
+    changesSeen: 0,
+    whatChanged: false,
+
+    async loadChanges() {
+      try {
+        const [changes, proposals] = await Promise.all([
+          invoke<ChangeRow[]>("memory_changes", { afterSeq: null }),
+          invoke<Proposal[]>("memory_proposals"),
+        ]);
+        set({ changes, proposals });
+      } catch (e) {
+        reportError("error", e, "docs-changes");
+      }
+    },
+
+    setWhatChanged(on: boolean) {
+      set({ whatChanged: on });
+    },
+
+    async openWhatChanged() {
+      if (get().status === null) await get().load();
+      set({ whatChanged: true });
+    },
+
+    markChangesSeen() {
+      const newest = get().changes.reduce((m, r) => Math.max(m, r.seq), 0);
+      if (newest <= get().changesSeen) return;
+      set({ changesSeen: newest });
+      persist();
+    },
 
     async load() {
       try {

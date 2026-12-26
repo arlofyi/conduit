@@ -1,3 +1,4 @@
+import { isCloudConsentError } from "../cloudConsent";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { tellError } from "../tell";
 import { sayFailure } from "../plainError";
@@ -320,7 +321,11 @@ export function TerminalView({
         // error must still be shown. A superseded attach's error belongs to no pane.
         const latest = seq === channelSeqRef.current;
         if (latest) attachedRef.current = false;
-        if (!disposedRef.current && latest) {
+        if (!disposedRef.current && latest && !shellOnly && isCloudConsentError(e)) {
+          // Not a failure: the session waits for the person's yes, which the window asks for.
+          useStore.getState().holdForCloudConsent(sessionId);
+          termRef.current?.write("\r\n[Waiting for you to allow this session to start.]\r\n");
+        } else if (!disposedRef.current && latest) {
           // In words, in the pane: the raw reason (which may name paths) goes to the log.
           reportError("error", e, `spawn:${sessionId}`);
           const what = shellOnly ? "start this shell" : "start this session";
