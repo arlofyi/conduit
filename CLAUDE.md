@@ -781,9 +781,8 @@ with Rust); viewers live in `src/docs/viewers/` with their rules beside them.
   Opening never touches the document. A file that would not come back byte for byte
   (`csv.canEdit`, `canvas.canEdit`), one over the size caps, or one under `_conduit/`
   opens read-only (`viewers/editable.ts`), and so does one whose line endings the editor
-  would change (`survivesEditor`: a lone CR, CRLF mixed with LF). A cell holding a line
-  break is a textarea (`cellEditor`); a commit compares with the text at focus, and
-  `commitPending` commits a focused cell before any save, because closing a tab fires no
+  would change (`survivesEditor`: a lone CR, CRLF mixed with LF). `commitPending` commits a cell or card
+  being typed in before any save, because closing a tab fires no
   blur. A reload bumps `viewerKey` so the viewer redraws from disk. A canvas is written in
   the layout it was read in (Obsidian's own, or indented JSON), and its fields are drawn
   through `shownText`. Tests: `round_trips_byte_for_byte`, `unknown_fields_survive_an_edit`.
@@ -793,10 +792,24 @@ with Rust); viewers live in `src/docs/viewers/` with their rules beside them.
   worker carries a WebAssembly JPEG 2000 decoder; `'wasm-unsafe-eval'` is NOT in the CSP, so
   such images may not draw (unmeasured: the worker's own response sets its policy; owner's
   live check). PDF.js loads lazily, with its view. Word files go through docx-preview into a
-  detached element, then `docxHtml` turns its classes and styles into headings, emphasis,
-  lists and merged cells before `sanitizeHtml` (remote images parked); Excel through
-  read-excel-file as text. Both load lazily. PDF, Word and Excel scroll themselves inside a
-  `docs-reader-fill` reader.
+  detached element, then `docxPages` keeps `class` and a filtered `style` through
+  `sanitizeHtml` (remote images parked), rebuilds the stylesheet from allowed rules, and the
+  pages go into a SHADOW ROOT so that stylesheet cannot reach the app (never an iframe: see
+  the frame seam test). `PAGE_TAGS` must keep `div` and `span`: every rule hangs off them.
+  Excel is `xlsx.ts` (`fflate` + `DOMParser`, unpacked size capped first) and `numFmt.ts`.
+  All load lazily. PDF, Word and Excel scroll themselves inside a `docs-reader-fill` reader.
+- **A canvas is the parsed file, and React Flow only draws it.** Every edit is a pure function
+  from one `CanvasFile` to the next (`canvas.ts`, `canvasFlow.ts`); React Flow's nodes are
+  derived and never saved. Fields outside JSON Canvas 1.0 are Conduit's own and optional:
+  `conduitShape`, `conduitLine`, `conduitDashed`. An unknown value draws as the plain card or
+  line and is kept. A side the file does not give is chosen for drawing, never written.
+- **CSV and Excel share `SheetGrid`; only CSV is given `editing`.** One textarea always holds
+  the active cell's text, selected, so copy, paste and input methods are the system's own;
+  typing turns it into the editor. A viewer's `text` prop does not follow its own edits
+  (`CsvView` `given`), so a different one means the file was reloaded.
+- **`ScopeSettings.documents` says whether a memory folder's documents are read.** Absent
+  means yes for a folder Conduit made and no for one the person attached. The "already here"
+  list for Haiku is written when that switch turns on, never at the end of a pass.
 - **"Open in default app" is allow-listed** (`opensInSystemApp`, `vault_open_in_system_app`):
   the kinds Docs knows plus Office files, never a script, launcher or web page. The name of
   what a link leads to is checked too (`system_app_target`).

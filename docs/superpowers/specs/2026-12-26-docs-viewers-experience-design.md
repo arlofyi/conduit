@@ -45,8 +45,13 @@ gestures; its state is derived from the file and never saved.
 - **Cards:** double-click empty board for a sticky; double-click a card to edit; drag a box to
   select several; resize; snap to neighbours' edges and centres; Cmd/Ctrl+D duplicates;
   Delete removes a card and its connectors; colour and shape from a bar over the selection.
-- **Connectors:** drag from the dot on any side of a card to another card. Curved, arrow at
-  the end by default as the standard says, `fromEnd`/`toEnd`/sides/label/colour honoured.
+- **Next card:** a click on a side's dot makes the next card there, already joined and open to
+  type in. Tidy up lines a selection up in rows with even gaps. Both follow the founder's own
+  board app (Midnight), as do the shapes and the bent connectors.
+- **Connectors:** drag from the dot on any side of a card to another card. A new one is bent
+  (it goes round the two cards it joins); the bar offers bent, curved, straight and dashed.
+  The choice is `conduitLine` (`elbow` or `straight`; absent is curved, how other programs
+  draw every line) and `conduitDashed`. Arrow at the end by default as the standard says, `fromEnd`/`toEnd`/sides/label/colour honoured.
   A side the file does not give is chosen for drawing and never written.
 - **File cards** show the file: a note drawn as in Reading view (or the `subpath` section), an
   image, otherwise its kind and name. Note bodies load only while the card is on screen.
@@ -54,7 +59,8 @@ gestures; its state is derived from the file and never saved.
 - **Sections** are the standard's groups. What a section holds is geometric and taken once at
   the start of a drag. Section backgrounds are drawn (`cover`, `ratio`, `repeat`).
 - **Undo and redo** keep whole `CanvasFile` values (100), per open tab.
-- **Shapes** are text cards with `conduitShape`: `ellipse`, `diamond` or `rounded`. The field
+- **Shapes** are text cards with `conduitShape`, one of 31 names (`canvasForms.ts`: rounded,
+  ellipse, diamond, cylinder, process and other flowchart shapes). The field
   is not in the standard; another program shows a rectangle and may drop the field on save.
 - **Order:** the standard's z-order is array order. New cards go last, new sections first;
   selecting a card never reorders the file.

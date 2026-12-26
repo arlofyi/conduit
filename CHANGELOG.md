@@ -5,6 +5,26 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Added — a real canvas for `.canvas` files.** Sticky notes, text, 31 shapes, sections and
+  connectors from a toolbar; drag from a card's side to join two cards, or click the dot there
+  for the next one. Snap, resize, tidy up, duplicate, undo. Notes and images show their
+  contents on the board. The file stays a standard JSON Canvas that opens in Obsidian; shapes
+  and bent lines are Conduit's own additions, which other apps draw plainly. "New canvas" is
+  in the Files menu.
+- **Added — a spreadsheet grid for CSV and Excel files.** Column letters, frozen headings, a
+  formula bar, copy, and the sum of what you select. CSV is edited in place, with paste, undo
+  and adding or deleting rows and columns. Excel keeps its number formats, colours, widths and
+  merged cells, and is read-only.
+- **Added — Word files look like Word files.** White pages with their margins, fonts, tables,
+  headers and lists, with zoom and fit to width. Read-only.
+- **Added — an audio player.** A waveform to seek on, ten-second skips, playback speed, and
+  "Add a note at" the moment you are listening to.
+- **Changed — Conduit asks before reading documents in your own notes folder.** PDF, Word and
+  spreadsheet files in a folder you attached are read into memory only once you switch that
+  on in Settings, Memory. Folders Conduit made are read as before.
+- **Fixed — a document added just after switching on Claude Haiku is sent.** It was counted as
+  already there and skipped for good.
+- **Changed — "What changed" in Docs is a row with an icon.** It looked like a search field.
 - **Added — documents in a vault are remembered.** PDF, Word and spreadsheet files you put
   in a memory vault are read in page by page, so memory search finds them and names the
   page. Each gets a page under `_conduit/Sources/` saying where it is now, or that it has
@@ -98,8 +118,6 @@ All notable changes to Conduit are documented here. This project uses
   app" hands them to your own app. Nothing in them is fetched from the internet.
 - **Added — CSV files open as a grid you can edit.** Only the cells you change are written,
   and a file Conduit could not write back exactly as it was opens read-only.
-- **Added — JSON Canvas files open as a board.** Move cards and edit text cards; everything
-  else in the file is kept as it was.
 - **Added — audio and video play in Docs, and diagrams draw in Reading mode.**
 - **Added — a note beside any file.** "Notes on this file" makes `<file> (notes).md` next to
   it, linked back to the file; in a PDF, "Add a note for this page" adds a section for the
