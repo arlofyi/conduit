@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { VaultAsset } from "../types";
+import { AudioPlayer } from "./AudioPlayer";
 import { OpenInApp } from "./OpenInApp";
 
 /** Bytes Rust read, as a Blob URL (revoked when the view goes). */
-export function useAssetUrl(path: string): { url: string | null; error: boolean } {
+export function useAssetUrl(path: string): { url: string | null; blob: Blob | null; error: boolean } {
   const [url, setUrl] = useState<string | null>(null);
+  const [blob, setBlob] = useState<Blob | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
     let made: string | null = null;
@@ -18,7 +20,9 @@ export function useAssetUrl(path: string): { url: string | null; error: boolean 
         const bin = atob(a.base64);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        made = URL.createObjectURL(new Blob([bytes], { type: a.mime }));
+        const data = new Blob([bytes], { type: a.mime });
+        made = URL.createObjectURL(data);
+        setBlob(data);
         setUrl(made);
       })
       .catch(() => live && setError(true));
@@ -27,13 +31,13 @@ export function useAssetUrl(path: string): { url: string | null; error: boolean 
       if (made) URL.revokeObjectURL(made);
     };
   }, [path]);
-  return { url, error };
+  return { url, blob, error };
 }
 
 /** Audio and video, played from the file's bytes. Over the size cap, or a format the
  *  system cannot play, says so and offers the default app. */
-export function MediaView({ path, kind }: { path: string; kind: "audio" | "video" }) {
-  const { url, error } = useAssetUrl(path);
+export function MediaView({ path, kind, start }: { path: string; kind: "audio" | "video"; start: number | null }) {
+  const { url, blob, error } = useAssetUrl(path);
   const [unplayable, setUnplayable] = useState(false);
   if (error || unplayable) {
     return (
@@ -43,9 +47,9 @@ export function MediaView({ path, kind }: { path: string; kind: "audio" | "video
       </div>
     );
   }
-  if (!url) return <p className="docs-notice">Opening…</p>;
+  if (!url || !blob) return <p className="docs-notice">Opening…</p>;
   return kind === "audio" ? (
-    <audio className="docs-media" src={url} controls onError={() => setUnplayable(true)} />
+    <AudioPlayer key={url} path={path} url={url} blob={blob} start={start} onUnplayable={() => setUnplayable(true)} />
   ) : (
     <video className="docs-media" src={url} controls onError={() => setUnplayable(true)} />
   );

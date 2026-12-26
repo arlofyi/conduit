@@ -118,7 +118,7 @@ export function PdfView({ path, page, header }: { path: string; page: number | n
         {sidecarPath(path) && !/^_conduit\//i.test(path) && (
           <button
             className="docs-btn"
-            onClick={() => void openSidecar(path, pageAt(scrollRef.current?.scrollTop ?? 0, heights, GAP) + 1)}
+            onClick={() => void openSidecar(path, { page: pageAt(scrollRef.current?.scrollTop ?? 0, heights, GAP) + 1 })}
           >
             Add a note for this page
           </button>

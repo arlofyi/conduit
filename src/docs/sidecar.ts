@@ -23,7 +23,13 @@ export function pageSection(path: string, page: number): string {
   return `\n## Page ${page}\n\n[[${nameOf(path)}#page=${page}]]\n\n`;
 }
 
-export function sidecarTemplate(path: string, page?: number): string {
+/** "1:23" as a heading and a link that opens the recording there. */
+export function timeSection(path: string, seconds: number, label: string): string {
+  return `\n## ${label}\n\n[[${nameOf(path)}#t=${seconds}]]\n\n`;
+}
+
+/** `section` is what the note opens with, for a page or a moment. */
+export function sidecarTemplate(path: string, section?: string): string {
   const name = nameOf(path);
-  return `---\nannotates: "[[${name}]]"\n---\n# Notes on ${name}\n${page ? pageSection(path, page) : "\n"}`;
+  return `---\nannotates: "[[${name}]]"\n---\n# Notes on ${name}\n${section ?? "\n"}`;
 }

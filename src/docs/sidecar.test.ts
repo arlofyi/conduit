@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pageSection, sidecarPath, sidecarTemplate } from "./sidecar";
+import { pageSection, sidecarPath, sidecarTemplate, timeSection } from "./sidecar";
 
 describe("sidecar", () => {
   it("the_sidecar_sits_beside_the_file", () => {
@@ -19,6 +19,10 @@ describe("sidecar", () => {
 
   it("a_page_section_names_the_page", () => {
     expect(pageSection("Papers/Study.pdf", 4)).toBe("\n## Page 4\n\n[[Study.pdf#page=4]]\n\n");
-    expect(sidecarTemplate("Study.pdf", 4)).toContain("## Page 4");
+    expect(sidecarTemplate("Study.pdf", pageSection("Study.pdf", 4))).toContain("## Page 4");
+  });
+
+  it("a_moment_links_to_its_time", () => {
+    expect(timeSection("Calls/Monday.m4a", 83, "1:23")).toBe("\n## 1:23\n\n[[Monday.m4a#t=83]]\n\n");
   });
 });

@@ -2,6 +2,7 @@ import { OpenInApp } from "./viewers/OpenInApp";
 import { MediaView } from "./viewers/MediaView";
 import { DocxView } from "./viewers/DocxView";
 import { XlsxView } from "./viewers/XlsxView";
+import { timeOf } from "./viewers/audio";
 import { fileKind, readerView } from "./fileKind";
 import { clickTarget } from "./readerClick";
 import { renderMermaidIn } from "../mermaidRender";
@@ -331,7 +332,7 @@ export function NoteReader({ path, text }: { path: string; text?: string }) {
       )}
       {view === "docx" && <DocxView path={path} />}
       {view === "xlsx" && <XlsxView path={path} />}
-      {view === "media" && <MediaView path={path} kind={fileKind(path) === "audio" ? "audio" : "video"} />}
+      {view === "media" && <MediaView path={path} kind={fileKind(path) === "audio" ? "audio" : "video"} start={timeOf(heading)} />}
       {view === "other" && (
         <OtherFile path={path} reveal={() => void reveal()} revealText={revealText} />
       )}
