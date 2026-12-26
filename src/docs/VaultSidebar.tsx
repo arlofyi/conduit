@@ -8,6 +8,7 @@ import { VaultTree } from "./VaultFiles";
 import { GRAPH_TAB } from "./tabs";
 import { needsLookCount } from "./changes";
 import { VaultPicker } from "./VaultPicker";
+import { ClockIcon } from "../components/icons";
 
 const SEARCH_DEBOUNCE_MS = 200;
 const TABS: { id: LeftTab; label: string }[] = [
@@ -29,7 +30,7 @@ export function VaultSidebar({ vaultName }: { vaultName: string }) {
     <aside className="docs-side">
       <div className="docs-side-head">
         <VaultPicker vaultName={vaultName} />
-        <span className="docs-vault-count">{indexing ? "reading…" : count === null ? "" : `${count} notes`}</span>
+        <span className="docs-vault-count">{indexing ? "reading…" : count === null ? "" : `${count} ${count === 1 ? "note" : "notes"}`}</span>
         <button
           className="docs-graph-open"
           onClick={() => useDocsStore.getState().open(GRAPH_TAB, null, { newTab: true })}
@@ -46,9 +47,11 @@ export function VaultSidebar({ vaultName }: { vaultName: string }) {
       </div>
       <button
         className={`docs-changes-entry${whatChanged ? " on" : ""}`}
+        aria-pressed={whatChanged}
         onClick={() => useDocsStore.getState().setWhatChanged(!whatChanged)}
       >
-        What changed
+        <ClockIcon size={14} />
+        <span>What changed</span>
         {unseen > 0 && <span className="docs-changes-count">{unseen}</span>}
       </button>
       <div className="docs-side-tabs" role="tablist">

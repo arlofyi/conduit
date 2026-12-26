@@ -108,7 +108,7 @@ export function PdfView({ path, page, header }: { path: string; page: number | n
     <div className="docs-pdf">
       <div className="docs-pdf-head">
         {header}
-        <span className="docs-change-meta">{doc ? `${doc.numPages} pages` : "Opening…"}</span>
+        <span className="docs-change-meta">{doc ? `${doc.numPages} ${doc.numPages === 1 ? "page" : "pages"}` : "Opening…"}</span>
         <button className="docs-btn" onClick={() => setScale((s) => Math.max(0.25, s / 1.2))} aria-label="Zoom out">
           −
         </button>
