@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.64.0 — 2026-12-26
+
 - **Added — a real canvas for `.canvas` files.** Sticky notes, text, 31 shapes, sections and
   connectors from a toolbar; drag from a card's side to join two cards, or click the dot there
   for the next one. Snap, resize, tidy up, duplicate, undo. Notes and images show their
