@@ -5538,6 +5538,8 @@ pub fn run() {
             memory::memory_retract,
             memory::memory_settings,
             memory::memory_set_scope,
+            memory::memory_reader_model,
+            memory::memory_set_reader_model,
             memory::memory_private_sessions,
             memory::memory_private_records,
             memory::memory_promote_private,

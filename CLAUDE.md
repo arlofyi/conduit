@@ -572,9 +572,12 @@ work record, the "What changed" commands). Window: `src/docs/changes.ts`, `lineD
   is never auto-accepted; `accept_replacing` lets it supersede. `memory_mirror.rs` keeps a
   0600 copy of each Claude session's transcript (cursor per conversation, never shrinks;
   never into a shared folder for a session that was ever private). `memory_extract.rs` is
-  the one extractor (`claude -p --model haiku --tools '' --setting-sources '' ...`, probed:
+  the one extractor (`claude -p --model <chosen> --tools '' --setting-sources '' ...`, probed:
   no tools; measured 8/8); `Memory::consolidate` runs on its own thread at a session's end
-  before the bundle (`end_of_session`), per-project switch `ScopeSettings.consolidate`.
+  before the bundle (`end_of_session`), per-project switch `ScopeSettings.consolidate`, absent
+  means OFF (it spends the person's plan). The model is `MemorySettings::reader_model`, one
+  for all three callers (ended sessions, documents, hired agents), and only ever a name from
+  `reader_models`, because it reaches a shell command line.
   `Memory::purge` purges a record and every copy (proposals carrying it, identical accepted
   copies) and renders again; tombstones keep `closes`. Hired agents: `Scope::Agent(id)`
   (`agent:<id>`, read by that agent and the person only, never a vault), the engine names
@@ -809,7 +812,7 @@ with Rust); viewers live in `src/docs/viewers/` with their rules beside them.
   (`CsvView` `given`), so a different one means the file was reloaded.
 - **`ScopeSettings.documents` says whether a memory folder's documents are read.** Absent
   means yes for a folder Conduit made and no for one the person attached. The "already here"
-  list for Haiku is written when that switch turns on, never at the end of a pass.
+  list for "Send new documents to Claude" is written when that switch turns on, never at the end of a pass.
 - **"Open in default app" is allow-listed** (`opensInSystemApp`, `vault_open_in_system_app`):
   the kinds Docs knows plus Office files, never a script, launcher or web page. The name of
   what a link leads to is checked too (`system_app_target`).

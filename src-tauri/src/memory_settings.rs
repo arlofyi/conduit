@@ -43,7 +43,8 @@ pub struct ScopeSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub documents: Option<bool>,
     /// A project's ended sessions are read into proposed statements (memory stage 4).
-    /// None: on (measurement 4 passed, 2026-12-20).
+    /// None: off. Every session's end would otherwise spend the person's Claude plan
+    /// without their asking (founder's ruling, 2026-12-26).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consolidate: Option<bool>,
     /// Documents dropped in this scope's vault are read into proposed statements, from
@@ -63,15 +64,35 @@ pub struct MemorySettings {
     /// Memory, "ogm" when it missed its bar. None: not imported yet (memory addendum 2.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hired_agents: Option<String>,
+    /// The Claude model that reads text into memory (`reader_model` below).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reader_model: Option<String>,
+}
+
+/// The model that reads when none is chosen, or the chosen one is not known here.
+pub const DEFAULT_READER_MODEL: &str = "haiku";
+
+/// The Claude models a person may choose to read with: (alias, name).
+pub fn reader_models() -> Vec<(String, String)> {
+    crate::session_options::claude_models(None)
 }
 
 impl MemorySettings {
+    /// The model that reads ended sessions, new documents and hired agents' chats. Always
+    /// one of `reader_models`: it goes on a command line, and the file can be edited.
+    pub fn reader_model(&self) -> String {
+        self.reader_model
+            .clone()
+            .filter(|m| reader_models().iter().any(|(id, _)| id == m))
+            .unwrap_or_else(|| DEFAULT_READER_MODEL.to_string())
+    }
+
     /// Whether a project's ended sessions are read into proposed statements.
     pub fn consolidates(&self, project_id: &str) -> bool {
         self.scopes
             .get(&Scope::Project(project_id.to_string()).key())
             .and_then(|s| s.consolidate)
-            .unwrap_or(true)
+            .unwrap_or(false)
     }
 
     /// Whether the documents in a scope's vault are read into memory (`documents` above).
@@ -332,6 +353,34 @@ mod tests {
         );
         assert_eq!(s.enrich_since, None);
         assert!(!serde_json::to_string(&s).unwrap().contains("enrich"));
+    }
+
+    #[test]
+    fn ended_sessions_are_read_only_where_the_person_switched_it_on() {
+        let mut s = MemorySettings::default();
+        assert!(!s.consolidates("p"));
+        s.scopes.insert(
+            "project:p".into(),
+            ScopeSettings {
+                consolidate: Some(true),
+                ..Default::default()
+            },
+        );
+        assert!(s.consolidates("p") && !s.consolidates("q"));
+    }
+
+    #[test]
+    fn the_reading_model_is_a_known_one_whatever_the_file_says() {
+        let with = |m: Option<&str>| MemorySettings {
+            reader_model: m.map(str::to_string),
+            ..Default::default()
+        };
+        assert_eq!(with(None).reader_model(), "haiku");
+        assert_eq!(with(Some("sonnet")).reader_model(), "sonnet");
+        assert_eq!(with(Some("x; rm -rf ~")).reader_model(), "haiku");
+        assert!(!serde_json::to_string(&with(None))
+            .unwrap()
+            .contains("reader"));
     }
     use crate::docs_access::AgentAccess;
     use crate::memory_scope::Scope;

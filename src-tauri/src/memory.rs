@@ -551,8 +551,20 @@ impl Memory {
         hits
     }
 
+    /// The model that reads text into statements, as chosen in Settings, Memory.
+    pub fn reader(&self, config_dir: Option<String>) -> crate::memory_extract::ClaudeReader {
+        crate::memory_extract::ClaudeReader::new(
+            self.data_dir
+                .join("memory")
+                .join("tmp")
+                .join(uuid::Uuid::new_v4().simple().to_string()),
+            config_dir,
+            self.settings().reader_model(),
+        )
+    }
+
     /// Whether a session's end is read into statements: its project's memory is on and its
-    /// project did not switch reading off (stage 4 review I7).
+    /// person switched reading on for that project (stage 4 review I7).
     fn reads_ended(&self, facts: &SessionFacts) -> bool {
         let s = self.settings();
         s.is_on(&Scope::Project(facts.project_id.clone()))
@@ -689,14 +701,7 @@ impl Memory {
                     .filter(|p| default_root.as_deref() != Some(*p))
                     .map(|p| p.to_string_lossy().into_owned())
             });
-            let model = crate::memory_extract::ClaudeHaiku {
-                scratch: me
-                    .data_dir
-                    .join("memory")
-                    .join("tmp")
-                    .join(uuid::Uuid::new_v4().simple().to_string()),
-                config_dir,
-            };
+            let model = me.reader(config_dir);
             me.consolidate(&facts, &model);
             let _ = std::fs::remove_dir_all(&model.scratch);
             crate::memory_propose::bundle_on_end(&me, &facts);
@@ -913,14 +918,7 @@ impl Memory {
             let Some(l) = me.ledger(&Scope::Agent(agent_id.clone()), false) else {
                 return;
             };
-            let model = crate::memory_extract::ClaudeHaiku {
-                scratch: me
-                    .data_dir
-                    .join("memory")
-                    .join("tmp")
-                    .join(uuid::Uuid::new_v4().simple().to_string()),
-                config_dir: None,
-            };
+            let model = me.reader(None);
             for chunk in chunks(&lines) {
                 let Ok(answer) = model.complete(&prompt(&chunk)) else {
                     continue;
@@ -1958,6 +1956,36 @@ pub struct ScopeView {
     pub vault_folder: Option<String>,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderModel {
+    pub model: String,
+    /// (alias, name), in the order to show them.
+    pub options: Vec<(String, String)>,
+}
+
+/// Which Claude model reads text into memory, and which may be chosen.
+#[tauri::command(async)]
+pub fn memory_reader_model(memory: MemoryState) -> ReaderModel {
+    ReaderModel {
+        model: memory.settings().reader_model(),
+        options: crate::memory_settings::reader_models(),
+    }
+}
+
+#[tauri::command(async)]
+pub fn memory_set_reader_model(model: String, memory: MemoryState) -> Result<(), String> {
+    if !crate::memory_settings::reader_models()
+        .iter()
+        .any(|(id, _)| *id == model)
+    {
+        return Err("Conduit does not know that model.".into());
+    }
+    memory
+        .settings_file()
+        .update(|s| s.reader_model = Some(model))
+}
+
 /// Every scope the person has: global, each profile, each project.
 #[tauri::command(async)]
 pub fn memory_settings(memory: MemoryState, store: StoreState) -> Vec<ScopeView> {
@@ -1994,7 +2022,7 @@ pub fn memory_settings(memory: MemoryState, store: StoreState) -> Vec<ScopeView>
                 write_pages: stored.write_pages,
                 created: stored.created,
                 auto_accept: stored.auto_accept,
-                consolidate: stored.consolidate.unwrap_or(true),
+                consolidate: stored.consolidate.unwrap_or(false),
                 enrich: stored.enrich_since.is_some(),
                 documents: settings.reads_documents(&scope),
                 readers: stored.readers,
@@ -2716,6 +2744,15 @@ mod tests {
         f
     }
 
+    /// Reading ended sessions is off until the person switches it on.
+    fn read_ended_sessions(m: &Memory) {
+        m.settings_file()
+            .update(|s| {
+                s.scopes.entry("project:p1".into()).or_default().consolidate = Some(true);
+            })
+            .unwrap();
+    }
+
     const ANSWER: &str =
         r#"{"statements":[{"type":"decision","body":"The ledger uses SQLite.","lines":[1]}]}"#;
 
@@ -2723,6 +2760,7 @@ mod tests {
     fn consolidation_records_cited_statements_in_the_sessions_own_scope_once() {
         let d = tmp();
         let m = Memory::new(d.clone());
+        read_ended_sessions(&m);
         let f = with_mirror(&m, &d, "s1", false);
         assert_eq!(m.consolidate(&f, &FakeModel(ANSWER.into())), 1);
         let l = m.ledger(&Scope::Session("s1".into()), false).unwrap();
@@ -2755,6 +2793,7 @@ mod tests {
     fn a_failed_reading_is_tried_again_at_the_next_end() {
         let d = tmp();
         let m = Memory::new(d.clone());
+        read_ended_sessions(&m);
         let f = with_mirror(&m, &d, "s1", false);
         assert_eq!(m.consolidate(&f, &Failing), 0);
         assert_eq!(
@@ -2775,6 +2814,7 @@ mod tests {
                     "project:p1".into(),
                     crate::memory_settings::ScopeSettings {
                         on: Some(false),
+                        consolidate: Some(true),
                         ..Default::default()
                     },
                 );
@@ -2793,6 +2833,7 @@ mod tests {
     fn a_private_or_once_private_session_is_never_consolidated() {
         let d = tmp();
         let m = Memory::new(d.clone());
+        read_ended_sessions(&m);
         let p = with_mirror(&m, &d, "s2", true);
         assert_eq!(m.consolidate(&p, &FakeModel(ANSWER.into())), 0);
         let mut later = p.clone();

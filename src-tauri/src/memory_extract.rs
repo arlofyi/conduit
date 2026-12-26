@@ -253,31 +253,55 @@ pub fn parse(answer: &str, lines: &[Line]) -> Vec<Extracted> {
         .collect()
 }
 
-/// A model that answers a prompt. The real one is `ClaudeHaiku`; tests pass their own.
+/// A model that answers a prompt. The real one is `ClaudeReader`; tests pass their own.
 pub trait Model: Send + Sync {
     fn complete(&self, prompt: &str) -> Result<String, String>;
     /// What `data.extractor` says made a statement.
     fn name(&self) -> &str;
 }
 
-/// `claude -p` with Haiku and nothing else: no built-in tool, no MCP server, none of the
+/// `claude -p` with the chosen model and nothing else: no built-in tool, no MCP server, none of the
 /// user's settings (so no hooks, plugins or permission rules), no slash commands or skills,
 /// no auto memory, and no transcript saved. Flags read from `claude --help` (2.1.353) and
 /// probed: asked for its tools it answers that it has none, and reads no file.
-pub struct ClaudeHaiku {
+pub struct ClaudeReader {
     /// A 0700 scratch folder: its working directory, under `<dataDir>/memory/tmp/`.
     pub scratch: PathBuf,
     /// The account's config folder, when not the default.
     pub config_dir: Option<String>,
+    /// A model alias (`memory_settings::reader_models`).
+    model: String,
+    /// "claude-<alias>", kept in `data.extractor`.
+    name: String,
 }
 
-pub const EXTRACTOR_COMMAND: &str = "claude -p --model haiku --tools '' --strict-mcp-config \
+impl ClaudeReader {
+    /// `model` must come from `MemorySettings::reader_model`, which allows only known names.
+    pub fn new(scratch: PathBuf, config_dir: Option<String>, model: String) -> ClaudeReader {
+        ClaudeReader {
+            scratch,
+            config_dir,
+            name: format!("claude-{model}"),
+            model,
+        }
+    }
+}
+
+const EXTRACTOR_FLAGS: &str = "--tools '' --strict-mcp-config \
 --mcp-config '{\"mcpServers\":{}}' --setting-sources '' --disable-slash-commands \
 --no-session-persistence --system-prompt";
 
-impl Model for ClaudeHaiku {
+fn extractor_command(model: &str) -> String {
+    format!(
+        "claude -p --model {} {EXTRACTOR_FLAGS} {}",
+        crate::pty::shell_quote(model),
+        crate::pty::shell_quote(EXTRACTOR_SYSTEM)
+    )
+}
+
+impl Model for ClaudeReader {
     fn name(&self) -> &str {
-        "claude-haiku"
+        &self.name
     }
 
     fn complete(&self, prompt: &str) -> Result<String, String> {
@@ -291,10 +315,7 @@ impl Model for ClaudeHaiku {
         use std::io::{Read, Write};
         use std::process::{Command, Stdio};
         crate::memory_store::private_dir(&self.scratch).map_err(|e| e.to_string())?;
-        let command = format!(
-            "{EXTRACTOR_COMMAND} {}",
-            crate::pty::shell_quote(EXTRACTOR_SYSTEM)
-        );
+        let command = extractor_command(&self.model);
         #[cfg(windows)]
         let mut builder = {
             let shell = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_string());
@@ -402,6 +423,17 @@ mod tests {
     }
 
     #[test]
+    fn the_reader_runs_the_chosen_model_and_says_which_it_was() {
+        let r = ClaudeReader::new(PathBuf::new(), None, "sonnet".into());
+        assert_eq!(r.name(), "claude-sonnet");
+        let c = extractor_command(&r.model);
+        assert!(
+            c.starts_with("claude -p --model 'sonnet' --tools '' "),
+            "{c}"
+        );
+    }
+
+    #[test]
     fn only_the_conversations_own_words_become_lines() {
         let jsonl = [
             r#"{"type":"user","message":{"role":"user","content":"Use SQLite for the ledger"}}"#,
@@ -474,11 +506,12 @@ mod tests {
         }
         let cases: serde_json::Value =
             serde_json::from_str(include_str!("memory_extract_cases.json")).unwrap();
-        let model = ClaudeHaiku {
-            scratch: std::env::temp_dir()
-                .join(format!("extract-{}", uuid::Uuid::new_v4().simple())),
-            config_dir: None,
-        };
+        let model = ClaudeReader::new(
+            std::env::temp_dir().join(format!("extract-{}", uuid::Uuid::new_v4().simple())),
+            None,
+            std::env::var("CONDUIT_EXTRACTOR_MODEL")
+                .unwrap_or_else(|_| crate::memory_settings::DEFAULT_READER_MODEL.into()),
+        );
         let words = |t: &str| -> std::collections::HashSet<String> {
             t.split(|c: char| !c.is_alphanumeric() && c != '_')
                 .map(str::to_lowercase)

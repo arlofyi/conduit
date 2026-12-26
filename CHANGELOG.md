@@ -22,7 +22,7 @@ All notable changes to Conduit are documented here. This project uses
 - **Changed — Conduit asks before reading documents in your own notes folder.** PDF, Word and
   spreadsheet files in a folder you attached are read into memory only once you switch that
   on in Settings, Memory. Folders Conduit made are read as before.
-- **Fixed — a document added just after switching on Claude Haiku is sent.** It was counted as
+- **Fixed — a document added just after switching on "Send new documents to Claude" is sent.** It was counted as
   already there and skipped for good.
 - **Changed — "What changed" in Docs is a row with an icon.** It looked like a search field.
 - **Added — documents in a vault are remembered.** PDF, Word and spreadsheet files you put
@@ -30,15 +30,17 @@ All notable changes to Conduit are documented here. This project uses
   page. Each gets a page under `_conduit/Sources/` saying where it is now, or that it has
   left the vault; a file you edit becomes a new version that replaces the old one.
 - **Added — read new documents for what matters (off by default).** Per memory, in
-  Settings → Memory: Claude Haiku, with no tools, picks out each new document's decisions,
+  Settings → Memory: Claude, with no tools, picks out each new document's decisions,
   facts and questions, citing its pages. They wait for you under What changed.
+- **Added — choose the model that reads for memory.** Haiku, Sonnet, Opus or Fable, in
+  Settings, Memory, for ended sessions, new documents and what hired agents learn.
 - **Added — memory search.** Sessions get a `memory_search` tool over what they may read,
   best first; a decision that was replaced is listed last and says so.
 - **Added — conflicting decisions are flagged.** A proposed decision that may conflict with
   one in force says so under What changed in Docs and is never accepted by itself; accepting
   it can replace the old one.
-- **Added — Conduit reads ended sessions for what is worth keeping.** When a shared session
-  ends, Claude Haiku, with no tools, picks out its decisions, facts, open questions and
+- **Added — read ended sessions for what is worth keeping (off by default).** When a shared
+  session ends, Claude, with no tools, picks out its decisions, facts, open questions and
   preferences from Conduit's own copy of the transcript, each citing its lines; they wait for
   you to accept them. Never for a private session. A switch per project in Settings, Memory.
 - **Added — find and purge.** Settings, Memory can search everything Conduit remembers and

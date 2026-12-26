@@ -7,6 +7,7 @@ import { formatBytes } from "../conversationRepair";
 import { patchFor, readerSummary, scopeKind, type Change, type ScopeView } from "../memorySettings";
 import { useStore } from "../store";
 import { explain, tellCouldNot } from "../tell";
+import { Dropdown } from "./Dropdown";
 import { Button, Notice, SettingRow, SettingsSection, Switch } from "./ui";
 
 /**
@@ -24,9 +25,22 @@ export function MemorySettings() {
     invoke<ScopeView[]>("memory_settings")
       .then(setScopes)
       .catch((e) => setError(explain("read the memory settings", e, "memory-settings")));
+  const [reader, setReader] = useState<{ model: string; options: [string, string][] } | null>(null);
+  const loadReader = () =>
+    invoke<{ model: string; options: [string, string][] }>("memory_reader_model")
+      .then(setReader)
+      .catch((e) => setError(explain("read the memory settings", e, "memory-settings")));
   useEffect(() => {
     void load();
+    void loadReader();
   }, []);
+
+  const chooseReader = (model: string) => {
+    setError(null);
+    invoke("memory_set_reader_model", { model })
+      .then(loadReader)
+      .catch((e) => setError(explain("change that setting", e, "memory-settings")));
+  };
 
   const change = (scope: string, c: Change) => {
     setError(null);
@@ -43,6 +57,22 @@ export function MemorySettings() {
         with your file rights.
       </Notice>
       {error && <Notice tone="error">{error}</Notice>}
+      {reader && (
+        <SettingsSection title="Reading">
+          <SettingRow
+            title="Model that reads for memory"
+            detail="Reads ended sessions and new documents where you switch that on below, and what your hired agents learn in their chats. It uses your Claude plan; a larger model uses more of it."
+            control={
+              <Dropdown
+                className="dd-settings"
+                value={reader.model}
+                options={reader.options.map(([value, label]) => ({ value, label }))}
+                onChange={chooseReader}
+              />
+            }
+          />
+        </SettingsSection>
+      )}
       {scopes.map((s) => (
         <ScopeSection key={s.scope} view={s} names={names} projects={projects} onChange={(c) => change(s.scope, c)} />
       ))}
@@ -115,7 +145,7 @@ function ScopeSection({
       {view.on && kind === "project" && (
         <SettingRow
           title="Read ended sessions for what is worth keeping"
-          detail="When a session ends, Conduit asks Claude Haiku, with no tools, to pick out its decisions, facts, open questions and preferences from its transcript, each citing the lines it came from. They wait for you under What changed in Docs. Never for a private session."
+          detail="When a session ends, Conduit asks Claude, with no tools, to pick out its decisions, facts, open questions and preferences from its transcript, each citing the lines it came from. They wait for you under What changed in Docs. Never for a private session. Uses your Claude plan: up to three calls each time a session ends. Not on Windows yet."
           checked={view.consolidate}
           onChange={(on) => onChange({ kind: "consolidate", value: on })}
         />
@@ -130,8 +160,8 @@ function ScopeSection({
       )}
       {view.on && view.documents && (
         <SettingRow
-          title="Send new documents to Claude Haiku"
-          detail="Documents added to this folder after you turn this on are also sent, the first 120,000 characters of each, to Claude Haiku with no tools, on this computer's Claude sign-in, to pick out decisions, facts and questions with their pages. A few model calls every five minutes at most. What it finds waits for you under What changed in Docs. Not on Windows yet."
+          title="Send new documents to Claude"
+          detail="Documents added to this folder after you turn this on are also sent, the first 120,000 characters of each, to Claude with no tools, on this computer's Claude sign-in, to pick out decisions, facts and questions with their pages. A few model calls every five minutes at most. What it finds waits for you under What changed in Docs. Not on Windows yet."
           checked={view.enrich}
           onChange={(on) => onChange({ kind: "enrich", value: on })}
         />

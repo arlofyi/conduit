@@ -718,14 +718,7 @@ pub fn start_loop(
                 &crate::memory_text::extract_in_child,
                 now,
             );
-            let model = crate::memory_extract::ClaudeHaiku {
-                scratch: memory
-                    .data_dir()
-                    .join("memory")
-                    .join("tmp")
-                    .join(uuid::Uuid::new_v4().simple().to_string()),
-                config_dir: None,
-            };
+            let model = memory.reader(None);
             enrich(&memory, &scope, &model);
             let _ = std::fs::remove_dir_all(&model.scratch);
         }

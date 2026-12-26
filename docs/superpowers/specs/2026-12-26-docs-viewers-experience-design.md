@@ -12,7 +12,7 @@ system's grey audio pill. The same testing found two faults in reading documents
 
 ## Part 1: two faults in reading documents
 
-1. **A document added right after "Send new documents to Claude Haiku" was never sent.** The
+1. **A document added right after "Send new documents to Claude" was never sent.** The
    baseline of "already here" was taken at the end of the first pass after the switch (up to
    five minutes later), so it swallowed files added in between. The baseline is now a list of
    the vault's files (path, size, time; nothing is read) written when the switch is turned on.
@@ -22,7 +22,7 @@ system's grey audio pill. The same testing found two faults in reading documents
    in it and kept their text. `ScopeSettings.documents` now decides, and absent means: yes for
    a folder Conduit made, no for a folder the person attached. Settings, Memory has the
    switch. Reading a file that a cloud service keeps online can download it, which the
-   switch says. Sending to Haiku needs reading, so its row shows only while reading is on.
+   switch says. Sending to Claude needs reading, so its row shows only while reading is on.
    Turning reading off reads nothing new and removes nothing already kept (find and purge
    does that).
 
