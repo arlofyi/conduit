@@ -1,15 +1,19 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
-import { addColumn, addRow, cellEditor, parseCsv, serializeCsv, setCell, type Csv } from "./csv";
+import { useMemo, useRef, useState, type MutableRefObject } from "react";
+import { deleteColumns, deleteRows, insertColumns, insertRows, parseCsv, serializeCsv, setCells, width, type Csv } from "./csv";
+import { record, redo, startHistory, undo, type History } from "./canvasFlow";
+import { SheetGrid, type GridData, type GridEditing } from "./SheetGrid";
+import { numberIn, widthFor, type Block } from "./gridModel";
 
 /** The most a grid edits; past these it is shown read-only (decision 9). */
 export const CSV_EDIT_MAX_BYTES = 2 * 1024 * 1024;
-export const CSV_EDIT_MAX_ROWS = 5000;
+export const CSV_SHOW_MAX_ROWS = 100_000;
+const ROW = 24;
 
 /**
- * A CSV or TSV file as a grid. `text` is the file as the tab's buffer holds it (line breaks
- * as `\n`, no BOM: the buffer puts the file's own shape back on save). An edit commits on
- * blur or Enter and goes up through `onEdit` as the whole new text; opening the file never
- * calls it, so a file nobody edited is never written.
+ * A CSV or TSV file as a spreadsheet. `text` is the file as the tab's buffer holds it (line
+ * breaks as `\n`, no BOM: the buffer puts the file's own shape back on save). An edit goes up
+ * through `onEdit` as the whole new text; opening the file never calls it, so a file nobody
+ * edited is never written.
  */
 export function CsvView({
   text,
@@ -24,100 +28,104 @@ export function CsvView({
   readOnly: boolean;
   readOnlyReason: string | null;
   onEdit: (next: string) => void;
-  /** Set to "commit what is typed in the focused cell", which the editor calls before a save. */
+  /** Set to "keep what is typed in the open cell", which the editor calls before a save. */
   pendingRef?: MutableRefObject<(() => void) | null>;
 }) {
-  const [csv, setCsv] = useState<Csv>(() => parseCsv(text, tsv ? "\t" : undefined));
-  // A new text from disk (a reload) replaces the grid.
-  useEffect(() => setCsv(parseCsv(text, tsv ? "\t" : undefined)), [text, tsv]);
+  const [history, setHistory] = useState<History<Csv>>(() => startHistory(parseCsv(text, tsv ? "\t" : undefined)));
+  // The text as the parent gave it. It does not come back with this grid's own edits, so a
+  // different one came from disk, and replaces the grid.
+  const given = useRef(text);
+  const ref = useRef(history);
+  ref.current = history;
+  const loads = useRef(0);
+  if (text !== given.current) {
+    given.current = text;
+    loads.current++;
+    ref.current = startHistory(parseCsv(text, tsv ? "\t" : undefined));
+    setHistory(ref.current);
+  }
 
+  const show = (next: History<Csv>) => {
+    if (next.now === ref.current.now) return;
+    ref.current = next;
+    setHistory(next);
+    onEdit(serializeCsv(next.now));
+  };
   const commit = (next: Csv) => {
-    setCsv(next);
-    onEdit(serializeCsv(next));
+    if (next !== ref.current.now) show(record(ref.current, next));
   };
-  const header = useMemo(() => csv.rows.length > 1 && csv.rows[0].every((c) => c.trim() !== ""), [csv]);
-  const width = csv.rows.reduce((m, r) => Math.max(m, r.length), 0);
-  const shown = csv.rows.slice(0, CSV_EDIT_MAX_ROWS);
 
-  // The focused cell and its text when focus arrived: a commit compares against that, never
-  // against the stored cell, which an <input> cannot hold exactly.
-  const focused = useRef<{ el: HTMLInputElement | HTMLTextAreaElement; r: number; c: number; at: string } | null>(null);
-  const csvRef = useRef(csv);
-  csvRef.current = csv;
-  const commitFocused = () => {
-    const f = focused.current;
-    if (!f || f.el.value === f.at) return;
-    const next = setCell(csvRef.current, f.r, f.c, f.el.value);
-    f.at = f.el.value;
-    commit(next);
-  };
-  useEffect(() => {
-    if (!pendingRef) return;
-    pendingRef.current = commitFocused;
-    return () => {
-      if (pendingRef.current === commitFocused) pendingRef.current = null;
+  const csv = history.now;
+  const wide = width(csv);
+  const load = loads.current;
+  const widths = useMemo(
+    () => Array.from({ length: wide }, (_, c) => widthFor(ref.current.now.rows.slice(0, 500).map((r) => (r[c] ?? "").split("\n", 1)[0]))),
+    // From the file as it was read: a column must not change width under someone typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [wide, load],
+  );
+
+  const data = useMemo((): GridData => {
+    const header = csv.rows.length > 1 && csv.rows[0].every((c) => c.trim() !== "" && numberIn(c) === null);
+    // One empty row and column past the end, to type the next ones in.
+    const extra = readOnly ? 0 : 1;
+    return {
+      rows: Math.max(1, Math.min(csv.rows.length, CSV_SHOW_MAX_ROWS) + extra),
+      cols: Math.max(1, wide + extra),
+      cell: (r, c) => {
+        const value = csv.rows[r]?.[c];
+        if (!value) return undefined;
+        if (header && r === 0) return { text: value, style: { fontWeight: 600 } };
+        return { text: value, align: numberIn(value) === null ? "left" : "right" };
+      },
+      raw: (r, c) => csv.rows[r]?.[c] ?? "",
+      values: function* (b: Block) {
+        for (let r = b.r0; r <= b.r1; r++) yield* csv.rows[r]?.slice(b.c0, b.c1 + 1) ?? [];
+      },
+      width: (c) => widths[c] ?? 96,
+      height: () => ROW,
+      frozenRows: header ? 1 : 0,
     };
-  });
+  }, [csv, wide, widths, readOnly]);
 
-  const cellKeys = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    const el = e.target as HTMLInputElement | HTMLTextAreaElement;
-    // A textarea keeps Enter for a line break; ⌘/Ctrl+Enter commits it.
-    if (e.key === "Enter" && (el.tagName === "INPUT" || e.metaKey || e.ctrlKey)) el.blur();
-    if (e.key === "Escape") {
-      if (focused.current?.el === el) el.value = focused.current.at;
-      el.blur();
-    }
-  };
+  // Rows and columns past the end are only drawn: there is nothing there to put in or take out.
+  const within = (at: number, count: number, size: number) => Math.max(0, Math.min(count, size - at));
+  const now = () => ref.current.now;
+  const editing: GridEditing | undefined = readOnly
+    ? undefined
+    : {
+        set: (r, c, block) => commit(setCells(now(), r, c, block)),
+        undo: () => show(undo(ref.current)),
+        redo: () => show(redo(ref.current)),
+        insertRows: (at, n) => at <= now().rows.length && commit(insertRows(now(), at, n)),
+        deleteRows: (at, n) => {
+          const count = within(at, n, now().rows.length);
+          if (count) commit(deleteRows(now(), at, count));
+        },
+        insertColumns: (at, n) => at <= width(now()) && commit(insertColumns(now(), at, n)),
+        deleteColumns: (at, n) => {
+          const count = within(at, n, width(now()));
+          if (count) commit(deleteColumns(now(), at, count));
+        },
+      };
 
+  const count = csv.rows.length;
   return (
-    <div className="docs-csv">
+    <div className="docs-office">
       {readOnly && <p className="docs-notice">{readOnlyReason ?? "Conduit can show this file but not edit it without changing its layout."}</p>}
-      <table className="docs-csv-grid">
-        <tbody>
-          {shown.map((row, r) => (
-            <tr key={r} className={header && r === 0 ? "docs-csv-head" : undefined}>
-              {Array.from({ length: width }, (_, c) => (
-                <td key={c}>
-                  {readOnly ? (
-                    row[c] ?? ""
-                  ) : (
-                    (() => {
-                      const props = {
-                        defaultValue: row[c] ?? "",
-                        "aria-label": `Row ${r + 1}, column ${c + 1}`,
-                        onKeyDown: cellKeys,
-                        onFocus: (e: { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => {
-                          focused.current = { el: e.currentTarget, r, c, at: e.currentTarget.value };
-                        },
-                        onBlur: () => {
-                          commitFocused();
-                          focused.current = null;
-                        },
-                      };
-                      return cellEditor(row[c] ?? "") === "textarea" ? (
-                        <textarea rows={Math.min(6, (row[c] ?? "").split(/\r\n?|\n/).length)} {...props} />
-                      ) : (
-                        <input {...props} />
-                      );
-                    })()
-                  )}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {csv.rows.length > CSV_EDIT_MAX_ROWS && <p className="docs-notice">Showing the first {CSV_EDIT_MAX_ROWS} rows.</p>}
-      {!readOnly && (
-        <div className="docs-change-actions">
-          <button className="docs-btn" onClick={() => commit(addRow(csv))}>
-            Add row
-          </button>
-          <button className="docs-btn" onClick={() => commit(addColumn(csv))}>
-            Add column
-          </button>
-        </div>
-      )}
+      <SheetGrid
+        data={data}
+        label={tsv ? "TSV file" : "CSV file"}
+        editing={editing}
+        pendingRef={pendingRef}
+        footer={
+          <span className="docs-change-meta">
+            {count > CSV_SHOW_MAX_ROWS
+              ? `The first ${CSV_SHOW_MAX_ROWS.toLocaleString()} of ${count.toLocaleString()} rows`
+              : `${count.toLocaleString()} ${count === 1 ? "row" : "rows"}, ${wide} ${wide === 1 ? "column" : "columns"}`}
+          </span>
+        }
+      />
     </div>
   );
 }

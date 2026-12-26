@@ -1,6 +1,7 @@
 import { OpenInApp } from "./viewers/OpenInApp";
 import { MediaView } from "./viewers/MediaView";
-import { DocxView, XlsxView } from "./viewers/OfficeViews";
+import { DocxView } from "./viewers/DocxView";
+import { XlsxView } from "./viewers/XlsxView";
 import { fileKind, readerView } from "./fileKind";
 import { clickTarget } from "./readerClick";
 import { renderMermaidIn } from "../mermaidRender";

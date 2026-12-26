@@ -142,7 +142,7 @@ export function setCell(csv: Csv, row: number, col: number, value: string): Csv 
   return { ...csv, rows, quoted, trailingEol: csv.trailingEol || csv.rows.length === 0 };
 }
 
-function width(csv: Csv): number {
+export function width(csv: Csv): number {
   return csv.rows.reduce((m, r) => Math.max(m, r.length), 0);
 }
 
@@ -162,8 +162,63 @@ export function addColumn(csv: Csv): Csv {
   return { ...csv, rows: csv.rows.map((r) => pad(r, "")), quoted: csv.quoted.map((q) => pad(q, false)) };
 }
 
-/** An `<input>` drops line breaks from its value, so a cell holding one is edited in a
- *  textarea, which keeps it. */
-export function cellEditor(value: string): "input" | "textarea" {
-  return /[\r\n]/.test(value) ? "textarea" : "input";
+/** Write a block of cells with its top left corner at a place. The file grows to hold it,
+ *  every row to the same width; cells already as asked for keep how they were written. */
+export function setCells(csv: Csv, row: number, col: number, block: readonly (readonly string[])[]): Csv {
+  let out = csv;
+  const right = col + Math.max(0, ...block.map((b) => b.length));
+  // Nothing past the end: a file does not grow to hold empty cells.
+  const adds = (r: number, c: number) => r >= csv.rows.length || c >= width(csv);
+  const filled = block.some((b, i) => b.some((v, j) => v !== "" && adds(row + i, col + j)));
+  if (filled) {
+    while (width(out) < right) out = out.rows.length ? addColumn(out) : addRow(out);
+    while (out.rows.length < row + block.length) out = addRow(out);
+  }
+  const rows = [...out.rows];
+  const quoted = [...out.quoted];
+  let changed = filled;
+  block.forEach((b, i) => {
+    const r = row + i;
+    if (!rows[r]) return;
+    b.forEach((v, j) => {
+      const c = col + j;
+      if ((rows[r][c] ?? "") === v || (!filled && c >= width(csv))) return;
+      if (rows[r] === out.rows[r]) {
+        rows[r] = [...rows[r]];
+        quoted[r] = [...quoted[r]];
+      }
+      while (rows[r].length <= c) {
+        rows[r].push("");
+        quoted[r].push(false);
+      }
+      rows[r][c] = v;
+      changed = true;
+    });
+  });
+  return changed ? { ...out, rows, quoted } : csv;
+}
+
+/** `Array.toSpliced`, which older system webviews do not have. */
+function splice<T>(list: readonly T[], at: number, remove: number, ...add: T[]): T[] {
+  return [...list.slice(0, at), ...add, ...list.slice(at + remove)];
+}
+
+export function insertRows(csv: Csv, at: number, count: number): Csv {
+  const w = Math.max(1, width(csv));
+  const make = <T,>(fill: T) => Array.from({ length: count }, () => Array<T>(w).fill(fill));
+  return { ...csv, rows: splice(csv.rows, at, 0, ...make("")), quoted: splice(csv.quoted, at, 0, ...make(false)) };
+}
+
+export function deleteRows(csv: Csv, at: number, count: number): Csv {
+  return { ...csv, rows: splice(csv.rows, at, count), quoted: splice(csv.quoted, at, count) };
+}
+
+/** A row too short to reach the new columns stays as short as it is. */
+export function insertColumns(csv: Csv, at: number, count: number): Csv {
+  const put = <T,>(row: T[], fill: T) => (row.length >= at ? splice(row, at, 0, ...Array<T>(count).fill(fill)) : row);
+  return { ...csv, rows: csv.rows.map((r) => put(r, "")), quoted: csv.quoted.map((q) => put(q, false)) };
+}
+
+export function deleteColumns(csv: Csv, at: number, count: number): Csv {
+  return { ...csv, rows: csv.rows.map((r) => splice(r, at, count)), quoted: csv.quoted.map((q) => splice(q, at, count)) };
 }

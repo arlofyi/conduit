@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addColumn, addRow, canEdit, parseCsv, serializeCsv, setCell } from "./csv";
+import { addColumn, addRow, canEdit, deleteColumns, deleteRows, insertColumns, insertRows, parseCsv, serializeCsv, setCell, setCells } from "./csv";
 
 const tricky = '\uFEFFname,note,n\r\n"Smith, J","said ""hi""\r\nthen left",3\r\n,,\r\nplain,x,4';
 
@@ -48,12 +48,25 @@ describe("csv", () => {
   });
 });
 
-import { cellEditor } from "./csv";
-
-describe("cellEditor", () => {
-  it("a cell holding a line break is edited in a textarea, which keeps it", () => {
-    expect(cellEditor("plain")).toBe("input");
-    expect(cellEditor("1 High St\nLondon")).toBe("textarea");
-    expect(cellEditor("a\rb")).toBe("textarea");
+describe("block edits", () => {
+  const start = parseCsv('a,"b"\nc,d\n');
+  it("writes a block and leaves the rest as it was written", () => {
+    expect(serializeCsv(setCells(start, 1, 0, [["x", "d"]]))).toBe('a,"b"\nx,d\n');
+    // The same text again changes nothing at all.
+    expect(setCells(start, 0, 1, [["b"]])).toBe(start);
+  });
+  it("grows to hold what is typed past the end, but not to hold nothing", () => {
+    expect(serializeCsv(setCells(start, 2, 1, [["e"]]))).toBe('a,"b"\nc,d\n,e\n');
+    expect(serializeCsv(setCells(start, 0, 2, [["e"]]))).toBe('a,"b",e\nc,d,\n');
+    expect(setCells(start, 2, 0, [["", ""]])).toBe(start);
+    expect(setCells(start, 0, 2, [[""]])).toBe(start);
+    expect(serializeCsv(setCells(parseCsv(""), 0, 0, [["a", "b"]]))).toBe("a,b\n");
+  });
+  it("puts rows and columns in and takes them out", () => {
+    expect(serializeCsv(insertRows(start, 1, 1))).toBe('a,"b"\n,\nc,d\n');
+    expect(serializeCsv(deleteRows(start, 0, 1))).toBe("c,d\n");
+    expect(serializeCsv(insertColumns(start, 1, 1))).toBe('a,,"b"\nc,,d\n');
+    expect(serializeCsv(deleteColumns(start, 0, 1))).toBe('"b"\nd\n');
+    expect(serializeCsv(insertColumns(parseCsv("a,b,c\nd\n"), 2, 1))).toBe("a,b,,c\nd\n");
   });
 });
