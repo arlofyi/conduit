@@ -151,8 +151,7 @@ impl Memory {
     pub fn set_global_vault(&self, path: &str, created: bool) {
         let r = self.settings.update(|s| {
             let g = s.scopes.entry(Scope::Global.key()).or_default();
-            g.vault_path = Some(path.to_string());
-            g.created = created;
+            g.set_folder(Some(path.to_string()), created);
             if g.on != Some(false) {
                 g.on = Some(true);
             }
@@ -255,6 +254,18 @@ impl Memory {
         scope: &Scope,
         patch: &crate::memory_settings::ScopePatch,
     ) -> Result<(), String> {
+        let sending = self
+            .settings()
+            .scopes
+            .get(&scope.key())
+            .is_some_and(|s| s.enrich_since.is_some());
+        // Taken before the switch is stored: what is in the vault now is never sent, and
+        // without the list the switch stays off.
+        if patch.enrich == Some(true) && !sending {
+            if let Some(v) = self.vault(scope, false) {
+                crate::memory_ingest::take_enrich_baseline(&v)?;
+            }
+        }
         self.settings.update(|s| {
             let entry = s.scopes.entry(scope.key()).or_default();
             crate::memory_settings::apply_patch(entry, patch);
@@ -1938,6 +1949,8 @@ pub struct ScopeView {
     pub consolidate: bool,
     /// Documents dropped in the vault are read into proposed statements (memory stage 6).
     pub enrich: bool,
+    /// Documents in the vault are read into memory at all.
+    pub documents: bool,
     pub readers: crate::memory_settings::Readers,
     pub bytes: u64,
     /// Absolute: the folder that holds `_conduit/`.
@@ -1983,6 +1996,7 @@ pub fn memory_settings(memory: MemoryState, store: StoreState) -> Vec<ScopeView>
                 auto_accept: stored.auto_accept,
                 consolidate: stored.consolidate.unwrap_or(true),
                 enrich: stored.enrich_since.is_some(),
+                documents: settings.reads_documents(&scope),
                 readers: stored.readers,
                 bytes,
                 pages_folder: v

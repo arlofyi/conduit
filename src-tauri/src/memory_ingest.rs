@@ -31,6 +31,8 @@ pub const ENRICH_CALLS_PER_PASS: usize = 3;
 const MTIME_SLACK_MS: f64 = 0.01;
 
 pub const STATE_FILE: &str = "ingest-state.json";
+/// The files that were in the vault when sending documents was switched on.
+const BASELINE_FILE: &str = "enrich-baseline.json";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -129,6 +131,9 @@ fn pass_with(
     use crate::memory_store::{Class, Integrity, NewRecord, Origin, Privacy};
     let mut report = Report::default();
     if matches!(scope, Scope::Session(_) | Scope::Agent(_)) {
+        return report;
+    }
+    if !memory.settings().reads_documents(scope) {
         return report;
     }
     let Some(v) = memory.vault(scope, false) else {
@@ -434,9 +439,45 @@ fn pass_with(
     report
 }
 
+/// One file as the vault held it when sending documents was switched on.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+struct Listed {
+    size: u64,
+    mtime_ms: f64,
+}
+
+/// List the vault's files (nothing is opened) as "already here", for `enrich`. Called as the
+/// switch is turned on: a list taken by the next pass, minutes later, also held the files
+/// added in between, and those were then never sent.
+pub fn take_enrich_baseline(v: &crate::memory_vault::ScopeVault) -> Result<(), String> {
+    let failed = |_| "Conduit could not note which documents are already there.".to_string();
+    let ignore = crate::vault::read_obsidian_settings(&v.root).user_ignore_filters;
+    let (stats, _) = crate::vault_index::walk(&v.root, &ignore);
+    let listed: BTreeMap<String, Listed> = stats
+        .into_iter()
+        .filter(|s| {
+            crate::memory_text::ingest_kind(s.path.rsplit('/').next().unwrap_or(&s.path)).is_some()
+        })
+        .map(|s| {
+            (
+                s.path,
+                Listed {
+                    size: s.size,
+                    mtime_ms: s.mtime_ms,
+                },
+            )
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&listed).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&v.state_dir).map_err(failed)?;
+    crate::machines::write_private(&v.state_dir.join(BASELINE_FILE), &bytes, 0o600)
+        .map_err(|_| "Conduit could not note which documents are already there.".to_string())
+}
+
 /// Read new documents into proposed statements, when the person switched it on for this
-/// scope. Nothing that was in the vault at the switch is ever sent: the first call after it
-/// takes every file hash known then as a baseline (stage 6 review C2). At most
+/// scope. Nothing that was in the vault at the switch is ever sent (stage 6 review C2): the
+/// switch wrote a list of the files there (`take_enrich_baseline`), and one still as it was
+/// on that list is skipped for good, however late it is read in. At most
 /// `ENRICH_CALLS_PER_PASS` model calls; a failed call ends the pass. Every statement cites
 /// its pages and the document (`source_id`); the proposal carries the document and is
 /// named for it, so purging it takes the proposal too, and it waits for the person (an
@@ -452,8 +493,11 @@ pub fn enrich(
     if cfg!(windows) {
         return 0;
     }
-    let Some(since) = memory
-        .settings()
+    let settings = memory.settings();
+    if !settings.reads_documents(scope) {
+        return 0;
+    }
+    let Some(since) = settings
         .scopes
         .get(&scope.key())
         .and_then(|s| s.enrich_since)
@@ -474,16 +518,41 @@ pub fn enrich(
             let _ = crate::machines::write_private(&state_file, &bytes, 0o600);
         }
     };
+    let listed: Option<BTreeMap<String, Listed>> = std::fs::read(v.state_dir.join(BASELINE_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
     if state.enrich_baseline != Some(since) {
+        // No list (switched on by a build from before it): what is known now stands in.
         let known: BTreeSet<String> = state
             .files
             .values()
             .map(|f| f.hash.clone())
             .chain(state.docs.keys().cloned())
             .collect();
-        state.not_enriched = known;
+        state.not_enriched = if listed.is_some() {
+            BTreeSet::new()
+        } else {
+            known
+        };
         state.enrich_baseline = Some(since);
         save(&state);
+    }
+    if let Some(listed) = &listed {
+        let here: Vec<String> = state
+            .files
+            .iter()
+            .filter(|(path, f)| {
+                listed
+                    .get(*path)
+                    .is_some_and(|l| same_stat(l.size, l.mtime_ms, f.size, f.mtime_ms))
+            })
+            .map(|(_, f)| f.hash.clone())
+            .filter(|h| !state.not_enriched.contains(h))
+            .collect();
+        if !here.is_empty() {
+            state.not_enriched.extend(here);
+            save(&state);
+        }
     }
     let waiting: Vec<(String, String)> = state
         .docs
@@ -1005,6 +1074,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    fn read_documents(m: &Memory, scope: &Scope) {
+        m.set_scope(
+            scope,
+            &crate::memory_settings::ScopePatch {
+                documents: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_document_added_after_the_switch_and_before_the_first_pass_is_sent() {
+        if cfg!(windows) {
+            return;
+        }
+        let (d, m, scope, root) = setup();
+        put(&root.join("Old.pdf"), &pdf(&["old"]));
+        switch_on(&m, &scope);
+        put(&root.join("Fresh.pdf"), &pdf(&["fresh"]));
+        pass(&m, &scope, &[], &local, now());
+        let model = Fake(ONE_FACT, Default::default());
+        assert_eq!(enrich(&m, &scope, &model), 1, "Fresh, never Old");
+        assert_eq!(enrich(&m, &scope, &model), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_attached_folders_documents_are_read_only_when_the_person_says_so() {
+        let d = tmp();
+        let notes = tmp();
+        let m = Arc::new(Memory::new(d.clone()));
+        m.set_global_vault(&notes.to_string_lossy(), false);
+        put(&notes.join("Tax.pdf"), &pdf(&["private words"]));
+        assert_eq!(pass(&m, &Scope::Global, &[], &local, now()).added, 0);
+        read_documents(&m, &Scope::Global);
+        assert_eq!(pass(&m, &Scope::Global, &[], &local, now()).added, 1);
+        // Another folder is another question.
+        let other = tmp();
+        put(&other.join("Bank.pdf"), &pdf(&["more private words"]));
+        m.set_global_vault(&other.to_string_lossy(), false);
+        assert_eq!(pass(&m, &Scope::Global, &[], &local, now()).added, 0);
+        for p in [d, notes, other] {
+            let _ = std::fs::remove_dir_all(&p);
+        }
+    }
+
     #[test]
     fn enrichment_counts_model_calls_stops_on_a_failure_and_names_the_document() {
         // `enrich` does nothing on Windows until the extractor runs there.
@@ -1202,6 +1318,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let m = Arc::new(Memory::new(d.clone()));
         m.set_global_vault(&outer.to_string_lossy(), false);
+        read_documents(&m, &Scope::Global);
         put(
             &d.join("memory/private/session-s1/vault/Sealed.pdf"),
             &pdf(&["SEALEDWORD"]),

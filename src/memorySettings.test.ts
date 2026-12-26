@@ -43,5 +43,6 @@ describe("reading dropped documents into proposals", () => {
   it("is one switch per scope", () => {
     expect(patchFor({ kind: "enrich", value: true })).toEqual({ enrich: true });
     expect(patchFor({ kind: "enrich", value: false })).toEqual({ enrich: false });
+    expect(patchFor({ kind: "documents", value: true })).toEqual({ documents: true });
   });
 });

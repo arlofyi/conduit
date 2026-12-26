@@ -122,8 +122,16 @@ function ScopeSection({
       )}
       {view.on && (
         <SettingRow
+          title="Read the documents in this folder"
+          detail="Conduit reads PDF, Word and spreadsheet files here, on this computer, and keeps their text so memory search can find them by page. Agents that may read this memory see what search finds. A file kept only in the cloud may be downloaded to be read. Turning this off stops reading; what was already read stays until you purge it."
+          checked={view.documents}
+          onChange={(on) => onChange({ kind: "documents", value: on })}
+        />
+      )}
+      {view.on && view.documents && (
+        <SettingRow
           title="Send new documents to Claude Haiku"
-          detail="Conduit reads the text of PDF, Word and spreadsheet files in this vault on this computer, so memory search can find them by page; agents that may read this memory see what search finds. With this on, documents added to the vault after you turn it on are also sent, the first 120,000 characters of each, to Claude Haiku with no tools, on this computer's Claude sign-in, to pick out decisions, facts and questions with their pages. A few model calls every five minutes at most. What it finds waits for you under What changed in Docs. Not on Windows yet."
+          detail="Documents added to this folder after you turn this on are also sent, the first 120,000 characters of each, to Claude Haiku with no tools, on this computer's Claude sign-in, to pick out decisions, facts and questions with their pages. A few model calls every five minutes at most. What it finds waits for you under What changed in Docs. Not on Windows yet."
           checked={view.enrich}
           onChange={(on) => onChange({ kind: "enrich", value: on })}
         />

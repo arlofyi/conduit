@@ -18,6 +18,8 @@ export interface ScopeView {
   consolidate: boolean;
   /** Documents dropped in the vault are read into proposed statements. */
   enrich: boolean;
+  /** Documents in the vault are read into memory at all. */
+  documents: boolean;
   readers: Readers;
   bytes: number;
   pagesFolder: string | null;
@@ -34,6 +36,7 @@ export interface ScopePatch {
   readers?: Readers;
   consolidate?: boolean;
   enrich?: boolean;
+  documents?: boolean;
 }
 
 export type ScopeKind = "global" | "profile" | "project";
@@ -62,6 +65,7 @@ export type Change =
   | { kind: "autoAccept"; value: boolean }
   | { kind: "consolidate"; value: boolean }
   | { kind: "enrich"; value: boolean }
+  | { kind: "documents"; value: boolean }
   | { kind: "reader"; readers: Readers; projectId: string; on: boolean };
 
 export function patchFor(change: Change): ScopePatch {
@@ -78,6 +82,8 @@ export function patchFor(change: Change): ScopePatch {
       return { consolidate: change.value };
     case "enrich":
       return { enrich: change.value };
+    case "documents":
+      return { documents: change.value };
     case "reader": {
       const ids = change.readers.projectIds.filter((id) => id !== change.projectId);
       if (change.on) ids.push(change.projectId);

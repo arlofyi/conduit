@@ -37,6 +37,11 @@ pub struct ScopeSettings {
     pub write_pages: bool,
     /// The vault folder was made by Conduit (Docs' "create"), so its pages go in at once.
     pub created: bool,
+    /// PDF, Word and spreadsheet files in this scope's vault are read into memory. None:
+    /// yes for a folder Conduit made, no for one the person attached: their own files are
+    /// read, and their text kept, only when they say so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documents: Option<bool>,
     /// A project's ended sessions are read into proposed statements (memory stage 4).
     /// None: on (measurement 4 passed, 2026-12-20).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,6 +72,15 @@ impl MemorySettings {
             .get(&Scope::Project(project_id.to_string()).key())
             .and_then(|s| s.consolidate)
             .unwrap_or(true)
+    }
+
+    /// Whether the documents in a scope's vault are read into memory (`documents` above).
+    pub fn reads_documents(&self, scope: &Scope) -> bool {
+        let Some(s) = self.scopes.get(&scope.key()) else {
+            return true;
+        };
+        s.documents
+            .unwrap_or_else(|| s.created || s.vault_path.as_deref().unwrap_or("").is_empty())
     }
 
     pub fn is_on(&self, scope: &Scope) -> bool {
@@ -107,6 +121,7 @@ impl MemorySettings {
                     auto_accept: false,
                     consolidate: None,
                     enrich_since: None,
+                    documents: None,
                     write_pages: false,
                     created: docs.created,
                 },
@@ -129,6 +144,20 @@ pub struct ScopePatch {
     pub readers: Option<Readers>,
     pub consolidate: Option<bool>,
     pub enrich: Option<bool>,
+    pub documents: Option<bool>,
+}
+
+impl ScopeSettings {
+    /// Point the scope at another folder. What the person agreed to for the old folder's
+    /// files (reading them, sending them to a model) says nothing about the new one's.
+    pub fn set_folder(&mut self, path: Option<String>, created: bool) {
+        if self.vault_path != path {
+            self.documents = None;
+            self.enrich_since = None;
+        }
+        self.vault_path = path;
+        self.created = created;
+    }
 }
 
 pub fn apply_patch(s: &mut ScopeSettings, p: &ScopePatch) {
@@ -136,19 +165,20 @@ pub fn apply_patch(s: &mut ScopeSettings, p: &ScopePatch) {
         s.on = Some(on);
     }
     if p.clear_vault_path {
-        s.vault_path = None;
-        s.created = false;
+        s.set_folder(None, false);
         s.write_pages = false;
     }
     if let Some(path) = p.vault_path.as_ref().filter(|v| !v.trim().is_empty()) {
-        s.vault_path = Some(path.clone());
-        s.created = false;
+        s.set_folder(Some(path.clone()), false);
     }
     if let Some(w) = p.write_pages {
         s.write_pages = w;
     }
     if let Some(c) = p.consolidate {
         s.consolidate = Some(c);
+    }
+    if let Some(d) = p.documents {
+        s.documents = Some(d);
     }
     match p.enrich {
         Some(true) if s.enrich_since.is_none() => {
