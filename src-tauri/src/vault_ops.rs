@@ -108,6 +108,27 @@ pub fn create_note(
     settings: &ObsidianSettings,
     active_note: Option<&str>,
 ) -> Result<String, PathError> {
+    create_untitled(root, folder_rel, settings, active_note, "md", "")
+}
+
+/// `create_note` for a JSON Canvas file, holding the empty canvas Obsidian writes.
+pub fn create_canvas(
+    root: &Path,
+    folder_rel: Option<&str>,
+    settings: &ObsidianSettings,
+    active_note: Option<&str>,
+) -> Result<String, PathError> {
+    create_untitled(root, folder_rel, settings, active_note, "canvas", "{}")
+}
+
+fn create_untitled(
+    root: &Path,
+    folder_rel: Option<&str>,
+    settings: &ObsidianSettings,
+    active_note: Option<&str>,
+    ext: &str,
+    content: &str,
+) -> Result<String, PathError> {
     let folder = match folder_rel {
         Some(f) => f.to_string(),
         None => default_note_folder(root, settings, active_note),
@@ -123,9 +144,9 @@ pub fn create_note(
         .collect();
     for n in 0..10_000 {
         let name = if n == 0 {
-            "Untitled.md".to_string()
+            format!("Untitled.{ext}")
         } else {
-            format!("Untitled {n}.md")
+            format!("Untitled {n}.{ext}")
         };
         if taken.contains(&name.to_lowercase()) {
             continue;
@@ -136,6 +157,7 @@ pub fn create_note(
             .open(dir.join(&name))
         {
             Ok(mut f) => {
+                f.write_all(content.as_bytes())?;
                 f.flush()?;
                 return Ok(if folder.is_empty() {
                     name
@@ -729,6 +751,31 @@ pub fn request_download(root: &Path, rel: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_canvas_is_an_empty_canvas_and_never_replaces_one() {
+        let d = std::env::temp_dir().join(format!("canvas-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&d).unwrap();
+        let s = ObsidianSettings::default();
+        assert_eq!(
+            create_canvas(&d, Some(""), &s, None).unwrap(),
+            "Untitled.canvas"
+        );
+        fs::write(d.join("Untitled.canvas"), "mine").unwrap();
+        assert_eq!(
+            create_canvas(&d, Some(""), &s, None).unwrap(),
+            "Untitled 1.canvas"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("Untitled 1.canvas")).unwrap(),
+            "{}"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("Untitled.canvas")).unwrap(),
+            "mine"
+        );
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_notes_shape_is_read_and_put_back() {
         // The same cases as `textCodec.test.ts`.

@@ -63,7 +63,7 @@ export function contextFor(index: VaultIndex, path: string): ReadingContext {
 }
 
 /** Draw vault images into the `img[data-vault-asset]` slots the renderer left. */
-function fillImages(root: HTMLElement, alive: () => boolean): void {
+export function fillImages(root: HTMLElement, alive: () => boolean): void {
   for (const img of Array.from(root.querySelectorAll<HTMLImageElement>("img[data-vault-asset]:not([src])"))) {
     const path = img.getAttribute("data-vault-asset") ?? "";
     invoke<VaultAsset>("vault_asset", { path })

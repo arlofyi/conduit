@@ -8,7 +8,7 @@ import { VaultTree } from "./VaultFiles";
 import { GRAPH_TAB } from "./tabs";
 import { needsLookCount } from "./changes";
 import { VaultPicker } from "./VaultPicker";
-import { ClockIcon } from "../components/icons";
+import { ClockIcon } from "../components/Icons";
 
 const SEARCH_DEBOUNCE_MS = 200;
 const TABS: { id: LeftTab; label: string }[] = [

@@ -53,6 +53,7 @@
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^5.5.0",
+    "@xyflow/react": "13.1.0",
     "d3-force": "^3.0.1",
     "docx-preview": "0.4.1",
     "marked": "^18.0.5",

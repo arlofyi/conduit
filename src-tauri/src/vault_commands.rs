@@ -144,11 +144,18 @@ pub fn vault_read(path: String, vault: Vault) -> Result<NoteRead, String> {
 pub fn vault_create_note(
     folder: Option<String>,
     active_note: Option<String>,
+    // An empty canvas instead of an empty note.
+    canvas: Option<bool>,
     vault: Vault,
     app: AppHandle,
 ) -> Result<String, String> {
     let root = vault.root()?;
-    let created = vault_ops::create_note(
+    let create = if canvas == Some(true) {
+        vault_ops::create_canvas
+    } else {
+        vault_ops::create_note
+    };
+    let created = create(
         &root,
         folder.as_deref(),
         &vault.settings(),
