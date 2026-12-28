@@ -63,10 +63,35 @@ pub struct Hit {
     pub gone: bool,
 }
 
+/// Ledgers kept open at once. Each costs up to six file descriptors (ledger and index, each
+/// with its log and shared memory), and a Mac app may start with a limit of 256 in all.
+const MAX_OPEN_LEDGERS: usize = 12;
+
+struct OpenLedger {
+    ledger: Arc<Ledger>,
+    used: std::time::Instant,
+}
+
+/// Close the least recently used ledgers until there is room for one more. One somebody
+/// still holds stays: every new holder clones from this map under its lock, so a count of
+/// one means nobody has it and nobody can get it meanwhile.
+fn make_room(map: &mut HashMap<(Scope, bool), OpenLedger>) {
+    while map.len() >= MAX_OPEN_LEDGERS {
+        let oldest = map
+            .iter()
+            .filter(|(_, o)| Arc::strong_count(&o.ledger) == 1)
+            .min_by_key(|(_, o)| o.used)
+            .map(|(k, _)| k.clone());
+        let Some(key) = oldest else { return };
+        map.remove(&key);
+    }
+}
+
 pub struct Memory {
     data_dir: PathBuf,
     settings: SettingsFile,
-    ledgers: Mutex<HashMap<(Scope, bool), Arc<Ledger>>>,
+    /// The ledgers open now, at most `MAX_OPEN_LEDGERS` unless more are in use at once.
+    ledgers: Mutex<HashMap<(Scope, bool), OpenLedger>>,
     /// A private session's open `private.worked` record this run: (record id, start).
     worked: Mutex<HashMap<String, (String, i64)>>,
     /// The branch head each session's last scan saw (`memory/heads.json`).
@@ -220,7 +245,7 @@ impl Memory {
         }
     }
 
-    /// The scope's ledger, opened once and kept. None when the scope is off, its id names no
+    /// The scope's ledger, kept open while it is among the last used. None when the scope is off, its id names no
     /// folder, or it cannot be opened.
     pub fn ledger(&self, scope: &Scope, sealed: bool) -> Option<Arc<Ledger>> {
         if !self.settings().is_on(scope) {
@@ -228,13 +253,21 @@ impl Memory {
         }
         let dir = self.ledger_dir(scope, sealed)?;
         let mut map = self.ledgers.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(l) = map.get(&(scope.clone(), sealed)) {
-            return Some(l.clone());
+        if let Some(o) = map.get_mut(&(scope.clone(), sealed)) {
+            o.used = std::time::Instant::now();
+            return Some(o.ledger.clone());
         }
+        make_room(&mut map);
         match Ledger::open(&dir) {
             Ok(l) => {
                 let l = Arc::new(l);
-                map.insert((scope.clone(), sealed), l.clone());
+                map.insert(
+                    (scope.clone(), sealed),
+                    OpenLedger {
+                        ledger: l.clone(),
+                        used: std::time::Instant::now(),
+                    },
+                );
                 Some(l)
             }
             Err(e) => {
@@ -871,13 +904,13 @@ impl Memory {
     /// when it was not open already: for the person's search and purge, which visit every
     /// ledger on disk (stage 4 review: switched-off scopes, open descriptors).
     fn ledger_any(&self, scope: &Scope, sealed: bool) -> Option<Arc<Ledger>> {
-        if let Some(l) = self
+        if let Some(o) = self
             .ledgers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&(scope.clone(), sealed))
         {
-            return Some(l.clone());
+            return Some(o.ledger.clone());
         }
         let dir = self.ledger_dir(scope, sealed)?;
         dir.join("ledger.db")
@@ -1029,16 +1062,15 @@ impl Memory {
             .remove(session_id);
     }
 
-    /// Cut back the write-ahead log of every ledger open in this run. Ledgers stay open for
-    /// the app's life, so quitting closes none of them: the quit paths call this (memory
-    /// acceptance finding 6).
+    /// Cut back the write-ahead log of every ledger open in this run. Quitting closes
+    /// none of them: the quit paths call this (memory acceptance finding 6).
     pub fn checkpoint_all(&self) {
         let open: Vec<Arc<Ledger>> = self
             .ledgers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .cloned()
+            .map(|o| o.ledger.clone())
             .collect();
         for l in open {
             l.checkpoint();
@@ -2657,6 +2689,31 @@ mod tests {
         );
         assert!(!b.contains("SECRET-SUBJECT"), "{b}");
         assert!(!b.contains("secret.rs"), "{b}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Every project's ledger was opened at launch by the ingest loop and never closed: six
+    /// descriptors each, past macOS's 256 for an app at about 40 projects, and then no
+    /// session could start.
+    #[test]
+    fn visiting_many_scopes_keeps_few_ledgers_open_and_loses_nothing() {
+        let d = tmp();
+        let m = Memory::new(d.clone());
+        let scope = |i: usize| Scope::Project(format!("p{i}"));
+        let held = m.ledger(&scope(0), false).unwrap();
+        for i in 0..MAX_OPEN_LEDGERS * 3 {
+            let l = m.ledger(&scope(i), false).unwrap();
+            l.append(&statement_at("decision", &format!("choice {i}"), 1))
+                .unwrap();
+        }
+        assert!(m.ledgers.lock().unwrap().len() <= MAX_OPEN_LEDGERS);
+        // One in use is never closed under its holder, nor opened a second time.
+        assert!(Arc::ptr_eq(&held, &m.ledger(&scope(0), false).unwrap()));
+        // One that was closed opens again with what it held.
+        let again = all(&m.ledger(&scope(1), false).unwrap());
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].body, "choice 1");
+        drop(held);
         let _ = std::fs::remove_dir_all(&d);
     }
 

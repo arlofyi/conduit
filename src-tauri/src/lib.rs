@@ -88,6 +88,8 @@ mod memory_vault;
 mod menu;
 mod mobile_devices;
 mod notify;
+#[cfg(target_os = "macos")]
+mod open_files;
 mod openrouter_usage;
 mod orchestration_policy;
 mod pairing;
@@ -4752,6 +4754,8 @@ fn sudo_lock(app: tauri::AppHandle) {
 pub fn run() {
     // Local log file + panic hook first, so a failure anywhere below is on disk.
     diag::init();
+    #[cfg(target_os = "macos")]
+    open_files::raise();
     // One Conduit per data dir. A second launch (an installer's "launch now" racing the
     // user's own click) otherwise ran a full, windowless second app -- its own hook
     // server, bridge and MCP ports -- reading and writing the SAME state.json. The
