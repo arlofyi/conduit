@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.64.1 — 2026-12-28
+
 - **Fixed — sessions that would not start with many projects.** With around 40 projects or
   more, Conduit could run out of files it was allowed to open soon after launch. Sessions and
   terminals then failed with "Too many open files", and changes might not be saved. Memory now
