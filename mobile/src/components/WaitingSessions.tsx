@@ -5,7 +5,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { useLive } from "../bridge/LiveProvider";
 import { useOutbox } from "../bridge/OutboxProvider";
 import { agentInfo } from "../logic/agents";
-import { newSessionTitle, stateLine, type OutMsg } from "../logic/outbox";
+import { newSessionTitle, startingSessions, stateLine, type OutMsg } from "../logic/outbox";
 import { useTheme } from "../theme/ThemeContext";
 import { TYPE } from "../theme/type";
 import { MessageState } from "./MessageState";
@@ -14,7 +14,7 @@ export function WaitingSessions({ inset, onEdit }: { inset: number; /** its word
   const { palette: p } = useTheme();
   const { all, act, link } = useOutbox();
   const { view } = useLive();
-  const rows = all.filter((m) => m.target.t === "new" && !m.sessionId);
+  const rows = startingSessions(all);
   if (rows.length === 0) return null;
   return (
     <View>

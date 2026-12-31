@@ -478,7 +478,7 @@ class BgWatchService : Service() {
       val n = NotificationCompat.Builder(ctx, AlertChannels.STATUS)
         .setSmallIcon(android.R.drawable.stat_notify_chat)
         .setContentTitle(text)
-        .setContentText("They go when you open Conduit with a connection.")
+        .setContentText("Open Conduit while connected to send.")
         .setSilent(true)
         .setAutoCancel(true)
         .setContentIntent(open)

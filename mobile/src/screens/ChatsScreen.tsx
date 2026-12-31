@@ -15,7 +15,7 @@ import { confirmText, prune, resultText, toggle, type SessionAction } from "../l
 import { useListSelection } from "../data/ListSelection";
 import { mix, readableInk } from "../logic/color";
 import { sessionKey } from "../logic/offlineCache";
-import { chatMarks } from "../logic/outbox";
+import { chatMarks, startingSessions } from "../logic/outbox";
 import { buildRows, chipsFor, resolveFilter, sameRow, type Chip, type Row, selectedProfile } from "../logic/chatList";
 import { connStatus } from "../logic/connCopy";
 import { CatchUpLine, OfflineStrip, useOfflineLine } from "../components/OfflineStrip";
@@ -276,7 +276,7 @@ export function ChatsScreen({ navigation }: ChatsProps) {
           </>
         }
         ListEmptyComponent={
-          <View style={{ paddingVertical: 48, paddingHorizontal: 32, alignItems: "center" }}>
+          startingSessions(outAll).length > 0 ? null : <View style={{ paddingVertical: 48, paddingHorizontal: 32, alignItems: "center" }}>
             <Text style={{ color: p.textMid, fontSize: TYPE.subhead, textAlign: "center", lineHeight: 21 }}>{empty}</Text>
           </View>
         }

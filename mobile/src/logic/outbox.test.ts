@@ -186,6 +186,14 @@ describe("one bubble, never two", () => {
     expect(later.settled).toEqual(["1"]);
   });
 
+  it("a session started with no first message leaves no empty bubble", () => {
+    const bare = (state: OutState) => out("1", { text: "", files: [], state, sessionId: "s", withAt: NOW });
+    expect(mergeOutbox([], [bare("typing")], live)).toEqual({ feed: [], settled: [] });
+    expect(mergeOutbox([], [bare("with")], live)).toEqual({ feed: [], settled: ["1"] });
+    // but a start that went wrong is said, with something to hold on to
+    expect(mergeOutbox([], [bare("failed")], live).feed).toMatchObject([{ text: "Start this session" }]);
+  });
+
   it("two identical messages settle one by one", () => {
     const yes = (id: string, rec: string | undefined, state: OutState) => out(id, { text: "yes", rec, state, withAt: NOW });
     const feed = [bubble("b1", "yes", { rec: "R1" })];

@@ -658,6 +658,10 @@ impl Worker {
     }
 
     fn type_it(&self, e: &Entry, session: &str, text: &str) {
+        if text.trim().is_empty() {
+            // he only asked for the session, and it runs: a bare Enter could answer a menu
+            return self.set(e, State::With);
+        }
         if !self.begin(e, false) {
             return;
         }
@@ -759,7 +763,10 @@ impl Worker {
         if !matches!(e.state, State::Typing | State::Unsure { .. }) || !e.rode_start {
             return;
         }
+        let wordless = e.text.as_deref().is_some_and(|t| t.trim().is_empty());
         let state = match answer {
+            // the session was all he asked for, and it is there
+            Answer::Delivered | Answer::OnlyStarted if wordless => State::With,
             Answer::Delivered => match (e.session(), e.text.as_deref()) {
                 (Some(session), Some(text)) => self.typed(session, text),
                 _ => State::Typed { confirmable: false },
@@ -1713,6 +1720,46 @@ mod tests {
             Some(json!({ "id": "s9" }))
         );
         assert_eq!(item(&known(&i, "phone", &["m1".into()]))["sessionId"], "s9");
+    }
+
+    /// A session he starts with no first message is done once it is there. As a message it
+    /// would wait for a record that never comes, and "Send again" would be a bare Enter.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_session_with_no_words_is_done_once_it_has_started() {
+        for answer in [Answer::Delivered, Answer::OnlyStarted] {
+            let d = Desk::new();
+            let (w, i) = worker(&d);
+            let m = NewMessage {
+                id: "m1".into(),
+                project_id: Some("p".into()),
+                ..Default::default()
+            };
+            receive(&i, "phone", &m, |_| false, T);
+            w.pass();
+            assert_eq!(state(&i, "m1"), State::Typing);
+            w.answered("phone/m1", answer);
+            assert_eq!(state(&i, "m1"), State::With);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_words_are_never_typed_into_a_session_that_runs() {
+        let d = Desk::new();
+        let rx = terminal(&d);
+        let (w, i) = worker(&d);
+        let m = NewMessage {
+            id: "m1".into(),
+            project_id: Some("p".into()),
+            ..Default::default()
+        };
+        receive(&i, "phone", &m, |_| false, T);
+        // its session is there and running, and nobody heard that it had started
+        i.made_session("phone", "m1", "s").unwrap();
+        w.pass();
+        nothing_arrives(&rx);
+        assert_eq!(state(&i, "m1"), State::With);
     }
 
     /// A session made before the window listens is one the window has never heard of: it then

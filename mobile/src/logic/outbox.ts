@@ -113,6 +113,11 @@ export const newSessionTitle = (m: OutMsg): string =>
 
 export const bySeq = (a: OutMsg, b: OutMsg): number => a.seq - b.seq;
 
+const hasProblem = (m: OutMsg): boolean => m.state === "failed" || m.state === "unsure";
+
+/** New sessions that are not there yet: the list shows them above the others. */
+export const startingSessions = (all: readonly OutMsg[]): OutMsg[] => all.filter((m) => m.target.t === "new" && !m.sessionId);
+
 /** Not on the computer yet, as far as this phone knows. */
 export const isWaiting = (m: OutMsg): boolean => (m.state === "waiting" || m.state === "files") && !m.leaving;
 
@@ -204,7 +209,7 @@ export function wireMessage(m: OutMsg): ClientMsg {
 
 /** What his bubble says until the chat has the message itself. */
 export const bubbleText = (m: Pick<OutMsg, "text" | "files">): string =>
-  [...m.files.map((f) => `@${f.name}`), m.text.trim()].filter(Boolean).join(" ");
+  [...m.files.map((f) => `@${f.name}`), m.text.trim()].filter(Boolean).join(" ") || "Start this session";
 
 // ---- how far each message got ----
 
@@ -321,7 +326,7 @@ export interface ChatMark {
 export function chatMarks(all: readonly OutMsg[]): Record<string, ChatMark> {
   const out: Record<string, ChatMark> = {};
   for (const m of all) {
-    const kind = m.state === "failed" || m.state === "unsure" ? "problem" : isWaiting(m) || m.state === "held" ? "waiting" : null;
+    const kind = hasProblem(m) ? "problem" : isWaiting(m) || m.state === "held" ? "waiting" : null;
     if (!kind) continue;
     const key = chatKeyOf(m);
     const was = out[key];
@@ -377,6 +382,11 @@ export function mergeOutbox(
     return i;
   };
   for (const m of [...mine].sort(bySeq)) {
+    if (m.text.trim() === "" && m.files.length === 0 && !hasProblem(m)) {
+      // a session started with no first message: the chat being there is the answer
+      if (live && m.state === "with") settled.push(m.id);
+      continue;
+    }
     if (m.rec) {
       const i = place((it) => it.kind === "bubble" && it.rec === m.rec);
       if (i >= 0) {
