@@ -34,10 +34,28 @@ export interface WireDiff {
 
 /** A transcript-derived chat item (no id on the wire). Kinds mirror src-tauri/src/transcript_item_kinds.json.
  * `at` is the transcript line's ISO timestamp, omitted when the line had none. */
+/** What he can choose for a message the computer has (`phone_delivery::act`). */
+export type MessageAct = "withdraw" | "force" | "enter" | "again" | "fine";
+
+/** One message as the computer sees it (`phone_delivery::view`). */
+export interface WireMessageState {
+  id: string;
+  state: string;
+  reason?: string;
+  sessionId?: string;
+  /** the computer's clock */
+  typedAt?: number;
+  rec?: string;
+  confirmable?: boolean;
+  canWithdraw?: boolean;
+  canEnter?: boolean;
+  canForce?: boolean;
+}
+
 export type WireChatItem = WireChatBody & { at?: string };
 
 type WireChatBody =
-  | { kind: "bubble"; role: "user" | "assistant"; text: string }
+  | { kind: "bubble"; role: "user" | "assistant"; text: string; rec?: string }
   | {
       kind: "event";
       event: string;
@@ -230,6 +248,8 @@ export type ServerMsg =
       /** Set by a Conduit that wants its local token from a loopback peer. The phone app
        *  cannot read that file, so the Simulator scan leaves such a Conduit out. */
       loopbackAuth?: boolean;
+      /** 1: it takes `message` frames and answers them (absent before 0.65) */
+      messages?: number;
     }
   | { type: "authOk"; deviceId: string }
   | { type: "error"; message: string; sessionId?: string }
@@ -249,6 +269,7 @@ export type ServerMsg =
   | { type: "status"; sessionId?: string; event: string; body: unknown }
   | { type: "output"; data: string } // base64 PTY bytes — chat UI ignores
   | { type: "killed"; sessionId: string }
+  | { type: "messageStates"; items: WireMessageState[] }
   | { type: "gitresult"; action: string; [k: string]: unknown }
   | { type: "spawned"; sessionId: string; name: string; projectId: string }
   // Sent once after trust, then diffs every <= 250 ms (bridge_view.rs push_frames).
@@ -415,6 +436,14 @@ export type ClientMsg =
   | { type: "list" }
   | { type: "attach"; session_id: string; read?: true }
   | { type: "viewing"; sessionId: string | null }
+  /** a message with an id made here: the computer keeps it, and the same id again only asks */
+  | ({ type: "message"; id: string; text: string } & (
+      | { sessionId: string }
+      | { chatId: string }
+      | { projectId: string; agent: string; name: string; account: string }
+    ))
+  | { type: "messagesknown"; ids: string[] }
+  | { type: "messageact"; id: string; act: MessageAct }
   | { type: "input"; session_id: string; data: string }
   | { type: "resize"; session_id: string; cols: number; rows: number }
   | { type: "git"; session_id: string; action: "changes" | "diff"; path?: string }

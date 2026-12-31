@@ -89,7 +89,7 @@ export function mapChatItem(w: WireChatItem): ChatItem | null {
 function mapBody(w: WireChatItem): ChatItem | null {
   switch (w.kind) {
     case "bubble":
-      return { kind: "bubble", id: nextId("b"), role: w.role, text: w.text };
+      return { kind: "bubble", id: nextId("b"), role: w.role, text: w.text, ...(w.rec ? { rec: w.rec } : {}) };
     case "event":
       return {
         kind: "event",

@@ -219,6 +219,8 @@ fn view(e: &Entry) -> Value {
     put("sessionId", e.session().map(|s| json!(s)));
     put("typedAt", e.typed_at.map(|t| json!(t)));
     put("rec", e.record.as_deref().map(|r| json!(r)));
+    let confirmable = e.state == State::Typed { confirmable: true };
+    put("confirmable", confirmable.then_some(json!(true)));
     v
 }
 
@@ -1108,6 +1110,19 @@ mod tests {
         let f = receive(&i, "phone", &msg("m2", "s", "x"), |_| false, T);
         assert_eq!(item(&f)["state"], "unknown");
         assert_eq!(i.of("phone", &["m2".into()]).len(), 0);
+    }
+
+    /// The phone says "waiting for the agent's next step" for one, and lets the other go.
+    #[test]
+    fn a_typed_message_says_whether_the_agents_record_can_still_show_it() {
+        let (i, _) = inbox();
+        for (id, confirmable) in [("m1", true), ("m2", false)] {
+            receive(&i, "phone", &msg(id, "s", "x"), |_| false, T);
+            i.set("phone", id, State::Typed { confirmable }, T).unwrap();
+            let f = known(&i, "phone", &[id.into()]);
+            assert_eq!(item(&f)["state"], "typed");
+            assert_eq!(item(&f)["confirmable"] == true, confirmable);
+        }
     }
 
     #[test]

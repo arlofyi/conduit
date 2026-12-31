@@ -2,6 +2,11 @@ import { PHONE_KINDS, appendWire, mapChatItem, mapHistory, mapProjectsView, same
 import type { WireChatItem } from "./protocol";
 
 describe("mapChatItem", () => {
+  it("a message keeps the agent's record id, which is how the phone knows its own", () => {
+    expect(mapChatItem({ kind: "bubble", role: "user", text: "hi", rec: "R1" })).toMatchObject({ rec: "R1" });
+    expect(mapChatItem({ kind: "bubble", role: "user", text: "hi" })).not.toHaveProperty("rec");
+  });
+
   it("maps a user bubble", () => {
     const w: WireChatItem = { kind: "bubble", role: "user", text: "hi" };
     expect(mapChatItem(w)).toMatchObject({ kind: "bubble", role: "user", text: "hi" });

@@ -71,6 +71,9 @@ const realTimers: StoreTimers = {
   clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
 };
 
+/** Its folder. Messages and drafts are in another one (`outboxStore.ts`). */
+export const OFFLINE_ROOT = "conduit-offline";
+
 export const SAVE_DEBOUNCE_MS = 2500;
 export const SAVE_MAX_WAIT_MS = 15_000;
 /** The open chat's safety net: written at least this often while it streams. */
