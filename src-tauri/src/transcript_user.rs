@@ -502,6 +502,31 @@ pub fn parse_user(v: &Value) -> Vec<Value> {
     }
 }
 
+/// A message a person sent while Claude was busy. Claude takes it at its next step and records
+/// it only as a `queued_command` attachment, never as a `user` line (measured), so without
+/// this it is delivered and never shown. Messages from other agents and background tasks use
+/// the same record and are left out: they are not something the person said.
+pub fn parse_queued(v: &Value) -> Vec<Value> {
+    let Some(a) = v.get("attachment") else {
+        return vec![];
+    };
+    let word = |k: &str| a.get(k).and_then(|x| x.as_str()).unwrap_or("");
+    let origin = a.pointer("/origin/kind").and_then(|k| k.as_str());
+    let injected = a.get("isMeta").and_then(|m| m.as_bool()).unwrap_or(false);
+    let from_person = match origin {
+        Some(kind) => kind == "human",
+        None => !injected,
+    };
+    if word("type") != "queued_command" || word("commandMode") != "prompt" || !from_person {
+        return vec![];
+    }
+    match a.get("prompt") {
+        Some(Value::String(t)) if !t.trim().is_empty() => vec![bubble(t)],
+        Some(Value::Array(blocks)) => parse_blocks(blocks, false, None),
+        _ => vec![],
+    }
+}
+
 /// Classify a `type == "system"` line by `subtype`. Only the ones a reader should see map to
 /// an item; hook summaries, timings and the like are machinery and produce nothing.
 pub fn parse_system(v: &Value) -> Vec<Value> {
