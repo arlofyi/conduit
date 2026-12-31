@@ -25,6 +25,7 @@ import { chatFeedSource, OFFLINE_COMPOSER_HINT, OFFLINE_NOT_SAVED, rootKey } fro
 import { useOutFeed } from "../hooks/useOutFeed";
 import { newestAt } from "../logic/outbox";
 import { useOutbox } from "../bridge/OutboxProvider";
+import { BubbleMenu, type HeldBubble } from "../components/BubbleMenu";
 import type { OutInfo } from "../components/MessageState";
 import { useChatBox } from "../hooks/useChatBox";
 
@@ -79,6 +80,7 @@ export function GeneralChatScreen({ route, navigation }: GeneralChatProps) {
   const data = useMemo(() => [...thread].reverse(), [thread]);
 
   const [copiedAt, setCopiedAt] = useState(0);
+  const [held, setHeld] = useState<HeldBubble | null>(null);
   const onCopied = useCallback(() => setCopiedAt(Date.now()), []);
   const outInfo = useMemo<OutInfo>(() => ({ link, agent: "the agent", onAct: act, onCopied }), [link, act, onCopied]);
   const renderItem = useCallback(
@@ -86,9 +88,9 @@ export function GeneralChatScreen({ route, navigation }: GeneralChatProps) {
       item.type === "date" ? (
         <DatePill label={item.label} />
       ) : (
-        <ThreadRowView t={item} animateIn={false} onDecide={noop} onAnswer={noop} onCopied={onCopied} info={outInfo} />
+        <ThreadRowView t={item} animateIn={false} onDecide={noop} onAnswer={noop} onHold={setHeld} info={outInfo} />
       ),
-    [onCopied, outInfo],
+    [outInfo],
   );
 
   const box = useChatBox(chatKey);
@@ -246,6 +248,7 @@ export function GeneralChatScreen({ route, navigation }: GeneralChatProps) {
       </MaterialBar>
 
       <CopiedToast at={copiedAt} top={headerH + 10} />
+      <BubbleMenu held={held} onClose={() => setHeld(null)} onCopied={onCopied} />
     </View>
   );
 }

@@ -334,11 +334,11 @@ function LiveQuestion({ ask, sending, notice, onAnswer }: { ask: PendingAsk; sen
                 multiline
                 style={{
                   flex: 1,
-                  minHeight: 38,
+                  minHeight: 48,
                   maxHeight: 120,
                   paddingHorizontal: 12,
-                  paddingTop: 9,
-                  paddingBottom: 9,
+                  paddingTop: 13,
+                  paddingBottom: 13,
                   borderRadius: 10,
                   backgroundColor: p.panelBg,
                   borderWidth: StyleSheet.hairlineWidth,
@@ -429,9 +429,10 @@ function PillButton({
       accessibilityHint={hint}
       hitSlop={6}
       style={({ pressed }) => ({
-        minHeight: 38,
-        paddingHorizontal: 16,
-        borderRadius: 19,
+        minHeight: 48,
+        minWidth: 72,
+        paddingHorizontal: 18,
+        borderRadius: 24,
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: bg,

@@ -1,4 +1,5 @@
-import { buildDocHtml, hasMermaid, injectImage, inlineScript, installDocRules, isLocalSrc, parseDocMessage, slug, type DocTheme, type MdParser, docScript } from "./docHtml";
+import { buildDocHtml,
+  plainHtml, hasMermaid, injectImage, inlineScript, installDocRules, isLocalSrc, parseDocMessage, slug, type DocTheme, type MdParser, docScript } from "./docHtml";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MarkdownIt = require("markdown-it");
@@ -8,6 +9,20 @@ const md = (): MdParser => {
   return m;
 };
 const theme: DocTheme = { dark: true, bg: "#000", surface: "#111", text: "#eee", textMid: "#aaa", textDim: "#666", border: "#333", accent: "#c86", code: "#222" };
+
+describe("a chat message opened to select from", () => {
+  it("can be selected across everything in it, and reaches no network", () => {
+    const page = buildDocHtml({ bodyHtml: "<p>a</p><pre><code>b</code></pre>", theme, textScale: 1 });
+    expect(page).toMatch(/body\{[^}]*-webkit-user-select:text/);
+    expect(page).not.toMatch(/user-select:\s*none/);
+    expect(page).toContain("default-src 'none'");
+  });
+
+  it("his own words are shown as he wrote them", () => {
+    expect(plainHtml("a <b>\n  **c** & d")).toBe('<div class="plain">a &lt;b&gt;\n  **c** &amp; d</div>');
+    expect(buildDocHtml({ bodyHtml: plainHtml("x"), theme, textScale: 1 })).toMatch(/\.plain\{white-space:pre-wrap\}/);
+  });
+});
 
 describe("installDocRules", () => {
   it("turns file paths in prose and inline code into file links", () => {

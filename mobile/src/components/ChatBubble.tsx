@@ -6,10 +6,9 @@
  * fits (an invisible spacer the width of the time reserves the room); tight spacing inside a
  * run. Dress (the desktop's chat mode): "me" is `.hq-bubble-user` — a soft accent wash with an
  * accent hairline, ink text — not a slab of salmon; the agent's reply is markdown prose on
- * the warm selection tier. Long-press copies the text (plain words, not asterisks).
+ * the warm selection tier. A long press opens a menu: Copy, or Select text.
  */
 import { hasBlocks } from "../logic/chatView";
-import * as Clipboard from "expo-clipboard";
 import React, { useEffect, useRef } from "react";
 import { Animated, Easing, Pressable, Text, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
@@ -52,7 +51,7 @@ export function ChatBubble({
   time,
   first,
   animateIn,
-  onCopied,
+  onHold,
   out,
   info,
 }: {
@@ -63,7 +62,8 @@ export function ChatBubble({
   first: boolean;
   /** a message that arrived while the chat was open (history renders still) */
   animateIn: boolean;
-  onCopied: () => void;
+  /** a long press: Copy, or select a part (BubbleMenu.tsx) */
+  onHold: (m: { role: "user" | "assistant"; text: string }) => void;
   /** his, and not settled yet: how far it got is drawn with it */
   out?: OutMsg;
   info?: OutInfo;
@@ -79,12 +79,6 @@ export function ChatBubble({
     if (!animateIn || reduce) return;
     Animated.timing(enter, { toValue: 1, duration: 260, easing: Easing.out(Easing.exp), useNativeDriver: true }).start();
   }, [animateIn, reduce, enter]);
-
-  const copy = () => {
-    Clipboard.setStringAsync(me ? text : plainText(text))
-      .then(onCopied)
-      .catch(() => undefined);
-  };
 
   const fill = me ? h.roseSoft : h.them;
   const timeStyle = { fontSize: 11, color: me ? h.ink2 : p.textMid, fontVariant: ["tabular-nums" as const] };
@@ -109,11 +103,11 @@ export function ChatBubble({
       }}
     >
       <Pressable
-        onLongPress={copy}
+        onLongPress={() => onHold({ role, text })}
         delayLongPress={350}
         accessibilityRole="text"
         accessibilityLabel={`${me ? "You" : "Agent"}${time ? `, ${time}` : ""}: ${me ? text : plainText(text)}${line ? `. ${line.label}` : ""}`}
-        accessibilityHint="Long press to copy"
+        accessibilityHint="Long press to copy or select text"
         style={({ pressed }) => ({
           backgroundColor: fill,
           borderRadius: RADIUS,
@@ -130,11 +124,11 @@ export function ChatBubble({
         {first ? <Tail side={me ? "right" : "left"} fill={fill} stroke={me ? h.roseLine : undefined} /> : null}
         {me ? (
           <View>
-            <Text selectable style={{ color: p.textBright, fontSize: TYPE.callout, lineHeight: 21 }}>
+            <Text style={{ color: p.textBright, fontSize: TYPE.callout, lineHeight: 21 }}>
               {text}
               {/* reserves the time's room on the last line, WhatsApp's trick. Blank figure
-                  spaces, not the time in a transparent colour: Android ignores `transparent` on
-                  a span inside selectable text and drew the time twice. */}
+                  spaces, not the time in a transparent colour: Android has drawn a transparent
+                  span anyway, and the time showed twice. */}
               {time ? <Text style={timeStyle}>{" ".repeat(time.length + (line ? 8 : 4))}</Text> : null}
             </Text>
             <View style={{ position: "absolute", right: 0, bottom: -1, flexDirection: "row", alignItems: "center", gap: 3 }}>

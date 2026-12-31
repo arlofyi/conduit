@@ -14,6 +14,7 @@ import {
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type ViewToken,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useIsFocused, useNavigation, type NavigationProp } from "@react-navigation/native";
@@ -22,6 +23,8 @@ import type { WireDiff } from "../bridge/protocol";
 import { AgentAvatar, useReduceMotion } from "../components/AgentAvatar";
 import { AssistantMarkdown } from "../components/AssistantMarkdown";
 import { ChatBubble } from "../components/ChatBubble";
+import { ApprovalBar } from "../components/ApprovalBar";
+import { BubbleMenu, type HeldBubble } from "../components/BubbleMenu";
 import { Composer } from "../components/Composer";
 import type { OutInfo } from "../components/MessageState";
 import { useOutbox } from "../bridge/OutboxProvider";
@@ -56,6 +59,7 @@ import { holdPosition, isPinned, newItemCount, newKeys, shouldFollow } from "../
 import { chatPictureName, imageDataUri } from "../logic/image";
 import { cachePicture } from "../data/pictureCache";
 import { cardView, entryForToolUse, nextExpiry, sameCard, trailingEntries, type CardView } from "../logic/pending";
+import { approvalBar } from "../logic/approvalBar";
 import { layoutThread, sameFeedRow, type ThreadRow } from "../logic/thread";
 import type { ChatProps, RootStackParamList } from "../navigation";
 import { hq } from "../theme/hq";
@@ -276,6 +280,27 @@ export function ChatScreen({ route, navigation }: ChatProps) {
     return () => clearTimeout(t);
   }, [liveCards]);
 
+  // A live approval or question whose card is off the screen has a bar above the message box.
+  const [visible, setVisible] = useState<ReadonlySet<string> | null>(null);
+  const onViewable = useRef(({ viewableItems }: { viewableItems: ViewToken<DisplayRow>[] }) => {
+    setVisible(new Set(viewableItems.map((v) => threadKey(v.item))));
+  }).current;
+  // `data` is newest first; the bar names the oldest.
+  const openCards = useMemo(
+    () =>
+      data
+        .flatMap((d) => (d.type !== "date" && d.card?.mode === "live" ? [{ key: threadKey(d), item: d.card.item }] : []))
+        .reverse(),
+    [data],
+  );
+  const bar = approvalBar(openCards, visible);
+  const showTries = useRef(0);
+  const showCard = () => {
+    const index = data.findIndex((d) => threadKey(d) === bar?.key);
+    showTries.current = 0;
+    if (index >= 0) list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true });
+  };
+
   const jumpToLatest = () => {
     list.current?.scrollToOffset({ offset: 0, animated: true });
     setUnseen(0);
@@ -291,8 +316,9 @@ export function ChatScreen({ route, navigation }: ChatProps) {
     list.current?.scrollToOffset({ offset: 0, animated: true });
   };
 
-  // "Copied" confirmation for a long-pressed bubble.
+  // A held message's menu, and the "Copied" confirmation.
   const [copiedAt, setCopiedAt] = useState(0);
+  const [held, setHeld] = useState<HeldBubble | null>(null);
   const onCopied = useCallback(() => setCopiedAt(Date.now()), []);
   const agentName = agent ? agentInfo(agent).label : "the agent";
   const info = useMemo<OutInfo>(() => ({ link, agent: agentName, onAct: act, onCopied }), [link, agentName, act, onCopied]);
@@ -312,12 +338,12 @@ export function ChatScreen({ route, navigation }: ChatProps) {
           card={item.card}
           onDecide={decide}
           onAnswer={answer}
-          onCopied={onCopied}
+          onHold={setHeld}
           info={info}
         />
       );
     },
-    [decide, onCopied, answer, approve, info],
+    [decide, answer, approve, info],
   );
   // Offline, the chat reads from this phone's saved copy (read-only); the line says when it was saved.
   const offline = useOfflineLine(sessionLive.cachedAt ?? null);
@@ -386,6 +412,14 @@ export function ChatScreen({ route, navigation }: ChatProps) {
           onScroll={onScroll}
           scrollEventThrottle={32}
           maintainVisibleContentPosition={holdPosition(pinned)}
+          onViewableItemsChanged={onViewable}
+          viewabilityConfig={VIEWABLE}
+          // a row not measured yet: go near it, and again once it is drawn
+          onScrollToIndexFailed={({ index, averageItemLength }) => {
+            if (++showTries.current > 4) return;
+            list.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+            setTimeout(() => list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true }), 120);
+          }}
           initialNumToRender={20}
           windowSize={11}
         />
@@ -411,6 +445,7 @@ export function ChatScreen({ route, navigation }: ChatProps) {
             Platform.OS === "android" && { backgroundColor: p.panelBg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: p.border },
           ]}
         >
+          <ApprovalBar text={refused ? null : (bar?.text ?? null)} onShow={showCard} />
           {!pinned && (
             <View style={{ position: "absolute", right: 12, top: -52, alignItems: "center" }}>
               <GlassCircle symbol="chevron.down" label={unseen > 0 ? `Jump to latest, ${unseen} new` : "Jump to latest"} onPress={jumpToLatest} size={40} />
@@ -577,6 +612,7 @@ export function ChatScreen({ route, navigation }: ChatProps) {
       {usageOpen ? <UsagePopover row={usageRow} top={headerH + 6} now={Date.now()} onClose={() => setUsageOpen(false)} /> : null}
 
       <CopiedToast at={copiedAt} top={headerH + 10} />
+      <BubbleMenu held={held} sessionId={sessionId} onClose={() => setHeld(null)} onCopied={onCopied} />
     </View>
     </FileLinkContext.Provider>
   );
@@ -588,6 +624,8 @@ type DisplayRow =
   | { type: "pending"; key: string; card: CardView };
 
 const NO_ITEMS: ChatItem[] = [];
+/** Half a card on screen is enough to answer it from. */
+const VIEWABLE = { itemVisiblePercentThreshold: 50, minimumViewTime: 0 };
 const NO_COMMANDS: readonly CommandOption[] = [];
 
 /** The separator between the header's line-2 parts. */
@@ -611,7 +649,8 @@ type RowProps = {
   card?: CardView;
   onDecide: (id: string, d: "allow" | "deny") => void;
   onAnswer: OnAnswer;
-  onCopied: () => void;
+  /** a message was held: open its menu */
+  onHold: (m: HeldBubble) => void;
   /** for his messages still on their way */
   info?: OutInfo;
 };
@@ -641,7 +680,7 @@ export const ThreadRowView = React.memo(
     sameCard(a.card, b.card) &&
     a.onDecide === b.onDecide &&
     a.onAnswer === b.onAnswer &&
-    a.onCopied === b.onCopied &&
+    a.onHold === b.onHold &&
     // only a message still on its way draws from it
     (a.info === b.info || !(b.t.row.type === "item" && b.t.row.item.kind === "bubble" && b.t.row.item.out)),
 );
@@ -652,7 +691,7 @@ function ThreadRowBody({
   card,
   onDecide,
   onAnswer,
-  onCopied,
+  onHold,
   info,
 }: RowProps) {
   const row: FeedRow = t.row;
@@ -662,7 +701,7 @@ function ThreadRowBody({
   const item = row.item;
   switch (item.kind) {
     case "bubble":
-      return <ChatBubble role={item.role} text={item.text} time={t.time} first={t.first} animateIn={animateIn} onCopied={onCopied} out={item.out} info={info} />;
+      return <ChatBubble role={item.role} text={item.text} time={t.time} first={t.first} animateIn={animateIn} onHold={onHold} out={item.out} info={info} />;
     case "todos":
       return <View style={pad}><TodosCard item={item} /></View>;
     case "approval":

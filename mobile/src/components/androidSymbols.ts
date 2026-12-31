@@ -78,6 +78,7 @@ export const ANDROID_SYMBOLS = {
   "play.circle": "play_circle",
   "server.rack": "dns",
   terminal: "terminal",
+  "text.cursor": "text_select_start",
   "textformat.size.smaller": "text_decrease",
   "textformat.size.larger": "text_increase",
   "arrow.up.left.and.arrow.down.right": "fit_screen",

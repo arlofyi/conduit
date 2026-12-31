@@ -33,6 +33,7 @@ import { AppsScreen } from "./src/screens/AppsScreen";
 import { PortMirrorProvider, usePortMirror } from "./src/data/PortMirrorProvider";
 import { BgWatchProvider, useBgWatch } from "./src/data/BgWatchProvider";
 import { NewChatScreen } from "./src/screens/NewChatScreen";
+import { SelectTextScreen } from "./src/screens/SelectTextScreen";
 import { CHAT_TARGET_PREFIX } from "./src/logic/watch";
 import { GeneralNewScreen, GeneralSettingsScreen } from "./src/screens/GeneralOptions";
 import { GeneralScopeScreen } from "./src/screens/GeneralScopeScreen";
@@ -214,6 +215,8 @@ function Inner() {
               component={ImageViewScreen}
               options={{ presentation: "fullScreenModal", animation: "fade", gestureEnabled: false, fullScreenGestureEnabled: false }}
             />
+            {/* no full-width swipe back: a sideways drag here is a selection */}
+            <Stack.Screen name="SelectText" component={SelectTextScreen} options={{ fullScreenGestureEnabled: false }} />
             <Stack.Screen name="GeneralChat" component={GeneralChatPane} options={pane} />
             <Stack.Screen name="GeneralScope" component={GeneralScopeScreen} options={sheet} />
             <Stack.Screen name="GeneralNew" component={GeneralNewScreen} options={sheet} />

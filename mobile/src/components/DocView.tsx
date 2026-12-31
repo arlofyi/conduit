@@ -14,7 +14,7 @@ import { useLive } from "../bridge/LiveProvider";
 import { loadMermaidLib } from "../data/mermaidLib";
 import { cachePicture } from "../data/pictureCache";
 import { diag } from "../data/diagnostics";
-import { buildDocHtml, hasMermaid, injectImage, injectScale, installDocRules, parseDocMessage, type DocTheme, type MdParser } from "../logic/docHtml";
+import { buildDocHtml, hasMermaid, injectImage, injectScale, installDocRules, parseDocMessage, plainHtml, type DocTheme, type MdParser } from "../logic/docHtml";
 import { imageMime, joinDocPath } from "../logic/fileLinks";
 import { parentPath } from "../logic/files";
 import { safeLink } from "../logic/links";
@@ -37,12 +37,16 @@ export function DocView({
   path,
   source,
   textScale,
+  plain = false,
 }: {
-  sessionId: string;
+  /** the session whose files its pictures and links are; absent: neither can be fetched */
+  sessionId?: string;
   /** the document's own path (relative to the session folder): pictures and links are relative to it */
   path: string;
   source: string;
   textScale: number;
+  /** not markdown: shown exactly as written */
+  plain?: boolean;
 }) {
   const { palette: p } = useTheme();
   const navigation = useNavigation<NavigationProp<RootStackParamList>>();
@@ -58,7 +62,7 @@ export function DocView({
     [],
   );
 
-  const needsDiagrams = useMemo(() => hasMermaid(source), [source]);
+  const needsDiagrams = useMemo(() => !plain && hasMermaid(source), [source, plain]);
   // A breadcrumb written synchronously in the first render, BEFORE the native WebView is
   // created: a crash there kills the process, and this line is what says what it was doing.
   // Size and diagram flag only -- never the path or the text.
@@ -93,8 +97,8 @@ export function DocView({
   const scale = textScale * fontScale;
   const firstScale = useRef(scale);
   const html = useMemo(
-    () => (lib === undefined ? null : buildDocHtml({ bodyHtml: PARSER.render(source), theme, textScale: firstScale.current, mermaidLib: lib })),
-    [source, theme, lib],
+    () => (lib === undefined ? null : buildDocHtml({ bodyHtml: plain ? plainHtml(source) : PARSER.render(source), theme, textScale: firstScale.current, mermaidLib: lib })),
+    [source, plain, theme, lib],
   );
   useEffect(() => {
     web.current?.injectJavaScript(injectScale(scale));
@@ -108,7 +112,7 @@ export function DocView({
         const rel = joinDocPath(docDir, src).replace(/^\/+/, "");
         const mime = imageMime(rel);
         let url: string | null = null;
-        if (mime) {
+        if (mime && sessionId) {
           let tooBig = false;
           const r = await fsDownload(sessionId, rel, {
             isCancelled: () => !alive.current || tooBig,
@@ -152,7 +156,7 @@ export function DocView({
           const [target, frag] = m.href.split("#");
           const rel = joinDocPath(docDir, target).replace(/^\/+/, "");
           const line = /^L(\d+)/.exec(frag ?? "")?.[1];
-          if (rel) navigation.navigate("FileView", { sessionId, path: rel, line: line ? Number(line) : undefined });
+          if (rel && sessionId) navigation.navigate("FileView", { sessionId, path: rel, line: line ? Number(line) : undefined });
           return;
         }
         case "image":
