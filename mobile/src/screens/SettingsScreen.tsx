@@ -94,7 +94,7 @@ export function SettingsScreen({ navigation }: SettingsProps) {
         <Card>
           {toggle("notifyQuestion", "A session asks a question", true)}
           {toggle("notifyPermission", "A permission is needed")}
-          {toggle("notifyFinished", "A session finishes", false, "Its turn is over and nothing it started is still running")}
+          {toggle("notifyFinished", "A session finishes", false, "And nothing it started is still running")}
           {toggle("notifyFailed", "A turn fails", false, "It ended on an error: a rate limit, sign-in or API problem")}
           {toggle("notifyStopped", "A running session is stopped", false, "From your computer, this phone, or the idle auto-stop")}
           {bg.available &&

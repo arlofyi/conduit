@@ -25,10 +25,11 @@ const NAMES: Record<AlertHealth["channels"][number]["kind"], string> = {
 /** The one thing most in the way, or null. */
 export function alertProblem(h: AlertHealth | null): AlertProblem | null {
   if (!h) return null;
-  if (h.ringer === "silent")
-    return { title: "Your phone is on silent", subtitle: "Alerts appear, without sound or vibration, until you turn silent mode off.", kind: null };
+  // First: it makes the ringer read as silent as well.
   if (h.doNotDisturb)
     return { title: "Do Not Disturb is on", subtitle: "Your phone holds alerts back until it is off, or until you let Conduit through.", kind: null };
+  if (h.ringer === "silent")
+    return { title: "Your phone is on silent", subtitle: "Alerts appear, without sound or vibration, until you turn silent mode off.", kind: null };
   const off = h.channels.find((c) => !c.shown);
   if (off) return { title: `“${NAMES[off.kind]}” alerts are off`, subtitle: "They were switched off in Android's settings.", kind: off.kind };
   const silent = h.channels.find((c) => !c.sound && !c.vibrates);

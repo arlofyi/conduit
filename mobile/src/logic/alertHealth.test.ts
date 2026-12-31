@@ -24,8 +24,14 @@ describe("why the phone would stay quiet", () => {
     expect(alertProblem(null)).toBeNull();
   });
 
-  it("silent_mode_is_named_first", () => {
-    const p = alertProblem({ ...having("needs", { shown: false }), ringer: "silent", doNotDisturb: true });
+  // Measured on Android 16: under Do Not Disturb an app is told the ringer is silent too, while
+  // silent mode alone leaves Do Not Disturb off.
+  it("do_not_disturb_is_named_before_the_silence_it_causes", () => {
+    const p = alertProblem({ ...fine, ringer: "silent", doNotDisturb: true });
+    expect(p).toMatchObject({ title: "Do Not Disturb is on", kind: null });
+  });
+  it("silent_mode_is_named_before_a_muted_kind", () => {
+    const p = alertProblem({ ...having("needs", { shown: false }), ringer: "silent" });
     expect(p).toMatchObject({ title: "Your phone is on silent", kind: null });
   });
 
