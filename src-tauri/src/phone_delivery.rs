@@ -436,6 +436,8 @@ pub trait World: Send + Sync {
     /// What the person has said there since the first mark.
     fn said(&self, session: &str) -> Vec<Value>;
     fn forget_all_but(&self, sessions: &HashSet<String>);
+    /// There is a window to start a session, and it listens.
+    fn window(&self) -> bool;
     /// `false`: there is no window to ask.
     fn ask_window(&self, ask: Ask) -> bool;
     /// Takes one of the hour's new sessions.
@@ -725,6 +727,9 @@ impl Worker {
     }
 
     fn to_new_session(&self, e: &Entry, text: &str) {
+        if !self.world.window() {
+            return self.set(e, State::Held { why: Hold::Window });
+        }
         if !self.world.may_create(&e.device) {
             return self.set(e, State::Held { why: Hold::Limit });
         }
@@ -1321,6 +1326,9 @@ mod tests {
             self.said.lock().unwrap().clone()
         }
         fn forget_all_but(&self, _: &HashSet<String>) {}
+        fn window(&self) -> bool {
+            self.facts.lock().unwrap().window
+        }
         fn ask_window(&self, ask: Ask) -> bool {
             self.asked.lock().unwrap().push(ask);
             true
@@ -1705,6 +1713,33 @@ mod tests {
             Some(json!({ "id": "s9" }))
         );
         assert_eq!(item(&known(&i, "phone", &["m1".into()]))["sessionId"], "s9");
+    }
+
+    /// A session made before the window listens is one the window has never heard of: it then
+    /// refused the message, because "that session no longer exists".
+    #[test]
+    fn no_session_is_made_until_the_window_can_start_it() {
+        let d = Desk::new();
+        let (w, i) = worker(&d);
+        d.facts.lock().unwrap().window = false;
+        let m = NewMessage {
+            id: "m1".into(),
+            text: "build".into(),
+            project_id: Some("p".into()),
+            ..Default::default()
+        };
+        receive(&i, "phone", &m, |_| false, T);
+        w.pass();
+        assert_eq!(state(&i, "m1"), State::Held { why: Hold::Window });
+        assert_eq!(entry(&i, "m1").session_id, None);
+        assert!(d.spawns.lock().unwrap().is_empty(), "it used up a slot");
+
+        d.facts.lock().unwrap().window = true;
+        w.pass();
+        assert_eq!(state(&i, "m1"), State::Typing);
+        let asked = d.asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].session, Some(json!({ "id": "s9" })));
     }
 
     #[test]

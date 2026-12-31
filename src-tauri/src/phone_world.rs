@@ -130,11 +130,6 @@ impl AppWorld {
         }
     }
 
-    /// The window that starts sessions is there, and listening.
-    fn window(&self) -> bool {
-        self.app.get_webview_window("main").is_some() && self.app.state::<WindowListens>().now()
-    }
-
     /// Something in Conduit is holding a question or a permission of this session.
     fn held_for_an_answer(&self, session: &str) -> bool {
         self.app
@@ -289,6 +284,10 @@ impl World for AppWorld {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|s, _| sessions.contains(s));
+    }
+
+    fn window(&self) -> bool {
+        self.app.get_webview_window("main").is_some() && self.app.state::<WindowListens>().now()
     }
 
     fn ask_window(&self, ask: Ask) -> bool {
