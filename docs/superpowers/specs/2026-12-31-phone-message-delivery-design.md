@@ -1,11 +1,12 @@
-# Phone messages that never disappear, and an easier chat to read
+# Phone messages that never disappear
 
-Status: DRAFT 2, 2026-12-31, after one builder review against the code. For the owner's
-review. Nothing here is built.
+Status: DRAFT 3, 2026-12-31, after one builder review against the code and one visual
+review. For the owner's review. Nothing here is built.
 
-This is step 1 of the phone work. It has a main part (message delivery) and two small ones
-(copying part of a message, pinch to resize the chat). Items marked **(call)** were decided
-by the author, not the owner.
+This is step 1 of the phone work. The main part is message delivery. Two small parts go with
+it: copying part of a message, and an approval that cannot be missed. Resizing the chat has
+its own design (`2026-12-31-chat-size-and-overview-design.md`). Items marked **(call)** were
+decided by the author, not the owner.
 
 ## Intent
 
@@ -96,18 +97,18 @@ wait for files or slash commands.
 ## What he sees
 
 ```
-                 ┌──────────────────────────────┐
-                 │ Refactor the login page and  │
-                 │ run the tests          14:05 │
-                 └──────────────────────────────┘
-                   ◷ Saved on phone, waiting for your computer
-                   ✓ On your computer
-                   ✓✓ With the agent
-                   ! Not sent: api-refactor no longer exists   Copy · Delete
+   ┌──────────────────────────────┐
+   │ Refactor the login page and  │
+   │ run the tests        14:05 ◷ │
+   └──────────────────────────────┘
+     Saved on phone, waiting for your computer
 ```
 
-One line under the message, only the current state. Once a message is with the agent, the
-line fades to the small double tick **(call)**.
+The state is an icon beside the time: ◷ waiting, ✓ on your computer, ‖ held, ✓✓ with the
+agent, ? unsure, ! not sent. Each has its own shape, so none depends on colour. The words
+appear under the message only when a state lasts more than 2 seconds **(call)**, so an
+ordinary send never makes the chat jump. "Not sent" and "Unsure" always show words, with
+their buttons on a row of their own, 48 dp high. Once the agent has replied, the ticks go.
 
 | State | Shown | True when |
 |---|---|---|
@@ -237,16 +238,16 @@ Today a long press copies the whole message, and Claude's prose cannot be select
 Selection on its own page, not inside the list **(call)**: a message is drawn as many
 separate pieces of text, and Android selects within one piece only.
 
-## Pinch to resize the chat
+## An approval that cannot be missed
 
-- Pinching a chat changes its text size, from about half to twice the normal size. The size
-  is remembered for all chats, and is also a setting. The file viewer already does this
-  (`codeTextScale`).
-- At the smallest step, long messages fold to two lines each, so a long conversation can be
-  crossed quickly. Tapping one returns to the previous size at that message.
-- The message under the fingers stays under them. The composer and header do not change
-  size.
-- The phone's own accessibility text size still applies on top.
+Today, with a chat open and scrolled up, a new approval or question raises no banner
+(`banner.ts` leaves out the chat on screen). The only signs are a small count on the "Jump to
+latest" button and the state in the header.
+
+- While a live approval or question in this chat is off screen, a bar sits above the message
+  box: "Approval needed · Bash · Show". Tapping it brings the card into view. It never
+  approves anything itself.
+- The Approve and Deny buttons grow from 38 to 48 dp (`PendingCards.tsx`).
 
 ## Known limits
 
@@ -279,12 +280,13 @@ Each is an automated test unless marked.
 - Five messages offline to two chats: all arrive, in order within each chat.
 - A private session: refused, and its text is in no file on either side.
 - Neither side's log contains message text.
+- An approval that arrives while he is scrolled up shows the bar, and Show reaches the card.
 - An older computer: no ticks, no automatic retry, and the text stays on the phone until
   the chat shows it.
 - **By hand, on the owner's Vivo X200 Pro:** a ten-minute message; Tailscale off and on;
-  the app closed and reopened; copying half a paragraph; pinching a 2,000-message chat.
+  the app closed and reopened; copying half a paragraph.
 
 ## Left to the builder
 
 Frame and file names, the storage format, how the phone matches its bubble to the agent's
-record, icons and exact spacing, and the pinch steps.
+record, the icon drawings and exact spacing.
