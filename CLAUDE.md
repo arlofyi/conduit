@@ -2168,8 +2168,11 @@ when, pure rules plus the worker), `phone_world.rs` (its view of the real Condui
 - **A private session is refused before anything is stored**, and one made private later loses its
   waiting messages on both sides. No message text goes to a log: `ClientMsg::Message` prints it as
   `<redacted>`, and the inbox drops the text once a message is settled.
+- **A session started with no first message is not a message** (`type_it`, `answered`,
+  `mergeOutbox`): it is `with` once the session runs, never typed (a bare Enter could answer a
+  menu) and never drawn as a bubble unless the start went wrong.
 - **`mobile/scripts/delivery-check.mjs` is the proof** (Linux; see `mobile/README.md`): a real
-  Conduit, a stand-in agent, a link cut at every step. Run it after any change here. It found five
+  Conduit, a stand-in agent, a link cut at every step. Run it after any change here. It found six
   faults the unit tests could not see. When it is changed, break something on purpose (send a
   message again under a new id) and see it fail.
 
