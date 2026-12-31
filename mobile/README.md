@@ -267,7 +267,9 @@ against a real Conduit (Linux, with tmux and a display; `xvfb-run` will do). It 
 build in a temporary home folder, with a stand-in agent that writes down what it receives, runs
 the phone's own sending code over a real socket, and cuts the link at each step; it restarts
 Conduit between two sends of one message, and kills it while one is being typed. About 45
-seconds. Build first: `pnpm tauri build --debug --no-bundle` in the repository's root.
+seconds. Build first: `pnpm tauri build --debug --no-bundle` in the repository's root. A later
+`cargo test` replaces that binary with one whose window is empty ("waited 40 s for the project"),
+so build again, or pass a copy with `--app`.
 
 ## Layout
 

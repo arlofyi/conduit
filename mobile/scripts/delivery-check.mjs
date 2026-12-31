@@ -110,7 +110,8 @@ async function agent(args) {
         continue;
       }
       const start = buf.indexOf("\x1b[200~");
-      const plain = start < 0 ? buf : buf.slice(0, start);
+      // a terminal's own replies are not something he typed
+      const plain = (start < 0 ? buf : buf.slice(0, start)).replace(/\x1b\[[?>\d;]*[a-zA-Z]/g, "");
       buf = start < 0 ? "" : buf.slice(start + 6);
       for (const ch of plain) {
         if (ch === "\x03" || ch === "\x04") process.exit(0);
@@ -254,6 +255,8 @@ async function main() {
     views = null;
     uploads = new Map();
     heard = [];
+    /** how often a session with a process answered an `attach` */
+    sizes = 0;
     cuts = 0;
     /** (direction, frame) => "before" | "after" | falsy */
     cut = () => null;
@@ -333,6 +336,7 @@ async function main() {
       else if (m.type === "chat" && this.feeds.has(m.sessionId)) this.feeds.set(m.sessionId, appendWire(this.feeds.get(m.sessionId), m.item ?? m));
       else if (m.type === "uploadProgress") this.uploads.get(m.requestId)?.({});
       else if (m.type === "uploadResult") this.uploads.get(m.requestId)?.({ end: m });
+      else if (m.type === "size") this.sizes++;
       else if (m.type === "rootChatCreated") this.chat = m.chat.id;
       this.look();
     }
@@ -568,6 +572,21 @@ async function main() {
     same(got(text).length, 1, "times it arrived");
   });
 
+  /** The session is open at the desk: its terminal is Conduit's again, as after a restart. */
+  const open = async () => {
+    const at = phone.sizes;
+    await until("the session to be open", async () => {
+      phone.send(wire.attachMsg(session));
+      await sleep(500);
+      return phone.sizes > at;
+    });
+  };
+  const killWhile = async (id) => {
+    await until("it to be on its way", () => phone.heard.some((i) => i.id === id && i.state === "typing"), 30_000);
+    await stop("SIGKILL");
+    await start();
+  };
+
   scenario("Conduit is killed while a message is being typed", async () => {
     const files = Array.from({ length: 4 }, (_, i) => {
       const uri = path.join(home, `f${i}.txt`);
@@ -575,23 +594,35 @@ async function main() {
       return { name: `f${i}.txt`, kind: "file", uri };
     });
     const words = tag("killed");
-    phone.heard = [];
+    await open();
     const id = await phone.say(to(), words, files);
-    await until("it to be typing", () => phone.heard.some((i) => i.id === id && i.state === "typing"), 30_000);
-    await stop("SIGKILL");
-    await start();
-    // The agent lives on in tmux with the words on its line. Nobody can know that, so nothing
-    // is typed again: he is asked. (Handed over with the session's start, it may be there.)
-    await until("a verdict", () => got(words).length > 0 || phone.sync.messages().find((x) => x.id === id && x.state === "unsure"), 40_000);
+    await killWhile(id);
+    // The agent lives on in tmux, with the words on its line or without them. Nobody can know
+    // which, so nothing is typed again: he is asked.
+    await until("it to be marked unsure", () => phone.sync.messages().find((x) => x.id === id && x.state === "unsure"));
     await sleep(2000);
-    for (let i = 0; i < 8 && got(words).length === 0; i++) {
-      phone.send(wire.attachMsg(session)); // he opens the session at the desk, and presses Enter
-      await sleep(2000);
-      phone.send({ type: "input", session_id: session, data: "\r" });
-      await sleep(500);
-    }
+    same(got(words).length, 0, "times it arrived by itself");
+    await open(); // he opens the session at the desk, and presses Enter
+    phone.send({ type: "input", session_id: session, data: "\r" });
+    await sleep(3000);
+    if (got(words).length === 0) phone.sync.act(id, "again"); // it had not got that far
+    await until("it to arrive", () => got(words).length > 0);
     await sleep(700);
     same(got(words).length, 1, "times it arrived");
+    await empty(phone);
+  });
+
+  scenario("Conduit is killed while it starts a session for a message", async () => {
+    await stop("SIGTERM");
+    await start();
+    const text = tag("killed at the start");
+    const id = await phone.say(to(), text);
+    await killWhile(id);
+    // It may have gone with the start, or not: then he is asked, and sends it again.
+    await until("a verdict", () => got(text).length > 0 || phone.sync.messages().find((x) => x.id === id && x.state === "unsure"));
+    await sleep(2000);
+    if (got(text).length === 0) phone.sync.act(id, "again");
+    await once(text, 40_000);
     await empty(phone);
   });
 
