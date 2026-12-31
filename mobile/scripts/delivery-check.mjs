@@ -114,7 +114,10 @@ async function agent(args) {
       const plain = (start < 0 ? buf : buf.slice(0, start)).replace(/\x1b\[[?>\d;]*[a-zA-Z]/g, "");
       buf = start < 0 ? "" : buf.slice(start + 6);
       for (const ch of plain) {
-        if (ch === "\x03" || ch === "\x04") process.exit(0);
+        if (ch === "\x03" || ch === "\x04") {
+          fire("SessionEnd", {});
+          process.exit(0);
+        }
         if (ch === "\r") {
           const text = box;
           box = "";
@@ -410,6 +413,15 @@ async function main() {
   let first = null;
   let phone = null;
   const to = () => ({ t: "session", id: session });
+  /** The session is open at the desk: its terminal is Conduit's again, as after a restart. */
+  const open = async () => {
+    const at = phone.sizes;
+    await until("the session to be open", async () => {
+      phone.send(wire.attachMsg(session));
+      await sleep(500);
+      return phone.sizes > at;
+    });
+  };
 
   scenario("the link goes before the frame leaves", async () => {
     const cut = cutAt(phone, "send", (f) => f.type === "message");
@@ -541,6 +553,48 @@ async function main() {
     await empty(phone);
   });
 
+  const key = (data) => phone.send({ type: "input", session_id: session, data });
+  const tmux = (...args) => spawnSync("tmux", ["-L", `conduit-${name.replace(/[^a-zA-Z0-9]/g, "-")}`, ...args], { env, encoding: "utf8" });
+
+  scenario("he runs something where the agent was, and a server beside it", async () => {
+    await open();
+    tmux("new-session", "-d", "-s", `cdt-${session}__term`, "sleep 600");
+    const beside = () => tmux("has-session", "-t", `=cdt-${session}__term`).status === 0;
+    same(beside(), true, "the server runs");
+    key("\x04");
+    await sleep(1500);
+    const program = `sleep 60${process.pid}`;
+    const runs = () => spawnSync("pgrep", ["-fx", program]).status === 0;
+    key(`${program}\r`);
+    await until("it to run", runs);
+    const text = tag("after the program");
+    const id = await phone.say(to(), text);
+    await until("it to wait for the program", () => phone.sync.messages().find((x) => x.id === id && x.state === "held" && x.reason === "busy"));
+    await sleep(3000);
+    same(got(text).length, 0, "times it arrived meanwhile");
+    same(runs(), true, "the program goes on");
+    // not Ctrl-C: an agent that was killed leaves its terminal in raw mode
+    spawnSync("pkill", ["-fx", program]);
+    await once(text, 40_000);
+    same(beside(), true, "the server beside it goes on");
+    tmux("kill-session", "-t", `=cdt-${session}__term`);
+    await empty(phone);
+  });
+
+  scenario("an older phone opens a stopped session and types at once", async () => {
+    phone.send(wire.sessionActionMsg(randomUUID(), "stop", [session]));
+    await until("it to stop", () => tmux("has-session", "-t", `=cdt-${session}`).status !== 0);
+    await sleep(500);
+    const text = tag("typed at once");
+    const starts = received().filter((x) => x.where === "ready").length;
+    phone.send(wire.attachMsg(session));
+    key(`\x1b[200~${text}\x1b[201~`);
+    await until("the agent to be ready", () => received().filter((x) => x.where === "ready").length > starts);
+    await sleep(500);
+    key("\r");
+    await once(text);
+  });
+
   scenario("three messages while Conduit is closed", async () => {
     await stop("SIGTERM");
     const texts = [tag("one"), tag("two"), tag("three")];
@@ -572,15 +626,6 @@ async function main() {
     same(got(text).length, 1, "times it arrived");
   });
 
-  /** The session is open at the desk: its terminal is Conduit's again, as after a restart. */
-  const open = async () => {
-    const at = phone.sizes;
-    await until("the session to be open", async () => {
-      phone.send(wire.attachMsg(session));
-      await sleep(500);
-      return phone.sizes > at;
-    });
-  };
   const killWhile = async (id) => {
     await until("it to be on its way", () => phone.heard.some((i) => i.id === id && i.state === "typing"), 30_000);
     await stop("SIGKILL");
