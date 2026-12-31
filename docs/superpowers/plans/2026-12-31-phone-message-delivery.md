@@ -126,11 +126,11 @@ hello                + "messages": 1
 <- messageStates     { items: [{ id, state, reason?, sessionId?, typedAt?, canWithdraw }] }
 ```
 
-`state` is one of `computer | held | typing | typed | with | unsure | failed | withdrawn | unknown`. The window hears `phone-deliver { id, projectId, sessionId, text, restart }` and answers `phone_delivered(id, ok, message)`.
+`state` (the inbox's `Saved` is `computer` on the wire) is one of `computer | held | typing | typed | with | unsure | failed | withdrawn | unknown`. The window hears `phone-deliver { id, projectId, sessionId, text, restart }` and answers `phone_delivered(id, ok, message)`.
 
 - [ ] Tests (bridge, over a real socket as the existing ones do): `a_message_is_on_disk_before_it_is_acknowledged`; `the_same_frame_twice_is_typed_once`; `a_private_session_is_refused_and_nothing_is_stored`; `a_message_over_256_kib_is_refused`; `an_unknown_id_is_unknown`; `withdraw_is_refused_once_typing_began`; `the_message_debug_text_is_redacted`.
-- [ ] Tests (worker, with `insert_test_session` running `cat`): `text_and_enter_arrive_as_one_message_on_several_lines`; `nothing_is_typed_while_a_question_is_up`; `an_agent_that_exits_before_the_enter_gets_no_enter` (the message ends Unsure with `can_enter: false`); `a_message_left_typing_by_a_crash_is_looked_for_then_unsure_never_retyped`; `the_eleventh_new_session_of_the_hour_is_held`; `a_general_chat_message_waits_for_the_turn_to_end`.
-- [ ] Tests (`phoneDeliver.test.ts`): `restart_stops_first_then_sends`; `the_answer_carries_the_reason_a_start_failed`.
+- [ ] Tests (worker, with `insert_test_session` running `cat`): `text_and_enter_arrive_as_one_message_on_several_lines`; `nothing_is_typed_while_a_question_is_up`; `an_agent_that_exits_before_the_enter_gets_no_enter` (the message ends Unsure with `can_enter: false`); `a_message_left_typing_by_a_crash_is_looked_for_then_unsure_never_retyped`; `the_eleventh_new_session_of_the_hour_is_held`; `a_general_chat_message_waits_for_the_turn_to_end`; `a_slash_command_or_an_agent_the_phone_cannot_read_ends_at_typed_never_unsure`.
+- [ ] Tests (`phoneDeliver.test.ts`): `restart_stops_first_then_sends`; `the_answer_carries_the_reason_a_start_failed`; `delivering_leaves_the_route_and_the_selected_tab_alone`.
 - [ ] Red, implement, green. One thread, woken by `accept` and by `FleetState`'s change counter, looking at least every second while anything is unsettled and not at all otherwise. State `Typing` is on disk BEFORE the first byte is written. Unsure is 30 s after typing with the agent not working. The main window handles `phone-deliver` through `sendToSession`; no answer in 30 s is Failed.
 - [ ] Bless the protocol file, then run the whole suite: `cargo test`, `pnpm test`.
 - [ ] Commit `feat(bridge): deliver phone messages from the computer's side`.
@@ -174,7 +174,7 @@ Storage: the document folder, `conduit-outbox/<computer>/<id>.json` (written to 
 
 **Interfaces:** Consumes Tasks 4 and 6. Produces `useOutbox(): { send(target, text, files): Promise<boolean>; act(id, act); messagesFor(key): OutMsg[]; waiting: number }` and `syncPlan(all, supports): { ask: string[]; send: OutMsg[] }`.
 
-- [ ] Tests: `on_reconnect_it_asks_before_it_sends`; `only_ids_the_computer_does_not_know_are_sent`; `a_file_already_uploaded_is_not_sent_again`; `an_older_computer_gets_one_send_and_no_retry` (state `unconfirmed`, until the chat shows it); `an_older_computer_gets_nothing_that_was_waiting`; `forgetting_a_computer_says_how_many_are_waiting`; `revoked_messages_stay_readable`.
+- [ ] Tests: `on_reconnect_it_asks_before_it_sends`; `only_ids_the_computer_does_not_know_are_sent`; `a_week_old_message_is_still_sent`; `a_file_already_uploaded_is_not_sent_again`; `an_older_computer_gets_one_send_and_no_retry` (state `unconfirmed`, until the chat shows it); `an_older_computer_gets_nothing_that_was_waiting`; `forgetting_a_computer_says_how_many_are_waiting`; `revoked_messages_stay_readable`.
 - [ ] Red, implement, green. An expired upload path (7 days) is uploaded again. The legacy `input` path stays for older computers and for the quick actions.
 - [ ] Commit `feat(mobile): send waiting messages when the computer is back`.
 
@@ -184,8 +184,8 @@ Storage: the document folder, `conduit-outbox/<computer>/<id>.json` (written to 
 
 **Interfaces:** `stateLine(m: OutMsg, online: boolean, forMs: number): { icon: AppSymbol; words: string | null; actions: ("enter" | "again" | "fine" | "edit" | "delete" | "copy")[] }`; `Composer` takes `draft` and `onDraft` in place of its own state.
 
-- [ ] Tests: every state has a different icon; words appear only after 2 s, except `failed`, `unsure` and `unconfirmed`, which always show them; `edit` and `delete` are offered only for `waiting`, `computer` and `held`; `enter` only when the computer says it can; a busy agent reads "Waiting for the agent's next step"; no ticks once the agent has replied.
-- [ ] Red, implement, green; Send and "+" work offline with "Will send when connected"; the bubble is drawn in the same frame as the press.
+- [ ] Tests: every state has a different icon; words appear only after 2 s, except `failed`, `unsure` and `unconfirmed`, which always show them; `edit` and `delete` are offered only for `waiting`, `computer` and `held`; `enter` only when the computer says it can; a busy agent reads "Waiting for the agent's next step"; an upload reads "Sending 2 of 3 files"; a chat with waiting messages is marked in the list, and the offline line gives the total; no ticks once the agent has replied.
+- [ ] Red, implement, green. Drafts are kept per chat, for the new-session form and for each general chat. Send and "+" work offline with "Will send when connected"; the bubble is drawn in the same frame as the press.
 - [ ] Commit `feat(mobile): show how far each message got`.
 
 ### Task 9: New sessions and the general chat
