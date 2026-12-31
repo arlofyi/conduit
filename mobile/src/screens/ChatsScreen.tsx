@@ -276,9 +276,11 @@ export function ChatsScreen({ navigation }: ChatsProps) {
           </>
         }
         ListEmptyComponent={
-          startingSessions(outAll).length > 0 ? null : <View style={{ paddingVertical: 48, paddingHorizontal: 32, alignItems: "center" }}>
-            <Text style={{ color: p.textMid, fontSize: TYPE.subhead, textAlign: "center", lineHeight: 21 }}>{empty}</Text>
-          </View>
+          startingSessions(outAll).length > 0 ? null : (
+            <View style={{ paddingVertical: 48, paddingHorizontal: 32, alignItems: "center" }}>
+              <Text style={{ color: p.textMid, fontSize: TYPE.subhead, textAlign: "center", lineHeight: 21 }}>{empty}</Text>
+            </View>
+          )
         }
       />
     </View>

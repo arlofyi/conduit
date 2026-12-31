@@ -22,6 +22,10 @@ describe("a chat message opened to select from", () => {
     expect(plainHtml("a <b>\n  **c** & d")).toBe('<div class="plain">a &lt;b&gt;\n  **c** &amp; d</div>');
     expect(buildDocHtml({ bodyHtml: plainHtml("x"), theme, textScale: 1 })).toMatch(/\.plain\{white-space:pre-wrap\}/);
   });
+
+  it("what is selected stays easy to read: the page's own two colours, swapped", () => {
+    expect(buildDocHtml({ bodyHtml: "", theme, textScale: 1 })).toContain("::selection{background:#c86;color:#000}");
+  });
 });
 
 describe("installDocRules", () => {

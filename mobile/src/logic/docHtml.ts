@@ -171,6 +171,7 @@ export function buildDocHtml(opts: { bodyHtml: string; theme: DocTheme; textScal
 html,body{margin:0;background:${t.bg};color:${t.text};-webkit-text-size-adjust:100%}
 body{font:1rem/1.6 -apple-system,system-ui,Roboto,"Segoe UI",sans-serif;padding:16px 16px 48px;overflow-wrap:break-word;word-wrap:break-word;-webkit-user-select:text;user-select:text}
 .plain{white-space:pre-wrap}
+::selection{background:${t.accent};color:${t.bg}}
 h1,h2,h3,h4,h5,h6{line-height:1.3;margin:1.2em 0 .5em;font-weight:650}
 h1{font-size:1.6em;padding-bottom:.3em;border-bottom:1px solid ${t.border}}
 h2{font-size:1.3em;padding-bottom:.25em;border-bottom:1px solid ${t.border}}
