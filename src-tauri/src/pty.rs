@@ -1258,6 +1258,19 @@ impl PtyManager {
         self.write(session_id, data)
     }
 
+    /// Whether text typed into this session now reaches its agent as typed. False while
+    /// tmux's client is still starting: until it has put the terminal in raw mode an Enter
+    /// arrives as a new line (measured, tmux 3.6), and its first output comes after that.
+    pub fn listening(&self, session_id: &str) -> bool {
+        self.sessions
+            .get(session_id)
+            .and_then(|e| {
+                let s = e.lock().ok()?;
+                Some(!s.tmux_wrapped || s.output.generation() > 0)
+            })
+            .unwrap_or(true)
+    }
+
     /// How much longer a machine write into this session should hold.
     pub fn machine_wait(&self, session_id: &str) -> Duration {
         self.machine_wait_with(
@@ -1314,7 +1327,11 @@ impl PtyManager {
             if !self.has(session_id) {
                 return Err("no such session".to_string());
             }
-            let wait = self.machine_wait_with(session_id, quiet, draft);
+            let wait = if self.listening(session_id) {
+                self.machine_wait_with(session_id, quiet, draft)
+            } else {
+                POLL
+            };
             if wait.is_zero() {
                 self.write(session_id, data)?;
                 return Ok(MachineWrite::Sent);
@@ -2156,6 +2173,29 @@ fn posix_prompt(
     }
 }
 
+/// How long a start may take to be refused (an unknown conversation, an id in use). An agent
+/// that has run longer had started.
+#[cfg_attr(windows, allow(dead_code))]
+const REFUSED_WITHIN_SECS: u64 = 30;
+
+/// POSIX: the `||` command of a prompted start is for one that was refused, and gets the
+/// prompt too. After a crash (or an out-of-memory kill) hours later the same `||` ran it
+/// again with the session's first message, as if just sent. So the prompt is dropped when the
+/// first command was killed (a status over 128) or had been running for `secs`; the agent
+/// still comes back, without it.
+#[cfg_attr(windows, allow(dead_code))]
+fn prompt_once(invocation: &str, secs: u64) -> String {
+    let word = format!("\"${PROMPT_VAR}\"");
+    let Some((first, second)) = invocation.split_once(&format!("{word} || ")) else {
+        return invocation.to_string();
+    };
+    // an empty prompt must be no argument, not an empty one
+    let second = second.replace(&word, &format!("${{{PROMPT_VAR}:+{word}}}"));
+    format!(
+        "CONDUIT_T0=$(date +%s); {first}{word} || {{ [ $? -gt 128 ] || [ $(($(date +%s) - CONDUIT_T0)) -ge {secs} ] && {PROMPT_VAR}=; {second}; }}"
+    )
+}
+
 /// The longest prompt Windows inlines into the spawn batch file. The invocation is one
 /// batch line, capped at 8191 chars, and carries the prompt twice (`||`) beside the flags.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -2396,7 +2436,10 @@ fn build_script(
     } else {
         format!(
             "sh -c {}",
-            shell_quote(&format!("{load_prompt}{invocation}"))
+            shell_quote(&format!(
+                "{load_prompt}{}",
+                prompt_once(&invocation, REFUSED_WITHIN_SECS)
+            ))
         )
     };
     format!(
@@ -3787,9 +3830,9 @@ mod tests {
             ),
             "prompt must be loaded from its file before the agent starts: {script}"
         );
-        assert_eq!(
-            inner.matches(" \"$CONDUIT_INITIAL_PROMPT\"").count(),
-            2,
+        assert!(
+            inner.contains(" \"$CONDUIT_INITIAL_PROMPT\" || ")
+                && inner.contains(" ${CONDUIT_INITIAL_PROMPT:+\"$CONDUIT_INITIAL_PROMPT\"}; }"),
             "both branches pass the prompt as one quoted positional: {script}"
         );
         assert!(script.ends_with("'; exec /bin/zsh -i -l"), "{script}");
@@ -3987,6 +4030,47 @@ mod tests {
             "the script deletes the prompt file"
         );
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The second command is for a start that was refused. An agent that ran and then died
+    /// took its first message long ago, and must not be given it again.
+    #[cfg(unix)]
+    #[test]
+    fn a_first_message_is_not_given_again_after_a_crash() {
+        let word = format!("\"${PROMPT_VAR}\"");
+        let line = format!("false {word} || printf '%s|' again --flag {word}");
+        let run = |secs: u64| {
+            let script = format!("{PROMPT_VAR}='do  it'; {}", prompt_once(&line, secs));
+            let out = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{script}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(run(60), "again|--flag|do  it|", "refused at once");
+        assert_eq!(run(0), "again|--flag|", "it had been running");
+
+        // killed: it had started, however soon that was
+        let killed = prompt_once(
+            &format!("sh -c 'kill -9 $$' x {word} || printf '%s|' again {word}"),
+            60,
+        );
+        let out = std::process::Command::new("sh")
+            .args(["-c", &format!("{PROMPT_VAR}=words; {killed}")])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "again|");
+
+        // one that worked runs nothing else, and a line of another shape is left alone
+        let ok = prompt_once(&format!("true {word} || echo no {word}"), 0);
+        let out = std::process::Command::new("sh")
+            .args(["-c", &ok])
+            .output()
+            .unwrap();
+        assert_eq!(out.stdout, b"");
+        let other = format!("agent run {word}; agent || agent --plain");
+        assert_eq!(prompt_once(&other, 0), other);
     }
 
     /// Windows has no `$(cat file)` and caps a command line at 32767 chars: a long or
@@ -4589,6 +4673,35 @@ mod tests {
             !drain(&rx, MS(300)).contains("MACHINE"),
             "a held write was written anyway"
         );
+        pty.kill("s");
+    }
+
+    /// Until tmux's client has taken the terminal over, the line discipline turns an Enter
+    /// into a new line: the message then sat in the agent's box and joined the next one.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_typed_until_tmux_has_the_terminal() {
+        let pty = PtyManager::default();
+        let rx = pty.insert_test_session("s", &["/bin/cat"]);
+        pty.sessions.get("s").unwrap().lock().unwrap().tmux_wrapped = true;
+        assert!(!pty.listening("s"));
+        let out = pty.write_machine_with("s", "EARLY\r", MS(200), MS(0), MS(0));
+        assert_eq!(out, Ok(MachineWrite::Held));
+        assert!(rx.recv_timeout(MS(200)).is_err(), "something was written");
+
+        let ring = pty
+            .sessions
+            .get("s")
+            .unwrap()
+            .lock()
+            .unwrap()
+            .output
+            .clone();
+        ring.push(b"\x1b[?1049h");
+        assert!(pty.listening("s"));
+        let out = pty.write_machine_with("s", "READY\r", MS(200), MS(0), MS(0));
+        assert_eq!(out, Ok(MachineWrite::Sent));
+        assert!(rx.recv_timeout(MS(2000)).unwrap().contains("READY"));
         pty.kill("s");
     }
 
