@@ -179,6 +179,8 @@ their buttons on a row of their own, 48 dp high. Once the agent has replied, the
   | Agent exited, shell left behind | the agent is started again in its conversation, with the message **(call)**; never typed into the shell |
   | Asking a question or permission | held: "it is asking you something" |
   | Someone is typing at the computer | held until they send, clear or leave it for a minute (the existing input gate) |
+  | Agent left, but another program runs in its terminal | held: "something else is running in its terminal"; never typed into, never stopped **(review)** |
+  | A message from another phone is unsure there | held until that phone answers it **(review)** |
   | Needs his yes to start | held: "it waits for your yes on the computer" |
 
   A held message goes by itself when the reason ends. An agent that never reports ready

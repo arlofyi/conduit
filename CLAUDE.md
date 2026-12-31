@@ -2153,7 +2153,22 @@ when, pure rules plus the worker), `phone_world.rs` (its view of the real Condui
   user bubble carries its record's id (`rec`), which is how the phone puts a message in its own
   place without ever comparing its clock with the computer's.
 - **The Enter is separate when files or a slash command are in the text**, and is not sent if the
-  agent left in between (`agent_in_pane`): at a shell prompt it would run the text.
+  agent left in between (`World::pane`): at a shell prompt it would run the text. "Not known"
+  (tmux did not answer) is not "gone": nothing is typed and nothing is restarted on it.
+- **Settled is settled** (`Entry::enter`): his "It's fine" or "Send again" and the worker can
+  answer the same message at once, so his goes through `decide` (only from Unsure) and the
+  worker's through `set_from` (only from the state it saw).
+- **An agent that left is replaced, its shells are not.** A session reported ended with a program
+  still in its pane is `busy` and waits (an agent that runs `claude -p` as a tool reports an end
+  too). A restart for a message stops the session with `keep_shells`, so a dev server beside it
+  goes on. `MAX_STARTS` starts that never took the message make it Failed, never a loop.
+- **One phone's unsure message holds another phone's back**, and says so (`other`); a phone that is
+  unpaired takes its open messages with it, or they would hold the others for ever.
+- **The window never types a phone's message** (`sendToSession`'s `neverType`): only a start may
+  carry it. A start that failed takes the prompt back out, or the session starter's own retry
+  would deliver what the phone was told was not sent.
+- **A lone word is not a prompt to a CLI**: `claude 'mcp'` runs its subcommand, `update` updates it.
+  `first_prompt` puts a space before one, as before a dash.
 - **Nothing is typed before the terminal can take it** (`PtyManager::listening`): until tmux's
   client has put the terminal in raw mode an Enter arrives as a new line (measured, tmux 3.6), and
   the text joins the next message. `write_machine` waits for it, so `fleet_send` does too.
@@ -2171,6 +2186,10 @@ when, pure rules plus the worker), `phone_world.rs` (its view of the real Condui
 - **A session started with no first message is not a message** (`type_it`, `answered`,
   `mergeOutbox`): it is `with` once the session runs, never typed (a bare Enter could answer a
   menu) and never drawn as a bubble unless the start went wrong.
+- **Every message that needs him is drawn somewhere.** In its chat; above the list when it is a new
+  session still to start; and, when its chat was deleted or turned private, in the same place with
+  Copy and Delete (`withoutAPlace`, `MessagesWithNoChat`). "Send again" and Edit go to the session
+  a new one became (`targetNow`), never to a second one. An action that cannot be done says why.
 - **`mobile/scripts/delivery-check.mjs` is the proof** (Linux; see `mobile/README.md`): a real
   Conduit, a stand-in agent, a link cut at every step. Run it after any change here. It found six
   faults the unit tests could not see. When it is changed, break something on purpose (send a

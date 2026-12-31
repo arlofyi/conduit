@@ -23,7 +23,8 @@ All notable changes to Conduit are documented here. This project uses
   agent back by running its start command once more, first message included (macOS and Linux).
 - **Fixed — text typed for you just after Conduit restarts is sent.** Its Enter could arrive as a
   new line, and the text joined the next message. This also held for a Conductor's messages.
-- **Fixed — a first message that starts with a dash starts the session.**
+- **Fixed — a first message that starts with a dash, or is one word, starts the session.** Claude's
+  command line read "mcp" or "update" as one of its own commands and ran that instead.
 - **Changed — an idle session you have open on the phone is not stopped.** Opening a stopped
   session on the phone shows its chat without starting it.
 - **Fixed — phone alerts sound and vibrate (Android).** Alerts never asked the phone to vibrate.
