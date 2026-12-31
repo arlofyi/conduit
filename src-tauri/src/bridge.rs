@@ -1828,6 +1828,8 @@ pub struct BridgeController {
     fs_ops: Mutex<HashMap<String, VecDeque<Instant>>>,
     /// Last-message previews for the `projects` frame, keyed by transcript file state.
     last_messages: crate::bridge_view::LastMessageCache,
+    /// Which sessions' turns are really over: the phone's "finished" alert.
+    turn_ends: crate::turn_end::TurnEnds,
     /// The question registry and the desktop gate, so the last phone leaving can hand
     /// back the asks only it was holding. Wired once at startup (`wire_asks`).
     asks: OnceLock<(Arc<Asks>, Arc<AskGate>)>,
@@ -1860,6 +1862,7 @@ impl BridgeController {
             root_chat_sends: Mutex::new(HashMap::new()),
             fs_ops: Mutex::new(HashMap::new()),
             last_messages: Default::default(),
+            turn_ends: Default::default(),
             asks: OnceLock::new(),
             permissions: OnceLock::new(),
             web_ports: Default::default(),
@@ -2016,10 +2019,53 @@ impl BridgeController {
                 let never = Arc::new(AtomicBool::new(false));
                 thread::spawn(move || accept_loop(listener, never, app, me));
             }
+            {
+                let (me, app) = (me.clone(), app.clone());
+                thread::spawn(move || loop {
+                    thread::sleep(crate::turn_end::CHECK_EVERY);
+                    me.look_for_ended_turns(&app);
+                });
+            }
             loop {
                 me.reconcile();
                 thread::sleep(RECONCILE_EVERY);
             }
+        });
+    }
+
+    /// One look at which turns are over (`turn_end`), while a phone is there to be told. On its
+    /// own thread: it may read the process table, which must never hold up a phone's socket.
+    fn look_for_ended_turns(&self, app: &AppHandle) {
+        let now = crate::fleet::now_ms();
+        if !self.turn_ends.wanted(now) {
+            return;
+        }
+        let held: HashSet<String> = {
+            let asks = app.state::<Arc<Asks>>().pending();
+            let permissions = app.state::<Arc<Broker>>().pending();
+            asks.into_iter()
+                .map(|a| a.session)
+                .chain(permissions.into_iter().map(|p| p.session))
+                .collect()
+        };
+        let turns: Vec<crate::turn_end::Turn> = app
+            .state::<Arc<crate::fleet::FleetState>>()
+            .snapshot()
+            .into_iter()
+            .map(|(id, s)| crate::turn_end::Turn {
+                held: held.contains(&id),
+                status: s.status,
+                updated_at: s.updated_at,
+                id,
+            })
+            .collect();
+        self.turn_ends.pass(&turns, now, |ids| {
+            crate::busy_among(
+                ids.to_vec(),
+                &app.state::<Arc<PtyManager>>(),
+                &app.state::<Arc<Store>>(),
+                &app.state::<Arc<crate::jobs::Jobs>>(),
+            )
         });
     }
 
@@ -2339,6 +2385,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
     // The phone asked (`list`) rather than a store save pushing: always answered.
     let mut list_requested = false;
     let mut projects_gen = 0u64;
+    let mut ended_gen = 0u64;
     let mut last_projects = Instant::now();
     // Hash of the last `projects` frame this socket sent: an identical one is skipped.
     let mut last_projects_hash: Option<u64> = None;
@@ -3405,14 +3452,18 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
         // delete from this phone lands after its `sessionActionResult`, and a rename or a
         // new session on the computer would otherwise wait for the phone's next poll).
         if listed {
+            ctrl.turn_ends.listening(crate::fleet::now_ms());
             let gen = app.state::<Arc<Store>>().save_generation();
-            if gen != projects_gen && last_projects.elapsed() >= PROJECTS_PUSH_GAP {
+            // A turn that is now over is not a saved change, and is what the phone waits for.
+            let moved = gen != projects_gen || ctrl.turn_ends.generation() != ended_gen;
+            if moved && last_projects.elapsed() >= PROJECTS_PUSH_GAP {
                 want_projects = true;
             }
         }
         if want_projects {
             want_projects = false;
             projects_gen = app.state::<Arc<Store>>().save_generation();
+            ended_gen = ctrl.turn_ends.generation();
             last_projects = Instant::now();
             // Typed, whitelisted tree (see `bridge_view`); never the raw `Project`s.
             let running: HashSet<String> = pty.session_ids().into_iter().collect();
@@ -3458,6 +3509,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                     )
                 },
                 &accounts_ctx,
+                &|id, at| ctrl.turn_ends.of(id, at),
             );
             ctrl.last_messages.sweep();
             let text = view.to_string();

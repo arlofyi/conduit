@@ -157,6 +157,7 @@ mod transcript;
 mod transcript_index;
 mod transcript_tail;
 mod transcript_user;
+mod turn_end;
 mod turn_review;
 mod updates;
 mod uploads;
@@ -1438,6 +1439,17 @@ fn busy_sessions(
     store: State<Arc<store::Store>>,
     jobs: State<Arc<jobs::Jobs>>,
 ) -> Vec<String> {
+    busy_among(session_ids, &pty, &store, &jobs)
+}
+
+/// `busy_sessions` without the command around it: also what decides whether a turn is really
+/// over for the phone (`turn_end`). Reads the process table once per call.
+pub(crate) fn busy_among(
+    session_ids: Vec<String>,
+    pty: &PtyManager,
+    store: &store::Store,
+    jobs: &jobs::Jobs,
+) -> Vec<String> {
     if session_ids.is_empty() {
         return Vec::new();
     }
@@ -1456,7 +1468,7 @@ fn busy_sessions(
                 || pty
                     .session_root_pid(id)
                     .is_some_and(|root| crate::agent_activity::has_background_work(&procs, root))
-                || pty::session_projects_dir(&store, id).is_some_and(|projects| {
+                || pty::session_projects_dir(store, id).is_some_and(|projects| {
                     subagents::has_running_subagent(&projects, &store.claude_conversation_id(id))
                 })
         })
