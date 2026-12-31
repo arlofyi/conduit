@@ -3792,7 +3792,6 @@ mod tests {
         assert_eq!(cmd_caret_escape(r"C:\x\y"), r"C:\x\y");
     }
 
-    #[cfg(not(windows))]
     /// `claude '- fix the tests'` answers "unknown option" and never starts (measured), so a
     /// bullet list sent to a stopped session was lost with it.
     #[test]
@@ -3802,6 +3801,7 @@ mod tests {
         assert_eq!(first_prompt("fix - now".into()), "fix - now");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn build_script_passes_initial_prompt_positional() {
         let adapter = crate::agent::adapter_for(crate::agent::AgentId::Claude);
