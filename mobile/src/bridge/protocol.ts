@@ -413,7 +413,8 @@ export type ClientMsg =
   | { type: "pair"; secret?: string; request?: true; deviceName: string; nonce: string }
   | { type: "discover" }
   | { type: "list" }
-  | { type: "attach"; session_id: string }
+  | { type: "attach"; session_id: string; read?: true }
+  | { type: "viewing"; sessionId: string | null }
   | { type: "input"; session_id: string; data: string }
   | { type: "resize"; session_id: string; cols: number; rows: number }
   | { type: "git"; session_id: string; action: "changes" | "diff"; path?: string }
@@ -459,7 +460,11 @@ export const discoverMsg = (): ClientMsg => ({ type: "discover" });
  * one is sent by the native mirror on its own socket, never on this one.) */
 export const portsMsg = (): ClientMsg => ({ type: "ports" });
 export const listMsg = (): ClientMsg => ({ type: "list" });
-export const attachMsg = (id: string): ClientMsg => ({ type: "attach", session_id: id });
+/** Follow a chat. With `read` a session that is not running stays that way: it is only read. */
+export const attachMsg = (id: string, read = false): ClientMsg =>
+  read ? { type: "attach", session_id: id, read: true } : { type: "attach", session_id: id };
+/** The chat on screen now, or none. The computer does not stop an idle session someone is reading. */
+export const viewingMsg = (sessionId: string | null): ClientMsg => ({ type: "viewing", sessionId });
 export const inputMsg = (id: string, data: string): ClientMsg => ({ type: "input", session_id: id, data });
 export const interruptMsg = (id: string): ClientMsg => ({ type: "interrupt", sessionId: id });
 /** Answer a held question: exact question text -> answer (multi-select already joined ", "). */

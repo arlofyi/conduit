@@ -484,6 +484,28 @@
         "type": "messageact"
       },
       "parsed": "MessageAct { id: \"m-1\", act: \"withdraw\" }"
+    },
+    {
+      "frame": {
+        "read": true,
+        "session_id": "s-1",
+        "type": "attach"
+      },
+      "parsed": "Attach { session_id: \"s-1\", read: true }"
+    },
+    {
+      "frame": {
+        "sessionId": "s-1",
+        "type": "viewing"
+      },
+      "parsed": "Viewing { session_id: Some(\"s-1\") }"
+    },
+    {
+      "frame": {
+        "sessionId": null,
+        "type": "viewing"
+      },
+      "parsed": "Viewing { session_id: None }"
     }
   ],
   "serverFrameTypes": [

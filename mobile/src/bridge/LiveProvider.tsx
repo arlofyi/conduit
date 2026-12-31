@@ -1560,6 +1560,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     const id = attachedRef.current;
     if (sessionId !== undefined && id !== sessionId) return;
     attachedRef.current = null;
+    if (id) clientRef.current?.leave();
     // the chat left the screen: what it had pending is written now
     const macId = macIdRef.current;
     if (id && macId) void offlineStore.closeChat(macId, sessionKey(id));

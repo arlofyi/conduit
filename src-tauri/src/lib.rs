@@ -1445,6 +1445,12 @@ fn busy_sessions(
     busy_among(session_ids, &pty, &store, &jobs)
 }
 
+/// The sessions whose chat is open on a paired phone, which idle auto-stop leaves alone.
+#[tauri::command]
+fn phone_viewing(bridge: State<Arc<bridge::BridgeController>>) -> Vec<String> {
+    bridge.viewing()
+}
+
 /// `busy_sessions` without the command around it: also what decides whether a turn is really
 /// over for the phone (`turn_end`). Reads the process table once per call.
 pub(crate) fn busy_among(
@@ -5421,6 +5427,7 @@ pub fn run() {
             set_shell_short_prompt,
             remove_stray_nul_files,
             busy_sessions,
+            phone_viewing,
             jobs_list,
             job_output,
             job_kill,

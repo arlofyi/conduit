@@ -115,6 +115,14 @@ describe("idleStopTargets", () => {
     ).toEqual(["doneLong"]);
   });
 
+  // Stopping it under someone reading it is how the next message they sent was lost.
+  it("a session open on a phone is not stopped", () => {
+    const onPhone = new Set(["doneLong"]);
+    expect(ids({ ...base, onPhone })).toEqual([]);
+    // the same switch that stops a session on this screen covers a phone's
+    expect(ids({ ...base, onPhone, prefs: { ...DEFAULT_LIFECYCLE, autoStopVisible: true } })).toEqual(["doneLong"]);
+  });
+
   it("never stops a session pinned to keep running", () => {
     expect(ids({ ...base, pinned: new Set(["doneLong"]) })).toEqual([]);
   });

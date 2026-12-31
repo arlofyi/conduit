@@ -282,7 +282,7 @@ pub fn receive(
     match inbox.accept(device, &m.id, target, &m.text, now) {
         Ok((e, _)) => states(vec![view(&e)]),
         Err(e) => {
-            crate::diag::error("phone", &format!("a message could not be saved: {e}"));
+            crate::diag::error("phone", format!("a message could not be saved: {e}"));
             states(vec![unknown(&m.id)])
         }
     }
@@ -317,7 +317,7 @@ pub fn act(inbox: &Inbox, device: &str, id: &str, act: &str, now: u64) -> Value 
         _ => Ok(()),
     };
     if let Err(e) = done {
-        crate::diag::error("phone", &format!("a message could not be changed: {e}"));
+        crate::diag::error("phone", format!("a message could not be changed: {e}"));
     }
     known(inbox, device, &ids)
 }
@@ -472,7 +472,7 @@ pub fn start(
             fleet.wait_changed(seen, wait);
         });
     if let Err(e) = spawned {
-        crate::diag::error("phone", &format!("messages cannot be delivered: {e}"));
+        crate::diag::error("phone", format!("messages cannot be delivered: {e}"));
     }
     worker
 }
@@ -520,7 +520,7 @@ impl Worker {
             crate::diag::warn_once(
                 "phone-inbox-write",
                 "phone",
-                &format!("a message's state could not be saved: {err}"),
+                format!("a message's state could not be saved: {err}"),
             );
         }
     }
@@ -732,7 +732,7 @@ impl Worker {
         match self.world.create(&e.target, text) {
             Ok((session, record)) => {
                 if let Err(err) = self.inbox.made_session(&e.device, &e.id, &session) {
-                    crate::diag::error("phone", &format!("a new session was not noted: {err}"));
+                    crate::diag::error("phone", format!("a new session was not noted: {err}"));
                 }
                 self.start_with(e, &session, text, false, Some(record));
             }
@@ -1230,6 +1230,9 @@ mod tests {
 
     // ---- the worker ----
 
+    /// Something that happens while the worker waits between the text and its Enter.
+    type Between = Box<dyn Fn(&Desk) + Send>;
+
     /// A world with one real terminal behind it, and everything else as the test says.
     struct Desk {
         pty: PtyManager,
@@ -1245,7 +1248,7 @@ mod tests {
             std::collections::HashMap<String, std::collections::VecDeque<std::time::Instant>>,
         >,
         /// Runs between the paste and the Enter.
-        between: Mutex<Option<Box<dyn Fn(&Desk) + Send>>>,
+        between: Mutex<Option<Between>>,
         agent_here: Mutex<bool>,
         paired: Mutex<bool>,
     }

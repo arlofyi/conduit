@@ -131,6 +131,8 @@ export interface IdleStopInput {
   live: Record<string, LiveStatus | undefined>;
   /** Sessions currently on screen. */
   visible: Set<string>;
+  /** Its chat is open on a paired phone: on screen too, just not on this one. */
+  onPhone?: ReadonlySet<string>;
   /** Sessions pinned "keep running" by the user: never auto-stopped. */
   pinned?: Set<string>;
   prefs: Pick<
@@ -149,14 +151,14 @@ export interface IdleStopInput {
  * while they are still working, and they cannot be brought back once it is stopped.
  */
 export function idleStopTargets(input: IdleStopInput): { projectId: string; sessionId: string }[] {
-  const { now, sessions, live, visible, prefs, pinned } = input;
+  const { now, sessions, live, visible, onPhone, prefs, pinned } = input;
   if (!prefs.autoStopIdle) return [];
   const quietMs = clampMinutes(prefs.autoStopMinutes) * 60_000;
   const out: { projectId: string; sessionId: string }[] = [];
   for (const s of sessions) {
     if (s.stopped || s.role === "conductor" || s.agentTeams === true) continue;
     if (pinned?.has(s.id)) continue;
-    if (!prefs.autoStopVisible && visible.has(s.id)) continue;
+    if (!prefs.autoStopVisible && (visible.has(s.id) || onPhone?.has(s.id))) continue;
     const l = live[s.id];
     if (!l || l.updatedAt === undefined) continue;
     const finished =

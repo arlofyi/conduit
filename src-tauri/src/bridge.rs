@@ -65,8 +65,18 @@ use crate::tailscale::{self, TailscaleState};
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ClientMsg {
     List,
+    /// Follow a session's chat. With `read` a session that is not running is only read: its
+    /// history is sent and nothing starts. Without it (every phone before 0.65) it is woken.
     Attach {
         session_id: String,
+        #[serde(default)]
+        read: bool,
+    },
+    /// The chat on this phone's screen now, or none. Idle auto-stop leaves it alone.
+    #[serde(rename_all = "camelCase")]
+    Viewing {
+        #[serde(default)]
+        session_id: Option<String>,
     },
     Input {
         session_id: String,
@@ -392,8 +402,16 @@ impl std::fmt::Debug for ClientMsg {
         const R: &str = "<redacted>";
         match self {
             Self::List => f.write_str("List"),
-            Self::Attach { session_id } => f
-                .debug_struct("Attach")
+            Self::Attach { session_id, read } => {
+                let mut d = f.debug_struct("Attach");
+                d.field("session_id", session_id);
+                if *read {
+                    d.field("read", read);
+                }
+                d.finish()
+            }
+            Self::Viewing { session_id } => f
+                .debug_struct("Viewing")
                 .field("session_id", session_id)
                 .finish(),
             Self::Input { session_id, data } => f
@@ -925,11 +943,55 @@ fn status_payload(session_id: &str, event: &str, body: &serde_json::Value) -> se
     json!({ "type": "status", "sessionId": session_id, "event": event, "body": body })
 }
 
+/// The chat this message says is on the phone's screen (`Some(None)`: none is), or `None` when
+/// it says nothing about that. An older phone never says it left one, so what it attached to
+/// last counts for as long as it is connected.
+fn viewed_by(msg: &ClientMsg) -> Option<Option<&str>> {
+    match msg {
+        ClientMsg::Attach { session_id, .. } => Some(Some(session_id)),
+        ClientMsg::Viewing { session_id } => Some(session_id.as_deref()),
+        _ => None,
+    }
+}
+
+/// What an `attach` does, from whether the session exists, whether it has a process, and
+/// whether the phone asked only to read it.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum AttachPlan {
+    /// Follow the live process.
+    Stream,
+    /// Send the history and follow the transcript; start nothing.
+    Read,
+    /// Have the window start it, and wait.
+    Wake,
+    NoSession,
+}
+
+fn attach_plan(exists: bool, process: bool, read: bool) -> AttachPlan {
+    match (process, read, exists) {
+        (true, _, _) => AttachPlan::Stream,
+        (false, false, _) => AttachPlan::Wake,
+        (false, true, true) => AttachPlan::Read,
+        (false, true, false) => AttachPlan::NoSession,
+    }
+}
+
+/// The subscription id of a chat that is read while its session has no process. No real one
+/// has it, so unsubscribing it does nothing.
+const NO_STREAM: u64 = u64::MAX;
+
+fn no_stream() -> (u64, std::sync::mpsc::Receiver<String>) {
+    (NO_STREAM, std::sync::mpsc::channel().1)
+}
+
+/// How often a chat that is only read is checked for a process to follow.
+const STREAM_CHECK: Duration = Duration::from_millis(500);
+
 /// The session a client message acts on, if it is session-scoped. Private sessions are
 /// refused on exactly these.
 fn session_scope(msg: &ClientMsg) -> Option<&str> {
     match msg {
-        ClientMsg::Attach { session_id }
+        ClientMsg::Attach { session_id, .. }
         | ClientMsg::Input { session_id, .. }
         | ClientMsg::Resize { session_id, .. }
         | ClientMsg::Git { session_id, .. }
@@ -2111,6 +2173,21 @@ impl BridgeController {
             .any(|slot| !conn_is_stale(slot.last_heard(), now))
     }
 
+    /// The sessions whose chat is open on a phone now, sorted. A phone that went quiet or was
+    /// told to close reads nothing.
+    pub fn viewing(&self) -> Vec<String> {
+        let now = Instant::now();
+        let mut ids: Vec<String> = lock(&self.live)
+            .values()
+            .flatten()
+            .filter(|slot| !slot.is_closed() && !conn_is_stale(slot.last_heard(), now))
+            .filter_map(|slot| lock(&slot.viewing).clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     /// The last remote phone just left. Every ask or permission it alone was holding goes back to the
     /// terminal now -- unless the desktop is watching, in which case its card still can.
     /// Called with the `live` lock released.
@@ -2558,6 +2635,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
     let mut next_private_check = Instant::now() + PRIVATE_RECHECK_EVERY;
     // When this (remote, authenticated) socket last sent a keepalive ping.
     let mut last_ping = Instant::now();
+    let mut next_stream = Instant::now();
     // Where this phone's messages were when it last heard.
     let mut messages = crate::phone_delivery::Pushes::default();
     // Claude sessions this socket spawned that have not sent `sessionstart` yet.
@@ -2740,12 +2818,20 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                             pty.unsubscribe(&old_sid, old_sub);
                         }
                         tail_conversation = None;
+                        if let Some(conn) = device.as_ref() {
+                            conn.flag.view(None);
+                        }
                     }
                     let refusal = crate::bridge_view::private_session_error(&private_sid);
                     if !send_text(&mut ws, refusal.to_string()) {
                         break 'conn;
                     }
                     msg = None;
+                }
+                if let (Some(conn), Some(viewed)) =
+                    (device.as_ref(), msg.as_ref().and_then(viewed_by))
+                {
+                    conn.flag.view(viewed);
                 }
                 match msg {
                     Some(ClientMsg::List) => {
@@ -2754,13 +2840,19 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                         want_projects = true;
                         list_requested = true;
                     }
-                    Some(ClientMsg::Attach { session_id }) => {
+                    Some(ClientMsg::Attach { session_id, read }) => {
                         // Auto-wake: an idle session has no live PTY (Conduit spawns it
                         // lazily when its tab is shown). Ask the desktop to open it, then
                         // poll briefly for the PTY to come up before giving up — so
-                        // `/conduit use` works on ANY session, not just running ones.
+                        // `/conduit use` works on ANY session, not just running ones. A phone
+                        // that only reads the chat starts nothing.
                         let mut sub = pty.subscribe(&session_id);
-                        if sub.is_none() {
+                        let exists = app.state::<Arc<Store>>().has_session(&session_id);
+                        let plan = attach_plan(exists, sub.is_some(), read);
+                        if plan == AttachPlan::Read {
+                            sub = Some(no_stream());
+                        }
+                        if plan == AttachPlan::Wake {
                             wake_session(&app, &session_id);
                             for _ in 0..25 {
                                 std::thread::sleep(Duration::from_millis(200));
@@ -2843,6 +2935,8 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                             }
                         }
                     }
+                    // Taken up above, with every other frame that names the chat on screen.
+                    Some(ClientMsg::Viewing { .. }) => {}
                     Some(
                         ref m @ (ClientMsg::Message { .. }
                         | ClientMsg::MessagesKnown { .. }
@@ -3599,6 +3693,16 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
             }
         }
 
+        // 1e. A chat being read whose session has started since: follow its process.
+        if matches!(&attached, Some((_, NO_STREAM, _))) && Instant::now() >= next_stream {
+            next_stream = Instant::now() + STREAM_CHECK;
+            if let Some((sid, sub, rx)) = attached.as_mut() {
+                if let Some((id, live)) = pty.subscribe(sid) {
+                    (*sub, *rx) = (id, live);
+                }
+            }
+        }
+
         // 2. Flush any buffered PTY output for the attached session -- to loopback only; a
         //    remote phone's subscription is drained and dropped (see `streams_raw_output`).
         let raw_output = streams_raw_output(device.is_some());
@@ -4157,6 +4261,8 @@ struct LiveConn {
 struct LiveSlot {
     closed: AtomicBool,
     heard: Mutex<Instant>,
+    /// The session whose chat is on its screen.
+    viewing: Mutex<Option<String>>,
 }
 
 impl LiveSlot {
@@ -4164,7 +4270,13 @@ impl LiveSlot {
         Self {
             closed: AtomicBool::new(false),
             heard: Mutex::new(now),
+            viewing: Mutex::new(None),
         }
+    }
+
+    /// The chat of `session` is on the phone's screen now (`None`: no chat is).
+    fn view(&self, session: Option<&str>) {
+        *lock(&self.viewing) = session.map(str::to_string);
     }
 
     fn close(&self) {
@@ -4647,7 +4759,8 @@ mod tests {
         assert_eq!(
             parse_client_msg(r#"{"type":"attach","session_id":"s1"}"#),
             Some(ClientMsg::Attach {
-                session_id: "s1".into()
+                session_id: "s1".into(),
+                read: false,
             })
         );
     }
@@ -5352,6 +5465,68 @@ b"
         assert!(
             !shown.contains("thought") && !shown.contains("title"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_chat_open_on_a_phone_is_viewed_until_it_leaves_or_disconnects() {
+        let ctrl = controller();
+        assert!(ctrl.viewing().is_empty());
+        let phone = ctrl.register_live("phone");
+        let tablet = ctrl.register_live("tablet");
+        assert!(ctrl.viewing().is_empty(), "connected, with no chat open");
+        phone.view(Some("a"));
+        tablet.view(Some("b"));
+        assert_eq!(ctrl.viewing(), ["a", "b"]);
+        tablet.view(Some("a"));
+        assert_eq!(ctrl.viewing(), ["a"]);
+        phone.view(None);
+        assert_eq!(ctrl.viewing(), ["a"], "the tablet still has it");
+        ctrl.unregister_live("tablet", &tablet);
+        assert!(ctrl.viewing().is_empty());
+        // told to close, or not heard from: nobody is reading there
+        phone.view(Some("c"));
+        phone.close();
+        assert!(ctrl.viewing().is_empty());
+    }
+
+    /// Nothing tells this computer when an older phone leaves a chat, so what it attached to
+    /// last counts for as long as it is connected (it disconnects in the background).
+    #[test]
+    fn an_older_phone_counts_its_last_attached_chat() {
+        let m = parse_client_msg(r#"{"type":"attach","session_id":"a"}"#).unwrap();
+        assert_eq!(viewed_by(&m), Some(Some("a")));
+        let m = parse_client_msg(r#"{"type":"viewing","sessionId":null}"#).unwrap();
+        assert_eq!(viewed_by(&m), Some(None));
+        let m = parse_client_msg(r#"{"type":"viewing","sessionId":"b"}"#).unwrap();
+        assert_eq!(viewed_by(&m), Some(Some("b")));
+        // the background watcher only lists
+        assert_eq!(viewed_by(&ClientMsg::List), None);
+    }
+
+    #[test]
+    fn attach_with_read_starts_nothing_and_sends_the_history() {
+        assert_eq!(attach_plan(true, false, true), AttachPlan::Read);
+        assert_eq!(attach_plan(true, true, true), AttachPlan::Stream);
+        assert_eq!(attach_plan(false, false, true), AttachPlan::NoSession);
+        // there is nothing to stream, and asking for more of it is not an error
+        let (id, rx) = no_stream();
+        assert_eq!(id, NO_STREAM);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn attach_without_read_wakes_as_before() {
+        assert_eq!(attach_plan(true, false, false), AttachPlan::Wake);
+        assert_eq!(attach_plan(false, false, false), AttachPlan::Wake);
+        assert_eq!(attach_plan(true, true, false), AttachPlan::Stream);
+        let m = parse_client_msg(r#"{"type":"attach","session_id":"a"}"#).unwrap();
+        assert_eq!(
+            m,
+            ClientMsg::Attach {
+                session_id: "a".into(),
+                read: false
+            }
         );
     }
 
