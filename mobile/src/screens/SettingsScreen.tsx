@@ -13,6 +13,7 @@ import { useBgWatch } from "../data/BgWatchProvider";
 import { alertProblem } from "../logic/alertHealth";
 import { anyNotify } from "../logic/watch";
 import type { Prefs } from "../data/prefs";
+import { askForget } from "../components/UnsentCard";
 import { connStatus, forgetConfirm } from "../logic/connCopy";
 import { isLoopbackMac } from "../logic/macs";
 import type { SettingsProps } from "../navigation";
@@ -53,11 +54,7 @@ export function SettingsScreen({ navigation }: SettingsProps) {
 
   const confirmForget = () => {
     if (!currentMac) return;
-    const c = forgetConfirm(currentMac.macName);
-    Alert.alert(c.title, c.body, [
-      { text: "Cancel", style: "cancel" },
-      { text: "Forget", style: "destructive", onPress: () => forget() },
-    ]);
+    void askForget((n) => forgetConfirm(currentMac.macName, n), currentMac.deviceId, () => void forget());
   };
 
   const toggle = (key: keyof Omit<Prefs, "theme" | "splitListWidth" | "codeTextScale" | "docTextScale" | "alertsVersion">, title: string, first?: boolean, subtitle?: string) => (

@@ -21,6 +21,12 @@ function phone() {
       if (state.full) throw new Error("ENOSPC");
       files.set(`${root}/${p}`, `copy of ${uri}`);
     },
+    uri: (p) => `saved:${p}`,
+    listDirs: (dir) => {
+      const at = dir ? `${root}/${dir}/` : `${root}/`;
+      const inside = [...files.keys()].filter((k) => k.startsWith(at)).map((k) => k.slice(at.length));
+      return [...new Set(inside.filter((n) => n.includes("/")).map((n) => n.split("/")[0]))];
+    },
     list: (dir) => [...files.keys()].filter((k) => k.startsWith(`${root}/${dir}/`)).map((k) => k.slice(`${root}/${dir}/`.length)).filter((n) => !n.includes("/")),
     remove: (p) => void files.delete(`${root}/${p}`),
     removeDir: (d) => {
@@ -96,6 +102,20 @@ describe("messages on the phone", () => {
     if (r.ok) s.remove("mac", r.msg.id);
     expect(s.all("mac")).toEqual([]);
     expect([...p.files.keys()]).toEqual([]);
+  });
+
+  it("files of a message taken back to edit stay until the next start", async () => {
+    const p = phone();
+    const s = p.open();
+    await s.load("mac");
+    const kept = await s.add("mac", draft("other", [{ name: "y", kind: "file", uri: "file:///y" }]));
+    const r = await s.add("mac", draft("one", [{ name: "x", kind: "file", uri: "file:///x" }]));
+    if (!r.ok || !kept.ok) throw new Error("not saved");
+    s.remove("mac", r.msg.id, true);
+    expect(p.text()).toContain("copy of file:///x");
+    await p.open().load("mac");
+    expect(p.text()).not.toContain("copy of file:///x");
+    expect(p.text()).toContain("copy of file:///y");
   });
 
   it("turning off saved chats leaves the outbox", async () => {
@@ -194,6 +214,25 @@ describe("messages on the phone", () => {
       if (r.ok) s.patch("mac", { ...r.msg, state, sentAt: NOW - 25 * 3_600_000 });
     }
     expect((await p.open().load("mac")).messages.map((m) => m.text)).toEqual(["held", "failed"]);
+  });
+
+  // The computer removed this phone. Pairing again makes a new device id, so these would never
+  // be sent; the words are still his.
+  it("messages of a computer this phone is no longer paired with stay readable", async () => {
+    const p = phone();
+    const s = p.open();
+    await s.load("gone");
+    await s.load("mac");
+    await s.add("gone", draft("never sent"));
+    const done = await s.add("gone", draft("the agent has it"));
+    if (done.ok) s.patch("gone", { ...done.msg, state: "with" });
+    await s.add("mac", draft("mine"));
+    const again = p.open();
+    expect((await again.left(["mac"])).map((l) => l.messages.map((m) => m.text))).toEqual([["never sent"]]);
+    again.dropLeft((await again.left(["mac"])).map((l) => l.dir));
+    expect(await again.left(["mac"])).toEqual([]);
+    expect(p.text()).not.toMatch(/never sent|the agent has it/);
+    expect(p.text()).toContain("mine");
   });
 
   it("a session that turned private takes its words off the disk", async () => {

@@ -13,6 +13,7 @@ import { LogBox, Platform, View, type ImageSourcePropType } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { LiveProvider, useLive } from "./src/bridge/LiveProvider";
+import { OutboxProvider } from "./src/bridge/OutboxProvider";
 import { Banner } from "./src/components/Banner";
 import { SudoPrompt } from "./src/components/SudoPrompt";
 import { ErrorBoundary } from "./src/components/ErrorBoundary";
@@ -243,6 +244,7 @@ export default function App() {
             <ThemeProvider>
               <ReduceMotionProvider>
                 <LiveProvider>
+                  <OutboxProvider>
                   <PortMirrorProvider>
                     <BgWatchProvider>
                       <AppUpdateProvider>
@@ -252,6 +254,7 @@ export default function App() {
                       </AppUpdateProvider>
                     </BgWatchProvider>
                   </PortMirrorProvider>
+                  </OutboxProvider>
                 </LiveProvider>
               </ReduceMotionProvider>
             </ThemeProvider>

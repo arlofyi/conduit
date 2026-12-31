@@ -38,9 +38,14 @@ const expoOutboxFs: OutboxFs = {
     ensureParent(path);
     new File(uri).copySync(fileAt(path), { overwrite: true });
   },
+  uri: (path) => fileAt(path).uri,
   list(dir) {
     const d = dirAt(dir);
     return d.exists ? d.list().filter((e) => e instanceof File).map((e) => e.name) : [];
+  },
+  listDirs(dir) {
+    const d = dirAt(dir);
+    return d.exists ? d.list().filter((e) => e instanceof Directory).map((e) => e.name) : [];
   },
   remove(path) {
     const f = fileAt(path);
@@ -55,11 +60,10 @@ const expoOutboxFs: OutboxFs = {
 /** The one outbox for the app. */
 export const outboxStore = new OutboxStore(expoOutboxFs, { newId: () => Crypto.randomUUID(), now: () => Date.now() });
 
-/** A saved file's body, for its upload; null when it is no longer there. `file` is
- * `<computer folder>/<OutFile.file>`. */
-export async function savedFile(file: string): Promise<string | null> {
+/** A saved file's body, for its upload; null when it is no longer there. */
+export async function savedFile(uri: string): Promise<string | null> {
   try {
-    const f = fileAt(file);
+    const f = new File(uri);
     return f.exists ? await f.base64() : null;
   } catch {
     return null;

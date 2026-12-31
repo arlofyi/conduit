@@ -34,8 +34,12 @@ export interface OutboxFs {
   write(path: string, text: string): void;
   /** copy a picked file in, or throw */
   copyIn(uri: string, path: string): void;
+  /** a saved file's address, to draw or copy it */
+  uri(path: string): string;
   /** the names of the files directly in a folder */
   list(dir: string): string[];
+  /** and of its folders ("" = the root) */
+  listDirs(dir: string): string[];
   remove(path: string): void;
   removeDir(path: string): void;
 }
@@ -133,7 +137,17 @@ export class OutboxStore {
       else if (this.isOver(m)) this.removeFiles(dir, m.id);
       else b.messages.push(m);
     }
+    this.clearLeftFiles(dir, new Set([...b.messages.map((m) => m.id), ...unreadable.map((n) => n.split(".")[0])]));
     return { unreadable };
+  }
+
+  /** Files whose message is gone: it was taken back to edit, or its save failed half way. */
+  private clearLeftFiles(dir: string, ids: ReadonlySet<string>): void {
+    try {
+      for (const d of this.fs.listDirs(dir)) if (!ids.has(d)) this.fs.removeDir(`${dir}/${d}`);
+    } catch {
+      // next time
+    }
   }
 
   private isOver(m: OutMsg): boolean {
@@ -188,15 +202,18 @@ export class OutboxStore {
     }
   }
 
-  remove(mac: string, id: string): void {
+  /** `keepFiles`: he is editing it, and the box shows them; the next start clears them. */
+  remove(mac: string, id: string, keepFiles = false): void {
     const b = this.box(mac);
     b.messages = b.messages.filter((m) => m.id !== id);
-    this.removeFiles(macFolder(mac), id);
+    this.removeFiles(macFolder(mac), id, keepFiles);
   }
 
-  private removeFiles(dir: string, id: string): void {
+  private removeFiles(dir: string, id: string, keepFiles = false): void {
     const one = `${dir}/${id}.json`;
-    for (const go of [() => this.fs.remove(one), () => this.fs.remove(one + TMP), () => this.fs.removeDir(`${dir}/${id}`)]) {
+    const steps = [() => this.fs.remove(one), () => this.fs.remove(one + TMP)];
+    if (!keepFiles) steps.push(() => this.fs.removeDir(`${dir}/${id}`));
+    for (const go of steps) {
       try {
         go();
       } catch {
@@ -205,7 +222,15 @@ export class OutboxStore {
     }
   }
 
+  uriOf(mac: string, f: OutFile): string {
+    return this.fs.uri(`${macFolder(mac)}/${f.file}`);
+  }
+
   // ---- private sessions ----
+
+  isPrivate(mac: string, sessionId: string): boolean {
+    return this.box(mac).secret.has(`s:${sessionId}`);
+  }
 
   private isSecret(b: Box, m: OutMsg): boolean {
     const id = m.target.t === "session" ? m.target.id : m.sessionId;
@@ -256,6 +281,37 @@ export class OutboxStore {
     } catch {
       // kept in memory; the next key tries again
     }
+  }
+
+  // ---- computers this phone is no longer paired with ----
+
+  /** How many messages this computer would lose if it were forgotten now. */
+  async unsent(mac: string): Promise<number> {
+    await this.load(mac);
+    return this.waiting(mac);
+  }
+
+  /** What was never delivered to computers other than these (`known`: paired device ids). */
+  async left(known: readonly string[]): Promise<{ dir: string; messages: OutMsg[] }[]> {
+    const mine = new Set(known.map(macFolder));
+    const out: { dir: string; messages: OutMsg[] }[] = [];
+    let dirs: string[] = [];
+    try {
+      dirs = this.fs.listDirs("").filter((d) => !mine.has(d));
+    } catch {
+      return [];
+    }
+    for (const dir of dirs) {
+      const { messages } = await this.load(dir);
+      const unsent = messages.filter((m) => m.state !== "with" && m.state !== "typed" && !m.leaving);
+      // Nothing is deleted here: a list of computers that could not be read looks like none.
+      if (unsent.length > 0) out.push({ dir, messages: unsent });
+    }
+    return out;
+  }
+
+  dropLeft(dirs: readonly string[]): void {
+    for (const dir of dirs) this.drop(dir);
   }
 
   /** Forget this computer: every message, file and draft. */

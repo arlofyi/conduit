@@ -64,6 +64,10 @@ export interface OutMsg {
   sessionId?: string;
   /** the agent's record of it, as the chat's items carry it */
   rec?: string;
+  /** its frame has gone out at least once, so the computer may have it */
+  tried?: boolean;
+  /** he deleted it, or took it back to edit, and the computer has yet to let go of it */
+  leaving?: "delete" | "edit";
   /** the computer has said it has it */
   acked?: boolean;
   /** typed, and the agent's record can still show it */
@@ -84,8 +88,8 @@ export function chatKeyOf(m: Pick<OutMsg, "target" | "sessionId">): string {
 
 export const bySeq = (a: OutMsg, b: OutMsg): number => a.seq - b.seq;
 
-/** Not on the computer yet. */
-export const isWaiting = (m: OutMsg): boolean => m.state === "waiting" || m.state === "files";
+/** Not on the computer yet, as far as this phone knows. */
+export const isWaiting = (m: OutMsg): boolean => (m.state === "waiting" || m.state === "files") && !m.leaving;
 
 /**
  * What to hand to the computer now: the first message of each chat that is still only here,

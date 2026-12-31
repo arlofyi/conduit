@@ -1,0 +1,170 @@
+/**
+ * Joins the outbox (logic/outboxSync.ts, data/outboxFs.ts) to the connection and the screens.
+ * One `OutboxSync` per paired computer; it hears the socket through `useLive().link`.
+ */
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Alert, AppState } from "react-native";
+import { diag } from "../data/diagnostics";
+import { outboxStore, savedFile } from "../data/outboxFs";
+import { privateSessionIds } from "../logic/offlineCache";
+import { chatKeyOf, isWaiting, type OutMsg, type OutTarget } from "../logic/outbox";
+import { OutboxSync, type OutAct, type OutLink } from "../logic/outboxSync";
+import { useLive } from "./LiveProvider";
+import { rootChatSendMsg, spawnMsg } from "./protocol";
+
+export interface PickedFile {
+  name: string;
+  kind: "image" | "file";
+  uri: string;
+}
+
+/** A message he took back to change, for the box of its chat. */
+export interface Returned {
+  key: string;
+  text: string;
+  files: PickedFile[];
+  nonce: number;
+}
+
+export interface OutboxValue {
+  /** saved messages have been read; before that a chat may be missing some */
+  loaded: boolean;
+  link: OutLink;
+  /** save a message and send it when it can go. Only `ok` means the box may be cleared.
+   * `after`: the newest time in the chat, for a computer that cannot confirm */
+  send: (target: OutTarget, text: string, files?: PickedFile[], after?: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  act: (id: string, act: OutAct) => void;
+  messagesFor: (key: string) => readonly OutMsg[];
+  /** every message not settled yet, in order */
+  all: readonly OutMsg[];
+  /** still only on this phone */
+  waiting: number;
+  settle: (ids: readonly string[]) => void;
+  draft: (key: string) => string;
+  /** `secret`: a private session's words, never written down */
+  setDraft: (key: string, text: string, secret?: boolean) => void;
+  returned: Returned | null;
+}
+
+const NONE: readonly OutMsg[] = [];
+const Ctx = createContext<OutboxValue | null>(null);
+
+export function OutboxProvider({ children }: { children: React.ReactNode }) {
+  const { currentMac, link, view, upload, prompt } = useLive();
+  const mac = currentMac?.deviceId ?? null;
+  const [version, bump] = useReducer((n: number) => n + 1, 0);
+  const [loadedMac, setLoadedMac] = useState<string | null>(null);
+  const [returned, setReturned] = useState<Returned | null>(null);
+  const nonce = useRef(0);
+  const io = useRef({ upload, prompt });
+  io.current = { upload, prompt };
+
+  const sync = useMemo(() => {
+    if (!mac) return null;
+    return new OutboxSync({
+      mac,
+      store: outboxStore,
+      send: link.send,
+      upload: async (sessionId, file) => {
+        const data = await savedFile(outboxStore.uriOf(mac, file));
+        if (data === null) return { ok: false, error: `${file.name} is no longer on this phone.` };
+        return io.current.upload(sessionId, file.name, data);
+      },
+      legacy: (m, text) => {
+        if (m.target.t === "session") return io.current.prompt(m.target.id, text);
+        if (m.target.t === "chat") return link.send(rootChatSendMsg(m.target.id, text));
+        return link.send(spawnMsg(m.target.projectId, text, m.target.agent, m.target.name, m.target.account));
+      },
+      toBox: (m) => {
+        const files = m.files.map((f) => ({ name: f.name, kind: f.kind, uri: outboxStore.uriOf(mac, f) }));
+        setReturned({ key: chatKeyOf(m), text: m.text, files, nonce: ++nonce.current });
+      },
+      changed: bump,
+      now: () => Date.now(),
+    });
+  }, [mac, link]);
+
+  useEffect(() => {
+    if (!sync || !mac) return;
+    let live = true;
+    void outboxStore.load(mac).then(({ unreadable }) => {
+      if (!live) return;
+      // Named, never their contents.
+      if (unreadable.length > 0) diag.warn("outbox", "unreadable", undefined, unreadable.join(", "));
+      setLoadedMac(mac);
+    });
+    const stop = link.listen({
+      ready: (supports) => sync.connected(supports),
+      dropped: () => {
+        sync.dropped();
+        bump();
+      },
+      states: (items) => sync.states(items),
+    });
+    return () => {
+      live = false;
+      stop();
+      sync.dropped();
+      outboxStore.flushDrafts();
+    };
+  }, [sync, mac, link]);
+
+  // What he typed is on disk before the system can close the app.
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (s) => s !== "active" && outboxStore.flushDrafts());
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!sync || !view) return;
+    sync.nowPrivate(privateSessionIds(view));
+    bump();
+  }, [sync, view]);
+
+  const { all, byKey } = useMemo(() => {
+    const all: readonly OutMsg[] = sync?.messages() ?? NONE;
+    const byKey = new Map<string, OutMsg[]>();
+    for (const m of all) byKey.set(chatKeyOf(m), [...(byKey.get(chatKeyOf(m)) ?? []), m]);
+    return { all, byKey };
+    // `version` is what says the store changed; it holds the messages, not React.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sync, version, loadedMac]);
+
+  const send = useCallback<OutboxValue["send"]>(
+    async (target, text, files = [], after) => {
+      if (!sync) return { ok: false, error: "Pair with a computer first." };
+      const r = await sync.add({ target, text: text.trim(), files, after });
+      if (r.ok) diag.count("messagesSent");
+      else diag.warn("outbox", "save.refused");
+      return r;
+    },
+    [sync],
+  );
+  const act = useCallback<OutboxValue["act"]>(
+    (id, a) => {
+      const why = sync?.act(id, a) ?? null;
+      if (why) Alert.alert("Couldn't do that yet", why);
+    },
+    [sync],
+  );
+  const messagesFor = useCallback((key: string) => byKey.get(key) ?? NONE, [byKey]);
+  const settle = useCallback((ids: readonly string[]) => sync?.settle(ids), [sync]);
+  const draft = useCallback((key: string) => (mac ? outboxStore.draft(mac, key) : ""), [mac]);
+  const setDraft = useCallback((key: string, text: string, secret = false) => {
+    if (mac) outboxStore.setDraft(mac, key, text, secret);
+  }, [mac]);
+  const linkState = sync?.link ?? "off";
+  const loaded = mac !== null && loadedMac === mac;
+
+  const value = useMemo<OutboxValue>(
+    () => ({ loaded, link: linkState, send, act, messagesFor, all, waiting: all.filter(isWaiting).length, settle, draft, setDraft, returned }),
+    [loaded, linkState, send, act, messagesFor, all, settle, draft, setDraft, returned],
+  );
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+export function useOutbox(): OutboxValue {
+  const v = useContext(Ctx);
+  if (!v) throw new Error("useOutbox must be used within an OutboxProvider");
+  return v;
+}

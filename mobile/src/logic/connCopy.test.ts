@@ -51,6 +51,12 @@ describe("connStatus", () => {
 });
 
 describe("forgetConfirm", () => {
+  it("forgetting a computer says how many messages are still waiting for it", () => {
+    expect(forgetConfirm("Mac", 0).body).not.toMatch(/message/);
+    expect(forgetConfirm("Mac", 1).body).toMatch(/^1 message has not been sent to it and will be deleted\./);
+    expect(forgetConfirm("Mac", 3).body).toMatch(/^3 messages have not been sent to it and will be deleted\./);
+  });
+
   it("names the computer and says the computer keeps the phone listed", () => {
     const c = forgetConfirm("Studio");
     expect(c.title).toBe("Forget Studio?");
