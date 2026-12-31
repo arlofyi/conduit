@@ -286,7 +286,7 @@ Each is an automated test unless marked.
 - An approval that arrives while he is scrolled up shows the bar, and Show reaches the card.
 - An older computer: no ticks, no automatic retry, and the text stays on the phone until
   the chat shows it.
-- **By hand, on the owner's Vivo X200 Pro:** a ten-minute message; Tailscale off and on;
+- **By hand, on a real Android phone:** a ten-minute message; Tailscale off and on;
   the app closed and reopened; copying half a paragraph.
 
 ## Left to the builder

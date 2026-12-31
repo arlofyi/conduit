@@ -91,7 +91,7 @@ ship before the overview.
 
 - **Automated:** step choice, hold arithmetic, the size table (100% equals today), minimums,
   the overview's words, the jump's choice of path.
-- **On the owner's vivo X200 Pro, release build, 2,000 items:** under 5% slow frames in a
+- **On a real Android phone, release build, 2,000 items:** under 5% slow frames in a
   pinch; settled within 250 ms of lifting; the held message within 8 dp, 20 of 20; no
   accidental copies; 20 of 20 overview taps land on the right message, including an old one.
 
