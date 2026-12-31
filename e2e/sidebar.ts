@@ -68,11 +68,8 @@ export async function windowPaints(): Promise<boolean> {
   return (await browser.execute(
     () =>
       new Promise<boolean>((done) => {
-        let painted = false;
-        requestAnimationFrame(() => {
-          painted = true;
-        });
-        setTimeout(() => done(painted), 1000);
+        requestAnimationFrame(() => done(true));
+        setTimeout(() => done(false), 1000);
       }),
   )) as boolean;
 }

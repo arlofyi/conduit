@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { E2E_DATA_DIR } from "../wdio.conf";
+import { runShim } from "./shim";
 
 /**
  * The GUI half of the CLI launcher's end-to-end coverage: install the shim through the
@@ -60,7 +60,7 @@ describe("the conduit CLI launcher", () => {
   });
 
   it("adds and selects the project it is pointed at", async () => {
-    execFileSync(shim, [project], { env });
+    runShim(shim, [project], env);
     await browser.waitUntil(async () => (await projectRowCount(name)) === 1, {
       timeout: 20_000,
       timeoutMsg: "the project never appeared in the sidebar",
@@ -68,7 +68,7 @@ describe("the conduit CLI launcher", () => {
   });
 
   it("does not add the project twice", async () => {
-    execFileSync(shim, [project], { env });
+    runShim(shim, [project], env);
     // Give a duplicate time to appear before concluding it did not.
     await browser.pause(3_000);
     expect(await projectRowCount(name)).toBe(1);
@@ -76,7 +76,7 @@ describe("the conduit CLI launcher", () => {
 
   it("--agent starts exactly one session", async () => {
     const before = await sessionRowCount();
-    execFileSync(shim, [project, "--agent", "claude"], { env });
+    runShim(shim, [project, "--agent", "claude"], env);
     await browser.waitUntil(async () => (await sessionRowCount()) === before + 1, {
       timeout: 60_000,
       timeoutMsg: "no session appeared",

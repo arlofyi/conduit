@@ -48,6 +48,11 @@ jobs:
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
             libayatana-appindicator3-dev librsvg2-dev file xvfb xauth sqlite3 tmux
 
+      # Sessions run in tmux where there is one, and the page-routing spec needs it.
+      - name: Install tmux
+        if: runner.os == 'macOS'
+        run: brew install tmux
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: swatinem/rust-cache@v2
@@ -71,8 +76,8 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a pnpm test:e2e
 
-      # The app's own log: what it did while a spec waited for something that never came.
-      - name: Keep the app's log
+      # The app's own log, and a picture of the window for each test that failed.
+      - name: Keep the app's log and pictures
         if: failure()
         uses: actions/upload-artifact@v6
         with:

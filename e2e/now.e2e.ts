@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { E2E_DATA_DIR, e2eDataDir } from "../wdio.conf";
+import { runShim } from "./shim";
 
 /**
  * The Now page, in the real window: a session's status reaching the right section, the
@@ -103,7 +103,7 @@ describe("the Now page", () => {
     if (!status?.path) throw new Error("install_cli_shim did not report a path");
     const project = join(mkdtempSync(join(tmpdir(), "conduit-e2e-now-")), "now-project");
     mkdirSync(project, { recursive: true });
-    execFileSync(status.path, [project], { env });
+    runShim(status.path, [project], env);
     await browser.waitUntil(
       async () =>
         (await browser.execute(() =>
@@ -114,7 +114,7 @@ describe("the Now page", () => {
       { timeout: 30_000, timeoutMsg: "the project never appeared" },
     );
     for (const name of ["now-alpha", "now-beta"]) {
-      execFileSync(status.path, [project, "--agent", "claude", "--name", name], { env });
+      runShim(status.path, [project, "--agent", "claude", "--name", name], env);
       await browser.waitUntil(
         async () => {
           const projects = await invoke<Project[]>("load_projects");

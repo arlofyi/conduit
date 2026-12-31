@@ -1,10 +1,11 @@
 import { showSessionRow, skipUnlessPainting, unfoldSessionRow } from "./sidebar";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { E2E_DATA_DIR } from "../wdio.conf";
+import { runShim } from "./shim";
 
 /**
  * Pages are real pages: going to Now unmounts the workspace, and coming back to the project
@@ -83,7 +84,7 @@ describe("pages are real pages", () => {
     // realpath: macOS's tmpdir is a symlink and the app reports the resolved directory.
     const project = join(realpathSync(mkdtempSync(join(tmpdir(), "conduit-e2e-route-"))), "route-project");
     mkdirSync(project, { recursive: true });
-    execFileSync(status.path, [project, "--agent", "claude", "--name", "route-session"], { env });
+    runShim(status.path, [project, "--agent", "claude", "--name", "route-session"], env);
     await showSessionRow("route-session");
     const projects = await invoke<Project[]>("load_projects");
     const found = projects.find((p) => p.name === "route-project")?.sessions[0];

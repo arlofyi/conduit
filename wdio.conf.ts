@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 
 import { createContinuityDb } from "./e2e/continuityFixture";
+import { windowPaints } from "./e2e/sidebar";
 import { leaveWelcome } from "./e2e/welcome";
 import { e2eDataDirName } from "./src/e2eDataDirName";
 
@@ -170,6 +171,23 @@ export const config: WebdriverIO.Config = {
     await browser.switchToWindow(await browser.getWindowHandle());
     // The tour photographs the welcome, and leaves it itself.
     if (!specs.some((s) => s.includes(".manual."))) await leaveWelcome();
+    // Some specs cannot pass in a window that is not drawn, and none may expect an animation
+    // where the system asks for none. A runner's log has to say which kind it was.
+    const seen = await browser.execute(() => ({
+      visibility: document.visibilityState,
+      focused: document.hasFocus(),
+      reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+    }));
+    console.warn(`[e2e] window: ${JSON.stringify({ ...(seen as object), painting: await windowPaints() })}`);
+  },
+
+  /** What was on screen when a test failed, beside the app's log; e2e.yml keeps both. */
+  async afterTest(test, _context, { passed }) {
+    if (passed) return;
+    const name = `${test.parent} ${test.title}`.replace(/[^A-Za-z0-9]+/g, "-").slice(0, 80);
+    await browser.saveScreenshot(join(e2eDataDir(), "logs", `${name}.png`)).catch(() => {});
+    const at = await browser.execute(() => `${location.hash} | ${Array.from(document.querySelectorAll(".tab.active, .crumb-name")).map((e) => e.textContent).join(" | ")}`);
+    console.warn(`[e2e] failed at ${at}`);
   },
 
   /**

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { E2E_DATA_DIR } from "../wdio.conf";
+import { runShim } from "./shim";
 
 /**
  * `conduit run`, as the user sees it: an agent hands Conduit a command through the real
@@ -49,7 +50,8 @@ const activityTab = async () =>
   (await text(".bottom-panel .panel-tab")).find((t) => t.startsWith("Activity"));
 const jobsSegment = async () => (await text(".bottom-panel .seg-btn")).find((t) => t === "Jobs");
 
-describe("jobs started with conduit run", () => {
+// `conduit.cmd` has no jobs yet and says so (cli_shim.rs).
+(process.platform === "win32" ? describe.skip : describe)("jobs started with conduit run", () => {
   let shim: string;
   let project: string;
 
@@ -62,7 +64,7 @@ describe("jobs started with conduit run", () => {
     // realpath: the shim reports `pwd -P`, and macOS's tmpdir is a symlink.
     project = join(realpathSync(mkdtempSync(join(tmpdir(), "conduit-e2e-jobs-"))), "jobs-project");
     mkdirSync(project, { recursive: true });
-    execFileSync(shim, [project], { env });
+    runShim(shim, [project], env);
     await browser.waitUntil(
       async () => (await text(".project-block .name")).includes("jobs-project"),
       { timeout: 20_000, timeoutMsg: "the project never appeared in the sidebar" },

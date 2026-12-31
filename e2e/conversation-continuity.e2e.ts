@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -226,11 +226,14 @@ describe("a Claude session's conversation", () => {
         })) as boolean,
       { timeout: 10_000, timeoutMsg: "the session row never appeared" },
     );
+    // On Windows the command is in the script the session's shell runs, not on its command line.
+    const started = (): string[] => {
+      if (process.platform !== "win32") return execFileSync("ps", ["-axww", "-o", "command="], { encoding: "utf8" }).split("\n");
+      const script = join(e2eDataDir(), `spawn-${session.id}.cmd`);
+      return existsSync(script) ? [readFileSync(script, "utf8")] : [];
+    };
     await browser.waitUntil(
-      () =>
-        execFileSync("ps", ["-axww", "-o", "command="], { encoding: "utf8" })
-          .split("\n")
-          .some((cmd) => cmd.includes("--resume") && cmd.includes(String(target))),
+      () => started().some((cmd) => cmd.includes("--resume") && cmd.includes(String(target))),
       { timeout: 30_000, timeoutMsg: `no claude process resumed ${target}` },
     );
   });
