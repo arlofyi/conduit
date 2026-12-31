@@ -27,6 +27,8 @@ All notable changes to Conduit are documented here. This project uses
   command line read "mcp" or "update" as one of its own commands and ran that instead.
 - **Fixed — closing a shell that had already ended closes only that one.** With several shells beside
   a session, it could close another (macOS and Linux).
+- **Fixed — Escape closes Settings and "Review last turn" when a terminal had the keyboard.** It
+  went to the agent behind them, where it can interrupt a turn, and so did anything you typed.
 - **Changed — an idle session you have open on the phone is not stopped.** Opening a stopped
   session on the phone shows its chat without starting it.
 - **Fixed — phone alerts sound and vibrate (Android).** Alerts never asked the phone to vibrate.

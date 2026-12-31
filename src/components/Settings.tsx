@@ -102,6 +102,15 @@ export function Settings({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  // Settings takes the keyboard while it is open and gives it back after. Left where it was,
+  // Escape and everything typed went to the agent in the terminal behind.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    if (!dialogRef.current?.contains(before)) dialogRef.current?.focus();
+    return () => before?.focus();
+  }, []);
+
   const pick = (id: AnySettingsTab) => {
     setTyped("");
     setTab(id);
@@ -113,7 +122,9 @@ export function Settings({
       onClick={onClose}
     >
       <div
-        className="tw:flex tw:h-[min(88vh,760px)] tw:w-full tw:max-w-[860px] tw:overflow-hidden tw:rounded-modal tw:border tw:border-line-strong/60 tw:bg-panel tw:font-sans tw:shadow-modal tw:animate-dialog-in"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="tw:outline-none tw:flex tw:h-[min(88vh,760px)] tw:w-full tw:max-w-[860px] tw:overflow-hidden tw:rounded-modal tw:border tw:border-line-strong/60 tw:bg-panel tw:font-sans tw:shadow-modal tw:animate-dialog-in"
         role="dialog"
         aria-modal="true"
         aria-label="Settings"

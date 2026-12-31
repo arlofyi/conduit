@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   modalOpen,
   blocksGlobalShortcut,
+  coveredByReview,
   isEditableTarget,
   isInTerminal,
   isMacPlatform,
@@ -38,6 +39,21 @@ describe("isEditableTarget", () => {
 
   it("is false for a null target", () => {
     expect(isEditableTarget(null)).toBe(false);
+  });
+});
+
+describe("coveredByReview", () => {
+  const page = (review: boolean) => ({
+    querySelector: (selector: string) => (review && selector === ".diff-review-overlay" ? {} : null),
+  });
+
+  it("covers a session's terminal while a review is up", () => {
+    expect(coveredByReview(page(true), false)).toBe(true);
+    expect(coveredByReview(page(false), false)).toBe(false);
+  });
+
+  it("does not cover the shells beside the panes", () => {
+    expect(coveredByReview(page(true), true)).toBe(false);
   });
 });
 
