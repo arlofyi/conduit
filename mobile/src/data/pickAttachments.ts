@@ -12,9 +12,10 @@ import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
 import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, nameFor, PHOTO_MAX_EDGE } from "../logic/attachments";
 
-/** `data` is the base64 body; empty with `tooBig` set when the file was never read
- * (over the limit: reading a 300 MB video into JS memory would crash the app first). */
-export type Picked = { name: string; kind: "image" | "file"; uri: string; data: string; tooBig?: number };
+/** `tooBig`: over the limit, its size. A file's body is read only when it is uploaded. */
+export type Picked = { name: string; kind: "image" | "file"; uri: string; tooBig?: number };
+
+const sized = (f: Picked, size = new File(f.uri).size): Picked => (size > MAX_UPLOAD_BYTES ? { ...f, tooBig: size } : f);
 
 async function shrink(asset: ImagePicker.ImagePickerAsset, n: number): Promise<Picked> {
   const { width, height } = asset;
@@ -23,8 +24,8 @@ async function shrink(asset: ImagePicker.ImagePickerAsset, n: number): Promise<P
     ctx.resize(width >= height ? { width: PHOTO_MAX_EDGE } : { height: PHOTO_MAX_EDGE });
   }
   const image = await ctx.renderAsync();
-  const out = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.8, base64: true });
-  return { name: nameFor(asset.fileName, "image", n, true), kind: "image", uri: out.uri, data: out.base64 ?? "" };
+  const out = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.8 });
+  return sized({ name: nameFor(asset.fileName, "image", n, true), kind: "image", uri: out.uri });
 }
 
 /** Pick up to `room` photos from the library. Empty when cancelled. */
@@ -52,16 +53,7 @@ export async function takePhoto(): Promise<Picked | null> {
 export async function pickFiles(room: number): Promise<Picked[]> {
   const r = await DocumentPicker.getDocumentAsync({ multiple: room > 1, copyToCacheDirectory: true });
   if (r.canceled) return [];
-  return Promise.all(
-    r.assets.slice(0, room).map(async (a, i) => {
-      const base = {
-        name: nameFor(a.name, "file", i + 1, false),
-        kind: (a.mimeType?.startsWith("image/") ? "image" : "file") as Picked["kind"],
-        uri: a.uri,
-      };
-      const size = a.size ?? new File(a.uri).size;
-      if (size > MAX_UPLOAD_BYTES) return { ...base, data: "", tooBig: size };
-      return { ...base, data: await new File(a.uri).base64() };
-    }),
+  return r.assets.slice(0, room).map((a, i) =>
+    sized({ name: nameFor(a.name, "file", i + 1, false), kind: a.mimeType?.startsWith("image/") ? "image" : "file", uri: a.uri }, a.size),
   );
 }

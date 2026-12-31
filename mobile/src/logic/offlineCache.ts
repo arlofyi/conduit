@@ -346,5 +346,5 @@ export function offlineLine(o: {
 /** A chat opened offline that this phone never saved. */
 export const OFFLINE_NOT_SAVED = "Offline. This chat isn't saved on this phone yet: it will be once you open it while connected.";
 
-/** The hint in a composer that cannot send. */
-export const OFFLINE_COMPOSER_HINT = "Offline · reconnect to send";
+/** The hint in a message box while the computer is out of reach. */
+export const OFFLINE_COMPOSER_HINT = "Will send when connected";

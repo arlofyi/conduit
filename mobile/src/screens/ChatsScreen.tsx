@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Alert, BackHandler, FlatList, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useIsFocused } from "@react-navigation/native";
+import { ChatMarkIcon } from "../components/MessageState";
+import { useOutbox } from "../bridge/OutboxProvider";
 import { useLive, useUsagePolling } from "../bridge/LiveProvider";
 import { useIsSplit, useSplitCurrent } from "../components/SplitFrame";
 import { openChatPane } from "../navRef";
@@ -11,6 +13,8 @@ import { GlassCircle, Icon } from "../components/Glass";
 import { confirmText, prune, resultText, toggle, type SessionAction } from "../logic/selection";
 import { useListSelection } from "../data/ListSelection";
 import { mix, readableInk } from "../logic/color";
+import { sessionKey } from "../logic/offlineCache";
+import { chatMarks } from "../logic/outbox";
 import { buildRows, chipsFor, resolveFilter, sameRow, type Chip, type Row, selectedProfile } from "../logic/chatList";
 import { connStatus } from "../logic/connCopy";
 import { CatchUpLine, OfflineStrip, useOfflineLine } from "../components/OfflineStrip";
@@ -64,9 +68,11 @@ export function ChatsScreen({ navigation }: ChatsProps) {
   const chips = useMemo(() => (view ? chipsFor(view, profileId, openPending) : []), [view, profileId, openPending]);
   // A filter whose chip is gone (nothing left to count, project removed) shows All.
   const activeFilter = view ? resolveFilter(chips, filter) : filter;
+  const { all: outAll } = useOutbox();
+  const marks = useMemo(() => chatMarks(outAll), [outAll]);
   const rows = useMemo(
-    () => (view ? buildRows(view, { profileId, filter: activeFilter, unread, now, pending: openPending }) : []),
-    [view, profileId, activeFilter, unread, now, openPending],
+    () => (view ? buildRows(view, { profileId, filter: activeFilter, unread, now, pending: openPending, markOf: (id) => marks[sessionKey(id)] }) : []),
+    [view, profileId, activeFilter, unread, now, openPending, marks],
   );
 
   // Pull to refresh: spin until the next view lands (or give up quietly).
@@ -410,7 +416,7 @@ function ChatRowView({
       accessibilityRole={selecting ? "checkbox" : "button"}
       accessibilityState={{ disabled: !row.openable, selected: current, ...(selecting ? { checked: selected } : {}) }}
       accessibilityHint={selecting ? undefined : "Long press to select"}
-      accessibilityLabel={`${row.title}, ${row.projectName}, ${state}${row.time ? `, ${row.time}` : ""}${unread ? `, ${row.unread} unread` : ""}. ${pv.prefix ?? ""} ${pv.text}${row.openable ? "" : ". Private session, open it on your computer"}${spent ? ". Its account is out of usage" : ""}`}
+      accessibilityLabel={`${row.title}, ${row.projectName}, ${state}${row.time ? `, ${row.time}` : ""}${unread ? `, ${row.unread} unread` : ""}. ${pv.prefix ?? ""} ${pv.text}${row.openable ? "" : ". Private session, open it on your computer"}${row.markText ? `. ${row.markText}` : ""}${spent ? ". Its account is out of usage" : ""}`}
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
@@ -485,6 +491,11 @@ function ChatRowView({
             )}
             {pv.text}
           </Text>
+          {row.mark ? (
+            <View style={{ marginTop: 3 }}>
+              <ChatMarkIcon kind={row.mark} />
+            </View>
+          ) : null}
           {unread && (
             <View
               style={{

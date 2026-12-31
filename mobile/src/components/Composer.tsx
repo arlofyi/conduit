@@ -8,7 +8,7 @@
  * scrolls under the floating controls.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Image, Keyboard, Modal, Pressable, ScrollView, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
+import { Alert, Image, Keyboard, Modal, Pressable, ScrollView, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
 import { canSendWith, type Attachment } from "../logic/attachments";
 import { COMPOSER, composerHeight, composerMetrics } from "../logic/composer";
 import { insertCommand } from "../logic/sessionOptions";
@@ -33,6 +33,8 @@ const PAD_V = 8;
 
 export function Composer({
   name,
+  draft,
+  onDraft,
   onSend,
   attachments,
   onAttach,
@@ -43,9 +45,11 @@ export function Composer({
   insert,
   offline,
 }: {
-  /** set while nothing can be sent (offline): the hint replaces the placeholder, Send and "+"
-   * are off, and the draft stays so it can be sent once the link is back */
+  /** set while the computer is out of reach: replaces the placeholder. Send and "+" still work */
   offline?: string;
+  /** the text in the field: the screen keeps it (hooks/useChatBox.ts) */
+  draft: string;
+  onDraft: (text: string) => void;
   /** optional: put `/command ` into the draft (the session sheet's commands list); a new
    * `nonce` repeats it */
   insert?: { command: string; nonce: number };
@@ -53,9 +57,8 @@ export function Composer({
   suggest?: (draft: string) => readonly ComposerSuggestion[];
   /** the session's name, for the accessibility label */
   name: string;
-  /** the typed text; the screen adds the attachments' references */
-  /** `false` = the message did not go out: the draft stays in the field */
-  onSend: (text: string) => boolean | void;
+  /** the screen saves the message, then empties the box */
+  onSend: () => void;
   attachments: readonly Attachment[];
   /** absent: no "+" (a chat that takes no files) */
   onAttach?: (source: AttachSource) => void;
@@ -65,26 +68,27 @@ export function Composer({
   onHeight: (h: number) => void;
 }) {
   const { palette: p } = useTheme();
-  const [draft, setDraft] = useState("");
   const [content, setContent] = useState<number | null>(null);
   // One line of text as it is actually drawn (Dynamic Type can make it far taller than 21 pt).
   const [oneLine, setOneLine] = useState<number | null>(null);
   const input = useRef<TextInput>(null);
   const metrics = composerMetrics(oneLine, PAD_V);
   const height = composerHeight(draft, content, metrics);
-  const canSend = !offline && canSendWith(draft, attachments);
+  const canSend = canSendWith(draft, attachments);
   const [menuOpen, setMenuOpen] = useState(false);
   const [barH, setBarH] = useState(0);
   const suggestions = suggest ? suggest(draft) : [];
   const pickSuggestion = (s: ComposerSuggestion) => {
-    setDraft(s.insert);
+    onDraft(s.insert);
     input.current?.focus();
   };
+  const now = useRef({ draft, onDraft });
+  now.current = { draft, onDraft };
   const lastInsert = useRef<number | null>(null);
   useEffect(() => {
     if (!insert || insert.nonce === lastInsert.current) return;
     lastInsert.current = insert.nonce;
-    setDraft((d) => insertCommand(d, insert.command));
+    now.current.onDraft(insertCommand(now.current.draft, insert.command));
     // once the sheet that sent it has gone, so the keyboard opens over the chat
     const t = setTimeout(() => input.current?.focus(), 350);
     return () => clearTimeout(t);
@@ -97,14 +101,10 @@ export function Composer({
     setContent(Math.ceil(e.nativeEvent.layout.height) + PAD_V * 2);
   }, []);
 
-  const send = () => {
-    if (!canSend) return;
-    // A message that could not be sent (the link dropped under a ready-looking screen) is kept.
-    if (onSend(draft) === false) return;
-    setDraft("");
-    // Forget the old reading too: the next keystroke must start from one line, not resurrect it.
-    setContent(null);
-  };
+  // Emptied: forget the old reading too, so the next keystroke starts from one line.
+  useEffect(() => {
+    if (draft === "") setContent(null);
+  }, [draft]);
 
   const openMenu = () => {
     Keyboard.dismiss();
@@ -139,7 +139,7 @@ export function Composer({
       {onAttach ? <AttachMenu open={menuOpen} bottom={barH + 6} onChoose={choose} onClose={() => setMenuOpen(false)} /> : null}
       <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, paddingHorizontal: 10 }}>
       {onAttach ? (
-        <GlassCircle symbol="plus" label="Attach a photo or file" onPress={openMenu} size={COMPOSER.min} symbolSize={17} disabled={!!offline} />
+        <GlassCircle symbol="plus" label="Attach a photo or file" onPress={openMenu} size={COMPOSER.min} symbolSize={17} />
       ) : null}
       <GlassSurface style={{ flex: 1, borderRadius: COMPOSER.min / 2, minHeight: metrics.min }}>
         <Text
@@ -165,7 +165,7 @@ export function Composer({
         <TextInput
           ref={input}
           value={draft}
-          onChangeText={setDraft}
+          onChangeText={onDraft}
           multiline
           scrollEnabled={height >= metrics.max}
           placeholder={offline ?? "Message"}
@@ -186,7 +186,7 @@ export function Composer({
         />
       </GlassSurface>
       <Pressable
-        onPress={send}
+        onPress={onSend}
         disabled={!canSend}
         accessibilityRole="button"
         accessibilityLabel={offline ? `Send. ${offline}` : "Send"}
@@ -325,14 +325,14 @@ function AttachMenu({
   );
 }
 
-/** A picked file: thumbnail or document glyph, its name, upload state, and a remove button. */
+/** A picked file: thumbnail or document glyph, its name, and a remove button. */
 function AttachmentChip({ a, onRemove }: { a: Attachment; onRemove: () => void }) {
   const { palette: p } = useTheme();
   const failed = a.state === "failed";
   return (
     <Pressable
       onPress={failed ? () => Alert.alert(`Couldn't attach ${a.name}`, a.error ?? "") : undefined}
-      accessibilityLabel={`${a.name}, ${a.state === "uploading" ? "uploading" : failed ? "failed" : "attached"}`}
+      accessibilityLabel={`${a.name}, ${failed ? "failed" : "attached"}`}
       style={{
         flexDirection: "row",
         alignItems: "center",
@@ -348,7 +348,7 @@ function AttachmentChip({ a, onRemove }: { a: Attachment; onRemove: () => void }
       }}
     >
       {a.kind === "image" ? (
-        <Image source={{ uri: a.uri }} style={{ width: 36, height: 36, borderRadius: 8, opacity: a.state === "uploading" ? 0.5 : 1 }} />
+        <Image source={{ uri: a.uri }} style={{ width: 36, height: 36, borderRadius: 8 }} />
       ) : (
         <View style={{ width: 36, height: 36, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: p.selectionBg }}>
           <Icon name="doc" size={20} color={p.textMid} />
@@ -358,13 +358,12 @@ function AttachmentChip({ a, onRemove }: { a: Attachment; onRemove: () => void }
         <Text numberOfLines={1} style={{ color: p.textBright, fontSize: TYPE.footnote }}>
           {a.name}
         </Text>
-        {a.state !== "ready" ? (
-          <Text numberOfLines={1} style={{ color: failed ? p.red : p.textDim, fontSize: TYPE.caption }}>
-            {failed ? "Failed. Tap for why" : "Sending\u2026"}
+        {failed ? (
+          <Text numberOfLines={1} style={{ color: p.red, fontSize: TYPE.caption }}>
+            Too big. Tap for more
           </Text>
         ) : null}
       </View>
-      {a.state === "uploading" ? <ActivityIndicator size="small" color={p.textMid} /> : null}
       <Pressable onPress={onRemove} hitSlop={10} accessibilityRole="button" accessibilityLabel={`Remove ${a.name}`}>
         <Icon name="xmark.circle.fill" size={20} color={p.textMid} />
       </Pressable>

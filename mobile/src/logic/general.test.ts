@@ -156,15 +156,6 @@ describe("feed", () => {
     expect(s.feed).toHaveLength(1);
   });
 
-  it("own_send_is_shown_once", () => {
-    let s = applyFeed(loaded(), { t: "send", text: "  what's open?  " });
-    expect(s.running).toBe(true);
-    expect(s.feed).toHaveLength(2);
-    s = applyFeed(s, ev({ event: "user", chatId: "c", text: "what's open?" }));
-    expect(s.feed).toHaveLength(2);
-    expect(s.echo).toEqual([]);
-  });
-
   it("a_turn_from_the_computer_appears", () => {
     let s = applyFeed(loaded(), ev({ event: "user", chatId: "c", text: "from desk" }));
     expect(s.feed.at(-1)).toMatchObject({ kind: "bubble", role: "user", text: "from desk" });
@@ -176,17 +167,16 @@ describe("feed", () => {
   });
 
   it("errors_and_failed_turns_say_so", () => {
-    let s = applyFeed(loaded(), { t: "send", text: "x" });
+    let s = applyFeed(loaded(), ev({ event: "user", chatId: "c", text: "x" }));
     s = applyFeed(s, ev({ event: "error", chatId: "c", message: "a turn is already running for this chat" }));
     expect(s.running).toBe(false);
-    expect(s.echo).toEqual([]);
     expect(s.feed.at(-1)).toMatchObject({ kind: "notice", tone: "bad", text: "a turn is already running for this chat" });
     s = applyFeed(s, ev({ event: "done", chatId: "c", isError: true, result: "boom" }));
     expect(s.feed.at(-1)).toMatchObject({ kind: "notice", text: "The turn failed", detail: "boom" });
   });
 
   it("stop_swallows_the_expected_failure", () => {
-    let s = applyFeed(loaded(), { t: "send", text: "x" });
+    let s = applyFeed(loaded(), ev({ event: "user", chatId: "c", text: "x" }));
     s = applyFeed(s, { t: "stop" });
     expect(s.running).toBe(false);
     expect(s.feed.at(-1)).toMatchObject({ kind: "divider", label: "Stopped by you" });

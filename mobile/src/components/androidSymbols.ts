@@ -81,6 +81,15 @@ export const ANDROID_SYMBOLS = {
   "textformat.size.smaller": "text_decrease",
   "textformat.size.larger": "text_increase",
   "arrow.up.left.and.arrow.down.right": "fit_screen",
+  // how far a message got (logic/outbox.ts stateLine): one shape each
+  clock: "schedule",
+  "arrow.up": "arrow_upward",
+  pause: "pause",
+  keyboard: "keyboard",
+  "checkmark.circle": "done_all",
+  questionmark: "question_mark",
+  exclamationmark: "priority_high",
+  paperplane: "outgoing_mail",
 } as const satisfies Partial<Record<SFSymbol, AndroidSymbol>>;
 
 /** Every symbol the app draws: an SF Symbol name that has an Android equivalent. */

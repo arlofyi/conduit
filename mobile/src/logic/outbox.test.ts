@@ -4,7 +4,11 @@ import {
   chatKeyOf,
   mergeOutbox,
   nextToSend,
+  chatMarks,
+  newestAt,
+  stateLine,
   syncPlan,
+  waitingText,
   wireMessage,
   type OutMsg,
   type OutState,
@@ -223,6 +227,31 @@ describe("one bubble, never two", () => {
     expect(shown.map((i) => i.id)).toEqual(["b0", "b1", "out-2"]);
   });
 
+  // The general chat's turns carry no record id: the computer started the turn with it, and its
+  // own `user` line is the bubble.
+  it("a general chat message goes once the chat has its words after the last reply", () => {
+    const m = (id: string, text: string) => out(id, { text, target: { t: "chat", id: "c" }, state: "with", withAt: NOW });
+    const feed = [bubble("b0", "yes"), reply("r0"), bubble("b1", "yes")];
+    expect(mergeOutbox(feed, [m("1", "yes")], live)).toMatchObject({ settled: ["1"], feed: [{ id: "b0" }, { id: "r0" }, { id: "b1" }] });
+    // an earlier "yes" that was answered already is not this one
+    expect(mergeOutbox([bubble("b0", "yes"), reply("r0")], [m("2", "yes")], live).feed.map((i) => i.id)).toEqual(["b0", "r0", "out-2"]);
+    expect(mergeOutbox(feed, [m("3", "yes")], { ...live, live: false }).settled).toEqual([]);
+    // back after a break: the reply is there too, and the computer's own times say which one
+    const at = (ms: number) => new Date(ms).toISOString();
+    const later = [bubble("b0", "yes", { at: at(1_000) }), reply("r0"), bubble("b1", "yes", { at: at(9_000) }), reply("r1")];
+    const { settled, feed: shown } = mergeOutbox(later, [{ ...m("4", "yes"), typedAt: 8_900 }], live);
+    expect([settled, shown.map((i) => i.id)]).toEqual([["4"], ["b0", "r0", "b1", "r1"]]);
+    // its bubble can be there a moment before the computer says it is with the agent
+    const early = mergeOutbox(feed, [{ ...m("5", "yes"), state: "typing" }], live);
+    expect([early.settled, early.feed.map((i) => i.id)]).toEqual([[], ["b0", "r0", "b1"]]);
+  });
+
+  it("the newest time in a chat is by its times, not by its place", () => {
+    expect(newestAt([])).toBeUndefined();
+    const t = ["2026-12-31T10:00:00Z", "2026-12-31T12:00:00+01:00"];
+    expect(newestAt([bubble("a", "x", { at: t[1] }), bubble("b", "x", { at: t[0] }), bubble("c", "x")])).toBe(t[1]);
+  });
+
   it("a feed with nothing of his in it is handed back as it was", () => {
     const feed = [reply("r1")];
     expect(mergeOutbox(feed, [], live).feed).toBe(feed);
@@ -242,5 +271,91 @@ describe("the frame", () => {
     expect(wireMessage(out("3", { text: "hi", target: { t: "new", projectId: "p", agent: "claude", name: "Login", account: "" } }))).toEqual({
       type: "message", id: "3", text: "hi", projectId: "p", agent: "claude", name: "Login", account: "",
     });
+  });
+});
+
+describe("how far each message got", () => {
+  const on = { link: "on" as const, forMs: 5_000, agent: "Claude" };
+  const all: OutState[] = ["waiting", "files", "computer", "held", "typed", "with", "unsure", "failed", "unconfirmed"];
+  const PROBLEM: OutState[] = ["unsure", "failed", "unconfirmed"];
+
+  it("every state has its own shape, so none depends on colour", () => {
+    expect(new Set(all.map((state) => stateLine(out("1", { state }), on).icon)).size).toBe(all.length);
+  });
+
+  it("words wait two seconds, except where he has something to decide", () => {
+    for (const state of all) {
+      const quick = stateLine(out("1", { state }), { ...on, forMs: 1_900 });
+      expect(quick.words !== null).toBe(PROBLEM.includes(state));
+      expect(quick.label).not.toBe(""); // a screen reader hears it at once
+      expect(stateLine(out("1", { state }), on).words !== null).toBe(state !== "with");
+    }
+  });
+
+  it("says where it is, in his words", () => {
+    const say = (over: Partial<OutMsg>, o = {}) => stateLine(out("1", over), { ...on, ...o }).words;
+    expect(say({ state: "waiting" }, { link: "off" })).toBe("Saved on this phone, waiting for your computer");
+    expect(say({ state: "waiting" })).toBe("Saved on this phone, sending");
+    expect(say({ state: "waiting" }, { link: "old" })).toMatch(/Update Conduit on your computer/);
+    expect(say({ state: "computer" })).toBe("On your computer");
+    expect(say({ state: "held", reason: "asking" })).toBe("On your computer, waiting: Claude is asking you something");
+    expect(say({ state: "held", reason: "consent" })).toBe("On your computer, waiting for your yes there");
+    // a newer computer's word is not shown raw
+    expect(say({ state: "held", reason: "moon-phase" })).toBe("On your computer, waiting");
+    expect(say({ state: "failed", reason: "The folder is gone." })).toBe("Not sent. The folder is gone.");
+    expect(say({ state: "unsure" })).toBe("Typed in, but not picked up yet");
+    expect(say({ state: "unsure", reason: "lost" })).toMatch(/may have arrived/);
+  });
+
+  it("a busy agent is waited for; one that cannot confirm says only what is known", () => {
+    expect(stateLine(out("1", { state: "typed", confirmable: true }), on).words).toBe("Waiting for the agent's next step");
+    expect(stateLine(out("1", { state: "typed" }), { ...on, agent: "Codex" }).words).toBe("Typed into Codex");
+  });
+
+  it("an upload counts its files", () => {
+    const f = (path?: string) => ({ name: "x", kind: "image" as const, file: "0", path });
+    expect(stateLine(out("1", { state: "files", files: [f("a"), f(), f()] }), on).words).toBe("Sending 2 of 3 files");
+    expect(stateLine(out("1", { state: "files", files: [f()] }), on).words).toBe("Sending 1 file");
+  });
+
+  it("offers to take back only what the agent cannot have yet", () => {
+    const acts = (over: Partial<OutMsg>, o = {}) => stateLine(out("1", over), { ...on, ...o }).actions;
+    for (const state of ["waiting", "files"] as const) expect(acts({ state })).toEqual(["edit", "delete"]);
+    for (const state of ["computer", "held"] as const) {
+      expect(acts({ state, canWithdraw: true })).toEqual(["edit", "delete"]);
+      expect(acts({ state })).toEqual([]);
+    }
+    for (const state of ["typing", "typed", "with"] as const) expect(acts({ state, canWithdraw: true })).toEqual([]);
+    expect(acts({ state: "held", reason: "asking", canWithdraw: true, canForce: true })).toEqual(["force", "edit", "delete"]);
+    expect(acts({ state: "unsure" })).toEqual(["again", "fine", "copy"]);
+    expect(acts({ state: "unsure", canEnter: true })).toEqual(["enter", "again", "fine", "copy"]);
+    // never reached the agent, and nothing else would ever take it off the screen
+    expect(acts({ state: "failed" })).toEqual(["again", "edit", "copy", "delete"]);
+    expect(acts({ state: "unconfirmed" })).toEqual(["copy", "delete"]);
+    expect(acts({ state: "waiting" }, { link: "old" })).toEqual(["again", "edit", "delete"]);
+  });
+
+  it("a chat is marked in the list while something of his is stuck or waiting there", () => {
+    const all = [
+      out("1"),
+      out("2", { state: "files" }),
+      out("3", { target: session("b"), state: "typed" }),
+      out("4", { target: session("c") }),
+      out("5", { target: session("c"), state: "failed" }),
+      out("6", { target: { t: "new", projectId: "p", agent: "claude", name: "", account: "" } }),
+      out("7", { target: session("d"), state: "held" }),
+    ];
+    expect(chatMarks(all)).toEqual({
+      "s:a": { kind: "waiting", count: 2, text: "2 messages waiting" },
+      "s:c": { kind: "problem", count: 1, text: "1 message not sent" },
+      "new:p": { kind: "waiting", count: 1, text: "1 message waiting" },
+      "s:d": { kind: "waiting", count: 1, text: "1 message waiting" },
+    });
+  });
+
+  it("the offline line gives the total", () => {
+    expect(waitingText(0)).toBe(null);
+    expect(waitingText(1)).toBe("1 message waiting to send");
+    expect(waitingText(3)).toBe("3 messages waiting to send");
   });
 });

@@ -6,8 +6,10 @@ import React, { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { BACKOFF_START_MS, canRetry } from "../bridge/connection";
 import { useLive } from "../bridge/LiveProvider";
+import { useOutbox } from "../bridge/OutboxProvider";
 import { connStatus } from "../logic/connCopy";
 import { offlineLine } from "../logic/offlineCache";
+import { waitingText } from "../logic/outbox";
 import { useTheme } from "../theme/ThemeContext";
 import { MIN_TOUCH, TYPE } from "../theme/type";
 import { Icon } from "./Glass";
@@ -24,6 +26,7 @@ export interface OfflineLine {
  * null while connected. Re-reads the clock every 30 s so "last seen" stays true. */
 export function useOfflineLine(savedAt: number | null): OfflineLine | null {
   const { conn, lastSeen, currentMac, hello, retryNow } = useLive();
+  const waiting = waitingText(useOutbox().waiting);
   const [now, setNow] = useState(() => Date.now());
   const ready = conn.phase === "ready";
   useEffect(() => {
@@ -45,7 +48,7 @@ export function useOfflineLine(savedAt: number | null): OfflineLine | null {
     now,
   });
   if (text === null) return null;
-  return { text, tone: firstTry ? "busy" : "bad", onRetry: canRetry(conn) ? retryNow : undefined };
+  return { text: waiting ? `${text} · ${waiting}` : text, tone: firstTry ? "busy" : "bad", onRetry: canRetry(conn) ? retryNow : undefined };
 }
 
 export function OfflineStrip({

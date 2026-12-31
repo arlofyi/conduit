@@ -18,14 +18,6 @@ export interface PickedFile {
   uri: string;
 }
 
-/** A message he took back to change, for the box of its chat. */
-export interface Returned {
-  key: string;
-  text: string;
-  files: PickedFile[];
-  nonce: number;
-}
-
 export interface OutboxValue {
   /** saved messages have been read; before that a chat may be missing some */
   loaded: boolean;
@@ -43,7 +35,10 @@ export interface OutboxValue {
   draft: (key: string) => string;
   /** `secret`: a private session's words, never written down */
   setDraft: (key: string, text: string, secret?: boolean) => void;
-  returned: Returned | null;
+  /** moves when a message he took back to change is in its chat's draft again */
+  returned: number;
+  /** the files that came back with it, once */
+  takeReturned: (key: string) => PickedFile[];
 }
 
 const NONE: readonly OutMsg[] = [];
@@ -54,8 +49,8 @@ export function OutboxProvider({ children }: { children: React.ReactNode }) {
   const mac = currentMac?.deviceId ?? null;
   const [version, bump] = useReducer((n: number) => n + 1, 0);
   const [loadedMac, setLoadedMac] = useState<string | null>(null);
-  const [returned, setReturned] = useState<Returned | null>(null);
-  const nonce = useRef(0);
+  const [returned, wake] = useReducer((n: number) => n + 1, 0);
+  const cameBack = useRef(new Map<string, PickedFile[]>());
   const io = useRef({ upload, prompt });
   io.current = { upload, prompt };
 
@@ -76,8 +71,13 @@ export function OutboxProvider({ children }: { children: React.ReactNode }) {
         return link.send(spawnMsg(m.target.projectId, text, m.target.agent, m.target.name, m.target.account));
       },
       toBox: (m) => {
+        // Into the draft, not a screen: the computer may let go of it after he has left the chat.
+        const key = chatKeyOf(m);
+        const typed = outboxStore.draft(mac, key);
+        outboxStore.setDraft(mac, key, typed.trim() ? `${m.text}\n\n${typed}` : m.text);
         const files = m.files.map((f) => ({ name: f.name, kind: f.kind, uri: outboxStore.uriOf(mac, f) }));
-        setReturned({ key: chatKeyOf(m), text: m.text, files, nonce: ++nonce.current });
+        cameBack.current.set(key, [...(cameBack.current.get(key) ?? []), ...files]);
+        wake();
       },
       changed: bump,
       now: () => Date.now(),
@@ -153,12 +153,17 @@ export function OutboxProvider({ children }: { children: React.ReactNode }) {
   const setDraft = useCallback((key: string, text: string, secret = false) => {
     if (mac) outboxStore.setDraft(mac, key, text, secret);
   }, [mac]);
+  const takeReturned = useCallback((key: string) => {
+    const files = cameBack.current.get(key) ?? [];
+    cameBack.current.delete(key);
+    return files;
+  }, []);
   const linkState = sync?.link ?? "off";
   const loaded = mac !== null && loadedMac === mac;
 
   const value = useMemo<OutboxValue>(
-    () => ({ loaded, link: linkState, send, act, messagesFor, all, waiting: all.filter(isWaiting).length, settle, draft, setDraft, returned }),
-    [loaded, linkState, send, act, messagesFor, all, settle, draft, setDraft, returned],
+    () => ({ loaded, link: linkState, send, act, messagesFor, all, waiting: all.filter(isWaiting).length, settle, draft, setDraft, returned, takeReturned }),
+    [loaded, linkState, send, act, messagesFor, all, settle, draft, setDraft, returned, takeReturned],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -73,7 +73,7 @@ import {
   type WireFsText,
 } from "./protocol";
 import { applyFeed, applyToList, chatOf, EMPTY_FEED, FALLBACK_OPTIONS, optionsOf, type FeedEvent, type RootChat, type RootChatOptions, type RootFeed, type Scope } from "../logic/general";
-import { rootChatCreateMsg, rootChatHistoryMsg, rootChatOptionsMsg, rootChatScopeMsg, rootChatSendMsg, rootChatSettingsMsg, rootChatsMsg, rootChatStopMsg, type WireRootChatSettings } from "./protocol";
+import { rootChatCreateMsg, rootChatHistoryMsg, rootChatOptionsMsg, rootChatScopeMsg, rootChatSettingsMsg, rootChatsMsg, rootChatStopMsg, type WireRootChatSettings } from "./protocol";
 
 import { sessionOptionsMsg, sessionSetMsg, usageMsg, type SessionSetPatch } from "./protocol";
 import { parseSessionOptions, type SessionOptions } from "../logic/sessionOptions";
@@ -142,6 +142,8 @@ export interface HelloInfo {
 }
 
 export interface SessionLive {
+  /** the session all of this is about; the one before it is still here for a render */
+  id?: string;
   feed: ChatItem[];
   status: SessionStatus;
   /** when `status` last came from a hook (or the phone's own Stop); 0 = none since attach */
@@ -376,8 +378,6 @@ export interface LiveValue {
   loadRootChatOptions: () => Promise<RootChatOptions | null>;
   /** change one chat's model/effort/research/MCP servers (only the fields named) */
   setRootChatSettings: (chatId: string, patch: Omit<WireRootChatSettings, "agent">) => Promise<RootSettingsOutcome>;
-  /** send one message (shown at once); false = not connected */
-  sendRootChat: (chatId: string, text: string) => boolean;
   stopRootChat: (chatId: string) => void;
   /** change which projects a chat sees (`null` = every project) */
   setRootChatScope: (chatId: string, scope: Scope | null) => Promise<RootScopeOutcome>;
@@ -677,7 +677,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const patchRootFeed = useCallback((chatId: string, e: FeedEvent) => {
     setRootFeeds((all) => {
       const prev = all[chatId];
-      if (!prev && e.t !== "history" && e.t !== "send") return all;
+      if (!prev && e.t !== "history") return all;
       const next = applyFeed(prev ?? EMPTY_FEED, e);
       return next === prev ? all : { ...all, [chatId]: next };
     });
@@ -777,17 +777,6 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       return chat ? { ok: true, chat } : { ok: false, error: "Your computer sent an unexpected answer." };
     },
     [rootWait],
-  );
-  const sendRootChat = useCallback(
-    (chatId: string, text: string): boolean => {
-      const trimmed = text.trim();
-      if (!trimmed) return false;
-      if (!rootSend(rootChatSendMsg(chatId, trimmed))) return false;
-      diag.count("messagesSent");
-      patchRootFeed(chatId, { t: "send", text: trimmed });
-      return true;
-    },
-    [rootSend, patchRootFeed],
   );
   const stopRootChat = useCallback(
     (chatId: string) => {
@@ -1051,7 +1040,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
             // screen stays until the computer's `history` replaces it (no blank flash).
             streamingRef.current = attachedRef.current;
             if (attachedRef.current) {
-              setSessionLive((prev) => ({ ...EMPTY_LIVE, feed: prev.feed, cachedAt: prev.cachedAt }));
+              setSessionLive((prev) => ({ ...EMPTY_LIVE, id: prev.id, feed: prev.feed, cachedAt: prev.cachedAt }));
               client.attach(attachedRef.current);
             }
             // General-chat events are per socket: subscribe again, and catch the open chat up --
@@ -1115,7 +1104,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
                 // private while streaming): say so instead of an empty feed. A refusal for a
                 // chat already left is stale and ignored.
                 if (refusesOpenChat(m.message, m.sessionId, attachedRef.current)) {
-                  setSessionLive({ ...EMPTY_LIVE, refused: "private" });
+                  setSessionLive((prev) => ({ ...EMPTY_LIVE, id: prev.id, refused: "private" }));
                 }
                 // Never keep a private session's chat on the phone (it may have turned private).
                 if (m.sessionId) offlineStore.dropChat(mac.deviceId, sessionKey(m.sessionId));
@@ -1584,7 +1573,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     if (prevId && prevId !== sessionId && prevMac) void offlineStore.closeChat(prevMac, sessionKey(prevId));
     attachedRef.current = sessionId;
     streamingRef.current = sessionId;
-    setSessionLive(EMPTY_LIVE);
+    setSessionLive({ ...EMPTY_LIVE, id: sessionId });
     setContext(null);
     // opening a chat reads it, and answers its banner
     setUnread((u) => {
@@ -1898,7 +1887,6 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       openRootChat,
       closeRootChat,
       createRootChat,
-      sendRootChat,
       stopRootChat,
       setRootChatScope,
       rootChatOptions,
@@ -1922,7 +1910,6 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       openRootChat,
       closeRootChat,
       createRootChat,
-      sendRootChat,
       stopRootChat,
       setRootChatScope,
       rootChatOptions,

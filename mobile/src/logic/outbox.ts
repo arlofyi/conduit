@@ -10,6 +10,7 @@
  * shows is matched by the computer's own record id, or by the computer's own times.
  */
 import type { ClientMsg, WireMessageState } from "../bridge/protocol";
+import type { AppSymbol } from "../components/androidSymbols";
 import type { ChatItem } from "../data/types";
 import { composeMessage } from "./attachments";
 import { rootKey, sessionKey } from "./offlineCache";
@@ -181,11 +182,148 @@ export function wireMessage(m: OutMsg): ClientMsg {
 export const bubbleText = (m: Pick<OutMsg, "text" | "files">): string =>
   [...m.files.map((f) => `@${f.name}`), m.text.trim()].filter(Boolean).join(" ");
 
+// ---- how far each message got ----
+
+/** What he can press on a message. `again` on one still here means "send it now". */
+export type StateAct = "enter" | "again" | "fine" | "force" | "edit" | "copy" | "delete";
+
+export interface StateLine {
+  /** its own shape for every state, so none depends on colour */
+  icon: AppSymbol;
+  /** always set: a screen reader hears it at once */
+  label: string;
+  /** what is drawn under the message; null while there is nothing worth saying yet */
+  words: string | null;
+  actions: StateAct[];
+  /** it will not go on by itself */
+  problem: boolean;
+}
+
+/** An ordinary send is over before this, so its words never appear and the chat never jumps. */
+const WORDS_AFTER_MS = 2_000;
+
+/** The computer's word for why it holds a message (`Hold::wire` in phone_inbox.rs). */
+function heldText(reason: string | undefined, agent: string): string {
+  switch (reason) {
+    case "asking":
+      return `On your computer, waiting: ${agent} is asking you something`;
+    case "typing":
+      return "On your computer, waiting: someone is typing there";
+    case "loading":
+      return `On your computer, waiting: ${agent} is still starting`;
+    case "consent":
+      return "On your computer, waiting for your yes there";
+    case "turn":
+      return "On your computer. It goes next, after this reply";
+    case "limit":
+      return "On your computer, waiting: the hourly limit is reached";
+    case "window":
+      return "On your computer, waiting: Conduit's window is not open there";
+    default:
+      return "On your computer, waiting";
+  }
+}
+
+export function stateLine(m: OutMsg, o: { link: "off" | "asking" | "on" | "old"; forMs: number; agent: string }): StateLine {
+  const line = (icon: AppSymbol, label: string, actions: StateAct[] = [], problem = false): StateLine => ({
+    icon,
+    label,
+    words: problem || o.forMs >= WORDS_AFTER_MS ? label : null,
+    actions,
+    problem,
+  });
+  const back: StateAct[] = m.canWithdraw ? ["edit", "delete"] : [];
+  switch (m.state) {
+    case "waiting":
+      if (o.link === "old") {
+        return line("clock", "Saved on this phone. Update Conduit on your computer to have it sent by itself", ["again", "edit", "delete"]);
+      }
+      return line("clock", o.link === "off" ? "Saved on this phone, waiting for your computer" : "Saved on this phone, sending", ["edit", "delete"]);
+    case "files": {
+      const n = m.files.length;
+      const up = Math.min(n, m.files.filter((f) => f.path).length + 1);
+      return line("arrow.up", n === 1 ? "Sending 1 file" : `Sending ${up} of ${n} files`, ["edit", "delete"]);
+    }
+    case "computer":
+      return line("checkmark", "On your computer", back);
+    case "held":
+      return line("pause", heldText(m.reason, o.agent), [...(m.canForce ? (["force"] as const) : []), ...back]);
+    case "typing":
+      return line("keyboard", `Handing it to ${o.agent}`);
+    case "typed":
+      return line("keyboard", m.confirmable ? "Waiting for the agent's next step" : `Typed into ${o.agent}`);
+    case "with":
+      return { ...line("checkmark.circle", `With ${o.agent}`), words: null };
+    case "unsure": {
+      const why =
+        m.reason === "lost" ? "Your computer no longer knows this message. It may have arrived" : (m.reason ?? "Typed in, but not picked up yet");
+      return line("questionmark", why, [...(m.canEnter ? (["enter"] as const) : []), "again", "fine", "copy"], true);
+    }
+    case "failed":
+      return line("exclamationmark", m.reason ? `Not sent. ${m.reason}` : "Not sent", ["again", "edit", "copy", "delete"], true);
+    case "unconfirmed":
+      return line("paperplane", "Sent, not confirmed. Update Conduit on your computer", ["copy", "delete"], true);
+  }
+}
+
+/** The word on a button. */
+export function actLabel(act: StateAct, state: OutState): string {
+  switch (act) {
+    case "enter":
+      return "Press Enter";
+    case "again":
+      return state === "waiting" ? "Send now" : "Send again";
+    case "fine":
+      return "It's fine";
+    case "force":
+      return "Send anyway";
+    case "edit":
+      return "Edit";
+    case "copy":
+      return "Copy";
+    case "delete":
+      return "Delete";
+  }
+}
+
+/** What a chat's row in the list says about his messages there. */
+export interface ChatMark {
+  kind: "waiting" | "problem";
+  count: number;
+  text: string;
+}
+
+/** By chat key: messages that wait, or need him to decide (which says more, so it wins). */
+export function chatMarks(all: readonly OutMsg[]): Record<string, ChatMark> {
+  const out: Record<string, ChatMark> = {};
+  for (const m of all) {
+    const kind = m.state === "failed" || m.state === "unsure" ? "problem" : isWaiting(m) || m.state === "held" ? "waiting" : null;
+    if (!kind) continue;
+    const key = chatKeyOf(m);
+    const was = out[key];
+    if (was?.kind === "problem" && kind === "waiting") continue;
+    const count = was?.kind === kind ? was.count + 1 : 1;
+    const n = count === 1 ? "1 message" : `${count} messages`;
+    out[key] = { kind, count, text: kind === "problem" ? `${n} not sent` : `${n} waiting` };
+  }
+  return out;
+}
+
+/** For the offline line and the notification; null when nothing waits. */
+export const waitingText = (n: number): string | null => (n === 0 ? null : `${n} message${n === 1 ? "" : "s"} waiting to send`);
+
 /** How long a message the agent has stays drawn when the chat on screen does not show it. */
 const UNSEEN_MS = 10_000;
 
 const words = (s: string): string => s.replace(/\s+/g, " ").trim();
 const ms = (at: string | undefined): number => (at ? Date.parse(at) : NaN);
+
+/** The newest time in a chat, as its item says it. */
+export function newestAt(feed: readonly ChatItem[]): string | undefined {
+  let best: string | undefined;
+  for (const it of feed) if (it.at && !(ms(it.at) <= ms(best))) best = it.at;
+  return best;
+}
 
 /**
  * A chat's feed with his messages in it: each one either in its own place, as the agent
@@ -209,8 +347,8 @@ export function mergeOutbox(
     const at = ms(it.at);
     if (at > newest) newest = at;
   });
-  const place = (hit: (it: ChatItem) => boolean): number => {
-    const i = feed.findIndex((it, n) => !taken.has(n) && it.kind === "bubble" && it.role === "user" && hit(it));
+  const place = (hit: (it: ChatItem, n: number) => boolean): number => {
+    const i = feed.findIndex((it, n) => !taken.has(n) && it.kind === "bubble" && it.role === "user" && hit(it, n));
     if (i >= 0) taken.add(i);
     return i;
   };
@@ -230,6 +368,16 @@ export function mergeOutbox(
       const i = place((it) => it.kind === "bubble" && words(it.text) === text && !(ms(it.at) <= after));
       if (i >= 0) {
         settled.push(m.id);
+        continue;
+      }
+    }
+    // A general chat's turns carry no record id. The turn he started is the one after the last
+    // reply, or the one the computer dates after it took the message.
+    if (m.target.t === "chat" && (m.state === "with" || m.state === "typing")) {
+      const text = words(agentText(m));
+      const i = place((it, n) => it.kind === "bubble" && words(it.text) === text && (n > lastReply || ms(it.at) >= (m.typedAt ?? NaN) - 1_000));
+      if (i >= 0) {
+        if (live && m.state === "with") settled.push(m.id);
         continue;
       }
     }
