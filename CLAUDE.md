@@ -63,7 +63,8 @@ This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app c
   type-checks the desktop app and its tests for macOS and Windows (with stand-in C tools, so
   nothing is run) and bundles the phone app for iOS and Android. It proves they compile, not
   that they work: the tests run on real macOS and Windows machines in CI, and the Release
-  workflow, started by hand, builds the iOS app on a Mac and publishes nothing.
+  workflow, started by hand, builds the iOS app on a Mac and publishes nothing. `phone-build.yml`
+  builds both phone apps for a pull request that touches `mobile/`.
 - **Component tests are deliberately absent.** Testing `Terminal.tsx` needs a mounted
   xterm, a PTY, and the Tauri bridge, and a shallow render would assert nothing worth
   maintaining. Verify UI changes with `pnpm exec tsc --noEmit` / `pnpm build` **and by
@@ -83,6 +84,14 @@ This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app c
   a git checkout, or it will. The fixture needs the `sqlite3` CLI; without it `onPrepare`
   warns and the Continuity-view spec skips itself. See "Where the `conduit` CLI lives" and
   "Where the Continuity view lives".
+- **Two things in `wdio.conf.ts`'s `before` keep the suite honest** (found 2026-12-31, after it
+  had been red on every system for weeks). It leaves the welcome (`e2e/welcome.ts`), which
+  covers a fresh app and swallows its menus and keys. And it chooses the window once
+  (`switchToWindow`): until then `@wdio/tauri-service` looks for the focused window before
+  every element command, through a plugin this app does not carry, and waits 5 s each time,
+  longer than most of the specs' own waits. A spec that clicks a sidebar row calls
+  `showSessionRow` or `unfoldSessionRow` first. The run takes about 2 minutes; much more means
+  one of these is back.
 - **The e2e app is its own app, per checkout, and three things keep it that way**
   (`wdio.conf.ts`, `src-tauri/tauri.wdio.conf.json`, `e2e/sidebar.ts`). (1) Its bundle
   identifier is `com.conduit.tauri.e2e`. WebKit keeps `localStorage` by identifier, not by

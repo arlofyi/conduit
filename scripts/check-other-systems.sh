@@ -51,8 +51,11 @@ check() {
 rust() {
   local triple=$1 cc=$2 ar=$3 name=${1//-/_}
   rustup target add "$triple" > /dev/null 2>&1 || return 1
-  env PATH="$work/bin:$PATH" SDKROOT="$work/sdk" CARGO_TARGET_DIR="$target" \
-    "CC_$name=$work/bin/$cc" "CXX_$name=$work/bin/$cc" "AR_$name=$work/bin/$ar" "RANLIB_$name=true" \
+  local -x PATH="$work/bin:$PATH" SDKROOT="$work/sdk" CARGO_TARGET_DIR="$target"
+  local -x "CC_$name=$work/bin/$cc" "CXX_$name=$work/bin/$cc" "AR_$name=$work/bin/$ar" "RANLIB_$name=true"
+  # The app the window tests drive, then the app itself. In this order: the first leaves a
+  # generated file in the tree that the second removes.
+  cargo check --manifest-path "$root/src-tauri/Cargo.toml" --target "$triple" --features wdio &&
     cargo clippy --manifest-path "$root/src-tauri/Cargo.toml" --target "$triple" --all-targets -- -D warnings
 }
 phone() {

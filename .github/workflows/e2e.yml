@@ -28,22 +28,25 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Version comes from package.json "packageManager" — do not also set `version:`.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install Linux system libraries and a virtual display
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev             libayatana-appindicator3-dev librsvg2-dev file xvfb xauth sqlite3 tmux
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev file xvfb xauth sqlite3 tmux
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -67,3 +70,16 @@ jobs:
       - name: Run the GUI end-to-end specs (virtual display)
         if: runner.os == 'Linux'
         run: xvfb-run -a pnpm test:e2e
+
+      # The app's own log: what it did while a spec waited for something that never came.
+      - name: Keep the app's log
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: conduit-log-${{ matrix.os }}
+          path: |
+            ~/Library/Application Support/ConduitTauri-e2e*/logs/
+            ~/.local/share/ConduitTauri-e2e*/logs/
+            ~/AppData/Roaming/ConduitTauri-e2e*/logs/
+          if-no-files-found: ignore
+          retention-days: 7

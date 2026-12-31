@@ -1,0 +1,89 @@
+name: Phone apps
+
+# Builds the real iOS and Android apps for a change under mobile/. ci.yml checks the phone's
+# TypeScript and the Kotlin rules; nothing there compiles the native half (the Swift and Kotlin
+# modules, the config plugins, the pods and Gradle files), and before this only a release did.
+#
+# It publishes and uploads nothing: with no signing key the Android app is signed with React
+# Native's public debug key, and such an APK must never be handed out. release.yml builds the
+# ones people install.
+on:
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/phone-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phone-build-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: mobile
+
+jobs:
+  android:
+    name: Android app
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install
+        run: npm ci
+
+      - name: Prebuild
+        run: npx expo prebuild --platform android --clean --no-install
+
+      # One architecture: the second compiles the same sources again.
+      - name: Build
+        working-directory: mobile/android
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+
+  ios:
+    name: iOS app
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      # Prebuild also runs `pod install`.
+      - name: Prebuild
+        run: npx expo prebuild --platform ios --clean
+
+      # The command release.yml builds the .ipa with.
+      - name: Build
+        run: |
+          set -o pipefail
+          ws=$(ls -d ios/*.xcworkspace | head -n 1)
+          scheme=$(basename "$ws" .xcworkspace)
+          xcodebuild -workspace "$ws" -scheme "$scheme" -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build -quiet
+          app=$(ls -d build/Build/Products/Release-iphoneos/*.app | head -n 1)
+          test -f "$app/main.jsbundle" || { echo "::error::The app has no main.jsbundle."; exit 1; }
