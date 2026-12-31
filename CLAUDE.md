@@ -1941,9 +1941,9 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
   that answer" (`rejected`), and a later `resolved` still settles it honestly.
 - **The phone app is `mobile/`** (Expo SDK 56 dev build; run/pairing steps in
   `mobile/README.md`). Pure logic lives in `mobile/src/logic` + `src/bridge` with jest tests;
-  `LiveProvider` owns the one socket. Chat messages go into the PTY as a bracketed paste +
-  `\r` (`promptInput`, the twin of `pty::paste_and_submit`) -- a bare `text + "\r"` leaves a
-  long message unsent in Claude's composer. To drive it end to end, run the desktop as
+  `LiveProvider` owns the one socket. Messages go through the outbox (see "Where phone messages
+  live"); `promptInput`, the bracketed paste a phone types itself, is only for a computer too old
+  to take them and for slash commands from the session sheet. To drive it end to end, run the desktop as
   `CONDUIT_DATA_DIR_NAME=ConduitTauri-dev CONDUIT_BRIDGE_TRUST_LOOPBACK=1 pnpm tauri dev`
   and pick ITS port in the Simulator's loopback scan. Without that variable (and in every
   release build, whatever the environment) loopback wants the local token, which the
@@ -1958,8 +1958,11 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
   clear a draft or close a sheet for a frame that was not sent; a row that sends is off with
   the reason while not connected (`logic/sessionSheet.ts controlRow`). Polls (`list`,
   `ports`) and frames re-sent on every connect (`attach`, the root chat open) may ignore it.
-- **The session sheet's Start is `attach`**, which the desktop answers by starting a session
-  with no process; Restart is `sessionaction stop`, then `attach` once the list shows it
+- **Opening a chat is `attach` with `read: true`** and starts nothing: the history comes at once
+  and the stream is picked up when a process appears (`STREAM_CHECK`). **The session sheet's Start
+  is `attach` without it** (`attach_plan`): for a paired phone the chat is read meanwhile
+  (`WakeAndRead`); only a helper on this computer waits up to 5 s for the process, on its own
+  socket's loop. Restart is `sessionaction stop`, then `attach` once the list shows it
   stopped (`lifecycleStep`). There is no phone `start` or `restart` frame. Delete is
   `sessionaction delete`.
 - **A sudo request is on the phone's screen only while connected** (`logic/sudo.ts
@@ -2128,6 +2131,47 @@ system notifications. iOS has in-app banners only.
 - **Opening a chat from a notification carries a per-process nonce** (`EXTRA_NONCE`): the
   launcher activity is exported, and without it any app could open Conduit on a session of its
   choosing with a spoofed header.
+
+## Where phone messages live
+
+A message from the phone is written down on both sides before either says it has it, carries an
+id the phone made, and is handed to the agent by one worker thread. Computer: `phone_inbox.rs`
+(what is remembered, `<dataDir>/phone-inbox.json`), `phone_delivery.rs` (who is typed into and
+when, pure rules plus the worker), `phone_world.rs` (its view of the real Conduit),
+`src/phoneDeliver.ts` (the window's half: starting a session). Phone: `logic/outbox.ts`,
+`outboxSync.ts`, `outboxStore.ts`, `bridge/OutboxProvider.tsx`, `components/MessageState.tsx`.
+
+- **An id is delivered once.** A frame whose id is known is answered with its state and does
+  nothing else; ids are kept 30 days. On every connection the phone asks first (`messagesknown`)
+  and sends only what comes back `unknown`. An `unknown` for a message the computer had already
+  acknowledged is shown as unsure, never sent again by itself.
+- **Nothing that may have been typed is typed again.** `Typing` is saved before the first byte. An
+  entry found in `Typing` at start is Unsure, and only the person can send it again.
+- **`With` needs proof**: the agent's own record holds the words (`found`, matched on the text and
+  the computer's `typedAt`, each record used once). A message sent while Claude is busy is
+  recorded ONLY as an `attachment` of type `queued_command`; `transcript.rs` reads both, and each
+  user bubble carries its record's id (`rec`), which is how the phone puts a message in its own
+  place without ever comparing its clock with the computer's.
+- **The Enter is separate when files or a slash command are in the text**, and is not sent if the
+  agent left in between (`agent_in_pane`): at a shell prompt it would run the text.
+- **Nothing is typed before the terminal can take it** (`PtyManager::listening`): until tmux's
+  client has put the terminal in raw mode an Enter arrives as a new line (measured, tmux 3.6), and
+  the text joins the next message. `write_machine` waits for it, so `fleet_send` does too.
+- **Rust starts no session.** It asks the main window (`phone-deliver`), and only once that window
+  has said it listens with its sessions loaded (`phone_deliver_ready`): a phone reconnects sooner
+  than a window draws, and an event nobody hears is gone.
+- **A start command gives its first message once** (`pty::prompt_once`). The `||` retry is for a
+  start that was refused; after a kill (status over 128) or a run of 30 s it brings the agent back
+  without the message. POSIX only: Windows still repeats it.
+- **The conversation can change under a message** (`/clear`, a crash). `phone_world::follow` drops
+  the old file at once, even before the new one exists.
+- **A private session is refused before anything is stored**, and one made private later loses its
+  waiting messages on both sides. No message text goes to a log: `ClientMsg::Message` prints it as
+  `<redacted>`, and the inbox drops the text once a message is settled.
+- **`mobile/scripts/delivery-check.mjs` is the proof** (Linux; see `mobile/README.md`): a real
+  Conduit, a stand-in agent, a link cut at every step. Run it after any change here. It found five
+  faults the unit tests could not see. When it is changed, break something on purpose (send a
+  message again under a new id) and see it fail.
 
 ## Where the phone's offline copy lives
 

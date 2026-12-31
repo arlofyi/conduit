@@ -27,8 +27,8 @@ The app is the phone half of Conduit's mobile bridge (`src-tauri/src/bridge.rs`)
   starts a new Claude or Antigravity session, on the agent account you pick (an account whose
   usage is spent is marked, and a spent default is passed over for one that can work). A
   session's sheet moves it to another account; a Claude conversation comes with it. Opening one attaches to it: the transcript
-  renders as a chat, new turns stream in, the composer types into the real terminal, and
-  attachments (photos, camera, files) upload into the session's folder.
+  renders as a chat, new turns stream in, and what you write is delivered to the agent (see
+  **Sending** below). Hold a message to copy it, or to select a part of it on a page of its own.
 - **Chats**: the computer's general (root) chat. Ask across your projects without a coding
   session, on Claude or Antigravity, with the chat's model, effort, deep research, MCP
   servers and attached profiles/projects set from its settings.
@@ -43,6 +43,15 @@ Rows that send something to the computer are off, with the reason, while not con
 **Files** browses the session's
 folder: read (Markdown rendered), view images, edit and save text files (a file changed on
 the computer since you opened it is never overwritten), and save any file to the phone.
+
+**Sending.** Send writes the message (and copies its files) to the phone's outbox before the box
+is cleared, so nothing depends on the link holding at that moment. On every connection the
+phone first asks which of its messages the computer already has, and sends only the others, each
+under the id it was given when you pressed Send; the computer answers a second copy of an id
+with its state and does nothing else. The line under a message says where it is, and its buttons
+are what can still be done. Rules: `src/logic/outbox.ts` (what a message is and says),
+`outboxSync.ts` (the link), `outboxStore.ts` (the files, in `conduit-outbox/`). A computer too
+old to answer gets a message once, when you press Send, and nothing by itself.
 
 **Offline.** The sessions list, opened chats and general chats are saved on the phone
 (`src/logic/offlineCache.ts`, bounded, never private sessions) and shown read-only while the
@@ -252,6 +261,13 @@ watcher's rules have JVM unit tests in `modules/bg-watch/android/src/test`. CI's
 job compiles `WatchRules.kt` + `NativeLogRules.kt` and their tests with plain `kotlinc` (they use
 nothing Android, only `org.json`) and runs them with JUnit, no Android SDK needed. Locally they
 also run through the Android build (`./gradlew :bg-watch:testDebugUnitTest` after `expo prebuild`).
+
+**Does every message arrive, exactly once?** `node scripts/delivery-check.mjs` answers that
+against a real Conduit (Linux, with tmux and a display; `xvfb-run` will do). It starts a debug
+build in a temporary home folder, with a stand-in agent that writes down what it receives, runs
+the phone's own sending code over a real socket, and cuts the link at each step; it restarts
+Conduit between two sends of one message, and kills it while one is being typed. About 45
+seconds. Build first: `pnpm tauri build --debug --no-bundle` in the repository's root.
 
 ## Layout
 

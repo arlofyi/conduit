@@ -5,6 +5,27 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Changed — a message sent from the phone is never lost.** It is saved on the phone the moment
+  you press Send, and goes to your computer when it can be reached, once, in the order you sent
+  them. That holds if the network drops, the app is closed or Conduit restarts. Files go the
+  same way.
+- **Added — you can see how far each message got:** on this phone, on your computer, waiting for
+  something (and for what), or with the agent. If Conduit cannot tell whether one arrived it says
+  so and lets you choose, instead of sending it twice.
+- **Added — write while you are offline.** Messages, new sessions and general chats wait on the
+  phone and say "Will send when connected". What you were typing is kept too, per chat.
+- **Added — copy part of a chat message.** Hold a message, then "Select text".
+- **Added — a bar for an approval you cannot see.** When a permission or a question is waiting
+  further down the chat, "Show" takes you to it.
+- **Fixed — a message sent while Claude was working now shows in the phone's chat.** Claude keeps
+  those in another form, which Conduit did not read.
+- **Fixed — a crashed agent is not given the session's first message again.** Conduit brought the
+  agent back by running its start command once more, first message included (macOS and Linux).
+- **Fixed — text typed for you just after Conduit restarts is sent.** Its Enter could arrive as a
+  new line, and the text joined the next message. This also held for a Conductor's messages.
+- **Fixed — a first message that starts with a dash starts the session.**
+- **Changed — an idle session you have open on the phone is not stopped.** Opening a stopped
+  session on the phone shows its chat without starting it.
 - **Fixed — phone alerts sound and vibrate (Android).** Alerts never asked the phone to vibrate.
   "Agent needs you", "Agent failed" and "Agent finished" are now three kinds of alert, each with
   its own sound and vibration in Android's settings. If you had changed how the old ones sound,
