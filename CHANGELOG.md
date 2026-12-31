@@ -25,6 +25,8 @@ All notable changes to Conduit are documented here. This project uses
   new line, and the text joined the next message. This also held for a Conductor's messages.
 - **Fixed — a first message that starts with a dash, or is one word, starts the session.** Claude's
   command line read "mcp" or "update" as one of its own commands and ran that instead.
+- **Fixed — closing a shell that had already ended closes only that one.** With several shells beside
+  a session, it could close another (macOS and Linux).
 - **Changed — an idle session you have open on the phone is not stopped.** Opening a stopped
   session on the phone shows its chat without starting it.
 - **Fixed — phone alerts sound and vibrate (Android).** Alerts never asked the phone to vibrate.

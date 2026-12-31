@@ -2191,7 +2191,7 @@ when, pure rules plus the worker), `phone_world.rs` (its view of the real Condui
   Copy and Delete (`withoutAPlace`, `MessagesWithNoChat`). "Send again" and Edit go to the session
   a new one became (`targetNow`), never to a second one. An action that cannot be done says why.
 - **`mobile/scripts/delivery-check.mjs` is the proof** (Linux; see `mobile/README.md`): a real
-  Conduit, a stand-in agent, a link cut at every step. Run it after any change here. It found six
+  Conduit, a stand-in agent, a link cut at every step. Run it after any change here. It found seven
   faults the unit tests could not see. When it is changed, break something on purpose (send a
   message again under a new id) and see it fail.
 
@@ -4450,6 +4450,12 @@ produce the bad value. The lenient read lives on the TYPE, not on a field's
 `deserialize_with`, because `AgentId` is also a map key (`default_accounts`). New persisted
 string enums must implement it, and a round-trip test pins the hand-written `from_wire`
 against the derived `Serialize`.
+
+**Name a tmux session with `tmux::exactly` / `exactly_pane`, never by its bare name.** tmux takes the
+start of a name for the name, and a session's shells are named after it (`cdt-<id>__term`): with
+the agent's session gone, `has-session -t cdt-<id>` said yes because a shell was there, and
+closing a first shell that had already exited closed another one
+(`a_shell_never_answers_for_its_session_in_a_real_tmux`).
 
 A reap is logged unconditionally (`[reap] retired …`). It is rare, and after the fact a
 reaped session is indistinguishable from one that lost its tmux server — so without a line
