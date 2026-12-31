@@ -54,7 +54,13 @@ async function deliverNew(req: DeliverRequest, session: Session, deps: DeliverDe
   const silent = !req.text.trim();
   const rides = !silent && !NO_PROMPT_AT_START.includes(session.agent);
   deps.add(req.projectId, session, rides ? req.text : undefined);
-  const started = await deps.start(req.sessionId);
+  let started: SendResult | null = null;
+  try {
+    started = await deps.start(req.sessionId);
+  } finally {
+    // The session starter tries again by itself, and would deliver what was "not sent".
+    if (!started?.ok) deps.promptLeft(req.sessionId);
+  }
   if (!started.ok) return failed(started.message);
   if (silent) return DELIVERED;
   return rides && !deps.promptLeft(req.sessionId) ? DELIVERED : ONLY_STARTED;

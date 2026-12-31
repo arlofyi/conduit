@@ -55,6 +55,12 @@ export function planSend(i: SendInput): SendPlan {
   return { kind: "start-with-prompt" };
 }
 
+/** The same plan for a caller that may not type (`phoneDeliver.ts`). */
+export function withoutTyping(plan: SendPlan): SendPlan {
+  const types = plan.kind === "type" || plan.kind === "wait-then-type" || plan.kind === "start-then-type";
+  return types ? { kind: "start-only" } : plan;
+}
+
 export type SendFailure = "empty" | "gone" | "starting" | "start-failed" | "write-failed";
 
 export type SendResult =

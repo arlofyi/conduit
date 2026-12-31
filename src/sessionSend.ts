@@ -15,7 +15,7 @@ import { findSession, useStore } from "./store";
 import { runtimeOf } from "./sessionRuntime";
 import { ensureSpawned } from "./sessionSpawn";
 import { pasteAndSubmit } from "./terminalInput";
-import { failureMessage, joinPrompts, planSend, type SendPlan, type SendResult } from "./sessionSendRule";
+import { failureMessage, joinPrompts, planSend, withoutTyping, type SendPlan, type SendResult } from "./sessionSendRule";
 
 export type { SendResult, SendFailure } from "./sessionSendRule";
 
@@ -103,8 +103,15 @@ export async function startAndWait(sessionId: string): Promise<SendResult> {
  * session is started first (see `sessionSendRule.ts` for how the message then gets in).
  * Resolves `{ ok: true }` when the message was handed to the agent, and
  * `{ ok: false, reason, message }` when it was not: keep the text and show `message`.
+ *
+ * `neverType`: only a start may carry it. The plan is made afresh here, and a session that
+ * came up a moment ago may be asking something; the answer is then `starting`.
  */
-export async function sendToSession(sessionId: string, text: string): Promise<SendResult> {
+export async function sendToSession(
+  sessionId: string,
+  text: string,
+  { neverType = false }: { neverType?: boolean } = {},
+): Promise<SendResult> {
   const body = text.trim();
   if (!body) return { ok: false, reason: "empty", message: failureMessage("empty", "") };
   const found = findSession(useStore.getState().projects, sessionId);
@@ -117,7 +124,8 @@ export async function sendToSession(sessionId: string, text: string): Promise<Se
     message: failureMessage(reason, name, detail),
   });
 
-  const plan = await planFor(sessionId);
+  const now = await planFor(sessionId);
+  const plan = neverType ? withoutTyping(now) : now;
 
   const waitThenType = async (): Promise<SendResult> => {
     if (!(await waitForProcess(sessionId))) return fail("start-failed", "it did not start in time");
@@ -184,7 +192,7 @@ export async function sendToSession(sessionId: string, text: string): Promise<Se
       // Not consumed: either nothing started (stopped again meanwhile), or a start that was
       // issued before the message was placed is running without it.
       if (!runtimeOf(sessionId).spawned) return fail("start-failed");
-      return waitThenType();
+      return neverType ? fail("starting") : waitThenType();
     }
   }
 }

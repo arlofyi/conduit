@@ -114,6 +114,26 @@ describe("a phone's message, handed to the window", () => {
     expect(got).toEqual({ ok: false, onlyStarted: true, message: "" });
   });
 
+  // The session starter tries a failed start again by itself. With the message still queued,
+  // that delivered what the phone had just been told was not sent.
+  it("a new session that did not start keeps nothing of the message", async () => {
+    const no: SendResult = { ok: false, reason: "start-failed", message: "No." };
+    const throws = async (): Promise<SendResult> => {
+      throw new Error("x");
+    };
+    for (const start of [async () => no, throws]) {
+      const taken: string[] = [];
+      const { deps } = desk("gone", { start, promptLeft: (s) => taken.push(s) > 0 });
+      expect((await deliver(ask({ sessionId: "s9", session: record("claude") }), deps)).ok).toBe(false);
+      expect(taken).toEqual(["s9"]);
+    }
+  });
+
+  it("replaces only the agent, and never types by itself", () => {
+    expect(wiring).toContain("stopInPlace(projectId, sessionId, { keepShells: true })");
+    expect(wiring).toContain("sendToSession(sessionId, text, { neverType: true })");
+  });
+
   it("delivering leaves the route and the selected tab alone", () => {
     const moves = /selectSession|selectProject|openTab|openToSide|setActive|navigate|stopSession\b|focus:\s*true/;
     for (const source of [delivering, wiring]) expect(source.match(moves)?.[0]).toBeUndefined();
