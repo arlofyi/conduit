@@ -5,6 +5,8 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.65.0 — 2026-12-31
+
 - **Changed — a message sent from the phone is never lost.** It is saved on the phone the moment
   you press Send, and goes to your computer when it can be reached, once, in the order you sent
   them. That holds if the network drops, the app is closed or Conduit restarts. Files go the
