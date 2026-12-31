@@ -152,6 +152,15 @@ pub fn parse_line(line: &str) -> Vec<Value> {
             }
         }
     }
+    // Which record the person's own words are, so a copy of the message kept elsewhere (the
+    // phone's outbox) can be matched to this one and not to another that reads the same.
+    if let Some(rec) = v.get("uuid").and_then(|u| u.as_str()) {
+        for item in out.iter_mut() {
+            if item["kind"] == "bubble" && item["role"] == "user" {
+                item["rec"] = json!(rec);
+            }
+        }
+    }
     out
 }
 
@@ -590,6 +599,20 @@ mod tests {
         let items = queued(json!({ "type": "queued_command", "commandMode": "prompt",
             "prompt": "and add tests" }));
         assert_eq!(items[0]["text"], "and add tests");
+    }
+
+    /// Which record a message is: how a phone's own copy finds the one it became.
+    #[test]
+    fn a_persons_bubble_carries_its_record_id() {
+        let l = json!({ "type": "user", "uuid": "u-1", "message": { "content": "hi" } });
+        assert_eq!(parse_line(&l.to_string())[0]["rec"], "u-1");
+        let l = json!({ "type": "attachment", "uuid": "u-2", "attachment": {
+            "type": "queued_command", "commandMode": "prompt", "prompt": "hi" } });
+        assert_eq!(parse_line(&l.to_string())[0]["rec"], "u-2");
+        // the agent's own words need none
+        let l = json!({ "type": "assistant", "uuid": "u-3",
+            "message": { "content": [{ "type": "text", "text": "hi" }] } });
+        assert!(parse_line(&l.to_string())[0].get("rec").is_none());
     }
 
     #[test]

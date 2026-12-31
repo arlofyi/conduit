@@ -85,9 +85,11 @@ pub fn read_items(db: &Path) -> Result<Vec<Value>, String> {
              FROM steps ORDER BY idx",
         )
         .map_err(|e| format!("agy steps: {e}"))?;
+    let conversation = db.file_stem().unwrap_or_default().to_string_lossy();
     let rows = stmt
         .query_map([], |r| {
             Ok(Row {
+                rec: format!("{conversation}#{}", r.get::<_, i64>(0)?),
                 step_type: r.get(1)?,
                 status: r.get(2)?,
                 metadata: r.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
@@ -221,6 +223,8 @@ fn file_uri(p: &Path) -> String {
 }
 
 struct Row {
+    /// `<conversation>#<step>`: this step's name among every conversation's.
+    rec: String,
     step_type: i64,
     status: i64,
     metadata: Vec<u8>,
@@ -265,7 +269,7 @@ fn step_items(row: &Row) -> Vec<Value> {
                 if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
                     // agy records only what the human typed here, so it is always a bubble.
                     lines.push(json!({"type": "user", "origin": {"kind": "human"},
-                        "message": {"content": text}}));
+                        "uuid": row.rec, "message": {"content": text}}));
                 }
             }
             PLANNER_RESPONSE => {
@@ -937,6 +941,11 @@ CREATE TABLE `gen_metadata` (`idx` integer,`data` blob,`size` integer NOT NULL D
         assert_eq!(items[0]["role"], "user");
         assert_eq!(items[0]["text"], "add rate limiting");
         assert_eq!(items[0]["at"], "2026-08-30T03:41:23.250Z");
+        // agy numbers its steps per conversation, so the record names both
+        let rec = items[0]["rec"].as_str().unwrap();
+        let (conversation, step) = rec.split_once('#').unwrap();
+        assert!(!conversation.is_empty(), "{rec}");
+        assert!(step.parse::<i64>().is_ok(), "{rec}");
         assert_eq!(items[1]["role"], "assistant");
         assert_eq!(items[1]["text"], "On it.");
         assert!(
