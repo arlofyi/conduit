@@ -95,6 +95,7 @@ mod orchestration_policy;
 mod pairing;
 mod phone_accounts;
 mod phone_fs;
+mod phone_inbox;
 mod phone_usage;
 mod plugin_agent;
 mod plugin_app;
