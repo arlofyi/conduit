@@ -109,6 +109,39 @@ pub enum ClientMsg {
         #[serde(default)]
         account: Option<String>,
     },
+    /// Something he wrote, with an id the phone made. Kept here and handed to the agent
+    /// (`phone_delivery`); the same id again only answers where it is. It names exactly one
+    /// of a session, a general chat, or the project of a new session. Answered, and followed
+    /// by every change, with `messageStates`.
+    #[serde(rename_all = "camelCase")]
+    Message {
+        id: String,
+        text: String,
+        #[serde(default)]
+        session_id: Option<String>,
+        #[serde(default)]
+        chat_id: Option<String>,
+        #[serde(default)]
+        project_id: Option<String>,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        account: Option<String>,
+    },
+    /// Where are these messages? Asked on every connect. Answered with `messageStates`.
+    #[serde(rename = "messagesknown")]
+    MessagesKnown {
+        ids: Vec<String>,
+    },
+    /// What he chose for one: `withdraw`, `force`, `enter`, `again` or `fine`. Answered with
+    /// `messageStates`.
+    #[serde(rename = "messageact")]
+    MessageAct {
+        id: String,
+        act: String,
+    },
     /// First frame from a paired phone: its device token (verified hash-to-hash).
     Auth {
         token: String,
@@ -407,6 +440,34 @@ impl std::fmt::Debug for ClientMsg {
                 .field("worktree", worktree)
                 .field("name", name)
                 .field("account", account)
+                .finish(),
+            Self::Message {
+                id,
+                session_id,
+                chat_id,
+                project_id,
+                agent,
+                name,
+                account,
+                ..
+            } => f
+                .debug_struct("Message")
+                .field("id", id)
+                .field("text", &R)
+                .field("session_id", session_id)
+                .field("chat_id", chat_id)
+                .field("project_id", project_id)
+                .field("agent", agent)
+                .field("name", &name.as_ref().map(|_| R))
+                .field("account", account)
+                .finish(),
+            Self::MessagesKnown { ids } => {
+                f.debug_struct("MessagesKnown").field("ids", ids).finish()
+            }
+            Self::MessageAct { id, act } => f
+                .debug_struct("MessageAct")
+                .field("id", id)
+                .field("act", act)
                 .finish(),
             Self::Auth { .. } => f.debug_struct("Auth").field("token", &R).finish(),
             Self::Pair {
@@ -1159,7 +1220,10 @@ fn plan_session_action(
     (go, skipped)
 }
 
-fn take_spawn_slot(spawns: &Mutex<HashMap<String, VecDeque<Instant>>>, key: &str) -> bool {
+pub(crate) fn take_spawn_slot(
+    spawns: &Mutex<HashMap<String, VecDeque<Instant>>>,
+    key: &str,
+) -> bool {
     crate::fleet::rate_limited(spawns, key, SPAWNS_MAX, SPAWN_WINDOW)
 }
 
@@ -1253,6 +1317,102 @@ fn git_reply(
     }
 }
 
+/// Whose messages these are: ids are only unique within one phone.
+fn message_device(device: Option<&LiveConn>) -> String {
+    device.map_or_else(|| LOCAL_DEVICE_ID.to_string(), |d| d.device_id.clone())
+}
+
+/// Most ids one `messagesknown` is answered for.
+const KNOWN_MAX: usize = 200;
+
+/// Answer a message frame, and wake the worker for anything it may now do.
+fn message_reply(app: &AppHandle, device: &str, msg: &ClientMsg) -> serde_json::Value {
+    use crate::phone_delivery as delivery;
+    let inbox = app.state::<Arc<crate::phone_inbox::Inbox>>();
+    let now = crate::fleet::now_ms();
+    let frame = match msg {
+        ClientMsg::Message {
+            id,
+            text,
+            session_id,
+            chat_id,
+            project_id,
+            agent,
+            name,
+            account,
+        } => {
+            let message = delivery::NewMessage {
+                id: id.clone(),
+                text: text.clone(),
+                session_id: session_id.clone(),
+                chat_id: chat_id.clone(),
+                project_id: project_id.clone(),
+                agent: agent.clone(),
+                name: name.clone(),
+                account: account.clone(),
+            };
+            let projects = app.state::<Arc<Store>>().list();
+            let private = |s: &str| crate::bridge_view::session_is_private(&projects, s);
+            delivery::receive(&inbox, device, &message, private, now)
+        }
+        ClientMsg::MessageAct { id, act } if act == "enter" => {
+            app.state::<Arc<delivery::Worker>>().press_enter(device, id)
+        }
+        ClientMsg::MessageAct { id, act } => delivery::act(&inbox, device, id, act, now),
+        ClientMsg::MessagesKnown { ids } => {
+            delivery::known(&inbox, device, &ids[..ids.len().min(KNOWN_MAX)])
+        }
+        _ => delivery::known(&inbox, device, &[]),
+    };
+    app.state::<Arc<crate::fleet::FleetState>>()
+        .notify_changed();
+    frame
+}
+
+/// Create the session a phone asked for, in the store only: nothing is started.
+pub(crate) fn make_session(
+    store: &Store,
+    project_id: &str,
+    prompt: &str,
+    agent: Option<&str>,
+    worktree: bool,
+    name: Option<&str>,
+    account: Option<&str>,
+) -> Result<crate::store::Session, String> {
+    let agent_id = spawn_agent(agent).ok_or("unknown agent")?;
+    let project = store
+        .list()
+        .into_iter()
+        .find(|p| p.id == project_id)
+        .ok_or("unknown project")?;
+    // Resolved BEFORE the session exists: a refused account must not leave a session behind.
+    let accounts = store.list_accounts();
+    let account_id =
+        match crate::phone_accounts::choose(&accounts, agent_id, account.unwrap_or(""))? {
+            crate::phone_accounts::AccountChoice::Default => None,
+            crate::phone_accounts::AccountChoice::Account(a) => Some(a.id.clone()),
+        };
+    // A worktree needs a git repo; refuse rather than spawn a broken session.
+    if worktree && crate::git::current_branch(&project.path).is_none() {
+        return Err("worktree requested but project is not a git repo".into());
+    }
+    let mut session = store
+        .add_session(
+            project_id,
+            spawn_name(name, prompt),
+            worktree,
+            agent_id,
+            crate::store::SessionRole::Worker,
+        )
+        .ok_or("could not create session")?;
+    // Pinned before the window hears of the session: the spawn reads the account from the store.
+    if account_id.is_some() {
+        store.set_session_account(&session.id, account_id.clone());
+        session.account_id = account_id;
+    }
+    Ok(session)
+}
+
 /// Handle a `spawn` client message: create a session in the project and emit
 /// `fleet-spawn` so the frontend opens the tab, spawns the PTY, and injects the
 /// prompt (the same generic path fleet workers use — `mergeSpawnedSession` is not
@@ -1267,41 +1427,11 @@ fn spawn_reply(
     account: Option<&str>,
 ) -> serde_json::Value {
     use tauri::Emitter;
-    let Some(agent_id) = spawn_agent(agent) else {
-        return json!({ "type": "error", "message": "unknown agent" });
-    };
     let store = app.state::<Arc<Store>>();
-    let Some(project) = store.list().into_iter().find(|p| p.id == project_id) else {
-        return json!({ "type": "error", "message": "unknown project" });
-    };
-    // Resolved BEFORE the session exists: a refused account must not leave a session behind.
-    let accounts = store.list_accounts();
-    let account_id = match crate::phone_accounts::choose(&accounts, agent_id, account.unwrap_or(""))
-    {
-        Ok(crate::phone_accounts::AccountChoice::Default) => None,
-        Ok(crate::phone_accounts::AccountChoice::Account(a)) => Some(a.id.clone()),
+    let session = match make_session(&store, project_id, prompt, agent, worktree, name, account) {
+        Ok(s) => s,
         Err(why) => return json!({ "type": "error", "message": why }),
     };
-    // A worktree needs a git repo; refuse rather than spawn a broken session.
-    if worktree && crate::git::current_branch(&project.path).is_none() {
-        return json!({ "type": "error", "message": "worktree requested but project is not a git repo" });
-    }
-    let Some(session) = store.add_session(
-        project_id,
-        spawn_name(name, prompt),
-        worktree,
-        agent_id,
-        crate::store::SessionRole::Worker,
-    ) else {
-        return json!({ "type": "error", "message": "could not create session" });
-    };
-    // Pinned before `fleet-spawn`: the frontend spawns the PTY on that event, and the
-    // spawn reads the account from the store.
-    let mut session = session;
-    if account_id.is_some() {
-        store.set_session_account(&session.id, account_id.clone());
-        session.account_id = account_id;
-    }
     let _ = app.emit(
         "fleet-spawn",
         json!({ "projectId": project_id, "session": session, "task": prompt }),
@@ -1407,6 +1537,9 @@ fn hello_payload(mac_name: &str, version: &str) -> serde_json::Value {
         "macName": mac_name,
         "conduitVersion": version,
         "protocolVersion": PROTOCOL_VERSION,
+        // `message` frames are kept and answered here (`phone_delivery`), so a phone may
+        // send one again without it arriving twice.
+        "messages": 1,
     })
 }
 
@@ -1927,6 +2060,31 @@ impl BridgeController {
         }
     }
 
+    /// May `device` still send to this computer? (`local`: a peer that proved the local token.)
+    pub fn may_use(&self, device: &str) -> bool {
+        device == LOCAL_DEVICE_ID || self.devices.list().iter().any(|d| d.id == device)
+    }
+
+    /// Take one of this phone's new sessions for the hour.
+    pub fn take_new_session(&self, device: &str) -> bool {
+        take_spawn_slot(&self.spawns, device)
+    }
+
+    /// Take one of this phone's general-chat turns for the hour.
+    pub fn take_chat_turn(&self, device: &str) -> bool {
+        crate::fleet::rate_limited(
+            &self.root_chat_sends,
+            device,
+            ROOT_CHAT_SENDS_MAX,
+            ROOT_CHAT_WINDOW,
+        )
+    }
+
+    /// Is this general chat off-limits to `device` (see [`chat_hidden_from`])?
+    pub fn chat_is_hidden(&self, device: &str, chat: &crate::store::RootChat) -> bool {
+        chat_hidden_from(device != LOCAL_DEVICE_ID, Some(chat))
+    }
+
     /// Hand the controller the question registry and desktop gate. Once; later calls no-op.
     pub fn wire_asks(&self, asks: Arc<Asks>, gate: Arc<AskGate>) {
         let _ = self.asks.set((asks, gate));
@@ -2400,6 +2558,8 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
     let mut next_private_check = Instant::now() + PRIVATE_RECHECK_EVERY;
     // When this (remote, authenticated) socket last sent a keepalive ping.
     let mut last_ping = Instant::now();
+    // Where this phone's messages were when it last heard.
+    let mut messages = crate::phone_delivery::Pushes::default();
     // Claude sessions this socket spawned that have not sent `sessionstart` yet.
     let mut spawn_watch = SpawnWatch::default();
 
@@ -2681,6 +2841,18 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                             ) {
                                 break 'conn;
                             }
+                        }
+                    }
+                    Some(
+                        ref m @ (ClientMsg::Message { .. }
+                        | ClientMsg::MessagesKnown { .. }
+                        | ClientMsg::MessageAct { .. }),
+                    ) => {
+                        let key = message_device(device.as_ref());
+                        let frame = message_reply(&app, &key, m);
+                        messages.sent(&frame);
+                        if !send_text(&mut ws, frame.to_string()) {
+                            break 'conn;
                         }
                     }
                     Some(ClientMsg::Input { session_id, data }) => {
@@ -3414,6 +3586,16 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
             }
             if !push_sudo(&app, &mut ws, &mut pushed_sudo) {
                 break;
+            }
+        }
+
+        // 1d. What became of the messages this phone sent.
+        if authed {
+            let inbox = app.state::<Arc<crate::phone_inbox::Inbox>>();
+            if let Some(frame) = messages.due(&inbox, &message_device(device.as_ref())) {
+                if !send_text(&mut ws, frame.to_string()) {
+                    break;
+                }
             }
         }
 
@@ -5160,6 +5342,29 @@ b"
     }
 
     #[test]
+    fn the_message_debug_text_is_redacted() {
+        let m = parse_client_msg(
+            r#"{"type":"message","id":"m","text":"a private thought","sessionId":"s","name":"my title"}"#,
+        )
+        .unwrap();
+        let shown = format!("{m:?}");
+        assert!(shown.contains("redacted"));
+        assert!(
+            !shown.contains("thought") && !shown.contains("title"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_removed_phone_may_not_use_this_computer_and_a_local_peer_may() {
+        let ctrl = controller();
+        assert!(ctrl.may_use(LOCAL_DEVICE_ID));
+        assert!(!ctrl.may_use("nobody"));
+        let (d, _) = ctrl.devices.add_device("phone", None).unwrap();
+        assert!(ctrl.may_use(&d.id));
+    }
+
+    #[test]
     fn hello_shape() {
         let h = hello_payload("Uzair's MacBook", "0.50.0");
         assert_eq!(
@@ -5169,6 +5374,7 @@ b"
                 "macName": "Uzair's MacBook",
                 "conduitVersion": "0.50.0",
                 "protocolVersion": 1,
+                "messages": 1,
             })
         );
     }

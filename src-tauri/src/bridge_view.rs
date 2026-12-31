@@ -571,6 +571,17 @@ pub struct TailCursor {
     seen_len: u64,
 }
 
+impl TailCursor {
+    /// Past everything `path` holds now: only what is appended later is read.
+    pub fn at_end(path: &Path) -> Self {
+        let len = std::fs::metadata(path).map_or(0, |m| m.len());
+        TailCursor {
+            offset: len,
+            seen_len: len,
+        }
+    }
+}
+
 /// The non-blank lines appended to `path` since `cursor`, advancing it. Reads only the new
 /// bytes. A trailing line with no newline yet is left for the next pass (Claude may be
 /// mid-write) unless it already parses as a whole JSON value. A file SHORTER than the

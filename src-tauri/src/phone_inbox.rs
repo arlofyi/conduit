@@ -92,8 +92,12 @@ pub enum State {
     With,
     /// Handed over, and nothing shows it arrived. `can_enter`: it may be sitting in the
     /// agent's message box, where one more Enter would send it.
+    ///
+    /// `starting`: its agent never got as far as reading it.
     Unsure {
         can_enter: bool,
+        #[serde(default)]
+        starting: bool,
     },
     Failed {
         reason: String,
@@ -145,6 +149,15 @@ pub struct Entry {
     /// The session a `Target::New` became.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// It went in with the agent's start, so nothing of it can be left on the agent's line.
+    #[serde(default)]
+    pub rode_start: bool,
+    /// He said to send it even though the agent seems to be asking something.
+    #[serde(default)]
+    pub forced: bool,
+    /// The record it became in the agent's own conversation (`rec`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
 }
 
 /// By hand, so a message can never reach a log through `{:?}`.
@@ -166,6 +179,15 @@ impl Entry {
             Target::New { .. } => self.session_id.as_deref(),
             Target::Chat { .. } => None,
         }
+    }
+
+    fn enter(&mut self, state: State, now: u64) -> bool {
+        if state.settled() {
+            self.text = None;
+        }
+        self.state = state;
+        self.changed_at = now;
+        true
     }
 
     /// Messages with the same key go one after another.
@@ -216,7 +238,10 @@ impl Inbox {
         // Conduit stopped in the middle of handing these over: how much arrived is not known.
         for e in &mut file.entries {
             if e.state == State::Typing {
-                e.state = State::Unsure { can_enter: false };
+                e.state = State::Unsure {
+                    can_enter: false,
+                    starting: false,
+                };
             }
         }
         Self {
@@ -246,13 +271,14 @@ impl Inbox {
         Ok(())
     }
 
-    /// Change one entry, if `apply` says it changed anything.
+    /// Change one entry, if `apply` says it changed anything. Looked at and changed under one
+    /// lock, so two callers cannot both act on the state they saw.
     fn update(
         &self,
         device: &str,
         id: &str,
         apply: impl FnOnce(&mut Entry) -> bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let mut held = self.lock();
         let mut next = held.clone();
         let changed = next
@@ -263,7 +289,7 @@ impl Inbox {
         if changed {
             self.commit(&mut held, next)?;
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Write a message down. `true` = it is new; `false` = it was here already, as it stands.
@@ -294,6 +320,9 @@ impl Inbox {
             changed_at: now,
             typed_at: None,
             session_id: None,
+            rode_start: false,
+            forced: false,
+            record: None,
         };
         let mut next = held.clone();
         next.entries.push(entry.clone());
@@ -302,20 +331,57 @@ impl Inbox {
     }
 
     pub fn set(&self, device: &str, id: &str, state: State, now: u64) -> io::Result<()> {
+        self.update(device, id, |e| e.state != state && e.enter(state, now))
+            .map(|_| ())
+    }
+
+    /// Take it for handing over. `false`: he took it back, or it is already being handled.
+    pub fn begin(&self, device: &str, id: &str, rode_start: bool, now: u64) -> io::Result<bool> {
         self.update(device, id, |e| {
-            if e.state == state {
+            if !e.state.workable() {
                 return false;
             }
-            if state == State::Typing {
-                e.typed_at = Some(now);
-            }
-            if state.settled() {
-                e.text = None;
-            }
-            e.state = state;
-            e.changed_at = now;
-            true
+            e.rode_start = rode_start;
+            e.typed_at = Some(now);
+            e.enter(State::Typing, now)
         })
+    }
+
+    /// He took it back. `false`: too late.
+    pub fn withdraw(&self, device: &str, id: &str, now: u64) -> io::Result<bool> {
+        self.update(device, id, |e| {
+            e.state.workable() && e.enter(State::Withdrawn, now)
+        })
+    }
+
+    /// Send it past a question. Only something that waits for one is changed.
+    pub fn force(&self, device: &str, id: &str, now: u64) -> io::Result<bool> {
+        self.update(device, id, |e| {
+            let waits = e.state == State::Held { why: Hold::Asking };
+            if waits {
+                e.forced = true;
+                e.enter(State::Saved, now);
+            }
+            waits
+        })
+    }
+
+    /// `record` in the agent's conversation is this message.
+    pub fn confirm(&self, device: &str, id: &str, record: &str, now: u64) -> io::Result<()> {
+        self.update(device, id, |e| {
+            e.record = Some(record.into());
+            e.enter(State::With, now)
+        })
+        .map(|_| ())
+    }
+
+    /// Every record that already is a message.
+    pub fn records(&self) -> std::collections::HashSet<String> {
+        let held = self.lock();
+        held.entries
+            .iter()
+            .filter_map(|e| e.record.clone())
+            .collect()
     }
 
     /// The session a new session's first message became.
@@ -324,6 +390,7 @@ impl Inbox {
             e.session_id = Some(session_id.into());
             true
         })
+        .map(|_| ())
     }
 
     /// The next message to work on for each place, oldest first.
@@ -395,6 +462,12 @@ mod tests {
     }
     fn heads(i: &Inbox) -> Vec<String> {
         i.heads().into_iter().map(|e| e.id).collect()
+    }
+    fn unsure(can_enter: bool) -> State {
+        State::Unsure {
+            can_enter,
+            starting: false,
+        }
     }
     fn state(i: &Inbox, id: &str) -> State {
         i.of("phone", &[id.to_string()])[0].state.clone()
@@ -510,7 +583,7 @@ mod tests {
         let i = Inbox::load(temp());
         put(&i, "m1", to("s"), "1");
         put(&i, "m2", to("s"), "2");
-        for stop in [State::Typing, State::Unsure { can_enter: true }] {
+        for stop in [State::Typing, unsure(true)] {
             i.set("phone", "m1", stop, T0).unwrap();
             assert!(heads(&i).is_empty());
         }
@@ -561,9 +634,9 @@ mod tests {
         let path = temp();
         let i = Inbox::load(path.clone());
         put(&i, "m1", to("s"), "1");
-        i.set("phone", "m1", State::Typing, T0 + 7).unwrap();
+        i.begin("phone", "m1", false, T0 + 7).unwrap();
         let i = Inbox::load(path);
-        assert_eq!(state(&i, "m1"), State::Unsure { can_enter: false });
+        assert_eq!(state(&i, "m1"), unsure(false));
         let e = &i.of("phone", &["m1".into()])[0];
         assert_eq!(e.text.as_deref(), Some("1"));
         assert_eq!(
@@ -631,5 +704,50 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    /// He deletes it in the same moment the worker picks it up: exactly one of them wins.
+    #[test]
+    fn a_message_is_taken_back_or_handed_over_never_both() {
+        let i = Inbox::load(temp());
+        put(&i, "m1", to("s"), "1");
+        put(&i, "m2", to("t"), "2");
+        assert!(i.withdraw("phone", "m1", T0).unwrap());
+        assert!(!i.begin("phone", "m1", false, T0).unwrap());
+        assert_eq!(state(&i, "m1"), State::Withdrawn);
+        assert!(i.begin("phone", "m2", true, T0 + 3).unwrap());
+        assert!(!i.withdraw("phone", "m2", T0).unwrap());
+        let e = &i.of("phone", &["m2".into()])[0];
+        assert_eq!(
+            (e.state.clone(), e.typed_at, e.rode_start),
+            (State::Typing, Some(T0 + 3), true)
+        );
+        assert!(!i.begin("phone", "m2", false, T0 + 4).unwrap(), "not twice");
+    }
+
+    #[test]
+    fn the_record_a_message_became_is_remembered() {
+        let path = temp();
+        let i = Inbox::load(path.clone());
+        put(&i, "m1", to("s"), "yes");
+        i.begin("phone", "m1", false, T0).unwrap();
+        i.confirm("phone", "m1", "r1", T0).unwrap();
+        let i = Inbox::load(path);
+        assert_eq!(state(&i, "m1"), State::With);
+        assert!(i.records().contains("r1"));
+    }
+
+    #[test]
+    fn an_older_file_with_none_of_the_later_fields_still_reads() {
+        let path = temp();
+        std::fs::write(
+            &path,
+            r#"{"version":1,"entries":[{"id":"m1","device":"phone",
+            "target":{"t":"session","id":"s"},"text":"hi","state":{"s":"unsure","canEnter":true},
+            "receivedAt":1,"changedAt":1}]}"#,
+        )
+        .unwrap();
+        let i = Inbox::load(path);
+        assert_eq!(state(&i, "m1"), unsure(true));
     }
 }

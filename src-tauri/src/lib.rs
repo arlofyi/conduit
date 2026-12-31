@@ -98,6 +98,7 @@ mod phone_delivery;
 mod phone_fs;
 mod phone_inbox;
 mod phone_usage;
+mod phone_world;
 mod plugin_agent;
 mod plugin_app;
 mod plugin_files;
@@ -3369,7 +3370,10 @@ fn provider_keys_set(store: State<Arc<Store>>) -> Vec<crate::agent::AgentId> {
 /// sends and storing two different spellings of the same choice is how they drift.
 /// Why this private session must wait for the person before it starts (memory stage 3):
 /// empty when it may start. The local endpoint counts only where Conduit configures one.
-fn spawn_start_reasons(store: &Arc<Store>, session_id: &str) -> Vec<crate::store::StartReason> {
+pub(crate) fn spawn_start_reasons(
+    store: &Arc<Store>,
+    session_id: &str,
+) -> Vec<crate::store::StartReason> {
     use crate::agent::AgentId;
     let agent = store.session_agent(session_id);
     let local_only = store.is_session_local_only(session_id);
@@ -3564,6 +3568,26 @@ fn sessions_to_deny<'a>(
         .flat_map(|p| p.sessions.iter().map(move |s| (p, s)))
         .filter(|(_, s)| s.id != me && (isolated || crate::store::is_private(s)))
         .collect()
+}
+
+/// The main window's answer to `phone-deliver`: the message went with the start, the session
+/// is only running now (`only_started`), or neither, and why.
+#[tauri::command(async)]
+fn phone_delivered(
+    key: String,
+    ok: bool,
+    only_started: bool,
+    message: String,
+    worker: State<Arc<phone_delivery::Worker>>,
+    fleet: State<Arc<fleet::FleetState>>,
+) {
+    let answer = match (ok, only_started) {
+        (true, _) => phone_delivery::Answer::Delivered,
+        (_, true) => phone_delivery::Answer::OnlyStarted,
+        _ => phone_delivery::Answer::Failed(message),
+    };
+    worker.answered(&key, answer);
+    fleet.notify_changed();
 }
 
 /// The reasons a private session asks before it starts, for the window's question.
@@ -4867,6 +4891,9 @@ pub fn run() {
         .manage(Arc::new(asks::Asks::default()))
         .manage(Arc::new(asks::AskGate::default()))
         .manage(Arc::new(proposals::Proposals::default()))
+        .manage(Arc::new(phone_inbox::Inbox::load(
+            store::data_dir().join("phone-inbox.json"),
+        )))
         .manage(Arc::new(window_registry::WindowRegistry::default()))
         .manage(Arc::new(window_registry::PendingOpens::default()))
         .manage(Arc::new(window_registry::WindowModeFlag::default()))
@@ -5048,6 +5075,12 @@ pub fn run() {
                     app.state::<Arc<asks::AskGate>>().inner().clone(),
                 );
                 bridge.wire_permissions(app.state::<Arc<broker::Broker>>().inner().clone());
+                // Before `start`: a phone's first frame may be a message.
+                app.manage(phone_delivery::start(
+                    app.state::<Arc<phone_inbox::Inbox>>().inner().clone(),
+                    Arc::new(phone_world::AppWorld::new(app.handle().clone())),
+                    app.state::<Arc<fleet::FleetState>>().inner().clone(),
+                ));
                 bridge.start(app.handle().clone());
             }
             continuity_watch::start(app.handle().clone());
@@ -5357,6 +5390,7 @@ pub fn run() {
             worktree_root,
             stop_session,
             session_start_reasons,
+            phone_delivered,
             session_allow_cloud,
             start_session,
             set_session_keep_running,

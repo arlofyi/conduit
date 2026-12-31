@@ -15,7 +15,7 @@ import { findSession, useStore } from "./store";
 import { runtimeOf } from "./sessionRuntime";
 import { ensureSpawned } from "./sessionSpawn";
 import { pasteAndSubmit } from "./terminalInput";
-import { failureMessage, joinPrompts, planSend, type SendResult } from "./sessionSendRule";
+import { failureMessage, joinPrompts, planSend, type SendPlan, type SendResult } from "./sessionSendRule";
 
 export type { SendResult, SendFailure } from "./sessionSendRule";
 
@@ -59,6 +59,43 @@ async function wake(projectId: string, sessionId: string): Promise<void> {
   useStore.getState().unparkSession(sessionId);
 }
 
+/** How a message would get into this session now (`planSend`, with the live facts). */
+export async function planFor(sessionId: string): Promise<SendPlan> {
+  const found = findSession(useStore.getState().projects, sessionId);
+  if (!found) return { kind: "gone" };
+  const spawnedHere = runtimeOf(sessionId).spawned;
+  const running = await isRunning(sessionId);
+  const keptAlive =
+    running || spawnedHere
+      ? false
+      : await invoke<boolean>("pty_kept_alive", { sessionId }).catch(() => false);
+  return planSend({ exists: true, spawnedHere, running, keptAlive, agent: found.session.agent });
+}
+
+/** Start `sessionId` with no terminal (or attach to the agent tmux kept) and wait until it
+ *  has a process. Nothing is typed. */
+export async function startAndWait(sessionId: string): Promise<SendResult> {
+  const found = findSession(useStore.getState().projects, sessionId);
+  if (!found) return { ok: false, reason: "gone", message: failureMessage("gone", "") };
+  const fail = (detail?: string): SendResult => ({
+    ok: false,
+    reason: "start-failed",
+    message: failureMessage("start-failed", found.session.name, detail),
+  });
+  try {
+    await wake(found.project.id, sessionId);
+    await ensureSpawned(sessionId, { cols: 80, rows: 24 });
+  } catch (e) {
+    if (isCloudConsentError(e)) {
+      useStore.getState().holdForCloudConsent(sessionId);
+      return fail("it waits for your yes to start");
+    }
+    return fail(errText(e));
+  }
+  if (await waitForProcess(sessionId)) return { ok: true, how: "started" };
+  return fail("it did not start in time");
+}
+
 /**
  * Send `text` to the agent of `sessionId` as the person's message.
  *
@@ -80,13 +117,7 @@ export async function sendToSession(sessionId: string, text: string): Promise<Se
     message: failureMessage(reason, name, detail),
   });
 
-  const spawnedHere = runtimeOf(sessionId).spawned;
-  const running = await isRunning(sessionId);
-  const keptAlive =
-    running || spawnedHere
-      ? false
-      : await invoke<boolean>("pty_kept_alive", { sessionId }).catch(() => false);
-  const plan = planSend({ exists: true, spawnedHere, running, keptAlive, agent: session.agent });
+  const plan = await planFor(sessionId);
 
   const waitThenType = async (): Promise<SendResult> => {
     if (!(await waitForProcess(sessionId))) return fail("start-failed", "it did not start in time");

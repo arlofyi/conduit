@@ -45,6 +45,9 @@ fn wire_type(msg: &ClientMsg) -> &'static str {
         ClientMsg::Git { .. } => "git",
         ClientMsg::Kill { .. } => "kill",
         ClientMsg::Spawn { .. } => "spawn",
+        ClientMsg::Message { .. } => "message",
+        ClientMsg::MessagesKnown { .. } => "messagesknown",
+        ClientMsg::MessageAct { .. } => "messageact",
         ClientMsg::Auth { .. } => "auth",
         ClientMsg::Pair { .. } => "pair",
         ClientMsg::Discover => "discover",
@@ -114,6 +117,9 @@ const WIRE_TYPES: &[&str] = &[
     "rootchatstop",
     "rootchatscope",
     "sudounlock",
+    "message",
+    "messagesknown",
+    "messageact",
 ];
 
 fn released() -> Value {

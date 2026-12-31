@@ -436,6 +436,54 @@
         "type": "fsresolve"
       },
       "parsed": "FsResolve { session_id: \"s-1\", request_id: \"r-1\", path: \"src/a.ts:12\" }"
+    },
+    {
+      "frame": {
+        "id": "m-1",
+        "sessionId": "s-1",
+        "text": "hello",
+        "type": "message"
+      },
+      "parsed": "Message { id: \"m-1\", text: \"<redacted>\", session_id: Some(\"s-1\"), chat_id: None, project_id: None, agent: None, name: None, account: None }"
+    },
+    {
+      "frame": {
+        "chatId": "c-1",
+        "id": "m-2",
+        "text": "hello",
+        "type": "message"
+      },
+      "parsed": "Message { id: \"m-2\", text: \"<redacted>\", session_id: None, chat_id: Some(\"c-1\"), project_id: None, agent: None, name: None, account: None }"
+    },
+    {
+      "frame": {
+        "account": "a1b2",
+        "agent": "claude",
+        "id": "m-3",
+        "name": "Login page",
+        "projectId": "p-1",
+        "text": "build it",
+        "type": "message"
+      },
+      "parsed": "Message { id: \"m-3\", text: \"<redacted>\", session_id: None, chat_id: None, project_id: Some(\"p-1\"), agent: Some(\"claude\"), name: Some(\"<redacted>\"), account: Some(\"a1b2\") }"
+    },
+    {
+      "frame": {
+        "ids": [
+          "m-1",
+          "m-2"
+        ],
+        "type": "messagesknown"
+      },
+      "parsed": "MessagesKnown { ids: [\"m-1\", \"m-2\"] }"
+    },
+    {
+      "frame": {
+        "act": "withdraw",
+        "id": "m-1",
+        "type": "messageact"
+      },
+      "parsed": "MessageAct { id: \"m-1\", act: \"withdraw\" }"
     }
   ],
   "serverFrameTypes": [
@@ -458,6 +506,7 @@
     "killed",
     "listed",
     "macs",
+    "messageStates",
     "output",
     "pairPending",
     "pairResult",

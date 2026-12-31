@@ -100,6 +100,8 @@ import { useStoreSync } from "./hooks/useStoreSync";
 import { initPlugins, feedHook, feedFleet } from "./plugins";
 import { Lightbox } from "./components/Lightbox";
 import { reportError } from "./reportError";
+import { deliver, type DeliverRequest } from "./phoneDeliver";
+import { deliverDeps } from "./phoneDeliverDeps";
 
 /** How long an answered question card stays up showing its done state. */
 const ASK_DONE_HOLD_MS = 1600;
@@ -1198,6 +1200,22 @@ export default function App() {
       } else if (payload.action === "rename" && payload.name) {
         void st.renameSession(projectId, sessionId, payload.name);
       }
+    });
+    return () => {
+      void un.then((f) => f());
+    };
+  }, []);
+
+  // A message from the phone for a session that has to be started first (phone_delivery.rs).
+  // Rust asks the main window only, and waits for this answer.
+  useEffect(() => {
+    const un = listen<DeliverRequest>("phone-deliver", ({ payload }) => {
+      if (!useStore.getState().windowProfile.isMain) return;
+      void deliver(payload, deliverDeps).then(({ ok, onlyStarted, message }) =>
+        invoke("phone_delivered", { key: payload.key, ok, onlyStarted, message }).catch((e) =>
+          reportError("rejection", e, "phone:delivered"),
+        ),
+      );
     });
     return () => {
       void un.then((f) => f());

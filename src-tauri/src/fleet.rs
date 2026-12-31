@@ -622,6 +622,15 @@ impl FleetState {
             .map(|s| s.status.clone())
     }
 
+    /// Everything known about one session's agent, if it has ever reported.
+    pub fn full_status(&self, session: &str) -> Option<FleetStatus> {
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session)
+            .cloned()
+    }
+
     /// A clone of the whole status map (for fleet_list).
     pub fn snapshot(&self) -> HashMap<String, FleetStatus> {
         self.status

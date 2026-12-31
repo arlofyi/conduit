@@ -393,6 +393,9 @@ pub struct PtyManager {
     /// reattach must not: tmux repaints the pane itself, and a replay on top of that prints
     /// the same screen twice.
     warm_spawns: DashMap<String, ()>,
+    /// When this run started each session's program itself (unix ms). Absent for one tmux
+    /// had kept. A program just started is not ready to be typed into (`phone_delivery`).
+    cold_starts: DashMap<String, u64>,
     /// The output-ring generation each session's snapshot was last written at. The 20 s
     /// scrollback timer used to rewrite every live terminal's 256 KB unconditionally -- an
     /// idle fleet still wrote ~1 GB/day per terminal into Roaming AppData, each write
@@ -463,6 +466,7 @@ impl PtyManager {
             #[cfg(not(windows))]
             tmux: std::sync::OnceLock::new(),
             warm_spawns: DashMap::new(),
+            cold_starts: DashMap::new(),
             saved_generation: DashMap::new(),
             lifecycle: Mutex::new(()),
             ide_host: std::sync::OnceLock::new(),
@@ -545,6 +549,11 @@ impl PtyManager {
             return None;
         }
         self.tmux_path()
+    }
+
+    /// When this run started the session's program (unix ms); `None` = tmux had kept it.
+    pub fn cold_since(&self, session_id: &str) -> Option<u64> {
+        self.cold_starts.get(session_id).map(|t| *t)
     }
 
     pub fn has(&self, session_id: &str) -> bool {
@@ -703,6 +712,7 @@ impl PtyManager {
             }
         }
 
+        let began = crate::fleet::now_ms();
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -728,6 +738,7 @@ impl PtyManager {
         // The prompt rides a file, never the command line (see `write_prompt_file_in`). A
         // spawn without one clears any file a spawn that never ran its script left behind,
         // so a prompt is never delivered twice.
+        let initial_prompt = initial_prompt.map(first_prompt);
         let prompt_file = match initial_prompt.as_deref() {
             _ if shell_only => None,
             Some(p) => write_prompt_file_in(&crate::store::data_dir(), &session_id, p),
@@ -1064,6 +1075,11 @@ impl PtyManager {
         let suppress_flag = Arc::new(AtomicBool::new(suppress_remote));
         let suppress_for_reader = suppress_flag.clone();
 
+        if self.warm_spawns.contains_key(&session_id) {
+            self.cold_starts.remove(&session_id);
+        } else {
+            self.cold_starts.insert(session_id.clone(), began);
+        }
         self.saved_generation.remove(&session_id);
         self.sessions.insert(
             session_id.clone(),
@@ -1697,6 +1713,7 @@ impl PtyManager {
         // The next spawn must be COLD either way, so it replays rather than assuming tmux
         // will repaint a pane that no longer exists.
         self.warm_spawns.remove(session_id);
+        self.cold_starts.remove(session_id);
         self.saved_generation.remove(session_id);
         if !how.keeps_snapshot() {
             crate::scrollback::remove(session_id);
@@ -2103,6 +2120,16 @@ fn remove_prompt_file(session_id: &str) {
 /// The shell variable the POSIX spawn script reads the prompt file into.
 #[cfg_attr(windows, allow(dead_code))]
 const PROMPT_VAR: &str = "CONDUIT_INITIAL_PROMPT";
+
+/// A first prompt goes on the agent's command line, where one that starts with a dash (a
+/// bullet list) reads as an option: the agent prints "unknown option" and never starts.
+fn first_prompt(prompt: String) -> String {
+    if prompt.starts_with('-') {
+        format!(" {prompt}")
+    } else {
+        prompt
+    }
+}
 
 /// POSIX: the script prefix that loads the initial prompt, and the word `build_invocation`
 /// splices in for it. With a prompt file the prefix reads it into `PROMPT_VAR` and deletes
@@ -3709,6 +3736,15 @@ mod tests {
     }
 
     #[cfg(not(windows))]
+    /// `claude '- fix the tests'` answers "unknown option" and never starts (measured), so a
+    /// bullet list sent to a stopped session was lost with it.
+    #[test]
+    fn a_first_prompt_that_looks_like_an_option_does_not() {
+        assert_eq!(first_prompt("- fix\n- test".into()), " - fix\n- test");
+        assert_eq!(first_prompt("--help me".into()), " --help me");
+        assert_eq!(first_prompt("fix - now".into()), "fix - now");
+    }
+
     #[test]
     fn build_script_passes_initial_prompt_positional() {
         let adapter = crate::agent::adapter_for(crate::agent::AgentId::Claude);

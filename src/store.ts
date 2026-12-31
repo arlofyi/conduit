@@ -2180,6 +2180,8 @@ interface AppState {
   /** Stop then start, with the session's tab left in front. For applying a change the agent
    *  only reads at start (model, reasoning, account, conversation). */
   restartSession: (projectId: string, sessionId: string) => Promise<void>;
+  /** Stop a session that is about to run again: focus stays where it is. */
+  stopInPlace: (projectId: string, sessionId: string) => Promise<void>;
   /** Stop every idle session in a project; resolves with how many were stopped. */
   stopIdleSessions: (projectId: string) => Promise<number>;
   /** An agent asked for this session to start (`session_start`, app_mcp.rs). Starts it
@@ -4131,6 +4133,8 @@ export const useStore = create<AppState>((set, get) => {
       await stopInPlace(projectId, sessionId);
       refocusAwayFromStopped();
     },
+
+    stopInPlace,
 
     restartSession: async (projectId, sessionId) => {
       // Stop WITHOUT the refocus: this session is about to run again, and moving the pane
