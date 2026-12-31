@@ -955,24 +955,31 @@ fn viewed_by(msg: &ClientMsg) -> Option<Option<&str>> {
 }
 
 /// What an `attach` does, from whether the session exists, whether it has a process, and
-/// whether the phone asked only to read it.
+/// whether it asked only to read it. `phone`: a paired phone, not a helper on this computer.
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum AttachPlan {
     /// Follow the live process.
     Stream,
     /// Send the history and follow the transcript; start nothing.
     Read,
-    /// Have the window start it, and wait.
+    /// Have the window start it, and wait: the local relay has nothing to show till then.
     Wake,
+    /// Have the window start it, and read the chat meanwhile.
+    WakeAndRead,
     NoSession,
 }
 
-fn attach_plan(exists: bool, process: bool, read: bool) -> AttachPlan {
-    match (process, read, exists) {
-        (true, _, _) => AttachPlan::Stream,
-        (false, false, _) => AttachPlan::Wake,
-        (false, true, true) => AttachPlan::Read,
-        (false, true, false) => AttachPlan::NoSession,
+fn attach_plan(exists: bool, process: bool, read: bool, phone: bool) -> AttachPlan {
+    if process {
+        AttachPlan::Stream
+    } else if !read && !phone {
+        AttachPlan::Wake
+    } else if !exists {
+        AttachPlan::NoSession
+    } else if read {
+        AttachPlan::Read
+    } else {
+        AttachPlan::WakeAndRead
     }
 }
 
@@ -2848,12 +2855,14 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                         // that only reads the chat starts nothing.
                         let mut sub = pty.subscribe(&session_id);
                         let exists = app.state::<Arc<Store>>().has_session(&session_id);
-                        let plan = attach_plan(exists, sub.is_some(), read);
-                        if plan == AttachPlan::Read {
+                        let plan = attach_plan(exists, sub.is_some(), read, device.is_some());
+                        if matches!(plan, AttachPlan::Wake | AttachPlan::WakeAndRead) {
+                            wake_session(&app, &session_id);
+                        }
+                        if matches!(plan, AttachPlan::Read | AttachPlan::WakeAndRead) {
                             sub = Some(no_stream());
                         }
                         if plan == AttachPlan::Wake {
-                            wake_session(&app, &session_id);
                             for _ in 0..25 {
                                 std::thread::sleep(Duration::from_millis(200));
                                 sub = pty.subscribe(&session_id);
@@ -5506,9 +5515,12 @@ b"
 
     #[test]
     fn attach_with_read_starts_nothing_and_sends_the_history() {
-        assert_eq!(attach_plan(true, false, true), AttachPlan::Read);
-        assert_eq!(attach_plan(true, true, true), AttachPlan::Stream);
-        assert_eq!(attach_plan(false, false, true), AttachPlan::NoSession);
+        assert_eq!(attach_plan(true, false, true, false), AttachPlan::Read);
+        assert_eq!(attach_plan(true, true, true, false), AttachPlan::Stream);
+        assert_eq!(
+            attach_plan(false, false, true, false),
+            AttachPlan::NoSession
+        );
         // there is nothing to stream, and asking for more of it is not an error
         let (id, rx) = no_stream();
         assert_eq!(id, NO_STREAM);
@@ -5517,9 +5529,9 @@ b"
 
     #[test]
     fn attach_without_read_wakes_as_before() {
-        assert_eq!(attach_plan(true, false, false), AttachPlan::Wake);
-        assert_eq!(attach_plan(false, false, false), AttachPlan::Wake);
-        assert_eq!(attach_plan(true, true, false), AttachPlan::Stream);
+        assert_eq!(attach_plan(true, false, false, false), AttachPlan::Wake);
+        assert_eq!(attach_plan(false, false, false, false), AttachPlan::Wake);
+        assert_eq!(attach_plan(true, true, false, false), AttachPlan::Stream);
         let m = parse_client_msg(r#"{"type":"attach","session_id":"a"}"#).unwrap();
         assert_eq!(
             m,
@@ -5527,6 +5539,22 @@ b"
                 session_id: "a".into(),
                 read: false
             }
+        );
+    }
+
+    /// Start, pressed on the phone: the chat stays open while the session comes up, however
+    /// long that takes, and the phone's other messages are not held up by it.
+    #[test]
+    fn a_phone_that_starts_a_session_keeps_its_chat() {
+        assert_eq!(
+            attach_plan(true, false, false, true),
+            AttachPlan::WakeAndRead
+        );
+        assert_eq!(attach_plan(true, true, false, true), AttachPlan::Stream);
+        assert_eq!(attach_plan(true, false, true, true), AttachPlan::Read);
+        assert_eq!(
+            attach_plan(false, false, false, true),
+            AttachPlan::NoSession
         );
     }
 
