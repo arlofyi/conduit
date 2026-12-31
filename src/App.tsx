@@ -1207,8 +1207,16 @@ export default function App() {
   }, []);
 
   // A message from the phone for a session that has to be started first (phone_delivery.rs).
-  // Rust asks the main window only, and waits for this answer.
+  // Rust asks the main window only, and waits for this answer; it asks nothing before the
+  // window has said it is listening, with its sessions loaded.
+  const canDeliver = useStore((s) => s.windowProfile.isMain && s.stateLoaded);
   useEffect(() => {
+    const say = (ready: boolean) =>
+      invoke("phone_deliver_ready", { ready }).catch((e) => reportError("rejection", e, "phone:ready"));
+    if (!canDeliver) {
+      void say(false);
+      return;
+    }
     const un = listen<DeliverRequest>("phone-deliver", ({ payload }) => {
       if (!useStore.getState().windowProfile.isMain) return;
       void deliver(payload, deliverDeps).then(({ ok, onlyStarted, message }) =>
@@ -1217,10 +1225,12 @@ export default function App() {
         ),
       );
     });
+    void un.then(() => say(true));
     return () => {
+      void say(false);
       void un.then((f) => f());
     };
-  }, []);
+  }, [canDeliver]);
 
   // An agent proposed a change to a note (memory spec D3): nothing is written until the person
   // accepts it under What changed. Main window only, as for the write toast below.

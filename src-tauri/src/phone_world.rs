@@ -13,12 +13,29 @@ use crate::store::Store;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// The event the main window starts a session on.
 pub const DELIVER_EVENT: &str = "phone-deliver";
+
+/// Whether the main window is listening for [`DELIVER_EVENT`] with its sessions loaded. An
+/// event sent before that is heard by nobody, and a phone reconnects sooner than a window
+/// draws: after an update the first waiting message was lost there every time.
+#[derive(Default)]
+pub struct WindowListens(AtomicBool);
+
+impl WindowListens {
+    pub fn set(&self, listens: bool) {
+        self.0.store(listens, Ordering::SeqCst);
+    }
+
+    fn now(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 /// What one session's person has said, kept while a message there is open.
 const SAID_MAX: usize = 500;
 
@@ -46,6 +63,24 @@ pub struct AppWorld {
 
 fn is_person(item: &Value) -> bool {
     item["kind"] == "bubble" && item["role"] == "user"
+}
+
+/// Keep to the conversation the session is in now.
+fn follow(
+    conversation: &mut String,
+    path: &mut Option<PathBuf>,
+    cursor: &mut TailCursor,
+    now: &str,
+    find: impl Fn(&str) -> Option<PathBuf>,
+) {
+    if now != conversation.as_str() {
+        *conversation = now.to_string();
+        *path = None;
+    }
+    if path.is_none() {
+        *path = find(now);
+        *cursor = TailCursor::default();
+    }
 }
 
 impl AppWorld {
@@ -93,6 +128,11 @@ impl AppWorld {
             AgentId::Antigravity => Record::Agy(AgyTail::new(session)),
             _ => Record::Closed,
         }
+    }
+
+    /// The window that starts sessions is there, and listening.
+    fn window(&self) -> bool {
+        self.app.get_webview_window("main").is_some() && self.app.state::<WindowListens>().now()
     }
 
     /// Something in Conduit is holding a question or a permission of this session.
@@ -146,12 +186,15 @@ impl World for AppWorld {
             exists,
             private: crate::bridge_view::session_is_private(&projects, session),
             process: self.pty.has(session),
-            loading: life.loading,
+            // a terminal tmux has not taken over yet cannot be typed into either
+            loading: life
+                .loading
+                .or_else(|| (!self.pty.listening(session)).then_some(Duration::ZERO)),
             ended: life.ended,
             asking: asking || self.held_for_an_answer(session),
             consent: !crate::spawn_start_reasons(&self.store, session).is_empty(),
             person_typing: !self.pty.machine_wait(session).is_zero(),
-            window: self.app.get_webview_window("main").is_some(),
+            window: self.window(),
             forced: false,
         }
     }
@@ -209,14 +252,9 @@ impl World for AppWorld {
                 said,
             } => {
                 let now = self.store.claude_conversation_id(session);
-                if path.is_none() || now != *conversation {
-                    let found = self.transcript(session, &now);
-                    if found.is_some() && found != *path {
-                        *path = found;
-                        *cursor = TailCursor::default();
-                    }
-                    *conversation = now;
-                }
+                follow(conversation, path, cursor, &now, |c| {
+                    self.transcript(session, c)
+                });
                 if let Some(p) = path {
                     let new = crate::bridge_view::read_new_lines(p, cursor)
                         .into_iter()
@@ -260,7 +298,7 @@ impl World for AppWorld {
             .into_iter()
             .find(|p| p.sessions.iter().any(|s| s.id == ask.session_id));
         let Some(project) = project else { return false };
-        self.app.get_webview_window("main").is_some()
+        self.window()
             && self
                 .app
                 .emit_to(
@@ -329,5 +367,30 @@ impl World for AppWorld {
 
     fn chat_send(&self, chat: &str, text: &str) -> Result<(), String> {
         crate::root_chat::send_turn(&self.app, chat, text, None, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// After a `/clear` (or a crash) the new conversation has no file until something is said
+    /// in it. The old file must not be read in its place for good.
+    #[test]
+    fn a_new_conversation_is_followed_even_before_its_file_exists() {
+        let old = PathBuf::from("/t/old.jsonl");
+        let new = PathBuf::from("/t/new.jsonl");
+        let mut conversation = "old".to_string();
+        let mut path = Some(old.clone());
+        let mut cursor = TailCursor::default();
+        follow(&mut conversation, &mut path, &mut cursor, "old", |_| None);
+        assert_eq!(path, Some(old));
+        follow(&mut conversation, &mut path, &mut cursor, "new", |_| None);
+        assert_eq!((conversation.as_str(), path.clone()), ("new", None));
+        follow(&mut conversation, &mut path, &mut cursor, "new", |c| {
+            assert_eq!(c, "new");
+            Some(new.clone())
+        });
+        assert_eq!(path, Some(new));
     }
 }

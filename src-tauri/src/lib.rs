@@ -3596,6 +3596,20 @@ fn phone_delivered(
     fleet.notify_changed();
 }
 
+/// The main window has its sessions and hears `phone-deliver` (or no longer does).
+#[tauri::command]
+fn phone_deliver_ready(
+    ready: bool,
+    window: tauri::Window,
+    listens: State<phone_world::WindowListens>,
+    fleet: State<Arc<fleet::FleetState>>,
+) {
+    if window.label() == "main" {
+        listens.set(ready);
+        fleet.notify_changed();
+    }
+}
+
 /// The reasons a private session asks before it starts, for the window's question.
 #[tauri::command(async)]
 fn session_start_reasons(
@@ -4861,6 +4875,7 @@ pub fn run() {
 
     builder
         .manage(Arc::new(PtyManager::new()))
+        .manage(phone_world::WindowListens::default())
         .manage(Arc::new(agents_host::AgentsHost::new()))
         .manage(crate::ide_host::IdeHost::new())
         .manage(Arc::new(Store::new()))
@@ -4956,6 +4971,7 @@ pub fn run() {
                     // The main window serves plugin tools: once it is gone, what it
                     // registered is stale and every waiting call fails at once.
                     if label == "main" {
+                        app.state::<phone_world::WindowListens>().set(false);
                         app.state::<Arc<plugin_mcp::Tools>>().clear_all();
                     }
                     // The programs this window's plugins started die with it. Off this
@@ -5428,6 +5444,7 @@ pub fn run() {
             remove_stray_nul_files,
             busy_sessions,
             phone_viewing,
+            phone_deliver_ready,
             jobs_list,
             job_output,
             job_kill,
