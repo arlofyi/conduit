@@ -87,6 +87,30 @@ export function chatKeyOf(m: Pick<OutMsg, "target" | "sessionId">): string {
   return m.sessionId ? sessionKey(m.sessionId) : `new:${m.target.projectId}`;
 }
 
+/** The new-session form has one draft, whichever project is picked in it. */
+export const NEW_DRAFT = "new";
+/** The box a message goes back to when he takes it back to change. */
+export const draftKeyOf = (m: Pick<OutMsg, "target" | "sessionId">): string => (m.target.t === "new" ? NEW_DRAFT : chatKeyOf(m));
+
+/** How long the new-session form waits before it goes back to the list, which shows the rest. */
+const START_WAIT_MS = 12_000;
+
+/** What the form does after Start. `leave`: the list shows it as waiting to start. */
+export function newSessionStep(
+  m: OutMsg | undefined,
+  o: { link: "off" | "asking" | "on" | "old"; waitedMs: number },
+): { do: "wait" } | { do: "leave" } | { do: "open"; sessionId: string } | { do: "back"; reason: string } {
+  if (!m) return { do: "leave" };
+  if (m.sessionId) return { do: "open", sessionId: m.sessionId };
+  if (m.state === "failed") return { do: "back", reason: m.reason ?? "Your computer could not start it." };
+  const going = (o.link === "on" || o.link === "asking") && m.state !== "held" && m.state !== "unsure";
+  return { do: going && o.waitedMs < START_WAIT_MS ? "wait" : "leave" };
+}
+
+/** What a session that is still to be started is called in the list. */
+export const newSessionTitle = (m: OutMsg): string =>
+  (m.target.t === "new" && m.target.name.trim()) || m.text.trim().split("\n")[0].slice(0, 60) || "New session";
+
 export const bySeq = (a: OutMsg, b: OutMsg): number => a.seq - b.seq;
 
 /** Not on the computer yet, as far as this phone knows. */

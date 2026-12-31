@@ -1,5 +1,6 @@
 import type { ClientMsg, WireMessageState } from "../bridge/protocol";
-import type { OutMsg, OutTarget } from "./outbox";
+import type { ChatItem } from "../data/types";
+import { draftKeyOf, mergeOutbox, NEW_DRAFT, newSessionStep, type OutMsg, type OutTarget } from "./outbox";
 import { OutboxStore, type OutboxFs } from "./outboxStore";
 import { ACK_MS, OutboxSync, RETRY_MS, type SyncDeps, type Uploaded } from "./outboxSync";
 
@@ -135,6 +136,79 @@ function pair(disk = memory()) {
 
 beforeEach(() => jest.useFakeTimers());
 afterEach(() => jest.useRealTimers());
+
+const fresh: OutTarget = { t: "new", projectId: "p", agent: "claude", name: "Login", account: "" };
+
+describe("new sessions and the general chat", () => {
+  it("a new session written offline waits, and then opens its chat", async () => {
+    const p = pair();
+    const r = await p.type("fix the login", fresh);
+    if (!r.ok) throw new Error("not saved");
+    // nothing is started and nothing opens: it is listed as waiting
+    expect(newSessionStep(p.all()[0], { link: p.sync.link, waitedMs: 0 })).toEqual({ do: "leave" });
+    await p.on();
+    expect(p.pc.got.get(r.id)!.frame).toMatchObject({ projectId: "p", agent: "claude", name: "Login", text: "fix the login" });
+    expect(newSessionStep(p.all()[0], { link: p.sync.link, waitedMs: 0 })).toEqual({ do: "wait" });
+    p.pc.got.get(r.id)!.state = "typing";
+    p.pc.got.get(r.id)!.more = { sessionId: "s9" };
+    p.sync.states(p.pc.take({ type: "messagesknown", ids: [r.id] }));
+    expect(newSessionStep(p.all()[0], { link: p.sync.link, waitedMs: 0 })).toEqual({ do: "open", sessionId: "s9" });
+    expect(p.all()[0].sessionId).toBe("s9");
+  });
+
+  it("a repeat opens the session already made", async () => {
+    const p = pair();
+    await p.on();
+    p.link.loseReply = true;
+    const r = await p.type("fix the login", fresh);
+    if (!r.ok) throw new Error("not saved");
+    p.pc.got.get(r.id)!.state = "with"; // made, and working on it, while the phone heard nothing
+    p.pc.got.get(r.id)!.more = { sessionId: "s9" };
+    await p.off();
+    p.link.loseReply = false;
+    await p.on();
+    expect(p.sent.filter((f) => f.type === "message")).toHaveLength(1);
+    expect(p.pc.order).toHaveLength(1);
+    expect(newSessionStep(p.all()[0], { link: p.sync.link, waitedMs: 0 })).toEqual({ do: "open", sessionId: "s9" });
+  });
+
+  it("the form does not wait for ever, and hands the words back when the computer refuses", () => {
+    const m: OutMsg = { v: 1, id: "1", seq: 1, target: fresh, text: "x", files: [], state: "computer", sentAt: 0 };
+    const on = { link: "on" as const, waitedMs: 0 };
+    expect(newSessionStep(m, { ...on, waitedMs: 12_000 })).toEqual({ do: "leave" });
+    expect(newSessionStep({ ...m, state: "held", reason: "limit" }, on)).toEqual({ do: "leave" });
+    expect(newSessionStep({ ...m, state: "unsure" }, on)).toEqual({ do: "leave" });
+    expect(newSessionStep(undefined, on)).toEqual({ do: "leave" });
+    expect(newSessionStep({ ...m, state: "failed", reason: "That project is gone." }, on)).toEqual({ do: "back", reason: "That project is gone." });
+  });
+
+  it("a new session's words come back to the form, whichever project it was for", () => {
+    const m: OutMsg = { v: 1, id: "1", seq: 1, target: fresh, text: "x", files: [], state: "waiting", sentAt: 0 };
+    expect(draftKeyOf(m)).toBe(NEW_DRAFT);
+    expect(draftKeyOf({ ...m, target: session("a") })).toBe("s:a");
+  });
+
+  it("a general chat keeps its order across a running turn", async () => {
+    const p = pair();
+    const chat: OutTarget = { t: "chat", id: "c" };
+    await p.on();
+    await p.type("first", chat);
+    await p.type("second", chat);
+    expect(p.pc.texts()).toEqual(["first", "second"]);
+    const say = (i: number, state: string, more = {}) => {
+      p.pc.got.get(p.pc.order[i])!.state = state;
+      p.pc.got.get(p.pc.order[i])!.more = more;
+      p.sync.states(p.pc.take({ type: "messagesknown", ids: p.pc.order }));
+    };
+    const running: ChatItem[] = [{ kind: "bubble", id: "u0", role: "user", text: "earlier" }, { kind: "bubble", id: "r0", role: "assistant", text: "working on it" }];
+    const shown = (feed: ChatItem[]) => mergeOutbox(feed, p.all(), { live: true, now: Date.now() }).feed.map((i) => (i.kind === "bubble" ? i.text : i.kind));
+    say(0, "held", { reason: "turn" });
+    expect(shown(running)).toEqual(["earlier", "working on it", "first", "second"]);
+    // its turn begins: the chat has it, and the next one is still behind it
+    say(0, "with");
+    expect(shown([...running, { kind: "bubble", id: "u1", role: "user", text: "first" }])).toEqual(["earlier", "working on it", "first", "second"]);
+  });
+});
 
 describe("sending", () => {
   it("five messages written offline to two chats all arrive, once, in order", async () => {

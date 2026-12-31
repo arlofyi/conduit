@@ -49,7 +49,8 @@ export function ChatMarkIcon({ kind }: { kind: ChatMark["kind"] }) {
   return <Icon name={bad ? "exclamationmark" : "clock"} size={15} color={bad ? p.red : p.textMid} />;
 }
 
-export function MessageState({ m, line, info }: { m: OutMsg; line: StateLine; info: OutInfo }) {
+export function MessageState({ m, line, info, left = false }: { m: OutMsg; line: StateLine; info: OutInfo; /** in a list, not under a bubble */ left?: boolean }) {
+  const side = left ? "flex-start" : "flex-end";
   const { palette: p } = useTheme();
   const [open, setOpen] = useState(false);
   if (!line.words) return null;
@@ -69,7 +70,7 @@ export function MessageState({ m, line, info }: { m: OutMsg; line: StateLine; in
     ]);
   };
   return (
-    <View style={{ alignItems: "flex-end", marginTop: 3 }}>
+    <View style={{ alignItems: side, marginTop: 3 }}>
       <Pressable
         onPress={() => setOpen((o) => !o)}
         disabled={!more}
@@ -80,14 +81,14 @@ export function MessageState({ m, line, info }: { m: OutMsg; line: StateLine; in
       >
         <Text
           accessibilityLiveRegion="polite"
-          style={{ textAlign: "right", fontSize: TYPE.footnote, lineHeight: 18, color: m.state === "failed" ? p.red : p.textMid }}
+          style={{ textAlign: left ? "left" : "right", fontSize: TYPE.footnote, lineHeight: 18, color: m.state === "failed" ? p.red : p.textMid }}
         >
           {line.words}
           {more ? <Text style={{ color: p.accent, fontWeight: "600" }}>{open ? "  Close" : "  Options"}</Text> : null}
         </Text>
       </Pressable>
       {line.problem || (more && open) ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8, marginTop: 6 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: side, gap: 8, marginTop: 6 }}>
           {line.actions.map((act) => (
             <Pressable
               key={act}

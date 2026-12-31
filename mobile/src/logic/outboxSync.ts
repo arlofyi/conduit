@@ -163,14 +163,14 @@ export class OutboxSync {
 
   // ---- sending ----
 
-  async add(m: NewOut): Promise<{ ok: true } | { ok: false; error: string }> {
+  async add(m: NewOut): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
     if (m.target.t === "session" && this.d.store.isPrivate(this.d.mac, m.target.id)) return { ok: false, error: PRIVATE };
     const r = await this.d.store.add(this.d.mac, m);
     if (!r.ok) return r;
     this.d.changed();
     if (this.state === "old") this.hand(r.msg);
     else this.pump();
-    return { ok: true };
+    return { ok: true, id: r.msg.id };
   }
 
   private pump(): void {

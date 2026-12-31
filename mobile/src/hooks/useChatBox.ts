@@ -25,8 +25,9 @@ export interface ChatBox {
   attachments: readonly Attachment[];
   onAttach: (source: AttachSource) => Promise<void>;
   removeAttachment: (id: string) => void;
-  /** save what is in the box as a message; true once it is saved and the box is empty */
-  send: (target: OutTarget, after?: string) => Promise<boolean>;
+  /** save what is in the box as a message: its id once it is saved and the box is empty, else
+   * null. `bare`: it may be empty (a new session with no first message) */
+  send: (target: OutTarget, after?: string, bare?: boolean) => Promise<string | null>;
 }
 
 /** `key`: the chat's (`chatKeyOf`), or the new-session form's. */
@@ -76,9 +77,9 @@ export function useChatBox(key: string, secret = false): ChatBox {
   const removeAttachment = useCallback((id: string) => setAttachments((l) => l.filter((a) => a.id !== id)), []);
 
   const send = useCallback(
-    async (target: OutTarget, after?: string) => {
+    async (target: OutTarget, after?: string, bare = false) => {
       const b = box.current;
-      if (b.busy || !canSendWith(b.draft, b.attachments)) return false;
+      if (b.busy || !(bare || canSendWith(b.draft, b.attachments))) return null;
       b.busy = true;
       try {
         const files = b.attachments.filter((a) => a.state === "ready").map((a) => ({ name: a.name, kind: a.kind, uri: a.uri }));
@@ -86,14 +87,14 @@ export function useChatBox(key: string, secret = false): ChatBox {
         const r = await queue(target, text, files, after);
         if (!r.ok) {
           Alert.alert("Not sent", `${r.error} Your message is still in the box.`);
-          return false;
+          return null;
         }
         // A key pressed while it was being saved is the start of the next message.
         const rest = box.current.draft === text ? "" : box.current.draft;
         setText(rest);
         save(key, rest, secret);
         setAttachments([]);
-        return true;
+        return r.id;
       } finally {
         box.current.busy = false;
       }

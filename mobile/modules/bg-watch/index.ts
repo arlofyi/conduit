@@ -78,6 +78,9 @@ interface BgWatchNative {
   /** the background services' own diagnostics log (cache/conduit-logs/native.log, shared by
    * bg-watch and port-mirror, oldest first, redacted at write); optional so an older build without it still type-checks */
   readNativeLog?(): string;
+  /** one silent notification that messages cannot go while the app is closed; false = not shown */
+  showWaiting?(text: string): boolean;
+  hideWaiting?(): boolean;
   /** the folder those logs live in */
   nativeLogDir?(): string;
   clearNativeLog?(): boolean;

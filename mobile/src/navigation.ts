@@ -27,7 +27,8 @@ export type RootStackParamList = {
   Connect: undefined;
   Pair: undefined;
   /** "+" on Chats: start a session */
-  NewChat: undefined;
+  /** set when a session that was waiting to start is taken back to change */
+  NewChat: { projectId?: string; agent?: string; title?: string } | undefined;
   /** "…" on Chats: profile + Switch computer */
   ChatsMenu: undefined;
   /** the ONE session sheet (the chat header's title tap and its preferences button): details,

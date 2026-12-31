@@ -3,6 +3,7 @@ import { Alert, BackHandler, FlatList, Platform, Pressable, RefreshControl, Scro
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useIsFocused } from "@react-navigation/native";
 import { ChatMarkIcon } from "../components/MessageState";
+import { WaitingSessions } from "../components/WaitingSessions";
 import { useOutbox } from "../bridge/OutboxProvider";
 import { useLive, useUsagePolling } from "../bridge/LiveProvider";
 import { useIsSplit, useSplitCurrent } from "../components/SplitFrame";
@@ -206,7 +207,7 @@ export function ChatsScreen({ navigation }: ChatsProps) {
           symbol="plus"
           primary
           label="New session"
-          disabled={!ready || !view || view.projects.length === 0}
+          disabled={!view || view.projects.length === 0}
           onPress={() => navigation.navigate("NewChat")}
         />
       </View>
@@ -266,7 +267,13 @@ export function ChatsScreen({ navigation }: ChatsProps) {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} enabled={ready} tintColor={p.accent} colors={[p.accent]} />
         }
         ListHeaderComponent={
-          chips.length > 1 ? <ChipBar chips={chips} active={activeFilter} onPick={setFilter} /> : null
+          <>
+            {chips.length > 1 ? <ChipBar chips={chips} active={activeFilter} onPick={setFilter} /> : null}
+            <WaitingSessions
+              inset={GUTTER + 2}
+              onEdit={(m) => m.target.t === "new" && navigation.navigate("NewChat", { projectId: m.target.projectId, agent: m.target.agent, title: m.target.name })}
+            />
+          </>
         }
         ListEmptyComponent={
           <View style={{ paddingVertical: 48, paddingHorizontal: 32, alignItems: "center" }}>

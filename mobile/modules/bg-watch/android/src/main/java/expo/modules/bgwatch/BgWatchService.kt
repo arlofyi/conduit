@@ -463,6 +463,35 @@ class BgWatchService : Service() {
     private const val ONGOING_ID = 0x4257
 
     private const val TEST_TAG = "bgtest"
+    // not under TAG_PREFIX: starting or stopping the watcher must leave it alone
+    private const val WAITING_TAG = "bgwaiting"
+    // its own request code: the same launch intent under a session's would replace that one's target
+    private const val WAITING_REQUEST = 0x5754
+
+    /** "2 messages waiting to send", with no sound: he has just put the phone away. */
+    fun postWaiting(ctx: Context, text: String): Boolean {
+      val nm = ctx.getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+      AlertChannels.ensure(nm)
+      val open = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.let {
+        PendingIntent.getActivity(ctx, WAITING_REQUEST, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+      }
+      val n = NotificationCompat.Builder(ctx, AlertChannels.STATUS)
+        .setSmallIcon(android.R.drawable.stat_notify_chat)
+        .setContentTitle(text)
+        .setContentText("They go when you open Conduit with a connection.")
+        .setSilent(true)
+        .setAutoCancel(true)
+        .setContentIntent(open)
+        .build()
+      return runCatching { nm.notify(WAITING_TAG, ITEM_ID, n) }
+        .onFailure { NativeLog.warn("bgwatch", "waiting.failed", it) }
+        .isSuccess
+    }
+
+    fun cancelWaiting(ctx: Context) {
+      val nm = ctx.getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+      runCatching { nm.cancel(WAITING_TAG, ITEM_ID) }
+    }
 
     /** The Settings test: a real alert on the "needs you" channel. Replaced, so it sounds each time. */
     fun postTest(ctx: Context): Boolean {

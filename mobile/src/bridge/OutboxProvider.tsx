@@ -4,10 +4,11 @@
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Alert, AppState } from "react-native";
+import { BgWatch } from "../../modules/bg-watch";
 import { diag } from "../data/diagnostics";
 import { outboxStore, savedFile } from "../data/outboxFs";
 import { privateSessionIds } from "../logic/offlineCache";
-import { chatKeyOf, isWaiting, type OutMsg, type OutTarget } from "../logic/outbox";
+import { chatKeyOf, draftKeyOf, isWaiting, waitingText, type OutMsg, type OutTarget } from "../logic/outbox";
 import { OutboxSync, type OutAct, type OutLink } from "../logic/outboxSync";
 import { useLive } from "./LiveProvider";
 import { rootChatSendMsg, spawnMsg } from "./protocol";
@@ -24,8 +25,9 @@ export interface OutboxValue {
   link: OutLink;
   /** save a message and send it when it can go. Only `ok` means the box may be cleared.
    * `after`: the newest time in the chat, for a computer that cannot confirm */
-  send: (target: OutTarget, text: string, files?: PickedFile[], after?: string) => Promise<{ ok: true } | { ok: false; error: string }>;
-  act: (id: string, act: OutAct) => void;
+  send: (target: OutTarget, text: string, files?: PickedFile[], after?: string) => Promise<{ ok: true; id: string } | { ok: false; error: string }>;
+  /** false: it could not be done, and he has been told why */
+  act: (id: string, act: OutAct) => boolean;
   messagesFor: (key: string) => readonly OutMsg[];
   /** every message not settled yet, in order */
   all: readonly OutMsg[];
@@ -72,7 +74,7 @@ export function OutboxProvider({ children }: { children: React.ReactNode }) {
       },
       toBox: (m) => {
         // Into the draft, not a screen: the computer may let go of it after he has left the chat.
-        const key = chatKeyOf(m);
+        const key = draftKeyOf(m);
         const typed = outboxStore.draft(mac, key);
         outboxStore.setDraft(mac, key, typed.trim() ? `${m.text}\n\n${typed}` : m.text);
         const files = m.files.map((f) => ({ name: f.name, kind: f.kind, uri: outboxStore.uriOf(mac, f) }));
@@ -109,11 +111,6 @@ export function OutboxProvider({ children }: { children: React.ReactNode }) {
     };
   }, [sync, mac, link]);
 
-  // What he typed is on disk before the system can close the app.
-  useEffect(() => {
-    const sub = AppState.addEventListener("change", (s) => s !== "active" && outboxStore.flushDrafts());
-    return () => sub.remove();
-  }, []);
 
   useEffect(() => {
     if (!sync || !view) return;
@@ -130,6 +127,22 @@ export function OutboxProvider({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sync, version, loadedMac]);
 
+  // Leaving the app: what he typed is on disk before the system can close it, and messages that
+  // cannot go while it is closed say so, once and without a sound (Android).
+  const waiting = all.filter(isWaiting).length;
+  const waitingRef = useRef(waiting);
+  waitingRef.current = waiting;
+  useEffect(() => {
+    BgWatch?.hideWaiting?.();
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") BgWatch?.hideWaiting?.();
+      else outboxStore.flushDrafts();
+      const text = waitingText(waitingRef.current);
+      if (s === "background" && text) BgWatch?.showWaiting?.(text);
+    });
+    return () => sub.remove();
+  }, []);
+
   const send = useCallback<OutboxValue["send"]>(
     async (target, text, files = [], after) => {
       if (!sync) return { ok: false, error: "Pair with a computer first." };
@@ -144,6 +157,7 @@ export function OutboxProvider({ children }: { children: React.ReactNode }) {
     (id, a) => {
       const why = sync?.act(id, a) ?? null;
       if (why) Alert.alert("Couldn't do that yet", why);
+      return why === null;
     },
     [sync],
   );
@@ -162,8 +176,8 @@ export function OutboxProvider({ children }: { children: React.ReactNode }) {
   const loaded = mac !== null && loadedMac === mac;
 
   const value = useMemo<OutboxValue>(
-    () => ({ loaded, link: linkState, send, act, messagesFor, all, waiting: all.filter(isWaiting).length, settle, draft, setDraft, returned, takeReturned }),
-    [loaded, linkState, send, act, messagesFor, all, settle, draft, setDraft, returned, takeReturned],
+    () => ({ loaded, link: linkState, send, act, messagesFor, all, waiting, settle, draft, setDraft, returned, takeReturned }),
+    [loaded, linkState, send, act, messagesFor, all, waiting, settle, draft, setDraft, returned, takeReturned],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

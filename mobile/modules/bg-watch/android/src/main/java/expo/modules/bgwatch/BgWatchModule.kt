@@ -149,6 +149,16 @@ class BgWatchModule : Module() {
       BgWatchService.postTest(context)
     }
 
+    // Messages written on the phone go only while the app is open (bridge/OutboxProvider.tsx).
+    Function("showWaiting") { text: String ->
+      if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return@Function false
+      BgWatchService.postWaiting(context, text)
+    }
+    Function("hideWaiting") {
+      BgWatchService.cancelWaiting(context)
+      true
+    }
+
     // One alert kind's own page, where its sound and vibration are set.
     Function("openAlertSettings") { kind: String ->
       val page = if (Build.VERSION.SDK_INT >= 26) {
