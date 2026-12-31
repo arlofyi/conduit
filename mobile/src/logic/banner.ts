@@ -15,6 +15,10 @@
  * WHEN it happened (`finishAt`); the banner is raised once the session has stayed quiet for
  * FINISH_SETTLE_MS (`dueBanners`, called on a timer), and running or asking again in between
  * cancels it. The background watcher (watch.ts / WatchRules.kt) follows the same rule.
+ *
+ * A computer that sends `ended` (turn_end.rs) decides this itself, because it also knows whether
+ * something the turn started is still running, and it is awake when the phone is not. The
+ * phone's own clock is then not used at all.
  */
 import type { WireProjectsView, WireViewProject, WireViewSession } from "../bridge/protocol";
 import type { Prefs } from "../data/prefs";
@@ -37,6 +41,8 @@ export interface Signal {
   live?: boolean;
   /** when it left `running` for a quiet state not yet announced as finished (ms) */
   finishAt?: number;
+  /** the computer's own word on whether the turn has ended; absent = it does not say (older) */
+  ended?: "done" | "background" | null;
 }
 
 export type Signals = Record<string, Signal>;
@@ -83,6 +89,7 @@ export function signalOf(s: WireViewSession): Signal {
     stopped: s.stopped,
     failed: s.failed ?? null,
     live: s.running && !s.stopped,
+    ...(s.ended === undefined ? {} : { ended: s.ended }),
   };
 }
 
@@ -114,13 +121,24 @@ export function nextSignal(prev: Signal | undefined, sig: Signal, now: number): 
   if (sig.running !== undefined) out.running = sig.running;
   if (sig.stopped !== undefined) out.stopped = sig.stopped;
   if (sig.failed !== undefined) out.failed = sig.failed;
+  if (sig.ended !== undefined) out.ended = sig.ended;
   if (finishAt !== undefined && quiet(sig)) out.finishAt = finishAt;
   return out;
 }
 
-/** A settling finish that has now been quiet long enough. */
+/** A settling finish that is now news: the computer says the turn has ended or, from a computer
+ * that does not say, it has been quiet long enough. */
 export const settled = (s: Signal | undefined, now: number): s is Signal =>
-  !!s && s.finishAt !== undefined && quiet(s) && now - s.finishAt >= FINISH_SETTLE_MS;
+  !!s && s.finishAt !== undefined && quiet(s) && (s.ended === undefined ? now - s.finishAt >= FINISH_SETTLE_MS : s.ended !== null);
+
+/** "Finished: All 42 tests pass." -- a finished turn in words. Kept identical to WatchRules.kt. */
+export function finishedText(ended: Signal["ended"], last: string | null): string {
+  if (ended === "background") return "Finished its turn. Something it started is still running.";
+  const t = (last ?? "").replace(/\s+/g, " ").trim();
+  if (!t) return "Finished";
+  return `Finished: ${t.length > FINISHED_MAX ? `${t.slice(0, FINISHED_MAX - 1).trimEnd()}…` : t}`;
+}
+const FINISHED_MAX = 140;
 
 /** The same signal with its settling finish dropped (announced, or cancelled). */
 export function withoutFinish(s: Signal): Signal {
@@ -195,7 +213,7 @@ function bannerFor(p: WireViewProject, s: WireViewSession, kind: BannerKind): Ba
   else if (kind === "permission") text = "Needs your input";
   else if (kind === "failed") text = failedText(s.failed);
   else if (kind === "stopped") text = "Stopped";
-  else text = "Finished";
+  else text = finishedText(s.ended, s.lastMessage?.role === "assistant" ? s.lastMessage.text : null);
   seq += 1;
   return {
     id: `${s.id}#${seq}`,
@@ -283,6 +301,8 @@ export function bannerFromStatus(
   const prev = signals[sessionId];
   if (!prev || !view) return { signals, banner: null };
   const raw: Signal = { ...withoutFinish(prev), needs: status === "needsInput" ? (prev.needs ?? "permission") : null, status };
+  // A status frame carries no `ended`; what the last view said was about the turn before this.
+  if (raw.ended !== undefined) raw.ended = null;
   const next = nextSignal(prev, raw, now);
   const updated = { ...signals, [sessionId]: next };
   const kind = transition(prev, next);

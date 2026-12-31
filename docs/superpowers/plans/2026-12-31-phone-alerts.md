@@ -49,9 +49,9 @@ pub(crate) fn busy_among(ids: Vec<String>, ..) -> Vec<String>  // lib.rs, body o
 ```
 Frame: each session gains `"ended": null | "done" | "background"`.
 
-- [ ] Tests in `turn_end.rs`: `a_quiet_turn_is_done_after_twenty_seconds`, `running_or_asking_is_never_ended`, `a_turn_with_something_running_is_announced_after_two_minutes`, `a_new_turn_forgets_the_old_answer`, `busy_is_asked_only_about_undecided_quiet_turns`, `the_generation_moves_only_when_an_answer_changes`, `a_session_that_is_gone_is_forgotten`. In `bridge_view.rs`: `ended` in the key list, `ended_is_sent_and_a_private_session_never_says_background`.
-- [ ] Run them red, implement, run green: `cargo test --manifest-path src-tauri/Cargo.toml turn_end bridge_view`.
-- [ ] Wire: a 5 s thread that does nothing unless `wanted`; the socket loop calls `touch` and sets `want_projects` when `generation` moved.
+- [x] Tests in `turn_end.rs`: `a_quiet_turn_is_done_after_twenty_seconds`, `running_or_asking_is_never_ended`, `a_turn_with_something_running_is_announced_after_two_minutes`, `a_new_turn_forgets_the_old_answer`, `busy_is_asked_only_about_undecided_quiet_turns`, `the_generation_moves_only_when_an_answer_changes`, `a_session_that_is_gone_is_forgotten`. In `bridge_view.rs`: `ended` in the key list, `ended_is_sent_and_a_private_session_never_says_background`.
+- [x] Run them red, implement, run green: `cargo test --manifest-path src-tauri/Cargo.toml turn_end bridge_view`.
+- [x] Wire: a 5 s thread that does nothing unless `wanted`; the socket loop calls `touch` and sets `want_projects` when `generation` moved.
 - [ ] Commit `feat(bridge): tell the phone when a turn has really ended`.
 
 ### Task 2: The phone's rules follow it (TypeScript and Kotlin)
@@ -60,8 +60,8 @@ Frame: each session gains `"ended": null | "done" | "background"`.
 
 **Produces:** `Signal.ended?: "done" | "background" | null` (absent: older computer); `WatchSession.ended`, `WatchSession.last: string | null` (the agent's own last words); `WatchChannel` gains `"failed"`; `WatchNotification.quiet: boolean`; `finishedText(ended, last)`; `statusLine(s: WatchState): string`.
 
-- [ ] Mirrored tests: `the_computers_word_ends_the_wait`, `no_wake_is_needed_while_the_computer_decides`, `without_the_computers_word_the_phone_times_it`, `a_second_piece_of_work_is_announced_again`, `a_finish_says_what_the_agent_said`, `a_finish_with_something_still_running_says_so`, `an_item_the_app_had_shown_is_posted_quietly`, `a_failure_has_its_own_channel`, `the_status_line_says_what_is_going_on`.
-- [ ] Red, implement both sides, green: `npx jest src/logic` and the `kotlin-rules` job's commands.
+- [x] Mirrored tests: `the_computers_word_ends_the_wait`, `no_wake_is_needed_while_the_computer_decides`, `without_the_computers_word_the_phone_times_it`, `a_second_piece_of_work_is_announced_again`, `a_finish_says_what_the_agent_said`, `a_finish_with_something_still_running_says_so`, `an_item_the_app_had_shown_is_posted_quietly`, `a_failure_has_its_own_channel`, `the_status_line_says_what_is_going_on`.
+- [x] Red, implement both sides, green: `npx jest src/logic` and the `kotlin-rules` job's commands.
 - [ ] Commit `feat(mobile): finished alerts follow the computer and say what was said`.
 
 ### Task 3: Alerts that sound and vibrate
@@ -70,8 +70,8 @@ Frame: each session gains `"ended": null | "done" | "background"`.
 
 **Produces:** channels `alert_needs_you`, `alert_failed`, `alert_finished`, `alert_status` (old `agent_needs_you`, `agent_finished`, `agent_finished_alert`, `agent_status` deleted); module functions `alertHealth()`, `testAlert(): boolean`, `openAlertSettings(channel: string): boolean`.
 
-- [ ] Implement; the ongoing notification shows `statusLine` and is re-posted only when its text changes.
-- [ ] Verify on an Android emulator: before the change `dumpsys notification` shows `mVibrationEnabled=false`; after it, true for the three alert channels, and a test alert is recorded as having buzzed and beeped.
+- [x] Implement; the ongoing notification shows `statusLine` and is re-posted only when its text changes.
+- [x] Verify on an Android emulator: before the change `dumpsys notification` shows `mVibrationEnabled=false`; after it, true for the three alert channels, and a test alert is recorded as having buzzed and beeped.
 - [ ] Commit `fix(mobile): alerts sound and vibrate`.
 
 ### Task 4: Finished is on
@@ -80,7 +80,7 @@ Frame: each session gains `"ended": null | "done" | "background"`.
 
 **Produces:** `Prefs.alertsVersion: number` (2), `DEFAULT_PREFS.notifyFinished === true`.
 
-- [ ] Tests: `a_phone_set_up_before_gets_finished_once`, `switching_it_off_afterwards_is_kept`, the default. Red, implement, green. Commit with Task 5.
+- [x] Tests: `a_phone_set_up_before_gets_finished_once`, `switching_it_off_afterwards_is_kept`, the default. Red, implement, green. Commit with Task 5.
 
 ### Task 5: Settings and in-app buzz
 
@@ -88,9 +88,9 @@ Frame: each session gains `"ended": null | "done" | "background"`.
 
 **Produces:** `alertProblem(h: AlertHealth | null): { title; subtitle; channel: string | null } | null`, `buzzFor(kind: BannerKind, ringer): number[] | null`.
 
-- [ ] Tests: `silent_mode_is_named_first`, `do_not_disturb_is_named`, `a_channel_that_is_off_or_muted_is_named_with_its_page`, `nothing_wrong_is_null`, `silent_never_buzzes`, `a_question_buzzes_twice_a_finish_once`.
-- [ ] Red, implement, green, `npx tsc --noEmit`.
-- [ ] Changelog bullets, `mobile/README.md` and the "background notifications" section of `CLAUDE.md`.
+- [x] Tests: `silent_mode_is_named_first`, `do_not_disturb_is_named`, `a_channel_that_is_off_or_muted_is_named_with_its_page`, `nothing_wrong_is_null`, `silent_never_buzzes`, `a_question_buzzes_twice_a_finish_once`.
+- [x] Red, implement, green, `npx tsc --noEmit`.
+- [x] Changelog bullets, `mobile/README.md` and the "background notifications" section of `CLAUDE.md`.
 - [ ] Commit `feat(mobile): a test alert, and a line that says why the phone is quiet`.
 
 ### Task 6: Whole check

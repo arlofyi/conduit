@@ -4,6 +4,8 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- the short buzz of an in-app banner (an alert's own vibration is Android's) -->
+  <uses-permission android:name="android.permission.VIBRATE" />
 
   <application>
     <service

@@ -18,10 +18,12 @@ one that is always there says "You'll be notified when one needs you". Causes, f
 | 5 | A question the app had already shown is never posted once the app is put away, answered or not. | `watch.ts` `silent` | Confirmed |
 | 6 | In the app, a banner is silent and gone after 5 s. | `Banner.tsx` | Confirmed |
 | 7 | The permanent notification says nothing about the agents. | `ongoingNotification` | Confirmed |
+| 8 | Every alert is posted together with a silent group header. Android's "notification cooldown" (15 and later) counts both: the second of two alerts within 10 s was muted, and one within a minute plays at 30%. | `BgWatchService.render` | Measured on an Android 16 emulator: in 3 of 3 runs of the old code the alert 3.5 s after another did not sound |
 
-**Sound is not explained by the code.** The channels are high importance and keep Android's
-default sound, so stock Android plays one. The phone's own per-channel settings, silent mode or Do
-Not Disturb can each turn it off. The app cannot override those; it can read them and say so.
+**Sound is only partly explained by the code.** Cause 8 silences the second of two close alerts.
+A single alert on the old code did sound on the emulator, so if the owner's phone is silent for
+those too, the phone's own settings are doing it: a muted channel, silent mode or Do Not Disturb.
+The app cannot override those; it can read them and say so.
 
 ## What it does after this
 
@@ -36,6 +38,8 @@ Not Disturb can each turn it off. The app cannot override those; it can read the
   fixed wording, and the lock screen keeps its content-free version.
 - **"A session finishes" is on by default**, and is switched on once for phones already set up.
   Switching it off afterwards is kept.
+- **Two alerts close together both sound.** What makes no sound itself (the group header, the
+  permanent notification) waits until 10 s after the last alert.
 - **A question left unanswered when you put the phone away stays in the notification list**,
   posted without sound because you have seen it.
 - **In the app, a banner also vibrates** (never when the phone is on silent, never for the chat
@@ -57,6 +61,10 @@ Not Disturb can each turn it off. The app cannot override those; it can read the
   through Google and needs a server. Against how Conduit works (own network, no server).
 
 ## Limits
+
+- Android itself plays alerts that come within a minute of each other at 30%, and mutes the third
+  within 10 s. That is its "Notification cooldown" setting; an app cannot switch it off (it could
+  only claim to be an alarm, which would also break through Do Not Disturb).
 
 - If the phone's maker stops the app in the background, nothing arrives. The existing battery
   row in Settings covers this; it cannot be fixed from the app.

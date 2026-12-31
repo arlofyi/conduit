@@ -140,6 +140,27 @@ class BgWatchModule : Module() {
       )
     }
 
+    // What the phone will do with an alert right now (logic/alertHealth.ts words it).
+    Function("alertHealth") { AlertChannels.health(context) }
+
+    // Settings -> "Send a test alert": the same channel and sound a real question uses.
+    Function("testAlert") {
+      if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return@Function false
+      BgWatchService.postTest(context)
+    }
+
+    // One alert kind's own page, where its sound and vibration are set.
+    Function("openAlertSettings") { kind: String ->
+      val page = if (Build.VERSION.SDK_INT >= 26) {
+        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+          .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+          .putExtra(Settings.EXTRA_CHANNEL_ID, AlertChannels.idOf(kind))
+      } else {
+        null
+      }
+      openSettings(page, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+    }
+
     Function("openNotificationSettings") {
       val notif = if (Build.VERSION.SDK_INT >= 26) {
         Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)

@@ -65,10 +65,10 @@ never shows its question on the phone. A Deny after the terminal already said Ye
 the tool, and the card says so. Logic: `src/logic/pending.ts` (tested); cards:
 `src/components/PendingCards.tsx`.
 
-**Notifications.** In the foreground the app shows in-app banners. On Android a light
+**Notifications.** In the foreground the app shows in-app banners (with a short buzz). On Android a light
 foreground service (`modules/bg-watch`) keeps one connection open while the app is in the
 background or the screen is off, and posts system notifications when a session needs you,
-finishes (after 20 s of quiet), fails or is stopped, when a general chat replies, and optionally
+finishes (the computer says when its turn is really over), fails or is stopped, when a general chat replies, and optionally
 when the computer has been unreachable for 10 minutes. Its rules are a Kotlin port of
 `src/logic/watch.ts`; change one, change the other (both have tests). While that service
 is connected it counts as a phone, so questions wait for an answer from the phone rather

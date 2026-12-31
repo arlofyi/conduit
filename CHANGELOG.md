@@ -5,6 +5,22 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+- **Fixed — phone alerts sound and vibrate (Android).** Alerts never asked the phone to vibrate,
+  and when two came close together Android silenced the second. "Agent needs you", "Agent
+  failed" and "Agent finished" are now three kinds of alert, each with its own sound and
+  vibration in Android's settings. If you had changed how the old ones sound, set it again.
+- **Changed — the phone tells you when an agent finishes, without being asked to.** "A session
+  finishes" is on by default, and is switched on once for phones already set up. Your computer
+  now decides when an agent is finished: its turn is over and no command or helper it started is
+  still running. If something keeps running (a dev server), you are told after two minutes, and
+  the alert says so. The alert shows the agent's last words.
+- **Added — "Send a test alert" in the phone's Settings,** and a line that says why the phone
+  would stay quiet: silent mode, Do Not Disturb, or a kind of alert that is muted.
+- **Changed — the phone's permanent notification says what your agents are doing** ("2 working ·
+  1 needs you") instead of promising to notify you.
+- **Changed — a question you left unanswered stays in the phone's notifications** when you put
+  the app away, without a second sound. A banner inside the app now also vibrates.
+
 ## 0.64.1 — 2026-12-28
 
 - **Fixed — sessions that would not start with many projects.** With around 40 projects or

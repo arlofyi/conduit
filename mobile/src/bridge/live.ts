@@ -190,6 +190,8 @@ function sessionOf(v: unknown): WireViewSession | null {
     usageKey: str(s.usageKey),
     // the last turn ended on an error (Claude's StopFailure); only present when it did
     ...(str(s.failed) ? { failed: str(s.failed) } : {}),
+    // kept absent when an older desktop omits it: the phone then times a finish itself
+    ...(s.ended === undefined ? {} : { ended: s.ended === "done" || s.ended === "background" ? s.ended : null }),
     // accounts (2026-11-05); an older desktop omits them
     ...(str(s.accountRef) ? { accountRef: str(s.accountRef) } : {}),
     ...(str(s.accountLabel) ? { accountLabel: str(s.accountLabel) } : {}),

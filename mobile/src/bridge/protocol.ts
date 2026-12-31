@@ -118,6 +118,10 @@ export interface WireViewSession {
   /** the last turn ended on an error: its kind ("rate_limit", ...; "error" for a private
    * session); null when the last turn did not fail */
   failed?: string | null;
+  // ---- the turn's end, decided by the computer (turn_end.rs); absent from older desktops ----
+  /** "done": the turn ended, it stayed quiet and nothing it started is running. "background":
+   * the turn ended a while ago and something it started still is. null: not ended (yet). */
+  ended?: "done" | "background" | null;
   // ---- accounts (2026-11-05); absent from older desktops ----
   /** the session's own account pin (an opaque ref); null = following the default */
   accountRef?: string | null;

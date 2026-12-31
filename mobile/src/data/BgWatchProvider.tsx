@@ -13,7 +13,7 @@
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, PermissionsAndroid, Platform } from "react-native";
-import { BgWatch, type WatchStatus } from "../../modules/bg-watch";
+import { BgWatch, type AlertHealth, type WatchStatus } from "../../modules/bg-watch";
 import { setBackgroundHandover, useLive } from "../bridge/LiveProvider";
 import {
   anyNotify,
@@ -40,6 +40,13 @@ export interface BgWatchValue {
    * will no longer ask); resolves with whether notifications are allowed now */
   requestNotifications: () => Promise<boolean>;
   openBatterySettings: () => void;
+  /** what the phone will really do with an alert (null: iPhone, or an older native build);
+   * read again each time the app comes to the front */
+  alertHealth: AlertHealth | null;
+  /** post a real alert, to hear and feel it; false when it could not be posted */
+  testAlert: () => boolean;
+  /** Android's page for one kind of alert (`AlertHealth.channels[].kind`) */
+  openAlertSettings: (kind: string) => void;
   /** the user pressed Stop on the watcher's notification: it stays off on the next background
    * until a Notify switch is changed (in memory; a fresh app start watches again) */
   stoppedByUser: boolean;
@@ -60,6 +67,7 @@ export function BgWatchProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<WatchStatus>(() => native?.status() ?? IDLE);
   const [notificationsAllowed, setNotificationsAllowed] = useState(() => native?.notificationsEnabled() ?? false);
   const [batteryRestricted, setBatteryRestricted] = useState(() => native?.batteryRestricted() ?? false);
+  const [alertHealth, setAlertHealth] = useState<AlertHealth | null>(() => native?.alertHealth?.() ?? null);
   const [openTarget, setOpenTarget] = useState<WatchTarget | null>(null);
   // Only the notification's Stop reports reason "stopped" (our own stop leaves it null).
   const [stoppedByUser, setStoppedByUser] = useState(() => {
@@ -77,6 +85,7 @@ export function BgWatchProvider({ children }: { children: React.ReactNode }) {
     if (!native) return;
     setNotificationsAllowed(native.notificationsEnabled());
     setBatteryRestricted(native.batteryRestricted());
+    setAlertHealth(native.alertHealth?.() ?? null);
   }, [native]);
 
   const takeTarget = useCallback(() => {
@@ -266,6 +275,16 @@ export function BgWatchProvider({ children }: { children: React.ReactNode }) {
   const openBatterySettings = useCallback(() => {
     native?.openBatterySettings();
   }, [native]);
+  const testAlert = useCallback((): boolean => {
+    refreshPlatform(); // silent mode may have changed while the app was open
+    return native?.testAlert?.() ?? false;
+  }, [native, refreshPlatform]);
+  const openAlertSettings = useCallback(
+    (kind: string) => {
+      native?.openAlertSettings?.(kind);
+    },
+    [native],
+  );
   const consumeOpenTarget = useCallback(() => setOpenTarget(null), []);
   const resumeWatching = useCallback(() => setStoppedByUser(false), []);
 
@@ -276,12 +295,15 @@ export function BgWatchProvider({ children }: { children: React.ReactNode }) {
       batteryRestricted,
       requestNotifications,
       openBatterySettings,
+      alertHealth,
+      testAlert,
+      openAlertSettings,
       stoppedByUser,
       resumeWatching,
       openTarget,
       consumeOpenTarget,
     }),
-    [native, notificationsAllowed, batteryRestricted, requestNotifications, openBatterySettings, stoppedByUser, resumeWatching, openTarget, consumeOpenTarget],
+    [native, notificationsAllowed, batteryRestricted, requestNotifications, openBatterySettings, alertHealth, testAlert, openAlertSettings, stoppedByUser, resumeWatching, openTarget, consumeOpenTarget],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -2092,9 +2092,18 @@ system notifications. iOS has in-app banners only.
   `banner.ts` it uses). jest (`watch.test.ts`) and JUnit (`WatchRulesTest.kt`) mirror each other
   case for case; change one side, change both tests. The TS state machine runs only in tests --
   the Kotlin is what ships -- which is why the JUnit suite exists.
-- **"Finished" settles.** A running -> done/idle flip only starts `FINISH_SETTLE_MS` (20 s); it
-  becomes a notification if the session stays quiet, and running/needs/failed/stopped or a held
-  item cancels it. A turn flips many times: the 3 s done-holdoff, an agy permission menu (agy's
+- **The computer decides when a turn is finished** (`turn_end.rs`, the session field `ended`:
+  null | `done` | `background`), because it is awake, knows what is still running
+  (`busy_among`, shared with idle auto-stop) and its frame is what wakes the phone. Quiet for
+  `SETTLE_MS` (20 s), nothing held, nothing it started still running; after `BACKGROUND_MS`
+  (2 min) it is told anyway as `background`, or a dev server left running would hide it for
+  ever. The look runs on its own thread, every 5 s, only while a socket has asked for the list
+  and only about undecided quiet turns; a changed answer re-sends the list. A private session
+  never says `background`.
+- **"Finished" settles on the phone only for an older computer** (a frame with no `ended`; absent
+  and null are different). A running -> done/idle flip then only starts `FINISH_SETTLE_MS`
+  (20 s); it becomes a notification if the session stays quiet, and
+  running/needs/failed/stopped or a held item cancels it. A turn flips many times: the 3 s done-holdoff, an agy permission menu (agy's
   `agent_state` reads as `idle`, not `needsInput`), a compaction, a background-task wake. Posting
   on the first flip notified once per tool step. In-app banners use the same rule.
 - **Failed** comes from Claude's `StopFailure` hook (verb `stopfailure`): `fleet.rs` sets `done`
@@ -2103,8 +2112,16 @@ system notifications. iOS has in-app banners only.
   either -- don't invent one.
 - **Stopped** and **computer unreachable** (10 min, shown only while a VPN is up, so turning
   Tailscale off on purpose never triggers it) are off by default and post on `agent_status`.
-- **Channel importance is fixed at creation**, so changing it needs a NEW channel id (that is
-  why finished alerts are `agent_finished_alert`). Notifications group per computer with a
+- **A channel's importance, sound and vibration are fixed at creation**, so changing any of them
+  needs a NEW id with the old one in `AlertChannels.RETIRED`. Vibration must be asked for:
+  Android's default for a channel is none, and until 0.65 every alert was still because of it.
+- **Silent posts keep `COOLDOWN_GAP_MS` clear of the last alert** (`silentPostWait`). Android's
+  notification cooldown counts every post of the app, silent ones too: the group summary posted
+  beside each alert muted the second of two alerts 3.5 s apart (measured, Android 16). So the
+  summary and the permanent notification wait; never post anything else beside an alert.
+- **A held item the app had already shown is posted `quiet`** (listed, no sound), not skipped.
+- `alertHealth()` reads what the system will really do (muted channel, silent mode, Do Not
+  Disturb); `logic/alertHealth.ts` words it for Settings. Notifications group per computer with a
   silent summary; lock-screen versions are content-free; private sessions use fixed wording.
 - **The watcher counts as a phone** (it is in `live`), so questions keep waiting for the phone
   while it runs. Its ongoing notification's Stop pauses it (in memory) until a Notify switch changes, the user resumes it in Settings, or the app restarts.
