@@ -61,7 +61,7 @@ FORM: Ruled developer-tool canon, pinned by the brief.
 <section class="band hero">
   <div class="wrap">
     <div class="page-hero">
-      <h1>Changelog. <span>93 releases so far.</span></h1>
+      <h1>Changelog. <span>94 releases so far.</span></h1>
       <p class="hero-sub">Generated from the <a class="link" href="https://github.com/arlofyi/conduit/blob/main/CHANGELOG.md">CHANGELOG</a> in the repository, newest first. A version marks an installer someone can run.</p>
       <div class="log-filter" role="group" aria-label="Show">
         <button type="button" class="chip-btn" data-filter="" aria-pressed="true">Everything</button>
@@ -75,6 +75,28 @@ FORM: Ruled developer-tool canon, pinned by the brief.
 
 <section class="band">
   <div class="wrap log" id="log">
+<article class="log-rel" id="v0.65.0">
+<header><a href="#v0.65.0" class="v">0.65.0</a><time datetime="2026-12-31">31 Dec 2026</time></header>
+<ul>
+<li data-kind="changed"><span class="kind">Changed</span><p><b>a message sent from the phone is never lost.</b> It is saved on the phone the moment you press Send, and goes to your computer when it can be reached, once, in the order you sent them. That holds if the network drops, the app is closed or Conduit restarts. Files go the same way.</p></li>
+<li data-kind="added"><span class="kind">Added</span><p><b>you can see how far each message got:</b> on this phone, on your computer, waiting for something (and for what), or with the agent. If Conduit cannot tell whether one arrived it says so and lets you choose, instead of sending it twice.</p></li>
+<li data-kind="added"><span class="kind">Added</span><p><b>write while you are offline.</b> Messages, new sessions and general chats wait on the phone and say "Will send when connected". What you were typing is kept too, per chat.</p></li>
+<li data-kind="added"><span class="kind">Added</span><p><b>copy part of a chat message.</b> Hold a message, then "Select text".</p></li>
+<li data-kind="added"><span class="kind">Added</span><p><b>a bar for an approval you cannot see.</b> When a permission or a question is waiting further down the chat, "Show" takes you to it.</p></li>
+<li data-kind="fixed"><span class="kind">Fixed</span><p><b>a message sent while Claude was working now shows in the phone's chat.</b> Claude keeps those in another form, which Conduit did not read.</p></li>
+<li data-kind="fixed"><span class="kind">Fixed</span><p><b>a crashed agent is not given the session's first message again.</b> Conduit brought the agent back by running its start command once more, first message included (macOS and Linux).</p></li>
+<li data-kind="fixed"><span class="kind">Fixed</span><p><b>text typed for you just after Conduit restarts is sent.</b> Its Enter could arrive as a new line, and the text joined the next message. This also held for a Conductor's messages.</p></li>
+<li data-kind="fixed"><span class="kind">Fixed</span><p><b>a first message that starts with a dash, or is one word, starts the session.</b> Claude's command line read "mcp" or "update" as one of its own commands and ran that instead.</p></li>
+<li data-kind="fixed"><span class="kind">Fixed</span><p><b>closing a shell that had already ended closes only that one.</b> With several shells beside a session, it could close another (macOS and Linux).</p></li>
+<li data-kind="fixed"><span class="kind">Fixed</span><p><b>Escape closes Settings and "Review last turn" when a terminal had the keyboard.</b> It went to the agent behind them, where it can interrupt a turn, and so did anything you typed.</p></li>
+<li data-kind="changed"><span class="kind">Changed</span><p><b>an idle session you have open on the phone is not stopped.</b> Opening a stopped session on the phone shows its chat without starting it.</p></li>
+<li data-kind="fixed"><span class="kind">Fixed</span><p><b>phone alerts sound and vibrate (Android).</b> Alerts never asked the phone to vibrate. "Agent needs you", "Agent failed" and "Agent finished" are now three kinds of alert, each with its own sound and vibration in Android's settings. If you had changed how the old ones sound, set it again.</p></li>
+<li data-kind="changed"><span class="kind">Changed</span><p><b>the phone tells you when an agent finishes, without being asked to.</b> "A session finishes" is on by default, and is switched on once for phones already set up. Your computer now decides when an agent is finished: its turn is over and no command or helper it started is still running. If something keeps running (a dev server), you are told after two minutes, and the alert says so. The alert shows the agent's last words.</p></li>
+<li data-kind="added"><span class="kind">Added</span><p><b>"Send a test alert" in the phone's Settings,</b> and a line that says why the phone would stay quiet: silent mode, Do Not Disturb, or a kind of alert that is muted.</p></li>
+<li data-kind="changed"><span class="kind">Changed</span><p><b>the phone's permanent notification says what your agents are doing</b> ("2 working · 1 needs you") instead of promising to notify you.</p></li>
+<li data-kind="changed"><span class="kind">Changed</span><p><b>a question you left unanswered stays in the phone's notifications</b> when you put the app away, without a second sound. A banner inside the app now also vibrates.</p></li>
+</ul>
+</article>
 <article class="log-rel" id="v0.64.1">
 <header><a href="#v0.64.1" class="v">0.64.1</a><time datetime="2026-12-28">28 Dec 2026</time></header>
 <ul>
