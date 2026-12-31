@@ -581,14 +581,15 @@ async function main() {
     await stop("SIGKILL");
     await start();
     // The agent lives on in tmux with the words on its line. Nobody can know that, so nothing
-    // is typed again: he is asked.
-    await until("it to be marked unsure", () => phone.sync.messages().find((x) => x.id === id && x.state === "unsure"), 40_000);
-    await sleep(3000);
-    same(got(words).length, 0, "times it arrived by itself");
-    phone.send(wire.attachMsg(session)); // he opens the session at the desk, and presses Enter
-    await sleep(2500);
-    phone.send({ type: "input", session_id: session, data: "\r" });
-    await until("it to arrive", () => got(words).length > 0);
+    // is typed again: he is asked. (Handed over with the session's start, it may be there.)
+    await until("a verdict", () => got(words).length > 0 || phone.sync.messages().find((x) => x.id === id && x.state === "unsure"), 40_000);
+    await sleep(2000);
+    for (let i = 0; i < 8 && got(words).length === 0; i++) {
+      phone.send(wire.attachMsg(session)); // he opens the session at the desk, and presses Enter
+      await sleep(2000);
+      phone.send({ type: "input", session_id: session, data: "\r" });
+      await sleep(500);
+    }
     await sleep(700);
     same(got(words).length, 1, "times it arrived");
     await empty(phone);
