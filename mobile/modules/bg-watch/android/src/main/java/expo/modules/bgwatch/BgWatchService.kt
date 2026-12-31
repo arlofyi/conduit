@@ -40,9 +40,6 @@ class BgWatchService : Service() {
   private var summarySig: String? = null
   /** what the permanent notification last said */
   private var ongoingSays: Pair<String, String>? = null
-  /** when an alert last sounded (elapsedRealtime ms); see [silentPostWait] */
-  private var lastAlertAt: Long? = null
-  private val silentPosts = Runnable { render() }
   private var netCallback: ConnectivityManager.NetworkCallback? = null
   /** the time-driven re-check (a finish settling, a lost link becoming news): WatchRules.nextWakeAt */
   private val wake = Runnable {
@@ -219,22 +216,12 @@ class BgWatchService : Service() {
     val desired = r.desired(cfg.prefs)
     val group = groupKey(cfg)
     val keep = HashSet<String>()
-    // Silent posts keep clear of alerts, or Android mutes the next one (silentPostWait). When
-    // nothing has just sounded, the summary goes up BEFORE a child posted with it, so the
-    // children never sit ungrouped; else it follows a few seconds later.
-    main.removeCallbacks(silentPosts)
-    val wait = silentPostWait(lastAlertAt, now())
-    if (wait == 0L) {
-      ongoing(cfg)
-      renderSummary(nm, cfg, group, desired)
-    } else {
-      if (desired.isEmpty()) renderSummary(nm, cfg, group, desired) // a cancel: not a post
-      main.postDelayed(silentPosts, wait)
-    }
+    ongoing(cfg)
+    // The summary goes up BEFORE a child posted with it, so the children never sit ungrouped.
+    renderSummary(nm, cfg, group, desired)
     for (n in desired) {
       keep.add(n.key)
       if (posted[n.key] == n.signature) continue
-      if (n.key !in posted && !n.quiet) lastAlertAt = now()
       posted[n.key] = n.signature
       runCatching { nm.notify(TAG_PREFIX + n.key, ITEM_ID, build(n, group)) }
         .onFailure { NativeLog.warn("bgwatch", "notify.failed", it, n.channel) }

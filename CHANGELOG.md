@@ -5,10 +5,10 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
-- **Fixed — phone alerts sound and vibrate (Android).** Alerts never asked the phone to vibrate,
-  and when two came close together Android silenced the second. "Agent needs you", "Agent
-  failed" and "Agent finished" are now three kinds of alert, each with its own sound and
-  vibration in Android's settings. If you had changed how the old ones sound, set it again.
+- **Fixed — phone alerts sound and vibrate (Android).** Alerts never asked the phone to vibrate.
+  "Agent needs you", "Agent failed" and "Agent finished" are now three kinds of alert, each with
+  its own sound and vibration in Android's settings. If you had changed how the old ones sound,
+  set it again.
 - **Changed — the phone tells you when an agent finishes, without being asked to.** "A session
   finishes" is on by default, and is switched on once for phones already set up. Your computer
   now decides when an agent is finished: its turn is over and no command or helper it started is

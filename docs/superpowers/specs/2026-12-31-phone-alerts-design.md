@@ -18,12 +18,13 @@ one that is always there says "You'll be notified when one needs you". Causes, f
 | 5 | A question the app had already shown is never posted once the app is put away, answered or not. | `watch.ts` `silent` | Confirmed |
 | 6 | In the app, a banner is silent and gone after 5 s. | `Banner.tsx` | Confirmed |
 | 7 | The permanent notification says nothing about the agents. | `ongoingNotification` | Confirmed |
-| 8 | Every alert is posted together with a silent group header. Android's "notification cooldown" (15 and later) counts both: the second of two alerts within 10 s was muted, and one within a minute plays at 30%. | `BgWatchService.render` | Measured on an Android 16 emulator: in 3 of 3 runs of the old code the alert 3.5 s after another did not sound |
+| 8 | Android's own "Notification cooldown" (on by default in 15 and later): an alert within a minute of the last one plays at 30%, and one within 10 s after that is muted. | Android, not Conduit | Android 16 emulator: three alerts 3.5 s apart, the later ones muted with the setting on; all three at full strength with it off |
 
-**Sound is only partly explained by the code.** Cause 8 silences the second of two close alerts.
-A single alert on the old code did sound on the emulator, so if the owner's phone is silent for
-those too, the phone's own settings are doing it: a muted channel, silent mode or Do Not Disturb.
-The app cannot override those; it can read them and say so.
+**Sound is not explained by our code.** A single alert on the old code did sound on the emulator.
+Cause 8 silences alerts that come in a burst; if the owner's phone is silent for a single one too,
+its own settings are doing it: a muted channel, silent mode or Do Not Disturb. The app cannot
+override those; it can read them and say so.
+
 
 ## What it does after this
 
@@ -38,8 +39,6 @@ The app cannot override those; it can read them and say so.
   fixed wording, and the lock screen keeps its content-free version.
 - **"A session finishes" is on by default**, and is switched on once for phones already set up.
   Switching it off afterwards is kept.
-- **Two alerts close together both sound.** What makes no sound itself (the group header, the
-  permanent notification) waits until 10 s after the last alert.
 - **A question left unanswered when you put the phone away stays in the notification list**,
   posted without sound because you have seen it.
 - **In the app, a banner also vibrates** (never when the phone is on silent, never for the chat
@@ -62,10 +61,12 @@ The app cannot override those; it can read them and say so.
 
 ## Limits
 
-- Android itself plays alerts that come within a minute of each other at 30%, and mutes the third
-  within 10 s. That is its "Notification cooldown" setting; an app cannot switch it off (it could
-  only claim to be an alarm, which would also break through Do Not Disturb).
-
+- Android's "Notification cooldown" turns down or mutes alerts that come in a burst. An app cannot
+  switch it off (it could only claim to be an alarm, which would also break through Do Not
+  Disturb). The person can: Settings, Notifications, Notification cooldown.
+- **Tried and removed:** holding our silent posts (the group header, the permanent notification)
+  back for 10 s after an alert. Those posts do not count: from the same starting state the result
+  was the same with and without it.
 - If the phone's maker stops the app in the background, nothing arrives. The existing battery
   row in Settings covers this; it cannot be fixed from the app.
 - Someone who had changed the old channels' sound in Android's settings starts fresh, because

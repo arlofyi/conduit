@@ -476,17 +476,6 @@ class WatchRulesTest {
     assertEquals(listOf("done:a"), r.keys())
   }
 
-  // ---- Android's notification cooldown (Android only: not in watch.test.ts) ----
-
-  @Test
-  fun a_silent_post_keeps_clear_of_the_last_alert() {
-    assertEquals(0L, silentPostWait(null, 5L))
-    assertEquals(COOLDOWN_GAP_MS, silentPostWait(1_000L, 1_000L))
-    assertEquals(500L, silentPostWait(1_000L, 1_000L + COOLDOWN_GAP_MS - 500L))
-    assertEquals(0L, silentPostWait(1_000L, 1_000L + COOLDOWN_GAP_MS))
-    assertEquals(0L, silentPostWait(1_000L, 900_000L))
-  }
-
   // ---- what a notification is for ----
 
   @Test

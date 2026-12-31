@@ -2114,11 +2114,11 @@ system notifications. iOS has in-app banners only.
   Tailscale off on purpose never triggers it) are off by default and post on `agent_status`.
 - **A channel's importance, sound and vibration are fixed at creation**, so changing any of them
   needs a NEW id with the old one in `AlertChannels.RETIRED`. Vibration must be asked for:
-  Android's default for a channel is none, and until 0.65 every alert was still because of it.
-- **Silent posts keep `COOLDOWN_GAP_MS` clear of the last alert** (`silentPostWait`). Android's
-  notification cooldown counts every post of the app, silent ones too: the group summary posted
-  beside each alert muted the second of two alerts 3.5 s apart (measured, Android 16). So the
-  summary and the permanent notification wait; never post anything else beside an alert.
+  Android's default for a channel is none, which is why alerts used to be still.
+- **Alerts in a burst are turned down by Android, not by Conduit** ("Notification cooldown", 15
+  and later: 30% within a minute, muted within 10 s after that, and everything for two minutes
+  after a boot). Only posts that sounded count; the silent group summary does not (measured).
+  Its state outlives an uninstall, so a test must start from a settled phone.
 - **A held item the app had already shown is posted `quiet`** (listed, no sound), not skipped.
 - `alertHealth()` reads what the system will really do (muted channel, silent mode, Do Not
   Disturb); `logic/alertHealth.ts` words it for Settings. Notifications group per computer with a

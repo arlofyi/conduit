@@ -118,20 +118,6 @@ internal fun nextSignal(prev: Signal?, sig: Signal, now: Long): Signal {
 internal fun settled(s: Signal?, now: Long): Boolean =
   s?.finishAt != null && quiet(s) && (if (s.decides) s.ended != null else now - s.finishAt >= FINISH_SETTLE_MS)
 
-/**
- * Android's "notification cooldown" (15 and later) counts EVERY post of an app, silent ones
- * included: within 60 s of an alert the next post turns the app's alerts down, and one more
- * within 10 s mutes them (NotificationAttentionHelper, StrategyPerApp; measured on Android 16,
- * where the group summary posted beside each alert was enough to silence the second of two
- * questions 3.5 s apart). So what makes no sound itself (the summary, the permanent
- * notification) waits until this long after the last alert. Not in watch.ts: Android only.
- */
-const val COOLDOWN_GAP_MS = 10_500L
-
-/** How long a silent post still has to wait after an alert at [lastAlertAt]; 0 = post it now. */
-fun silentPostWait(lastAlertAt: Long?, now: Long): Long =
-  if (lastAlertAt == null) 0L else (lastAlertAt + COOLDOWN_GAP_MS - now).coerceIn(0L, COOLDOWN_GAP_MS)
-
 class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Signal>) {
   private var sessions: Map<String, WatchSession>? = null
   private var signals: LinkedHashMap<String, Signal> = LinkedHashMap(initialSignals)
