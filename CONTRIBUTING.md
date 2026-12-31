@@ -26,6 +26,9 @@ cargo test --manifest-path src-tauri/Cargo.toml     # Rust unit tests
 pnpm tauri build --bundles app  # ensure it builds end to end
 ```
 
+On Linux, `scripts/check-other-systems.sh` also type-checks the desktop app for macOS and
+Windows and bundles the phone app for iOS and Android, without a Mac or Visual Studio.
+
 Everything above except the final bundle is also enforced by
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on every pull request, so a red
 check tells you which half broke without opening the log.

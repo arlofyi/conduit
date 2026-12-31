@@ -74,6 +74,11 @@ jobs:
       - name: Tests
         run: npx jest
 
+      # Each system has its own files and its own half of the libraries; the type check sees
+      # neither. The iOS app itself is built by release.yml, which also runs by hand.
+      - name: Bundle for iOS and Android
+        run: npx expo export --platform ios --platform android --output-dir "$RUNNER_TEMP/bundle"
+
   # The background watcher's rules ship as Kotlin (WatchRules.kt is a port of
   # mobile/src/logic/watch.ts, NativeLogRules.kt of diagLog.ts), and their JUnit suites are
   # what keeps the two sides in step. Those four files touch nothing Android -- only
@@ -152,7 +157,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev
+            libayatana-appindicator3-dev librsvg2-dev tmux
+
+      # Tests that need a real tmux skip themselves without one.
+      - name: Install tmux
+        if: runner.os == 'macOS'
+        run: brew install tmux
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable

@@ -59,6 +59,11 @@ This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app c
   or `target_os = "linux"` block, that leg is the only thing that will ever compile or lint
   it. Note `not(windows)` means macOS AND Linux: a macOS-only assumption there (a path under
   `/Applications`, `open`, zsh) is a Linux bug. See "Where Linux lives".
+- **From Linux, `scripts/check-other-systems.sh` answers for the other systems before a push**: it
+  type-checks the desktop app and its tests for macOS and Windows (with stand-in C tools, so
+  nothing is run) and bundles the phone app for iOS and Android. It proves they compile, not
+  that they work: the tests run on real macOS and Windows machines in CI, and the Release
+  workflow, started by hand, builds the iOS app on a Mac and publishes nothing.
 - **Component tests are deliberately absent.** Testing `Terminal.tsx` needs a mounted
   xterm, a PTY, and the Tauri bridge, and a shallow render would assert nothing worth
   maintaining. Verify UI changes with `pnpm exec tsc --noEmit` / `pnpm build` **and by
