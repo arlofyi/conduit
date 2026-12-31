@@ -1,9 +1,10 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { E2E_DATA_DIR } from "../wdio.conf";
+import { runShim } from "./shim";
 
 /**
  * `conduit report`, as the user sees it: a program inside a session reports its own
@@ -35,7 +36,8 @@ const row = (name: string): Promise<{ found: boolean; running: boolean; done: bo
     };
   }, name) as Promise<{ found: boolean; running: boolean; done: boolean; needs: boolean }>;
 
-describe("a program reporting its own status", () => {
+// `conduit.cmd` has no `report` yet and says so (cli_shim.rs).
+(process.platform === "win32" ? describe.skip : describe)("a program reporting its own status", () => {
   let shim: string;
   let reporter: Session;
 
@@ -60,7 +62,7 @@ describe("a program reporting its own status", () => {
     // badge (the app does not badge the session the user is already looking at).
     // The project first, with no agent: opening is safe to wait on and proves the freshly
     // booted app is taking CLI requests before a session is asked for.
-    execFileSync(shim, [project], { env });
+    runShim(shim, [project], env);
     await browser.waitUntil(
       async () =>
         (await browser.execute(() =>
@@ -71,7 +73,7 @@ describe("a program reporting its own status", () => {
       { timeout: 30_000, timeoutMsg: "the project never appeared" },
     );
     for (const name of ["reporter", "in-front"]) {
-      execFileSync(shim, [project, "--agent", "claude", "--name", name], { env });
+      runShim(shim, [project, "--agent", "claude", "--name", name], env);
       await browser.waitUntil(async () => (await row(name)).found, {
         timeout: 30_000,
         timeoutMsg: `session ${name} never appeared`,

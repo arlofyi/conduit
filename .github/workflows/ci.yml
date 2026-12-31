@@ -22,16 +22,17 @@ jobs:
   # should say which half broke without anyone opening the log.
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Version comes from package.json "packageManager" — do not also set `version:`
       # here, action-setup errors on two sources (same note as release.yml).
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install dependencies
@@ -49,17 +50,18 @@ jobs:
         run: pnpm build
 
   # The phone app (mobile/) is its own npm project with its own lockfile, typecheck and
-  # jest suite; nothing above touches it. No Android build here: it costs a full Gradle
-  # + NDK run per push, and the pure logic it would exercise is what jest covers.
+  # jest suite; nothing above touches it. The two apps themselves are built by
+  # phone-build.yml, only for a change under mobile/.
   mobile:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -74,6 +76,11 @@ jobs:
       - name: Tests
         run: npx jest
 
+      # Each system has its own files and its own half of the libraries; the type check sees
+      # neither.
+      - name: Bundle for iOS and Android
+        run: npx expo export --platform ios --platform android --output-dir "$RUNNER_TEMP/bundle"
+
   # The background watcher's rules ship as Kotlin (WatchRules.kt is a port of
   # mobile/src/logic/watch.ts, NativeLogRules.kt of diagLog.ts), and their JUnit suites are
   # what keeps the two sides in step. Those four files touch nothing Android -- only
@@ -81,13 +88,14 @@ jobs:
   # SDK, no expo prebuild, no Gradle. Versions are pinned; the jars come from Maven Central.
   kotlin-rules:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       KOTLIN_VERSION: 2.1.20
       SRC: mobile/modules/bg-watch/android/src
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -137,12 +145,13 @@ jobs:
     # macOS. The hook tests run the generated commands under dash on this leg.
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Tauri's Linux backend links WebKitGTK 4.1 and GTK 3; without the -dev packages
       # the build script's pkg-config probe fails before a line of Conduit compiles.
@@ -152,7 +161,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev
+            libayatana-appindicator3-dev librsvg2-dev tmux
+
+      # Tests that need a real tmux skip themselves without one.
+      - name: Install tmux
+        if: runner.os == 'macOS'
+        run: brew install tmux
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -181,3 +195,8 @@ jobs:
 
       - name: Tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # The app the window tests (e2e.yml) drive. They run after a merge, not on a pull
+      # request, and their Windows build was broken for weeks with nothing here to say so.
+      - name: Window-test build compiles
+        run: cargo check --manifest-path src-tauri/Cargo.toml --features wdio

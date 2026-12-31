@@ -140,6 +140,7 @@ pub fn parse_line(line: &str) -> Vec<Value> {
             }
         }
         "system" => out.extend(crate::transcript_user::parse_system(&v)),
+        "attachment" => out.extend(crate::transcript_user::parse_queued(&v)),
         _ => {}
     }
     // The line's own clock, so a reader can show message times. A field on every item,
@@ -148,6 +149,15 @@ pub fn parse_line(line: &str) -> Vec<Value> {
         for item in out.iter_mut() {
             if let Some(obj) = item.as_object_mut() {
                 obj.insert("at".into(), json!(at));
+            }
+        }
+    }
+    // Which record the person's own words are, so a copy of the message kept elsewhere (the
+    // phone's outbox) can be matched to this one and not to another that reads the same.
+    if let Some(rec) = v.get("uuid").and_then(|u| u.as_str()) {
+        for item in out.iter_mut() {
+            if item["kind"] == "bubble" && item["role"] == "user" {
+                item["rec"] = json!(rec);
             }
         }
     }
@@ -549,6 +559,77 @@ mod tests {
         }
         for k in &kinds {
             assert!(seen.contains(k), "manifest kind {k} never produced");
+        }
+    }
+
+    fn queued(attachment: Value) -> Vec<Value> {
+        parse_line(
+            &json!({ "type": "attachment", "timestamp": "2026-12-31T10:00:00.000Z",
+                     "attachment": attachment })
+            .to_string(),
+        )
+    }
+
+    /// A message sent while Claude is busy is recorded only like this, never as a `user`
+    /// line, so it used to vanish from the chat on the phone and in the rich session view.
+    #[test]
+    fn a_queued_message_from_a_person_is_a_user_bubble() {
+        let items = queued(json!({ "type": "queued_command", "commandMode": "prompt",
+            "prompt": "use postgres", "origin": { "kind": "human" } }));
+        assert_eq!(
+            items,
+            vec![
+                json!({ "kind": "bubble", "role": "user", "text": "use postgres",
+                         "at": "2026-12-31T10:00:00.000Z" })
+            ]
+        );
+        // sent from the phone: a paste, whose wrapper is not the person's text
+        let items = queued(json!({ "type": "queued_command", "commandMode": "prompt",
+            "prompt": "\n\n<pasted_content id=\"a1\">\none\ntwo\n</pasted_content id=\"a1\">",
+            "origin": { "kind": "human" } }));
+        assert_eq!(items[0]["text"], "one\ntwo");
+        // with a picture, the prompt is a list of blocks
+        let items = queued(json!({ "type": "queued_command", "commandMode": "prompt",
+            "prompt": [{ "type": "text", "text": "look" },
+                       { "type": "image", "source": { "media_type": "image/png", "data": "AA" } }],
+            "origin": { "kind": "human" } }));
+        assert_eq!(items[0]["text"], "look");
+        assert_eq!(items[1]["kind"], "image");
+        // older records name no origin
+        let items = queued(json!({ "type": "queued_command", "commandMode": "prompt",
+            "prompt": "and add tests" }));
+        assert_eq!(items[0]["text"], "and add tests");
+    }
+
+    /// Which record a message is: how a phone's own copy finds the one it became.
+    #[test]
+    fn a_persons_bubble_carries_its_record_id() {
+        let l = json!({ "type": "user", "uuid": "u-1", "message": { "content": "hi" } });
+        assert_eq!(parse_line(&l.to_string())[0]["rec"], "u-1");
+        let l = json!({ "type": "attachment", "uuid": "u-2", "attachment": {
+            "type": "queued_command", "commandMode": "prompt", "prompt": "hi" } });
+        assert_eq!(parse_line(&l.to_string())[0]["rec"], "u-2");
+        // the agent's own words need none
+        let l = json!({ "type": "assistant", "uuid": "u-3",
+            "message": { "content": [{ "type": "text", "text": "hi" }] } });
+        assert!(parse_line(&l.to_string())[0].get("rec").is_none());
+    }
+
+    #[test]
+    fn a_queued_message_from_an_agent_or_a_task_is_not_a_user_bubble() {
+        for a in [
+            json!({ "type": "queued_command", "commandMode": "prompt", "prompt": "done",
+                    "origin": { "kind": "peer", "from": "worker" } }),
+            json!({ "type": "queued_command", "commandMode": "task-notification",
+                    "prompt": "<task-notification>x</task-notification>",
+                    "origin": { "kind": "task-notification" } }),
+            json!({ "type": "queued_command", "commandMode": "task-notification",
+                    "prompt": "<task-notification>x</task-notification>" }),
+            json!({ "type": "queued_command", "commandMode": "prompt", "isMeta": true,
+                    "prompt": "injected", "origin": null }),
+            json!({ "type": "todo_reminder", "content": "x" }),
+        ] {
+            assert_eq!(queued(a.clone()), Vec::<Value>::new(), "{a}");
         }
     }
 }

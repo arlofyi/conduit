@@ -94,8 +94,11 @@ mod openrouter_usage;
 mod orchestration_policy;
 mod pairing;
 mod phone_accounts;
+mod phone_delivery;
 mod phone_fs;
+mod phone_inbox;
 mod phone_usage;
+mod phone_world;
 mod plugin_agent;
 mod plugin_app;
 mod plugin_files;
@@ -157,6 +160,7 @@ mod transcript;
 mod transcript_index;
 mod transcript_tail;
 mod transcript_user;
+mod turn_end;
 mod turn_review;
 mod updates;
 mod uploads;
@@ -1438,6 +1442,23 @@ fn busy_sessions(
     store: State<Arc<store::Store>>,
     jobs: State<Arc<jobs::Jobs>>,
 ) -> Vec<String> {
+    busy_among(session_ids, &pty, &store, &jobs)
+}
+
+/// The sessions whose chat is open on a paired phone, which idle auto-stop leaves alone.
+#[tauri::command]
+fn phone_viewing(bridge: State<Arc<bridge::BridgeController>>) -> Vec<String> {
+    bridge.viewing()
+}
+
+/// `busy_sessions` without the command around it: also what decides whether a turn is really
+/// over for the phone (`turn_end`). Reads the process table once per call.
+pub(crate) fn busy_among(
+    session_ids: Vec<String>,
+    pty: &PtyManager,
+    store: &store::Store,
+    jobs: &jobs::Jobs,
+) -> Vec<String> {
     if session_ids.is_empty() {
         return Vec::new();
     }
@@ -1456,7 +1477,7 @@ fn busy_sessions(
                 || pty
                     .session_root_pid(id)
                     .is_some_and(|root| crate::agent_activity::has_background_work(&procs, root))
-                || pty::session_projects_dir(&store, id).is_some_and(|projects| {
+                || pty::session_projects_dir(store, id).is_some_and(|projects| {
                     subagents::has_running_subagent(&projects, &store.claude_conversation_id(id))
                 })
         })
@@ -3355,7 +3376,10 @@ fn provider_keys_set(store: State<Arc<Store>>) -> Vec<crate::agent::AgentId> {
 /// sends and storing two different spellings of the same choice is how they drift.
 /// Why this private session must wait for the person before it starts (memory stage 3):
 /// empty when it may start. The local endpoint counts only where Conduit configures one.
-fn spawn_start_reasons(store: &Arc<Store>, session_id: &str) -> Vec<crate::store::StartReason> {
+pub(crate) fn spawn_start_reasons(
+    store: &Arc<Store>,
+    session_id: &str,
+) -> Vec<crate::store::StartReason> {
     use crate::agent::AgentId;
     let agent = store.session_agent(session_id);
     let local_only = store.is_session_local_only(session_id);
@@ -3552,6 +3576,40 @@ fn sessions_to_deny<'a>(
         .collect()
 }
 
+/// The main window's answer to `phone-deliver`: the message went with the start, the session
+/// is only running now (`only_started`), or neither, and why.
+#[tauri::command(async)]
+fn phone_delivered(
+    key: String,
+    ok: bool,
+    only_started: bool,
+    message: String,
+    worker: State<Arc<phone_delivery::Worker>>,
+    fleet: State<Arc<fleet::FleetState>>,
+) {
+    let answer = match (ok, only_started) {
+        (true, _) => phone_delivery::Answer::Delivered,
+        (_, true) => phone_delivery::Answer::OnlyStarted,
+        _ => phone_delivery::Answer::Failed(message),
+    };
+    worker.answered(&key, answer);
+    fleet.notify_changed();
+}
+
+/// The main window has its sessions and hears `phone-deliver` (or no longer does).
+#[tauri::command]
+fn phone_deliver_ready(
+    ready: bool,
+    window: tauri::Window,
+    listens: State<phone_world::WindowListens>,
+    fleet: State<Arc<fleet::FleetState>>,
+) {
+    if window.label() == "main" {
+        listens.set(ready);
+        fleet.notify_changed();
+    }
+}
+
 /// The reasons a private session asks before it starts, for the window's question.
 #[tauri::command(async)]
 fn session_start_reasons(
@@ -3736,11 +3794,23 @@ fn idle_stop_targets(
 #[tauri::command(async)]
 fn stop_session(
     session_id: String,
+    keep_shells: Option<bool>,
     store: State<Arc<Store>>,
     pty: State<Arc<PtyManager>>,
     fleet: State<Arc<crate::fleet::FleetState>>,
 ) {
-    retire_session(&store, &pty, &fleet, &session_id);
+    let keep = keep_shells.unwrap_or(false);
+    retire_session_with(&store, &pty, &fleet, &session_id, keep);
+}
+
+/// `retire`, never `kill`: the session is coming back, so its scrollback snapshot has to
+/// outlive the teardown. `kill` means destroy and deletes it. `keep_shells`: only the agent is
+/// replaced, and what he runs in the shells beside it is his.
+fn retire_processes(pty: &PtyManager, session_id: &str, keep_shells: bool) {
+    pty.retire(session_id);
+    if !keep_shells {
+        pty.retire_shells(session_id);
+    }
 }
 
 /// What "stop" means, for the sidebar's command above and for an agent's `session_stop`
@@ -3751,10 +3821,17 @@ pub(crate) fn retire_session(
     fleet: &crate::fleet::FleetState,
     session_id: &str,
 ) {
-    // `retire`, never `kill`: the session is coming back, so its scrollback snapshot has to
-    // outlive the teardown. `kill` means destroy and deletes it.
-    pty.retire(session_id);
-    pty.retire_shells(session_id);
+    retire_session_with(store, pty, fleet, session_id, false);
+}
+
+fn retire_session_with(
+    store: &Store,
+    pty: &PtyManager,
+    fleet: &crate::fleet::FleetState,
+    session_id: &str,
+    keep_shells: bool,
+) {
+    retire_processes(pty, session_id, keep_shells);
     // The status mirror is hook-driven; with the agent gone no hook will ever clear a
     // stale "running", which would keep the quit guard warning about a dead process.
     fleet.set_running(session_id, false);
@@ -4817,6 +4894,7 @@ pub fn run() {
 
     builder
         .manage(Arc::new(PtyManager::new()))
+        .manage(phone_world::WindowListens::default())
         .manage(Arc::new(agents_host::AgentsHost::new()))
         .manage(crate::ide_host::IdeHost::new())
         .manage(Arc::new(Store::new()))
@@ -4853,6 +4931,9 @@ pub fn run() {
         .manage(Arc::new(asks::Asks::default()))
         .manage(Arc::new(asks::AskGate::default()))
         .manage(Arc::new(proposals::Proposals::default()))
+        .manage(Arc::new(phone_inbox::Inbox::load(
+            store::data_dir().join("phone-inbox.json"),
+        )))
         .manage(Arc::new(window_registry::WindowRegistry::default()))
         .manage(Arc::new(window_registry::PendingOpens::default()))
         .manage(Arc::new(window_registry::WindowModeFlag::default()))
@@ -4909,6 +4990,7 @@ pub fn run() {
                     // The main window serves plugin tools: once it is gone, what it
                     // registered is stale and every waiting call fails at once.
                     if label == "main" {
+                        app.state::<phone_world::WindowListens>().set(false);
                         app.state::<Arc<plugin_mcp::Tools>>().clear_all();
                     }
                     // The programs this window's plugins started die with it. Off this
@@ -5034,6 +5116,12 @@ pub fn run() {
                     app.state::<Arc<asks::AskGate>>().inner().clone(),
                 );
                 bridge.wire_permissions(app.state::<Arc<broker::Broker>>().inner().clone());
+                // Before `start`: a phone's first frame may be a message.
+                app.manage(phone_delivery::start(
+                    app.state::<Arc<phone_inbox::Inbox>>().inner().clone(),
+                    Arc::new(phone_world::AppWorld::new(app.handle().clone())),
+                    app.state::<Arc<fleet::FleetState>>().inner().clone(),
+                ));
                 bridge.start(app.handle().clone());
             }
             continuity_watch::start(app.handle().clone());
@@ -5343,6 +5431,7 @@ pub fn run() {
             worktree_root,
             stop_session,
             session_start_reasons,
+            phone_delivered,
             session_allow_cloud,
             start_session,
             set_session_keep_running,
@@ -5373,6 +5462,8 @@ pub fn run() {
             set_shell_short_prompt,
             remove_stray_nul_files,
             busy_sessions,
+            phone_viewing,
+            phone_deliver_ready,
             jobs_list,
             job_output,
             job_kill,
@@ -6067,6 +6158,22 @@ mod tests {
     }
     fn id_set(v: &[&str]) -> std::collections::HashSet<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Starting an exited agent again for a phone's message must not end the dev server he
+    /// runs in the shell beside it.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_real_stop_ends_the_shells_too() {
+        let pty = PtyManager::new();
+        for keep in [true, false] {
+            let _a = pty.insert_test_session("s", &["/bin/cat"]);
+            let _b = pty.insert_test_session("s::term", &["/bin/cat"]);
+            retire_processes(&pty, "s", keep);
+            assert!(!pty.wait_process("s", std::time::Duration::ZERO));
+            assert_eq!(pty.wait_process("s::term", std::time::Duration::ZERO), keep);
+        }
+        pty.kill("s::term");
     }
 
     #[test]

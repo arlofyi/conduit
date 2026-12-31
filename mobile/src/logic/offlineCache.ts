@@ -44,6 +44,11 @@ export function privateSessionIds(view: WireProjectsView | null): Set<string> {
   return out;
 }
 
+/** The sessions in a view a phone can open and write to. */
+export function openSessionIds(view: WireProjectsView | null): Set<string> {
+  return new Set((view?.projects ?? []).flatMap((p) => p.sessions.filter((s) => !s.silo).map((s) => s.id)));
+}
+
 /** Whether a session's chat may be stored: it must be in the view AND not private. A session
  * the phone cannot vouch for (no view, not listed) is not stored either. */
 export function mayCacheSession(view: WireProjectsView | null, sessionId: string): boolean {
@@ -346,5 +351,5 @@ export function offlineLine(o: {
 /** A chat opened offline that this phone never saved. */
 export const OFFLINE_NOT_SAVED = "Offline. This chat isn't saved on this phone yet: it will be once you open it while connected.";
 
-/** The hint in a composer that cannot send. */
-export const OFFLINE_COMPOSER_HINT = "Offline · reconnect to send";
+/** The hint in a message box while the computer is out of reach. */
+export const OFFLINE_COMPOSER_HINT = "Will send when connected";

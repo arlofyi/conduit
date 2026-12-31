@@ -19,6 +19,10 @@ data class Signal(
   val failed: String? = null,
   val live: Boolean = false,
   val finishAt: Long? = null,
+  /** the computer says whether a turn has ended ([ended]); false = an older one that does not */
+  val decides: Boolean = false,
+  /** "done" | "background" | null (not ended) */
+  val ended: String? = null,
 )
 
 data class WatchSession(
@@ -34,6 +38,11 @@ data class WatchSession(
   val running: Boolean = false,
   val stopped: Boolean = false,
   val failed: String? = null,
+  /** the agent's own last words (never the person's), for a finish */
+  val last: String? = null,
+  /** as in [Signal] */
+  val decides: Boolean = false,
+  val ended: String? = null,
 )
 
 data class WatchItem(
@@ -52,12 +61,14 @@ data class Target(val sessionId: String, val projectId: String, val name: String
 
 data class WatchNotification(
   val key: String,
-  /** "needs" | "finished" | "status" */
+  /** "needs" | "failed" | "finished" | "status" */
   val channel: String,
   val title: String,
   val subtitle: String?,
   val body: String,
   val target: Target?,
+  /** already seen in the app and still unanswered: listed, without sound or vibration */
+  val quiet: Boolean = false,
 ) {
   val signature: String get() = listOf(channel, title, subtitle, body, target?.sessionId).toString()
 }
@@ -97,12 +108,15 @@ internal fun nextSignal(prev: Signal?, sig: Signal, now: Long): Signal {
   val live = if (sig.running == true && sig.stopped != true) true else if (sig.stopped == true) false else (prev?.live ?: false)
   var finishAt = prev?.finishAt
   if (finishAt == null && transition(prev, sig) == "finished") finishAt = now
-  return Signal(sig.needs, sig.status, sig.running, sig.stopped, sig.failed, live, if (finishAt != null && quiet(sig)) finishAt else null)
+  return Signal(
+    sig.needs, sig.status, sig.running, sig.stopped, sig.failed, live,
+    if (finishAt != null && quiet(sig)) finishAt else null, sig.decides, sig.ended,
+  )
 }
 
-/** banner.ts settled() */
+/** banner.ts settled(): the computer's word, else long enough quiet by this clock */
 internal fun settled(s: Signal?, now: Long): Boolean =
-  s?.finishAt != null && quiet(s) && now - s.finishAt >= FINISH_SETTLE_MS
+  s?.finishAt != null && quiet(s) && (if (s.decides) s.ended != null else now - s.finishAt >= FINISH_SETTLE_MS)
 
 class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Signal>) {
   private var sessions: Map<String, WatchSession>? = null
@@ -148,7 +162,7 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
     for (x in list) {
       nextSessions[x.id] = x
       val prev = signals[x.id]
-      var sig = nextSignal(prev, Signal(x.needs, x.status, x.running, x.stopped, x.failed), now)
+      var sig = nextSignal(prev, Signal(x.needs, x.status, x.running, x.stopped, x.failed, decides = x.decides, ended = x.ended), now)
       if (x.id in withItem) sig = sig.copy(finishAt = null)
       nextSignals[x.id] = sig
       val kind = transition(prev, sig)
@@ -202,7 +216,7 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
     }
     val lost = lostSince
     if (lost == null) {
-      if (sessions != null) for (sig in signals.values) sig.finishAt?.let { take(it + FINISH_SETTLE_MS) }
+      if (sessions != null) for (sig in signals.values) if (!sig.decides) sig.finishAt?.let { take(it + FINISH_SETTLE_MS) }
     } else if (!unreachable) {
       take(lost + UNREACHABLE_MS)
     }
@@ -253,7 +267,6 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
     val withItem = HashSet<String>()
     for (it in items.values) {
       withItem.add(it.sessionId)
-      if (it.silent) continue
       val isAsk = it.kind == "ask"
       if (if (isAsk) !prefs.question else !prefs.permission) continue
       val session = sessions[it.sessionId]
@@ -263,7 +276,7 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
         it.kind == "sudo" -> sudoBody(it.summary)
         else -> permissionBody(it.toolName, it.summary)
       }
-      out.add(made("item:${it.id}", "needs", session, priv, body, PRIVATE_NEEDS))
+      out.add(made("item:${it.id}", "needs", session, priv, body, PRIVATE_NEEDS, it.silent))
     }
     for ((sid, kind) in alerts) {
       if (sid in withItem) continue
@@ -275,7 +288,7 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
     if (prefs.failed) {
       for ((sid, kind) in failed) {
         val session = sessions[sid]
-        out.add(made("failed:$sid", "needs", session, session?.silo == true, failedText(kind), PRIVATE_FAILED))
+        out.add(made("failed:$sid", "failed", session, session?.silo == true, failedText(kind), PRIVATE_FAILED))
       }
     }
     if (prefs.stopped) {
@@ -287,7 +300,7 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
     if (prefs.finished) {
       for (sid in finished) {
         val session = sessions[sid]
-        out.add(made("done:$sid", "finished", session, session?.silo == true, "Finished", PRIVATE_FINISHED))
+        out.add(made("done:$sid", "finished", session, session?.silo == true, finishedText(session?.ended, session?.last), PRIVATE_FINISHED))
       }
     }
     for ((chatId, body) in chatsDone) {
@@ -297,7 +310,7 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
       out.add(
         WatchNotification(
           "chat:$chatId",
-          "finished",
+          if (body == CHAT_FAILED) "failed" else "finished",
           title,
           "Chats",
           body.ifEmpty { CHAT_REPLIED },
@@ -312,6 +325,24 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
     return out
   }
 
+  /** watch.ts statusLine(): what the permanent notification says is going on */
+  fun statusLine(): String {
+    val sessions = this.sessions ?: return "Connecting to your computer"
+    if (lostSince != null) return "Reconnecting to your computer"
+    val asking = items.values.map { it.sessionId }.toHashSet()
+    var working = 0
+    var needs = 0
+    for (x in sessions.values) {
+      if (x.stopped) continue
+      if (x.needs != null || x.id in asking) needs += 1 else if (x.status == "running") working += 1
+    }
+    val parts = listOfNotNull(
+      if (working > 0) "$working working" else null,
+      if (needs > 0) (if (needs == 1) "1 needs you" else "$needs need you") else null,
+    )
+    return parts.joinToString(" · ").ifEmpty { "No agents working" }
+  }
+
   companion object {
     const val APP_TITLE = "Conduit"
     const val PRIVATE_NEEDS = "A private session needs you"
@@ -320,7 +351,17 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
     const val PRIVATE_STOPPED = "A private session stopped"
     const val PUBLIC_NEEDS = "An agent needs you"
     const val PUBLIC_FINISHED = "An agent finished"
+    const val PUBLIC_FAILED = "An agent failed"
     const val PUBLIC_STATUS = "An update from your computer"
+
+    /** What the lock screen shows when the reader hides sensitive content. */
+    fun publicText(channel: String): String = when (channel) {
+      "needs" -> PUBLIC_NEEDS
+      "failed" -> PUBLIC_FAILED
+      "status" -> PUBLIC_STATUS
+      else -> PUBLIC_FINISHED
+    }
+
     const val STOPPED_BODY = "Stopped"
     const val UNREACHABLE_KEY = "unreachable"
     const val UNREACHABLE_BODY = "Can't reach your computer for 10 minutes. Nothing from it will arrive until it's back."
@@ -358,6 +399,16 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
       val k = (kind ?: "").trim()
       val words = FAILED_WORDS[k] ?: if (k.isNotEmpty() && k != "unknown" && k != "error") k.replace('_', ' ') else ""
       return if (words.isNotEmpty()) "Stopped on an error: $words" else "Stopped on an error"
+    }
+
+    private const val FINISHED_MAX = 140
+
+    /** banner.ts finishedText */
+    fun finishedText(ended: String?, last: String?): String {
+      if (ended == "background") return "Finished its turn. Something it started is still running."
+      val t = (last ?: "").replace(Regex("\\s+"), " ").trim()
+      if (t.isEmpty()) return "Finished"
+      return "Finished: " + if (t.length > FINISHED_MAX) t.take(FINISHED_MAX - 1).trimEnd() + "…" else t
     }
 
     /** `rootChats` frame -> id to title. */
@@ -400,9 +451,9 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
       return (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { sudoItemOf(it) } }
     }
 
-    private fun made(key: String, channel: String, session: WatchSession?, isPrivate: Boolean, body: String, privateBody: String): WatchNotification {
-      if (isPrivate) return WatchNotification(key, channel, APP_TITLE, null, privateBody, null)
-      if (session == null) return WatchNotification(key, channel, APP_TITLE, null, body, null)
+    private fun made(key: String, channel: String, session: WatchSession?, isPrivate: Boolean, body: String, privateBody: String, quiet: Boolean = false): WatchNotification {
+      if (isPrivate) return WatchNotification(key, channel, APP_TITLE, null, privateBody, null, quiet)
+      if (session == null) return WatchNotification(key, channel, APP_TITLE, null, body, null, quiet)
       return WatchNotification(
         key,
         channel,
@@ -410,6 +461,7 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
         session.project.ifEmpty { null },
         body,
         Target(session.id, session.projectId, session.name, session.branch),
+        quiet,
       )
     }
 
@@ -433,6 +485,8 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
           val status = s.str("status") ?: "idle"
           val needsObj = s.optJSONObject("needs")
           val needsKind = needsObj?.str("kind")
+          val silo = s.optBoolean("silo", false)
+          val lastSaid = s.optJSONObject("lastMessage")
           // banner.ts signalOf
           val needs = when {
             needsKind == "ask" -> "question"
@@ -446,13 +500,16 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
               project = pname,
               name = s.str("name") ?: "",
               branch = s.str("branch")?.ifEmpty { null },
-              silo = s.optBoolean("silo", false),
+              silo = silo,
               status = status,
               needs = needs,
               needsText = if (needsKind == "ask") needsObj?.str("text") else null,
               running = s.optBoolean("running", false),
               stopped = s.optBoolean("stopped", false),
               failed = s.str("failed")?.ifEmpty { null },
+              last = if (!silo && lastSaid?.str("role") == "assistant") lastSaid.str("text") else null,
+              decides = s.has("ended"),
+              ended = s.str("ended")?.takeIf { it == "done" || it == "background" },
             ),
           )
         }
@@ -497,6 +554,8 @@ class WatchRules(private val seen: Set<String>, initialSignals: Map<String, Sign
             stopped = s.boolOrNull("stopped"),
             failed = s.str("failed")?.ifEmpty { null },
             live = s.optBoolean("live", false),
+            decides = s.has("ended"),
+            ended = s.str("ended"),
           )
           val ago = if (s.has("finishAgoMs") && !s.isNull("finishAgoMs")) s.optLong("finishAgoMs", -1L) else -1L
           signals[k] = if (ago >= 0 && quiet(sig)) sig.copy(finishAt = now - ago) else sig

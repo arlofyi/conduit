@@ -1,4 +1,4 @@
-import { rootChatCreateMsg, rootChatOptionsMsg, rootChatSettingsMsg, rootChatHistoryMsg, rootChatScopeMsg, rootChatSendMsg, rootChatsMsg, rootChatStopMsg, answerMsg, fsAckMsg, fsDownloadMsg, fsResolveMsg, fsListMsg, fsReadMsg, fsWriteMsg, approveMsg, attachMsg, authMsg, discoverMsg, inputMsg, interruptMsg, listMsg, pairMsg, promptInput, type ServerMsg } from "./protocol";
+import { rootChatCreateMsg, rootChatOptionsMsg, rootChatSettingsMsg, rootChatHistoryMsg, rootChatScopeMsg, rootChatSendMsg, rootChatsMsg, rootChatStopMsg, answerMsg, fsAckMsg, fsDownloadMsg, fsResolveMsg, fsListMsg, fsReadMsg, fsWriteMsg, approveMsg, attachMsg, authMsg, discoverMsg, inputMsg, interruptMsg, listMsg, pairMsg, promptInput, viewingMsg, type ServerMsg } from "./protocol";
 
 describe("promptInput", () => {
   it("prompt_enter_falls_outside_the_paste", () => {
@@ -33,6 +33,9 @@ describe("wire spellings", () => {
     expect(discoverMsg()).toEqual({ type: "discover" });
     expect(listMsg()).toEqual({ type: "list" });
     expect(attachMsg("s1")).toEqual({ type: "attach", session_id: "s1" });
+    expect(attachMsg("s1", true)).toEqual({ type: "attach", session_id: "s1", read: true });
+    expect(viewingMsg("s1")).toEqual({ type: "viewing", sessionId: "s1" });
+    expect(viewingMsg(null)).toEqual({ type: "viewing", sessionId: null });
     expect(inputMsg("s1", "hi\r")).toEqual({ type: "input", session_id: "s1", data: "hi\r" });
     expect(interruptMsg("s1")).toEqual({ type: "interrupt", sessionId: "s1" });
     expect(Object.keys(pairMsg({ secret: "s", deviceName: "d", nonce: "n" }))).not.toContain("request");

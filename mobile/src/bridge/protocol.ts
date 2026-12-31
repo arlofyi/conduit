@@ -34,10 +34,28 @@ export interface WireDiff {
 
 /** A transcript-derived chat item (no id on the wire). Kinds mirror src-tauri/src/transcript_item_kinds.json.
  * `at` is the transcript line's ISO timestamp, omitted when the line had none. */
+/** What he can choose for a message the computer has (`phone_delivery::act`). */
+export type MessageAct = "withdraw" | "force" | "enter" | "again" | "fine";
+
+/** One message as the computer sees it (`phone_delivery::view`). */
+export interface WireMessageState {
+  id: string;
+  state: string;
+  reason?: string;
+  sessionId?: string;
+  /** the computer's clock */
+  typedAt?: number;
+  rec?: string;
+  confirmable?: boolean;
+  canWithdraw?: boolean;
+  canEnter?: boolean;
+  canForce?: boolean;
+}
+
 export type WireChatItem = WireChatBody & { at?: string };
 
 type WireChatBody =
-  | { kind: "bubble"; role: "user" | "assistant"; text: string }
+  | { kind: "bubble"; role: "user" | "assistant"; text: string; rec?: string }
   | {
       kind: "event";
       event: string;
@@ -118,6 +136,10 @@ export interface WireViewSession {
   /** the last turn ended on an error: its kind ("rate_limit", ...; "error" for a private
    * session); null when the last turn did not fail */
   failed?: string | null;
+  // ---- the turn's end, decided by the computer (turn_end.rs); absent from older desktops ----
+  /** "done": the turn ended, it stayed quiet and nothing it started is running. "background":
+   * the turn ended a while ago and something it started still is. null: not ended (yet). */
+  ended?: "done" | "background" | null;
   // ---- accounts (2026-11-05); absent from older desktops ----
   /** the session's own account pin (an opaque ref); null = following the default */
   accountRef?: string | null;
@@ -226,6 +248,8 @@ export type ServerMsg =
       /** Set by a Conduit that wants its local token from a loopback peer. The phone app
        *  cannot read that file, so the Simulator scan leaves such a Conduit out. */
       loopbackAuth?: boolean;
+      /** 1: it takes `message` frames and answers them (absent before 0.65) */
+      messages?: number;
     }
   | { type: "authOk"; deviceId: string }
   | { type: "error"; message: string; sessionId?: string }
@@ -245,6 +269,7 @@ export type ServerMsg =
   | { type: "status"; sessionId?: string; event: string; body: unknown }
   | { type: "output"; data: string } // base64 PTY bytes — chat UI ignores
   | { type: "killed"; sessionId: string }
+  | { type: "messageStates"; items: WireMessageState[] }
   | { type: "gitresult"; action: string; [k: string]: unknown }
   | { type: "spawned"; sessionId: string; name: string; projectId: string }
   // Sent once after trust, then diffs every <= 250 ms (bridge_view.rs push_frames).
@@ -409,7 +434,16 @@ export type ClientMsg =
   | { type: "pair"; secret?: string; request?: true; deviceName: string; nonce: string }
   | { type: "discover" }
   | { type: "list" }
-  | { type: "attach"; session_id: string }
+  | { type: "attach"; session_id: string; read?: true }
+  | { type: "viewing"; sessionId: string | null }
+  /** a message with an id made here: the computer keeps it, and the same id again only asks */
+  | ({ type: "message"; id: string; text: string } & (
+      | { sessionId: string }
+      | { chatId: string }
+      | { projectId: string; agent: string; name: string; account: string }
+    ))
+  | { type: "messagesknown"; ids: string[] }
+  | { type: "messageact"; id: string; act: MessageAct }
   | { type: "input"; session_id: string; data: string }
   | { type: "resize"; session_id: string; cols: number; rows: number }
   | { type: "git"; session_id: string; action: "changes" | "diff"; path?: string }
@@ -455,7 +489,11 @@ export const discoverMsg = (): ClientMsg => ({ type: "discover" });
  * one is sent by the native mirror on its own socket, never on this one.) */
 export const portsMsg = (): ClientMsg => ({ type: "ports" });
 export const listMsg = (): ClientMsg => ({ type: "list" });
-export const attachMsg = (id: string): ClientMsg => ({ type: "attach", session_id: id });
+/** Follow a chat. With `read` a session that is not running stays that way: it is only read. */
+export const attachMsg = (id: string, read = false): ClientMsg =>
+  read ? { type: "attach", session_id: id, read: true } : { type: "attach", session_id: id };
+/** The chat on screen now, or none. The computer does not stop an idle session someone is reading. */
+export const viewingMsg = (sessionId: string | null): ClientMsg => ({ type: "viewing", sessionId });
 export const inputMsg = (id: string, data: string): ClientMsg => ({ type: "input", session_id: id, data });
 export const interruptMsg = (id: string): ClientMsg => ({ type: "interrupt", sessionId: id });
 /** Answer a held question: exact question text -> answer (multi-select already joined ", "). */

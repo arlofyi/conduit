@@ -10,10 +10,12 @@ import {
   MAX_INLINE_IMAGE_CHARS,
   mayCacheSession,
   offlineLine,
+  openSessionIds,
   parseChat,
   parseIndex,
   parseProjects,
   parseRootChats,
+  privateSessionIds,
   serializeChat,
   serializeProjects,
   serializeRootChats,
@@ -153,6 +155,12 @@ describe("private sessions are never stored", () => {
   it("strips them again when reading an older file", () => {
     const raw = JSON.stringify({ v: 1, savedAt: 1, view: v });
     expect(parseProjects(raw)?.view.projects[0].sessions.map((s) => s.id)).toEqual(["open"]);
+  });
+
+  it("a session is private, open, or not known, never two of them", () => {
+    expect([...privateSessionIds(v)]).toEqual(["secret"]);
+    expect([...openSessionIds(v)]).toEqual(["open"]);
+    expect(openSessionIds(null).size).toBe(0);
   });
 
   it("only stores a chat the phone can vouch for", () => {

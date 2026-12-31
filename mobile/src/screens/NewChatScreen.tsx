@@ -1,19 +1,25 @@
 /**
  * "+" on Sessions: start a session from the phone — pick the project, pick the agent, optionally
- * give it a title and a first message (with neither, the agent starts idle and the computer names it). Sends the bridge's existing `spawn`; the Mac creates the session, opens its
- * tab and hands it the message; on `spawned` this sheet becomes that chat.
+ * give it a title and a first message (with neither, the agent starts idle and the computer names it).
+ * It is a message like any other (logic/outbox.ts): saved on the phone, sent when it can go, and
+ * started once however often it is sent. The computer creates the session, opens its tab and
+ * hands it the message; as soon as it has named the session this sheet becomes that chat.
+ * Without a connection the sheet closes and the list shows it as "Waiting to start".
  *
  * Agents: Claude and Antigravity can be started here, because their conversations reach the
  * phone (Claude's transcript, Antigravity's conversation database). The others are listed, disabled, as
  * "Opens on your computer only". The computer budgets spawns per phone (10 an hour).
  *
- * Start is disabled while a spawn is pending, and a timed-out spawn is never retried by
- * itself: the Mac may have started it, and a second press is the reader's call.
+ * A computer from before `message` frames gets the old `spawn` instead. It cannot recognise a
+ * repeat, so one that timed out is never sent again by itself: a second press is his call.
  */
 import { StackActions } from "@react-navigation/native";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useLive, useUsagePolling } from "../bridge/LiveProvider";
+import { useOutbox } from "../bridge/OutboxProvider";
+import { useChatBox } from "../hooks/useChatBox";
+import { NEW_DRAFT, newSessionStep, newSessionTitle } from "../logic/outbox";
 import { severityColor } from "../components/UsageMeters";
 import { useIsSplit } from "../components/SplitFrame";
 import { openChatPane } from "../navRef";
@@ -30,7 +36,7 @@ import { useTheme } from "../theme/ThemeContext";
 import { MIN_TOUCH, TYPE } from "../theme/type";
 import { SheetScaffold } from "./Sheets";
 
-export function NewChatScreen({ navigation }: NewChatProps) {
+export function NewChatScreen({ navigation, route }: NewChatProps) {
   const { palette: p } = useTheme();
   const { view, spawn, spawnState, resetSpawn, conn, usage } = useLive();
   useUsagePolling(true);
@@ -44,7 +50,7 @@ export function NewChatScreen({ navigation }: NewChatProps) {
   // The reader's pick while it is still offered; else the list's project filter, else the
   // first project. Derived, so a list that arrives (or a profile's projects that change)
   // after the sheet opened still leaves a project chosen.
-  const [pickedProject, setProjectId] = useState<string | null>(null);
+  const [pickedProject, setProjectId] = useState<string | null>(route.params?.projectId ?? null);
   const projectId = defaultProject(projects, pickedProject, filter);
   // Claude first and the only one selectable: it is the agent whose chat the phone can show.
   // The others are listed so the reader knows they exist, and start on your computer.
@@ -53,9 +59,11 @@ export function NewChatScreen({ navigation }: NewChatProps) {
     const rank = (id: string) => (chatOnPhone(id) ? 2 : used.has(id) ? 1 : 0);
     return [...AGENTS].sort((a, b) => rank(b.id) - rank(a.id));
   }, [projects]);
-  const [agent, setAgent] = useState("claude");
-  const [text, setText] = useState("");
-  const [title, setTitle] = useState("");
+  const [agent, setAgent] = useState(route.params?.agent ?? "claude");
+  const [title, setTitle] = useState(route.params?.title ?? "");
+  // The first message, kept as he types it (hooks/useChatBox.ts).
+  const box = useChatBox(NEW_DRAFT);
+  const { draft: text, onDraft: setText } = box;
   // The account: "" follows the project's default. Until the reader picks one, it follows the
   // suggestion, which moves off a SPENT default onto an account that can work now.
   const accountOpts = useMemo(() => accountOptions(view, projectId, agent, usage?.rows ?? null), [view, projectId, agent, usage]);
@@ -71,20 +79,62 @@ export function NewChatScreen({ navigation }: NewChatProps) {
     resetSpawn();
   }, [resetSpawn]);
 
+  const openNew = useCallback(
+    (sessionId: string, inProject: string, name: string) => {
+      const params = { sessionId, projectId: inProject, name, branch: null };
+      // Split view: the new chat takes the right pane (a second chat stacked on the open one
+      // would keep both attached).
+      if (split) openChatPane(params, true);
+      else navigation.dispatch(StackActions.replace("Chat", params));
+    },
+    [navigation, split],
+  );
   useEffect(() => {
     if (spawnState.phase !== "spawned") return;
     const s = spawnState;
     resetSpawn();
-    const params = { sessionId: s.sessionId, projectId: s.projectId, name: s.name, branch: null };
-    // Split view: the new chat takes the right pane (a second chat stacked on the open one
-    // would keep both attached).
-    if (split) openChatPane(params, true);
-    else navigation.dispatch(StackActions.replace("Chat", params));
-  }, [spawnState, resetSpawn, navigation, split]);
+    setText("");
+    openNew(s.sessionId, s.projectId, s.name);
+  }, [spawnState, resetSpawn, openNew, setText]);
 
-  const pending = spawnState.phase === "pending";
+  // The one just started from this sheet, until the computer names it or the wait is over.
+  const { all, link, act } = useOutbox();
+  const [starting, setStarting] = useState<{ id: string; at: number } | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    if (!starting) return;
+    const t = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(t);
+  }, [starting]);
+  useEffect(() => {
+    if (!starting) return;
+    const m = all.find((x) => x.id === starting.id);
+    const step = newSessionStep(m, { link, waitedMs: now - starting.at });
+    if (step.do === "wait") return;
+    setStarting(null);
+    if (step.do === "open" && m?.target.t === "new") openNew(step.sessionId, m.target.projectId, newSessionTitle(m));
+    else if (step.do === "back") {
+      setRefusal(step.reason);
+      act(starting.id, "edit"); // its words, back in the form
+    } else navigation.goBack();
+  }, [starting, all, link, now, act, openNew, navigation]);
+
+  const start = async () => {
+    if (!projectId) return;
+    setRefusal(null);
+    if (link === "old") {
+      spawn(projectId, text, agent, title, account);
+      return;
+    }
+    const id = await box.send({ t: "new", projectId, agent, name: title.trim(), account }, undefined, true);
+    if (id) setStarting({ id, at: Date.now() });
+  };
+
+  const pending = spawnState.phase === "pending" || starting !== null;
   const ready = conn.phase === "ready";
-  const canStart = ready && !pending && projectId !== null && chatOnPhone(agent);
+  const canStart = !pending && projectId !== null && chatOnPhone(agent);
+  const failure = refusal ?? (spawnState.phase === "failed" ? spawnState.message : null);
   const project = projects.find((x) => x.id === projectId) ?? null;
 
   return (
@@ -286,14 +336,16 @@ export function NewChatScreen({ navigation }: NewChatProps) {
             textAlignVertical: "top",
           }}
         />
-        {spawnState.phase === "failed" ? (
-          <Text style={{ marginTop: 8, fontSize: TYPE.footnote, color: p.red }}>{spawnState.message}</Text>
+        {failure ? (
+          <Text accessibilityLiveRegion="polite" style={{ marginTop: 8, fontSize: TYPE.footnote, color: p.red }}>
+            {failure}
+          </Text>
         ) : null}
         <Pressable
-          onPress={() => projectId && spawn(projectId, text, agent, title, account)}
+          onPress={() => void start()}
           disabled={!canStart}
           accessibilityRole="button"
-          accessibilityLabel="Start session"
+          accessibilityLabel={ready ? "Start session" : "Start session when connected"}
           accessibilityState={{ disabled: !canStart, busy: pending }}
           style={({ pressed }) => ({
             marginTop: 14,
@@ -309,7 +361,7 @@ export function NewChatScreen({ navigation }: NewChatProps) {
         >
           {pending ? <ActivityIndicator color={p.meText} /> : null}
           <Text style={{ fontSize: TYPE.body, fontWeight: "600", color: canStart || pending ? p.meText : p.textDim }}>
-            {pending ? "Starting…" : "Start session"}
+            {pending ? "Starting…" : ready ? "Start session" : "Start when connected"}
           </Text>
         </Pressable>
       </View>

@@ -8,7 +8,7 @@ import {
   type ConnState,
   type Effect,
 } from "./connection";
-import { attachMsg, inputMsg, interruptMsg, listMsg, pasteInput, promptInput, submitDelayMs, type ClientMsg, type ServerMsg } from "./protocol";
+import { attachMsg, inputMsg, interruptMsg, listMsg, pasteInput, promptInput, submitDelayMs, viewingMsg, type ClientMsg, type ServerMsg } from "./protocol";
 
 export interface BridgeOptions {
   /** ws:// URLs tried in order, advancing on every reconnect */
@@ -152,8 +152,15 @@ export class BridgeClient {
     this.send(listMsg());
   }
 
+  /** Open a chat: its history and what follows. Starts nothing (a computer from before
+   * `read` wakes the session, as it always did). */
   attach(sessionId: string) {
-    this.send(attachMsg(sessionId));
+    this.send(attachMsg(sessionId, true));
+  }
+
+  /** The open chat left the screen. */
+  leave() {
+    this.send(viewingMsg(null));
   }
 
   /** Whether the Esc went out. */

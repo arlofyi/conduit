@@ -17,6 +17,7 @@ import {
   PRIVATE_STOPPED,
   shouldStopWatching,
   shouldWatch,
+  statusLine,
   sudoBody,
   UNREACHABLE_BODY,
   UNREACHABLE_MS,
@@ -119,9 +120,9 @@ describe("watch rules", () => {
     });
   });
 
-  it("an_item_the_app_already_showed_is_not_announced_again", () => {
+  it("an_item_the_app_already_showed_makes_no_second_sound", () => {
     const s = run(initialWatch(["1"], {}), projects(sess({ id: "a" })), { t: "snapshot", items: [ask("1", "a"), ask("2", "a")] });
-    expect(keys(s)).toEqual(["item:2"]);
+    expect(desiredNotifications(s, ALL).filter((n) => !n.quiet).map((n) => n.key)).toEqual(["item:2"]);
   });
 
   it("resolved_or_missing_from_a_later_snapshot_cancels", () => {
@@ -367,6 +368,7 @@ describe("general chats", () => {
       {
         key: "chat:c1",
         channel: "finished",
+        quiet: false,
         title: "Plan the week",
         subtitle: "Chats",
         body: "Here is the plan.",
@@ -465,11 +467,99 @@ describe("finished settles (one notification per finished piece of work, not per
   });
 });
 
+/** What a computer that decides "finished" itself sends (`ended`); see turn_end.rs. */
+describe("the computer decides when a turn has ended", () => {
+  const start = () => initialWatch([], { a: { ...RUNNING, ended: null } });
+  const said = (text: string, role: "assistant" | "user" = "assistant") => ({ role, text, at: null });
+
+  it("the_computers_word_ends_the_wait", () => {
+    let s = run(start(), projectsAt(0, sess({ id: "a", status: "done", ended: null })), { t: "tick", now: 10 * FINISH_SETTLE_MS });
+    expect(keys(s)).toEqual([]);
+    s = run(s, projectsAt(10 * FINISH_SETTLE_MS + 1, sess({ id: "a", status: "done", ended: "done" })));
+    expect(keys(s)).toEqual(["done:a"]);
+  });
+
+  it("no_wake_is_needed_while_the_computer_decides", () => {
+    const s = run(start(), projectsAt(0, sess({ id: "a", status: "done", ended: null })));
+    expect(nextWakeAt(s)).toBeNull();
+  });
+
+  it("without_the_computers_word_the_phone_times_it", () => {
+    let s = run(initialWatch([], { a: RUNNING }), projectsAt(0, sess({ id: "a", status: "done" })));
+    expect(nextWakeAt(s)).toBe(FINISH_SETTLE_MS);
+    s = run(s, settleTick);
+    expect(keys(s)).toEqual(["done:a"]);
+  });
+
+  it("a_second_piece_of_work_is_announced_again", () => {
+    let s = run(start(), projectsAt(0, sess({ id: "a", status: "done", ended: "done" })));
+    const first = diffNotifications({}, desiredNotifications(s, ALL));
+    s = run(s, projectsAt(1, sess({ id: "a", status: "running", ended: null })));
+    const gone = diffNotifications(first.posted, desiredNotifications(s, ALL));
+    expect(gone.cancel).toEqual(["done:a"]);
+    s = run(s, projectsAt(2, sess({ id: "a", status: "done", ended: "done" })));
+    expect(diffNotifications(gone.posted, desiredNotifications(s, ALL)).post.map((n) => n.key)).toEqual(["done:a"]);
+  });
+
+  it("a_session_already_finished_when_first_seen_is_not_news", () => {
+    const s = run(initialWatch([], {}), projectsAt(0, sess({ id: "a", status: "done", ended: "done" })));
+    expect(keys(s)).toEqual([]);
+  });
+
+  it("a_finish_says_what_the_agent_said", () => {
+    const body = (x: Partial<WireViewSession>) =>
+      desiredNotifications(run(start(), projectsAt(0, sess({ id: "a", status: "done", ended: "done", ...x }))), ALL)[0]!.body;
+    expect(body({ lastMessage: said("All 42 tests\n pass.") })).toBe("Finished: All 42 tests pass.");
+    expect(body({ lastMessage: said("x".repeat(500)) }).length).toBe("Finished: ".length + 140);
+    // the person's own last words are not the agent's result
+    expect(body({ lastMessage: said("go on", "user") })).toBe("Finished");
+    expect(body({ lastMessage: null })).toBe("Finished");
+    expect(body({ silo: true, lastMessage: said("secret") })).toBe(PRIVATE_FINISHED);
+  });
+
+  it("a_finish_with_something_still_running_says_so", () => {
+    const s = run(start(), projectsAt(0, sess({ id: "a", status: "done", ended: "background", lastMessage: said("Server is up.") })));
+    expect(desiredNotifications(s, ALL)[0]!.body).toBe("Finished its turn. Something it started is still running.");
+  });
+});
+
+describe("what a notification is for", () => {
+  it("an_item_the_app_had_shown_is_posted_quietly", () => {
+    const s = run(initialWatch(["old"], {}), projects(sess({ id: "a" })), { t: "snapshot", items: [perm("old", "a"), perm("new", "a")] });
+    expect(desiredNotifications(s, ALL).map((n) => [n.key, n.quiet])).toEqual([
+      ["item:old", true],
+      ["item:new", false],
+    ]);
+  });
+
+  it("a_failure_has_its_own_channel", () => {
+    let s = run(initialWatch([], { a: RUNNING }), projects(sess({ id: "a", status: "done", failed: "rate_limit" })));
+    expect(desiredNotifications(s, ALL).map((n) => n.channel)).toEqual(["failed"]);
+    s = run(initialWatch([], {}), projects(), { t: "chatEvent", event: "error", chatId: "c1" });
+    expect(desiredNotifications(s, ALL).map((n) => n.channel)).toEqual(["failed"]);
+  });
+
+  it("the_status_line_says_what_is_going_on", () => {
+    let s = initialWatch([], {});
+    expect(statusLine(s)).toBe("Connecting to your computer");
+    s = run(s, projects(sess({ id: "a" })));
+    expect(statusLine(s)).toBe("No agents working");
+    s = run(s, projects(sess({ id: "a", status: "running" }), sess({ id: "b", status: "running" }), sess({ id: "c", status: "needsInput" })));
+    expect(statusLine(s)).toBe("2 working · 1 needs you");
+    s = run(s, { t: "added", item: perm("p", "a") });
+    expect(statusLine(s)).toBe("1 working · 2 need you");
+    // a stopped session does nothing, whatever its last status said
+    expect(statusLine(run(initialWatch([], {}), projects(sess({ id: "a", status: "running", stopped: true }))))).toBe("No agents working");
+    s = run(s, { t: "link", phase: "retrying", now: 5 });
+    expect(statusLine(s)).toBe("Reconnecting to your computer");
+  });
+});
+
 describe("failed, stopped and unreachable", () => {
   it("a_turn_that_ends_on_an_error_is_failed_not_finished", () => {
     let s = run(initialWatch([], { a: RUNNING }), projects(sess({ id: "a", status: "done", failed: "rate_limit" })), settleTick);
     expect(desiredNotifications(s, ALL)).toEqual([
-      expect.objectContaining({ key: "failed:a", channel: "needs", body: "Stopped on an error: rate limit", title: "name-a" }),
+      expect.objectContaining({ key: "failed:a", channel: "failed", body: "Stopped on an error: rate limit", title: "name-a" }),
     ]);
     expect(keys(s, { ...ALL, notifyFailed: false })).toEqual([]);
     // a new turn clears it
@@ -516,7 +606,7 @@ describe("failed, stopped and unreachable", () => {
     // further drops do not restart the clock
     s = run(s, { t: "link", phase: "connecting", now: UNREACHABLE_MS - 1 }, { t: "tick", now: UNREACHABLE_MS });
     expect(desiredNotifications(s, ALL)).toEqual([
-      { key: "unreachable", channel: "status", title: "Conduit", subtitle: null, body: UNREACHABLE_BODY, target: null },
+      { key: "unreachable", channel: "status", title: "Conduit", subtitle: null, body: UNREACHABLE_BODY, target: null, quiet: false },
     ]);
     expect(nextWakeAt(s)).toBeNull();
     expect(keys(s, { ...ALL, notifyUnreachable: false })).toEqual([]);

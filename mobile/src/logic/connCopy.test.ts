@@ -51,6 +51,13 @@ describe("connStatus", () => {
 });
 
 describe("forgetConfirm", () => {
+  // Some failed, and some may have arrived: "never sent" would not be true of them.
+  it("forgetting a computer says how many messages go with it", () => {
+    expect(forgetConfirm("Mac", 0).body).not.toMatch(/message/);
+    expect(forgetConfirm("Mac", 1).body).toMatch(/^1 message may not have reached it and will be deleted\./);
+    expect(forgetConfirm("Mac", 3).body).toMatch(/^3 messages may not have reached it and will be deleted\./);
+  });
+
   it("names the computer and says the computer keeps the phone listed", () => {
     const c = forgetConfirm("Studio");
     expect(c.title).toBe("Forget Studio?");

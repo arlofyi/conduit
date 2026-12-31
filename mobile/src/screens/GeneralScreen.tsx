@@ -10,6 +10,11 @@ import { openGeneralPane } from "../navRef";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ChatMarkIcon } from "../components/MessageState";
+import { useOutbox } from "../bridge/OutboxProvider";
+import { MessagesWithNoChat } from "../components/WaitingSessions";
+import { rootKey } from "../logic/offlineCache";
+import { chatMarks, type ChatMark } from "../logic/outbox";
 import { useLive } from "../bridge/LiveProvider";
 import { GlassCircle, Icon } from "../components/Glass";
 import { useListSelection } from "../data/ListSelection";
@@ -65,6 +70,8 @@ export function GeneralScreen({ navigation }: GeneralProps) {
   }, []);
 
   const sel = view ? selectedProfile(view, profileSel) : null;
+  const { all: outAll } = useOutbox();
+  const marks = useMemo(() => chatMarks(outAll), [outAll]);
   const rows = useMemo(() => (rootChats ? chatsForProfile(rootChats, sel, view) : []), [rootChats, sel, view]);
 
   const [refreshing, setRefreshing] = useState(false);
@@ -115,11 +122,13 @@ export function GeneralScreen({ navigation }: GeneralProps) {
             first={index === 0}
             // a non-Claude chat says which agent answers it
             scope={item.agent && item.agent !== "claude" ? `${scopeSummary(item.scope, view)} · ${agentLabel(rootChatOptions, item.agent)}` : scopeSummary(item.scope, view)}
+            mark={marks[rootKey(item.id)]}
             time={relativeTime(item.createdAt * 1000, now)}
             current={current?.chatId === item.id}
             onOpen={() => openGeneralPane({ chatId: item.id, title: item.title }, split)}
           />
         )}
+        ListHeaderComponent={<MessagesWithNoChat inset={16} kind="chat" />}
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{ paddingBottom: tabBarClearance(24, insets.bottom, Platform.OS), flexGrow: 1 }}
         refreshControl={
@@ -144,13 +153,13 @@ export function GeneralScreen({ navigation }: GeneralProps) {
   );
 }
 
-function ChatRow({ chat, first, scope, time, onOpen, current = false }: { chat: RootChat; first: boolean; scope: string; time: string; onOpen: () => void; current?: boolean }) {
+function ChatRow({ chat, first, scope, time, onOpen, mark, current = false }: { chat: RootChat; first: boolean; scope: string; time: string; mark?: ChatMark; onOpen: () => void; current?: boolean }) {
   const { palette: p } = useTheme();
   return (
     <Pressable
       onPress={onOpen}
       accessibilityRole="button"
-      accessibilityLabel={`${chat.title}, ${scope}${chat.running ? ", working" : ""}`}
+      accessibilityLabel={`${chat.title}, ${scope}${chat.running ? ", working" : ""}${mark ? `, ${mark.text}` : ""}`}
       accessibilityState={{ selected: current }}
       style={({ pressed }) => ({
         flexDirection: "row",
@@ -181,6 +190,7 @@ function ChatRow({ chat, first, scope, time, onOpen, current = false }: { chat: 
           <Text style={{ flex: 1, fontSize: TYPE.subhead, color: chat.running ? p.green : p.textMid }} numberOfLines={1}>
             {chat.running ? `Working · ${scope}` : scope}
           </Text>
+          {mark ? <ChatMarkIcon kind={mark.kind} /> : null}
         </View>
       </View>
     </Pressable>

@@ -73,6 +73,14 @@ const VIEW: WireProjectsView = {
 const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
 
 describe("buildRows", () => {
+  it("marks a chat that still has a message of his to send", () => {
+    const rows = buildRows(VIEW, { profileId: null, filter: "all", unread: {}, now: NOW, markOf: (id) => (id === VIEW.projects[0].sessions[0].id ? { kind: "waiting", count: 2, text: "2 messages waiting" } : undefined) });
+    const marked = rows.filter((r) => r.mark);
+    expect(marked.map((r) => [r.id, r.mark])).toEqual([[VIEW.projects[0].sessions[0].id, "waiting"]]);
+    expect(marked[0].markText).toBe("2 messages waiting");
+    expect(sameRow(marked[0], { ...marked[0], mark: null, markText: "" })).toBe(false);
+  });
+
   it("needs_first_then_most_recent", () => {
     const rows = buildRows(VIEW, { profileId: null, filter: "conduit", unread: {}, now: NOW });
     // running no longer outranks a more recent idle row: recency decides after needs

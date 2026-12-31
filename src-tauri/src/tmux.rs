@@ -338,17 +338,28 @@ pub fn wrap_command(
     )
 }
 
+/// `-t` for exactly this session. Without it tmux also takes a name that only STARTS with
+/// the one asked for, and a session's shells are named after it: with the agent gone,
+/// "is it there?" was answered by the shell beside it.
+pub fn exactly(name: &str) -> String {
+    format!("={name}")
+}
+
+/// [`exactly`], for the commands that take a window or a pane.
+pub fn exactly_pane(name: &str) -> String {
+    format!("={name}:")
+}
+
 /// Destroy one session and everything running in it. Called ONLY from destroy intents
 /// (`PtyManager::kill`), never from app quit -- see the asymmetry note on `kill_all`.
 pub fn kill_session(tmux: &Path, session_id: &str) {
+    kill_named(tmux, &socket(), &session_name(session_id));
+}
+
+/// The same, by tmux's own name for it.
+pub fn kill_named(tmux: &Path, socket: &str, name: &str) {
     let _ = Command::new(tmux)
-        .args([
-            "-L",
-            &socket(),
-            "kill-session",
-            "-t",
-            &session_name(session_id),
-        ])
+        .args(["-L", socket, "kill-session", "-t", &exactly(name)])
         .output();
 }
 
@@ -356,13 +367,18 @@ pub fn kill_session(tmux: &Path, session_id: &str) {
 /// agent. Under persistence the agent is a child of the tmux SERVER, not of Conduit's PTY
 /// child (the tmux client), so this is the only way to find its process tree.
 pub fn pane_pid(tmux: &Path, session_id: &str) -> Option<u32> {
+    pane_pid_on(tmux, &socket(), session_id)
+}
+
+fn pane_pid_on(tmux: &Path, socket: &str, session_id: &str) -> Option<u32> {
+    let target = exactly_pane(&session_name(session_id));
     let out = Command::new(tmux)
         .args([
             "-L",
-            &socket(),
+            socket,
             "list-panes",
             "-t",
-            &session_name(session_id),
+            &target,
             "-F",
             "#{pane_pid}",
         ])
@@ -427,14 +443,13 @@ fn parse_pane_pids(out: &str) -> HashMap<String, u32> {
 /// answer decides whether the scrollback snapshot is replayed: on an attach tmux repaints
 /// the pane itself, so a replay would print the same screen twice.
 pub fn has_session(tmux: &Path, session_id: &str) -> bool {
+    has_session_on(tmux, &socket(), session_id)
+}
+
+fn has_session_on(tmux: &Path, socket: &str, session_id: &str) -> bool {
+    let target = exactly(&session_name(session_id));
     Command::new(tmux)
-        .args([
-            "-L",
-            &socket(),
-            "has-session",
-            "-t",
-            &session_name(session_id),
-        ])
+        .args(["-L", socket, "has-session", "-t", &target])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -496,9 +511,7 @@ pub fn orphans(existing: &[String], live_session_ids: &[String]) -> Vec<String> 
 /// Kill every tmux session whose Conduit session is gone. Best-effort and silent.
 pub fn sweep_orphans(tmux: &Path, live_session_ids: &[String]) {
     for name in orphans(&list_sessions(tmux), live_session_ids) {
-        let _ = Command::new(tmux)
-            .args(["-L", &socket(), "kill-session", "-t", &name])
-            .output();
+        kill_named(tmux, &socket(), &name);
     }
 }
 
@@ -683,6 +696,45 @@ mod tests {
         // reachable by deleting the last project, and one that must sweep rather than
         // leave processes running forever.
         assert_eq!(orphans(&["cdt-a".to_string()], &[]), vec!["cdt-a"]);
+    }
+
+    /// tmux takes the start of a name for the name. Asked about an agent that is gone, it
+    /// answered for the shell beside it; asked to close the first shell, it closed another.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_never_answers_for_its_session_in_a_real_tmux() {
+        let Some(tmux) = find_tmux() else {
+            eprintln!("skipped: tmux is not installed");
+            return;
+        };
+        let socket = format!("conduit-names-test-{}", std::process::id());
+        let start = |id: &str| {
+            let started = Command::new(&tmux)
+                .args(["-L", &socket, "-f", "/dev/null", "new-session", "-d", "-s"])
+                .args([session_name(id).as_str(), "sleep 60"])
+                .status();
+            assert!(started.expect("tmux runs").success());
+        };
+        let here = |id: &str| {
+            let pane = pane_pid_on(&tmux, &socket, id).is_some();
+            let screen = crate::screen_watch::capture(&tmux, &socket, &session_name(id)).is_some();
+            (has_session_on(&tmux, &socket, id), pane, screen)
+        };
+        start("abc::term-2");
+        let alone = [here("abc"), here("abc::term"), here("abc::term-2")];
+        kill_named(&tmux, &socket, &session_name("abc"));
+        kill_named(&tmux, &socket, &session_name("abc::term"));
+        let after = here("abc::term-2");
+        start("abc");
+        let both = here("abc");
+        kill_named(&tmux, &socket, &session_name("abc"));
+        let gone = here("abc");
+        let _ = Command::new(&tmux)
+            .args(["-L", &socket, "kill-server"])
+            .status();
+        let (yes, no) = ((true, true, true), (false, false, false));
+        assert_eq!(alone, [no, no, yes]);
+        assert_eq!((after, both, gone), (yes, yes, no));
     }
 
     #[test]

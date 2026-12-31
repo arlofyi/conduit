@@ -42,6 +42,19 @@ export interface WatchStatus {
   reason: string | null;
 }
 
+/** What the phone will really do with an alert now: the system's own state, not what was asked for. */
+export interface AlertHealth {
+  channels: {
+    kind: "needs" | "failed" | "finished";
+    /** false: this kind is switched off in Android's settings */
+    shown: boolean;
+    sound: boolean;
+    vibrates: boolean;
+  }[];
+  ringer: "normal" | "vibrate" | "silent";
+  doNotDisturb: boolean;
+}
+
 interface BgWatchNative {
   /** start, or update a running watcher */
   start(o: WatchStartOptions): Promise<boolean>;
@@ -56,9 +69,18 @@ interface BgWatchNative {
   batteryRestricted(): boolean;
   openBatterySettings(): boolean;
   openNotificationSettings(): boolean;
+  /** optional, as is everything below: an older build of the module lacks them */
+  alertHealth?(): AlertHealth;
+  /** post a real alert on the "needs you" channel; false = notifications are off */
+  testAlert?(): boolean;
+  /** Android's page for one kind of alert: its sound and vibration */
+  openAlertSettings?(kind: string): boolean;
   /** the background services' own diagnostics log (cache/conduit-logs/native.log, shared by
    * bg-watch and port-mirror, oldest first, redacted at write); optional so an older build without it still type-checks */
   readNativeLog?(): string;
+  /** one silent notification that messages cannot go while the app is closed; false = not shown */
+  showWaiting?(text: string): boolean;
+  hideWaiting?(): boolean;
   /** the folder those logs live in */
   nativeLogDir?(): string;
   clearNativeLog?(): boolean;

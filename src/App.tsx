@@ -100,6 +100,8 @@ import { useStoreSync } from "./hooks/useStoreSync";
 import { initPlugins, feedHook, feedFleet } from "./plugins";
 import { Lightbox } from "./components/Lightbox";
 import { reportError } from "./reportError";
+import { deliver, type DeliverRequest } from "./phoneDeliver";
+import { deliverDeps } from "./phoneDeliverDeps";
 
 /** How long an answered question card stays up showing its done state. */
 const ASK_DONE_HOLD_MS = 1600;
@@ -1203,6 +1205,32 @@ export default function App() {
       void un.then((f) => f());
     };
   }, []);
+
+  // A message from the phone for a session that has to be started first (phone_delivery.rs).
+  // Rust asks the main window only, and waits for this answer; it asks nothing before the
+  // window has said it is listening, with its sessions loaded.
+  const canDeliver = useStore((s) => s.windowProfile.isMain && s.stateLoaded);
+  useEffect(() => {
+    const say = (ready: boolean) =>
+      invoke("phone_deliver_ready", { ready }).catch((e) => reportError("rejection", e, "phone:ready"));
+    if (!canDeliver) {
+      void say(false);
+      return;
+    }
+    const un = listen<DeliverRequest>("phone-deliver", ({ payload }) => {
+      if (!useStore.getState().windowProfile.isMain) return;
+      void deliver(payload, deliverDeps).then(({ ok, onlyStarted, message }) =>
+        invoke("phone_delivered", { key: payload.key, ok, onlyStarted, message }).catch((e) =>
+          reportError("rejection", e, "phone:delivered"),
+        ),
+      );
+    });
+    void un.then(() => say(true));
+    return () => {
+      void say(false);
+      void un.then((f) => f());
+    };
+  }, [canDeliver]);
 
   // An agent proposed a change to a note (memory spec D3): nothing is written until the person
   // accepts it under What changed. Main window only, as for the write toast below.

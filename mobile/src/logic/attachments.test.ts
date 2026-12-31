@@ -1,7 +1,7 @@
 import { canSendWith, chunkBase64, composeMessage, decodedBytes, formatBytes, MAX_UPLOAD_BYTES, nameFor, tooLarge, type Attachment } from "./attachments";
 
 const ready = (path: string): Attachment => ({ id: path, name: path, kind: "image", uri: "", state: "ready", path });
-const uploading: Attachment = { id: "u", name: "u", kind: "image", uri: "", state: "uploading" };
+const picked: Attachment = { id: "u", name: "u", kind: "image", uri: "", state: "ready" };
 const failed: Attachment = { id: "f", name: "f", kind: "file", uri: "", state: "failed", error: "x" };
 
 describe("composeMessage", () => {
@@ -14,7 +14,7 @@ describe("composeMessage", () => {
     expect(composeMessage("", [ready(".conduit-uploads/a.jpg")])).toBe("@.conduit-uploads/a.jpg ");
   });
   it("skips files that did not upload, and is plain text without files", () => {
-    expect(composeMessage("hi", [uploading, failed])).toBe("hi");
+    expect(composeMessage("hi", [picked, failed])).toBe("hi");
     expect(composeMessage(" hi ", [])).toBe("hi");
   });
   it("quotes a path with a space", () => {
@@ -23,11 +23,11 @@ describe("composeMessage", () => {
 });
 
 describe("canSendWith", () => {
-  it("needs text or a ready file, and waits for uploads", () => {
+  it("needs text or a file that can go", () => {
     expect(canSendWith("", [])).toBe(false);
     expect(canSendWith("hi", [])).toBe(true);
     expect(canSendWith("", [ready("p")])).toBe(true);
-    expect(canSendWith("hi", [ready("p"), uploading])).toBe(false);
+    expect(canSendWith("", [picked])).toBe(true);
     expect(canSendWith("", [failed])).toBe(false);
   });
 });

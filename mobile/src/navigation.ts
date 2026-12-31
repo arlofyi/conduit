@@ -27,7 +27,8 @@ export type RootStackParamList = {
   Connect: undefined;
   Pair: undefined;
   /** "+" on Chats: start a session */
-  NewChat: undefined;
+  /** set when a session that was waiting to start is taken back to change */
+  NewChat: { projectId?: string; agent?: string; title?: string } | undefined;
   /** "…" on Chats: profile + Switch computer */
   ChatsMenu: undefined;
   /** the ONE session sheet (the chat header's title tap and its preferences button): details,
@@ -49,6 +50,8 @@ export type RootStackParamList = {
   FileView: { sessionId: string; path: string; title?: string; line?: number };
   /** a picture full screen: zoom, pan, save or share. `uri` is a file in this phone's cache */
   ImageView: { uri: string; name: string; mime?: string };
+  /** one chat message, to select a part of; `sessionId` when its pictures are a session's files */
+  SelectText: { role: "user" | "assistant"; text: string; sessionId?: string };
   /** one general chat; `title` until the list knows it */
   GeneralChat: { chatId: string; title?: string };
   /** the scope chip on a general chat: which projects it may see */
@@ -85,6 +88,7 @@ export type GeneralProps = CompositeScreenProps<
   NativeBottomTabScreenProps<TabParamList, "General">,
   NativeStackScreenProps<RootStackParamList>
 >;
+export type SelectTextProps = NativeStackScreenProps<RootStackParamList, "SelectText">;
 export type GeneralChatProps = NativeStackScreenProps<RootStackParamList, "GeneralChat">;
 export type GeneralScopeProps = NativeStackScreenProps<RootStackParamList, "GeneralScope">;
 export type GeneralNewProps = NativeStackScreenProps<RootStackParamList, "GeneralNew">;

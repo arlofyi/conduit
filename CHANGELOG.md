@@ -5,6 +5,50 @@ All notable changes to Conduit are documented here. This project uses
 
 ## Unreleased
 
+## 0.65.0 — 2026-12-31
+
+- **Changed — a message sent from the phone is never lost.** It is saved on the phone the moment
+  you press Send, and goes to your computer when it can be reached, once, in the order you sent
+  them. That holds if the network drops, the app is closed or Conduit restarts. Files go the
+  same way.
+- **Added — you can see how far each message got:** on this phone, on your computer, waiting for
+  something (and for what), or with the agent. If Conduit cannot tell whether one arrived it says
+  so and lets you choose, instead of sending it twice.
+- **Added — write while you are offline.** Messages, new sessions and general chats wait on the
+  phone and say "Will send when connected". What you were typing is kept too, per chat.
+- **Added — copy part of a chat message.** Hold a message, then "Select text".
+- **Added — a bar for an approval you cannot see.** When a permission or a question is waiting
+  further down the chat, "Show" takes you to it.
+- **Fixed — a message sent while Claude was working now shows in the phone's chat.** Claude keeps
+  those in another form, which Conduit did not read.
+- **Fixed — a crashed agent is not given the session's first message again.** Conduit brought the
+  agent back by running its start command once more, first message included (macOS and Linux).
+- **Fixed — text typed for you just after Conduit restarts is sent.** Its Enter could arrive as a
+  new line, and the text joined the next message. This also held for a Conductor's messages.
+- **Fixed — a first message that starts with a dash, or is one word, starts the session.** Claude's
+  command line read "mcp" or "update" as one of its own commands and ran that instead.
+- **Fixed — closing a shell that had already ended closes only that one.** With several shells beside
+  a session, it could close another (macOS and Linux).
+- **Fixed — Escape closes Settings and "Review last turn" when a terminal had the keyboard.** It
+  went to the agent behind them, where it can interrupt a turn, and so did anything you typed.
+- **Changed — an idle session you have open on the phone is not stopped.** Opening a stopped
+  session on the phone shows its chat without starting it.
+- **Fixed — phone alerts sound and vibrate (Android).** Alerts never asked the phone to vibrate.
+  "Agent needs you", "Agent failed" and "Agent finished" are now three kinds of alert, each with
+  its own sound and vibration in Android's settings. If you had changed how the old ones sound,
+  set it again.
+- **Changed — the phone tells you when an agent finishes, without being asked to.** "A session
+  finishes" is on by default, and is switched on once for phones already set up. Your computer
+  now decides when an agent is finished: its turn is over and no command or helper it started is
+  still running. If something keeps running (a dev server), you are told after two minutes, and
+  the alert says so. The alert shows the agent's last words.
+- **Added — "Send a test alert" in the phone's Settings,** and a line that says why the phone
+  would stay quiet: silent mode, Do Not Disturb, or a kind of alert that is muted.
+- **Changed — the phone's permanent notification says what your agents are doing** ("2 working ·
+  1 needs you") instead of promising to notify you.
+- **Changed — a question you left unanswered stays in the phone's notifications** when you put
+  the app away, without a second sound. A banner inside the app now also vibrates.
+
 ## 0.64.1 — 2026-12-28
 
 - **Fixed — sessions that would not start with many projects.** With around 40 projects or

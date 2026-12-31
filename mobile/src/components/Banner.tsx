@@ -1,7 +1,9 @@
 import React, { useEffect, useRef } from "react";
-import { Animated, Pressable, StyleSheet, Text } from "react-native";
+import { Animated, Pressable, StyleSheet, Text, Vibration } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { BgWatch } from "../../modules/bg-watch";
 import { useLive } from "../bridge/LiveProvider";
+import { buzzFor } from "../logic/alertHealth";
 import { BANNER_MS, type Banner as BannerData } from "../logic/banner";
 import { useTheme } from "../theme/ThemeContext";
 import { TYPE } from "../theme/type";
@@ -10,6 +12,7 @@ import { TYPE } from "../theme/type";
  * The in-app banner (spec §9): drops from the top for BANNER_MS when a session newly needs you.
  * Which sessions raise one, and when, is decided in `logic/banner.ts`; this only draws it.
  * A tap opens the chat (a private session's banner just dismisses: it cannot be opened here).
+ * It buzzes once as it drops: five silent seconds at the top of the screen are easy to miss.
  */
 export function Banner({ onOpen }: { onOpen: (b: BannerData) => void }) {
   const { banner, dismissBanner } = useLive();
@@ -18,6 +21,12 @@ export function Banner({ onOpen }: { onOpen: (b: BannerData) => void }) {
   const y = useRef(new Animated.Value(-160)).current;
 
   const id = banner?.id ?? null;
+  const kind = banner?.kind;
+  useEffect(() => {
+    if (!id || !kind) return;
+    const pulses = buzzFor(kind, BgWatch?.alertHealth?.().ringer);
+    if (pulses) Vibration.vibrate(pulses);
+  }, [id, kind]);
   useEffect(() => {
     if (!id) return;
     y.setValue(-160);

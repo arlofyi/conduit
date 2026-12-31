@@ -153,17 +153,14 @@ export interface RootFeed {
   running: boolean;
   /** history has arrived */
   loaded: boolean;
-  /** texts this phone sent whose `user` echo has not arrived yet (already shown optimistically) */
-  echo: string[];
   /** the reader pressed Stop: the turn's failure that follows is expected, not news */
   stopping: boolean;
 }
 
-export const EMPTY_FEED: RootFeed = { feed: [], running: false, loaded: false, echo: [], stopping: false };
+export const EMPTY_FEED: RootFeed = { feed: [], running: false, loaded: false, stopping: false };
 
 export type FeedEvent =
   | { t: "history"; items: WireChatItem[]; running: boolean }
-  | { t: "send"; text: string; id?: string }
   | { t: "stop"; id?: string }
   | { t: "event"; ev: WireRootChatEvent };
 
@@ -171,20 +168,15 @@ function notice(text: string, detail?: string): ChatItem {
   return { kind: "notice", id: genId("rn"), tone: "bad", text, ...(detail ? { detail } : {}) };
 }
 
-function bubble(text: string, id = genId("ru")): ChatItem {
-  return { kind: "bubble", id, role: "user", text };
+function bubble(text: string): ChatItem {
+  return { kind: "bubble", id: genId("ru"), role: "user", text };
 }
 
 /** One chat's feed after an event. Pure; returns `s` itself when nothing changed. */
 export function applyFeed(s: RootFeed, e: FeedEvent): RootFeed {
   switch (e.t) {
     case "history":
-      return { feed: capFeed(mapHistory(e.items)), running: e.running, loaded: true, echo: [], stopping: false };
-    case "send": {
-      const text = e.text.trim();
-      if (!text) return s;
-      return { ...s, feed: capFeed([...s.feed, bubble(text, e.id)]), echo: [...s.echo, text], running: true, stopping: false };
-    }
+      return { feed: capFeed(mapHistory(e.items)), running: e.running, loaded: true, stopping: false };
     case "stop":
       if (!s.running) return s;
       return {
@@ -196,24 +188,21 @@ export function applyFeed(s: RootFeed, e: FeedEvent): RootFeed {
     case "event": {
       const ev = e.ev;
       switch (ev.event) {
-        case "user": {
-          const text = (ev.text ?? "").trim();
-          const i = s.echo.indexOf(text);
-          if (i >= 0) return { ...s, echo: [...s.echo.slice(0, i), ...s.echo.slice(i + 1)], running: true };
-          return { ...s, feed: capFeed([...s.feed, bubble(text)]), running: true, stopping: false };
-        }
+        // A message sent from this phone too: until this arrives, the outbox draws it.
+        case "user":
+          return { ...s, feed: capFeed([...s.feed, bubble((ev.text ?? "").trim())]), running: true, stopping: false };
         case "item": {
           const feed = capFeed(appendWire(s.feed, ev.item));
           return feed === s.feed ? s : { ...s, feed };
         }
         case "done": {
-          if (s.stopping) return { ...s, running: false, stopping: false, echo: [] };
+          if (s.stopping) return { ...s, running: false, stopping: false };
           const failed = ev.isError ? [notice("The turn failed", ev.result ?? undefined)] : [];
-          return { ...s, running: false, echo: [], feed: failed.length ? capFeed([...s.feed, ...failed]) : s.feed };
+          return { ...s, running: false, feed: failed.length ? capFeed([...s.feed, ...failed]) : s.feed };
         }
         case "error":
-          if (s.stopping) return { ...s, running: false, stopping: false, echo: [] };
-          return { ...s, running: false, echo: [], feed: capFeed([...s.feed, notice(ev.message || "Your computer couldn't run that.")]) };
+          if (s.stopping) return { ...s, running: false, stopping: false };
+          return { ...s, running: false, feed: capFeed([...s.feed, notice(ev.message || "Your computer couldn't run that.")]) };
       }
     }
   }

@@ -14,6 +14,7 @@ import {
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type ViewToken,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useIsFocused, useNavigation, type NavigationProp } from "@react-navigation/native";
@@ -22,13 +23,19 @@ import type { WireDiff } from "../bridge/protocol";
 import { AgentAvatar, useReduceMotion } from "../components/AgentAvatar";
 import { AssistantMarkdown } from "../components/AssistantMarkdown";
 import { ChatBubble } from "../components/ChatBubble";
-import { Composer, type AttachSource } from "../components/Composer";
-import { pickFiles, pickPhotos, takePhoto, type Picked } from "../data/pickAttachments";
-import { composeMessage, formatBytes, decodedBytes, MAX_ATTACHMENTS, tooLarge, type Attachment } from "../logic/attachments";
+import { ApprovalBar } from "../components/ApprovalBar";
+import { BubbleMenu, type HeldBubble } from "../components/BubbleMenu";
+import { Composer } from "../components/Composer";
+import type { OutInfo } from "../components/MessageState";
+import { useOutbox } from "../bridge/OutboxProvider";
+import { useChatBox } from "../hooks/useChatBox";
+import { useOutFeed } from "../hooks/useOutFeed";
+import { newestAt } from "../logic/outbox";
 import { GlassCircle, GlassSurface, Icon, MaterialBar } from "../components/Glass";
 import { cardStyle, QuestionCard, Tag, TrailingCard, type OnAnswer, type OnApprove } from "../components/PendingCards";
 import type {
   ApprovalItem,
+  ChatItem,
   CommandItem,
   DividerItem,
   ImageItem,
@@ -36,7 +43,7 @@ import type {
   PlanItem,
   TodosItem,
 } from "../data/types";
-import { chatOnPhone, glyphStateFor, NO_PHONE_CHAT_TEXT } from "../logic/agents";
+import { agentInfo, chatOnPhone, glyphStateFor, NO_PHONE_CHAT_TEXT } from "../logic/agents";
 import { PRIVATE_SESSION_TEXT } from "../logic/frames";
 import { chatHeader, turnRunning } from "../logic/chatHeader";
 import { composerSuggestions, type CommandOption } from "../logic/sessionOptions";
@@ -52,6 +59,7 @@ import { holdPosition, isPinned, newItemCount, newKeys, shouldFollow } from "../
 import { chatPictureName, imageDataUri } from "../logic/image";
 import { cachePicture } from "../data/pictureCache";
 import { cardView, entryForToolUse, nextExpiry, sameCard, trailingEntries, type CardView } from "../logic/pending";
+import { approvalBar } from "../logic/approvalBar";
 import { layoutThread, sameFeedRow, type ThreadRow } from "../logic/thread";
 import type { ChatProps, RootStackParamList } from "../navigation";
 import { hq } from "../theme/hq";
@@ -60,7 +68,7 @@ import { MIN_TOUCH, MONO, TYPE } from "../theme/type";
 import { useKeyboardInset } from "../hooks/useKeyboardInset";
 import { diag } from "../data/diagnostics";
 import { OfflineStrip, useOfflineLine } from "../components/OfflineStrip";
-import { OFFLINE_COMPOSER_HINT, OFFLINE_NOT_SAVED } from "../logic/offlineCache";
+import { OFFLINE_COMPOSER_HINT, OFFLINE_NOT_SAVED, sessionKey } from "../logic/offlineCache";
 import { FileLinkContext, useFileLink } from "../components/FileLinkContext";
 import { useOpenFileRef } from "../hooks/useOpenFileRef";
 
@@ -74,7 +82,8 @@ export function ChatScreen({ route, navigation }: ChatProps) {
   const { palette: p } = useTheme();
   const h = hq(p);
   const insets = useSafeAreaInsets();
-  const { sessionLive, context, view, attach, detach, prompt, interrupt, pending, answer, approve, upload, usage, sessionOptions, conn } = useLive();
+  const { sessionLive, context, view, attach, detach, interrupt, pending, answer, approve, usage, sessionOptions, conn } = useLive();
+  const { act, link } = useOutbox();
   // The header's mini gauge draws this session's agent account (polled while the chat is showing).
   useUsagePolling(useIsFocused());
   const list = useRef<FlatList<DisplayRow>>(null);
@@ -160,8 +169,8 @@ export function ChatScreen({ route, navigation }: ChatProps) {
   // The Mac follows the session onto a new transcript itself (/clear, a just-spawned chat) and
   // re-sends `history`, so the chat never has to re-attach to catch up.
 
-  const feed = sessionLive.feed;
-  const rows = useMemo(() => groupFeed(feed), [feed]);
+  const refused = sessionLive.refused === "private";
+  const chatKey = sessionKey(sessionId);
   // "Today"/"Yesterday" go stale past midnight: re-read the clock every minute and on return
   // to the foreground (a timer does not run while the app is suspended).
   const [now, setNow] = useState(() => Date.now());
@@ -174,6 +183,12 @@ export function ChatScreen({ route, navigation }: ChatProps) {
       sub.remove();
     };
   }, []);
+  // His own messages on their way, in the conversation. Settled against THIS chat's live feed
+  // only: for a render after a switch the feed is still the last chat's.
+  const own = !refused && sessionLive.id === sessionId;
+  const liveFeed = own ? sessionLive.feed : NO_ITEMS;
+  const feed = useOutFeed(chatKey, liveFeed, own && ready && sessionLive.loaded === true);
+  const rows = useMemo(() => groupFeed(feed), [feed]);
   const thread = useMemo(() => layoutThread(rows, now), [rows, now]);
 
   // Rows that arrived while the chat was open animate in; the first history load does not.
@@ -205,7 +220,9 @@ export function ChatScreen({ route, navigation }: ChatProps) {
         const e = entryForToolUse(pending, sessionId, it.toolUseId);
         if (e) card = cardView(e);
       }
-      return { ...t, animateIn: (index.get(t.row) ?? 0) >= animateFrom, card };
+      // The agent's record taking its bubble's place is not a new message.
+      const placed = it?.kind === "bubble" && it.out !== undefined && it.id !== `out-${it.out.id}`;
+      return { ...t, animateIn: !placed && (index.get(t.row) ?? 0) >= animateFrom, card };
     });
     const trailing = trailingEntries(pending, sessionId, asked, pendingNow).map(
       (e): DisplayRow => ({ type: "pending", key: `pending-${e.item.id}`, card: cardView(e) }),
@@ -263,59 +280,35 @@ export function ChatScreen({ route, navigation }: ChatProps) {
     return () => clearTimeout(t);
   }, [liveCards]);
 
+  // A live approval or question whose card is off the screen has a bar above the message box.
+  const [visible, setVisible] = useState<ReadonlySet<string> | null>(null);
+  const onViewable = useRef(({ viewableItems }: { viewableItems: ViewToken<DisplayRow>[] }) => {
+    setVisible(new Set(viewableItems.map((v) => threadKey(v.item))));
+  }).current;
+  // `data` is newest first; the bar names the oldest.
+  const openCards = useMemo(
+    () =>
+      data
+        .flatMap((d) => (d.type !== "date" && d.card?.mode === "live" ? [{ key: threadKey(d), item: d.card.item }] : []))
+        .reverse(),
+    [data],
+  );
+  const bar = approvalBar(openCards, visible);
+  const showTries = useRef(0);
+  const showCard = () => {
+    const index = data.findIndex((d) => threadKey(d) === bar?.key);
+    showTries.current = 0;
+    if (index >= 0) list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true });
+  };
+
   const jumpToLatest = () => {
     list.current?.scrollToOffset({ offset: 0, animated: true });
     setUnseen(0);
   };
 
-  // Files for the next message. Each uploads the moment it is picked, so Send is instant.
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const patchAttachment = useCallback((id: string, patch: Partial<Attachment>) => {
-    setAttachments((list) => list.map((a) => (a.id === id ? { ...a, ...patch } : a)));
-  }, []);
-  const startUpload = useCallback(
-    (f: Picked) => {
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const base: Attachment = { id, name: f.name, kind: f.kind, uri: f.uri, state: "uploading" };
-      const big = f.tooBig ?? (tooLarge(f.data) ? decodedBytes(f.data) : 0);
-      if (big > 0) {
-        setAttachments((l) => [...l, { ...base, state: "failed", error: `${formatBytes(big)} is over the 10 MB limit for one file.` }]);
-        return;
-      }
-      setAttachments((l) => [...l, base]);
-      upload(sessionId, f.name, f.data).then((r) =>
-        patchAttachment(id, r.ok ? { state: "ready", path: r.path } : { state: "failed", error: r.error }),
-      );
-    },
-    [sessionId, upload, patchAttachment],
-  );
-  const onAttach = useCallback(
-    async (source: AttachSource) => {
-      const room = MAX_ATTACHMENTS - attachments.length;
-      if (room <= 0) {
-        Alert.alert("That's the most for one message", `Send these ${MAX_ATTACHMENTS} first.`);
-        return;
-      }
-      try {
-        const picked =
-          source === "photos" ? await pickPhotos(room) : source === "camera" ? [await takePhoto()].filter((x): x is Picked => !!x) : await pickFiles(room);
-        picked.forEach(startUpload);
-      } catch (e) {
-        diag.error("attach", "pick.failed", e);
-        Alert.alert("Couldn't attach that", e instanceof Error ? e.message : String(e));
-      }
-    },
-    [attachments.length, startUpload],
-  );
-  const removeAttachment = useCallback((id: string) => setAttachments((l) => l.filter((a) => a.id !== id)), []);
-
-  const send = (typed: string) => {
-    const text = composeMessage(typed, attachments);
-    if (!text.trim()) return;
-    // bracketed paste + Enter into the live PTY; the echo comes back as a chat frame. Not sent
-    // (the socket closed under a ready-looking screen): the draft and its attachments stay.
-    if (!prompt(sessionId, text)) return false;
-    setAttachments([]);
+  const box = useChatBox(chatKey, silo);
+  const send = async () => {
+    if (!(await box.send({ t: "session", id: sessionId }, newestAt(sessionLive.feed)))) return;
     sentRef.current = true;
     pinnedRef.current = true;
     setPinned(true);
@@ -323,9 +316,12 @@ export function ChatScreen({ route, navigation }: ChatProps) {
     list.current?.scrollToOffset({ offset: 0, animated: true });
   };
 
-  // "Copied" confirmation for a long-pressed bubble.
+  // A held message's menu, and the "Copied" confirmation.
   const [copiedAt, setCopiedAt] = useState(0);
+  const [held, setHeld] = useState<HeldBubble | null>(null);
   const onCopied = useCallback(() => setCopiedAt(Date.now()), []);
+  const agentName = agent ? agentInfo(agent).label : "the agent";
+  const info = useMemo<OutInfo>(() => ({ link, agent: agentName, onAct: act, onCopied }), [link, agentName, act, onCopied]);
 
   const decide = useCallback((_id: string, _decision: "allow" | "deny") => {
     // legacy transcript approval items carry no broker id; live permissions use PermissionCard
@@ -342,19 +338,19 @@ export function ChatScreen({ route, navigation }: ChatProps) {
           card={item.card}
           onDecide={decide}
           onAnswer={answer}
-          onCopied={onCopied}
+          onHold={setHeld}
+          info={info}
         />
       );
     },
-    [decide, onCopied, answer, approve],
+    [decide, answer, approve, info],
   );
-  const refused = sessionLive.refused === "private";
   // Offline, the chat reads from this phone's saved copy (read-only); the line says when it was saved.
   const offline = useOfflineLine(sessionLive.cachedAt ?? null);
   // Only Claude's conversation reaches the phone (its transcript); say so rather than show nothing.
   const notice = refused
     ? PRIVATE_SESSION_TEXT
-    : session && !chatOnPhone(agent) && feed.length === 0
+    : session && !chatOnPhone(agent) && liveFeed.length === 0
       ? NO_PHONE_CHAT_TEXT
       : !ready && offline?.tone === "bad" && feed.length === 0
         ? OFFLINE_NOT_SAVED
@@ -367,7 +363,8 @@ export function ChatScreen({ route, navigation }: ChatProps) {
   const [headerH, setHeaderH] = useState(insets.top + 56);
   const [composerH, setComposerH] = useState(insets.bottom + 54);
   const running = turnRunning(header.state, sessionLive.compacting);
-  // A private chat shows only its notice: no typing bubble and no rows under it. The Mac sends
+  // A private chat shows only its notice and what he had written before it turned private (to
+  // copy: it can no longer be sent): no typing bubble, no other rows. The Mac sends
   // nothing of that session, so the bubble would only be guessing, and any card for it is a
   // private one that repeats the notice -- either would be drawn beneath the centred notice.
   // Offline the "working" state is a guess from the saved list: no typing bubble on a guess.
@@ -375,7 +372,7 @@ export function ChatScreen({ route, navigation }: ChatProps) {
   // File names in the agent's messages open the file (resolved on the computer).
   const openFile = useOpenFileRef(sessionId);
   const openFiles = () => navigation.navigate("Files", { sessionId, path: "", title: header.name });
-  const rowsShown = refused ? NO_ROWS : data;
+  const rowsShown = refused ? data.filter((d) => d.type !== "pending") : data;
   const stateColor = header.state === "needs" ? p.amber : running ? p.green : p.textMid;
   const ringState = glyphStateFor(
     header.state === "needs" ? "needsInput" : header.state === "running" ? "running" : sessionLive.status === "done" ? "done" : "idle",
@@ -415,12 +412,20 @@ export function ChatScreen({ route, navigation }: ChatProps) {
           onScroll={onScroll}
           scrollEventThrottle={32}
           maintainVisibleContentPosition={holdPosition(pinned)}
+          onViewableItemsChanged={onViewable}
+          viewabilityConfig={VIEWABLE}
+          // a row not measured yet: go near it, and again once it is drawn
+          onScrollToIndexFailed={({ index, averageItemLength }) => {
+            if (++showTries.current > 4) return;
+            list.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+            setTimeout(() => list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true }), 120);
+          }}
           initialNumToRender={20}
           windowSize={11}
         />
 
         {notice ? (
-          <View pointerEvents="none" style={{ position: "absolute", left: 24, right: 24, top: headerH, bottom: composerH, justifyContent: "center", alignItems: "center" }}>
+          <View pointerEvents="none" style={{ position: "absolute", left: 24, right: 24, top: headerH, bottom: composerH, paddingTop: 16, justifyContent: rowsShown.length > 0 ? "flex-start" : "center", alignItems: "center" }}>
             <View
               accessible
               accessibilityRole="text"
@@ -440,6 +445,7 @@ export function ChatScreen({ route, navigation }: ChatProps) {
             Platform.OS === "android" && { backgroundColor: p.panelBg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: p.border },
           ]}
         >
+          <ApprovalBar text={refused ? null : (bar?.text ?? null)} onShow={showCard} />
           {!pinned && (
             <View style={{ position: "absolute", right: 12, top: -52, alignItems: "center" }}>
               <GlassCircle symbol="chevron.down" label={unseen > 0 ? `Jump to latest, ${unseen} new` : "Jump to latest"} onPress={jumpToLatest} size={40} />
@@ -502,10 +508,12 @@ export function ChatScreen({ route, navigation }: ChatProps) {
               // Android's nav bar is a hard edge with no home-indicator margin of its own, so
               // the composer gets a little air above it (seen on the vivo: flush on the bar).
               bottomInset={keyboardUp ? 0 : insets.bottom + (Platform.OS === "android" ? 8 : 0)}
-              onSend={send}
-              attachments={attachments}
-              onAttach={onAttach}
-              onRemoveAttachment={removeAttachment}
+              draft={box.draft}
+              onDraft={box.onDraft}
+              onSend={() => void send()}
+              attachments={box.attachments}
+              onAttach={(source) => void box.onAttach(source)}
+              onRemoveAttachment={box.removeAttachment}
               onHeight={setComposerH}
               suggest={commands.length > 0 ? suggest : undefined}
               insert={route.params.insert}
@@ -604,6 +612,7 @@ export function ChatScreen({ route, navigation }: ChatProps) {
       {usageOpen ? <UsagePopover row={usageRow} top={headerH + 6} now={Date.now()} onClose={() => setUsageOpen(false)} /> : null}
 
       <CopiedToast at={copiedAt} top={headerH + 10} />
+      <BubbleMenu held={held} sessionId={sessionId} onClose={() => setHeld(null)} onCopied={onCopied} />
     </View>
     </FileLinkContext.Provider>
   );
@@ -614,7 +623,9 @@ type DisplayRow =
   | (Extract<ThreadRow, { type: "row" }> & { animateIn: boolean; card?: CardView })
   | { type: "pending"; key: string; card: CardView };
 
-const NO_ROWS: DisplayRow[] = [];
+const NO_ITEMS: ChatItem[] = [];
+/** Half a card on screen is enough to answer it from. */
+const VIEWABLE = { itemVisiblePercentThreshold: 50, minimumViewTime: 0 };
 const NO_COMMANDS: readonly CommandOption[] = [];
 
 /** The separator between the header's line-2 parts. */
@@ -638,7 +649,10 @@ type RowProps = {
   card?: CardView;
   onDecide: (id: string, d: "allow" | "deny") => void;
   onAnswer: OnAnswer;
-  onCopied: () => void;
+  /** a message was held: open its menu */
+  onHold: (m: HeldBubble) => void;
+  /** for his messages still on their way */
+  info?: OutInfo;
 };
 
 type PendingRowProps = { card: CardView; onAnswer: OnAnswer; onApprove: OnApprove };
@@ -666,7 +680,9 @@ export const ThreadRowView = React.memo(
     sameCard(a.card, b.card) &&
     a.onDecide === b.onDecide &&
     a.onAnswer === b.onAnswer &&
-    a.onCopied === b.onCopied,
+    a.onHold === b.onHold &&
+    // only a message still on its way draws from it
+    (a.info === b.info || !(b.t.row.type === "item" && b.t.row.item.kind === "bubble" && b.t.row.item.out)),
 );
 
 function ThreadRowBody({
@@ -675,7 +691,8 @@ function ThreadRowBody({
   card,
   onDecide,
   onAnswer,
-  onCopied,
+  onHold,
+  info,
 }: RowProps) {
   const row: FeedRow = t.row;
   const pad = { marginTop: 8 };
@@ -684,7 +701,7 @@ function ThreadRowBody({
   const item = row.item;
   switch (item.kind) {
     case "bubble":
-      return <ChatBubble role={item.role} text={item.text} time={t.time} first={t.first} animateIn={animateIn} onCopied={onCopied} />;
+      return <ChatBubble role={item.role} text={item.text} time={t.time} first={t.first} animateIn={animateIn} onHold={onHold} out={item.out} info={info} />;
     case "todos":
       return <View style={pad}><TodosCard item={item} /></View>;
     case "approval":

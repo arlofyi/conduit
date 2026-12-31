@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { E2E_DATA_DIR, e2eDataDir } from "../wdio.conf";
+import { runShim } from "./shim";
 
 /**
  * The sidebar's status accessories, in the real window: a finished session keeps its dot
@@ -85,7 +85,7 @@ describe("session status in the sidebar", () => {
     mkdirSync(project, { recursive: true });
     // The project first, with no agent: opening is safe to wait on and proves the freshly
     // booted app is taking CLI requests before a session is asked for.
-    execFileSync(status.path, [project], { env });
+    runShim(status.path, [project], env);
     await browser.waitUntil(
       async () =>
         (await browser.execute(() =>
@@ -96,7 +96,7 @@ describe("session status in the sidebar", () => {
       { timeout: 30_000, timeoutMsg: "the project never appeared" },
     );
     for (const name of ["seen-alpha", "seen-beta"]) {
-      execFileSync(status.path, [project, "--agent", "claude", "--name", name], { env });
+      runShim(status.path, [project, "--agent", "claude", "--name", name], env);
       await browser.waitUntil(async () => (await row(name)).found, {
         timeout: 30_000,
         timeoutMsg: `session ${name} never appeared`,

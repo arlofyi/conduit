@@ -114,7 +114,8 @@ pub fn look(agent: crate::agent::AgentId, screen: &str) -> Seen {
 /// The rendered screen of a tmux session: what is visible now, not its history.
 pub fn capture(tmux: &Path, socket: &str, session_name: &str) -> Option<String> {
     let out = Command::new(tmux)
-        .args(["-L", socket, "capture-pane", "-p", "-t", session_name])
+        .args(["-L", socket, "capture-pane", "-p", "-t"])
+        .arg(crate::tmux::exactly_pane(session_name))
         .output()
         .ok()?;
     out.status
@@ -133,7 +134,7 @@ pub fn capture_history(
     let out = Command::new(tmux)
         .args(["-L", socket, "capture-pane", "-p", "-J", "-S"])
         .arg(format!("-{lines}"))
-        .args(["-t", session_name])
+        .args(["-t", &crate::tmux::exactly_pane(session_name)])
         .output()
         .ok()?;
     out.status

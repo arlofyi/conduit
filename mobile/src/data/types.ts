@@ -2,6 +2,7 @@
  * vocabulary (src/store.ts LiveState + src/themes.ts) so the two stay legible
  * to each other. Filled from the desktop bridge. */
 
+import type { OutMsg } from "../logic/outbox";
 import type { WireDiff, WireProjectsView, WireQuestion, WireViewProject, WireViewSession } from "../bridge/protocol";
 
 /** A paired Mac as stored in the Keychain (one slot per Mac). */
@@ -45,6 +46,10 @@ export interface BubbleItem extends ItemBase {
   id: string;
   role: ChatRole;
   text: string;
+  /** the agent's own record of it, for a message a person sent */
+  rec?: string;
+  /** this phone's message, while how far it got is still worth showing (logic/outbox.ts) */
+  out?: OutMsg;
 }
 
 export interface EventItem extends ItemBase {

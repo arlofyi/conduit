@@ -264,12 +264,15 @@ describe("the Continuity view", () => {
 
   it("a message pulses along its edge", async () => {
     insertMessage(E2E_CONTINUITY_DB, { id: randomUUID(), from: contA, to: contB });
-    // The pulse lives ~1.5 s: poll fast so one sample lands inside the window.
-    await browser.waitUntil(async () => (await count(".cgraph-pulse")) > 0, {
-      timeout: 5_000,
-      interval: 50,
-      timeoutMsg: "no .cgraph-pulse appeared",
-    });
+    // Where the system asks for less motion the graph draws the edge and no pulse.
+    if (!(await browser.execute(() => matchMedia("(prefers-reduced-motion: reduce)").matches))) {
+      // The pulse lives ~1.5 s: poll fast so one sample lands inside the window.
+      await browser.waitUntil(async () => (await count(".cgraph-pulse")) > 0, {
+        timeout: 5_000,
+        interval: 50,
+        timeoutMsg: "no .cgraph-pulse appeared",
+      });
+    }
     await waitFor(async () => (await count(".cgraph-edge")) > 0, "no edge after the message");
   });
 

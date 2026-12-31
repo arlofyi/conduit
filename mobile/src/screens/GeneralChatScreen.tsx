@@ -21,7 +21,13 @@ import { MIN_TOUCH, TYPE } from "../theme/type";
 import { useKeyboardInset } from "../hooks/useKeyboardInset";
 import { CopiedToast, DatePill, ThreadRowView, WorkingBubble } from "./ChatScreen";
 import { OfflineStrip, useOfflineLine } from "../components/OfflineStrip";
-import { chatFeedSource, OFFLINE_COMPOSER_HINT, OFFLINE_NOT_SAVED } from "../logic/offlineCache";
+import { chatFeedSource, OFFLINE_COMPOSER_HINT, OFFLINE_NOT_SAVED, rootKey } from "../logic/offlineCache";
+import { useOutFeed } from "../hooks/useOutFeed";
+import { newestAt } from "../logic/outbox";
+import { useOutbox } from "../bridge/OutboxProvider";
+import { BubbleMenu, type HeldBubble } from "../components/BubbleMenu";
+import type { OutInfo } from "../components/MessageState";
+import { useChatBox } from "../hooks/useChatBox";
 
 const NO_ATTACHMENTS: never[] = [];
 const noop = () => {};
@@ -30,7 +36,8 @@ export function GeneralChatScreen({ route, navigation }: GeneralChatProps) {
   const { chatId } = route.params;
   const { palette: p } = useTheme();
   const insets = useSafeAreaInsets();
-  const { view, conn, rootChats, rootFeeds, rootCache, openRootChat, closeRootChat, sendRootChat, stopRootChat, rootChatOptions, loadRootChatOptions } = useLive();
+  const { view, conn, rootChats, rootFeeds, rootCache, openRootChat, closeRootChat, stopRootChat, rootChatOptions, loadRootChatOptions } = useLive();
+  const { act, link } = useOutbox();
   const list = useRef<FlatList<ThreadRow>>(null);
 
   useEffect(() => {
@@ -66,24 +73,29 @@ export function GeneralChatScreen({ route, navigation }: GeneralChatProps) {
     [skills],
   );
 
-  const thread = useMemo(() => layoutThread(groupFeed(state.feed), Date.now()), [state.feed]);
+  // His own messages on their way, in the conversation (logic/outbox.ts).
+  const chatKey = rootKey(chatId);
+  const feed = useOutFeed(chatKey, state.feed, connected && live.loaded);
+  const thread = useMemo(() => layoutThread(groupFeed(feed), Date.now()), [feed]);
   const data = useMemo(() => [...thread].reverse(), [thread]);
 
   const [copiedAt, setCopiedAt] = useState(0);
+  const [held, setHeld] = useState<HeldBubble | null>(null);
   const onCopied = useCallback(() => setCopiedAt(Date.now()), []);
+  const outInfo = useMemo<OutInfo>(() => ({ link, agent: "the agent", onAct: act, onCopied }), [link, act, onCopied]);
   const renderItem = useCallback(
     ({ item }: { item: ThreadRow }) =>
       item.type === "date" ? (
         <DatePill label={item.label} />
       ) : (
-        <ThreadRowView t={item} animateIn={false} onDecide={noop} onAnswer={noop} onCopied={onCopied} />
+        <ThreadRowView t={item} animateIn={false} onDecide={noop} onAnswer={noop} onHold={setHeld} info={outInfo} />
       ),
-    [onCopied],
+    [outInfo],
   );
 
-  const send = (text: string) => {
-    if (!sendRootChat(chatId, text)) return false;
-    list.current?.scrollToOffset({ offset: 0, animated: true });
+  const box = useChatBox(chatKey);
+  const send = async () => {
+    if (await box.send({ t: "chat", id: chatId }, newestAt(state.feed))) list.current?.scrollToOffset({ offset: 0, animated: true });
   };
 
   // Same keyboard handling as the session chat (see useKeyboardInset on Android's edge-to-edge).
@@ -93,14 +105,14 @@ export function GeneralChatScreen({ route, navigation }: GeneralChatProps) {
   const [composerH, setComposerH] = useState(insets.bottom + 54);
   const ready = conn.phase === "ready";
   const info = !ready
-    ? state.feed.length > 0
+    ? feed.length > 0
       ? null
       : offline?.tone === "busy"
         ? "Connecting…"
         : OFFLINE_NOT_SAVED
     : !state.loaded && savedAt === null
       ? "Loading…"
-      : state.feed.length === 0 && !running
+      : feed.length === 0 && !running
         ? emptyChatInfo(chat?.agent, chat?.scope)
         : null;
 
@@ -150,7 +162,9 @@ export function GeneralChatScreen({ route, navigation }: GeneralChatProps) {
             <Composer
               name={title}
               bottomInset={keyboardUp ? 0 : insets.bottom + (Platform.OS === "android" ? 8 : 0)}
-              onSend={send}
+              draft={box.draft}
+              onDraft={box.onDraft}
+              onSend={() => void send()}
               attachments={NO_ATTACHMENTS}
               onRemoveAttachment={noop}
               onHeight={setComposerH}
@@ -234,6 +248,7 @@ export function GeneralChatScreen({ route, navigation }: GeneralChatProps) {
       </MaterialBar>
 
       <CopiedToast at={copiedAt} top={headerH + 10} />
+      <BubbleMenu held={held} onClose={() => setHeld(null)} onCopied={onCopied} />
     </View>
   );
 }

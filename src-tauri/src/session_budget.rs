@@ -371,9 +371,7 @@ pub fn parse_vm_stat_pages(text: &str) -> Option<u64> {
 pub fn sweep(tmux: &Path, cfg: &Config, now_sec: i64) -> Vec<String> {
     let doomed = plan_reap(&list_sessions(tmux), mem_info(), cfg, now_sec);
     for name in &doomed {
-        let _ = Command::new(tmux)
-            .args(["-L", &crate::tmux::socket(), "kill-session", "-t", name])
-            .output();
+        crate::tmux::kill_named(tmux, &crate::tmux::socket(), name);
     }
     doomed
 }

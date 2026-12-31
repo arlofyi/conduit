@@ -135,10 +135,7 @@ describe("file links and viewers", () => {
     // The rich session view is opt-in; turn it on before the reload picks everything up.
     await browser.execute(() => localStorage.setItem("conduit.richSessionView", "1"));
     await browser.execute(() => location.reload());
-    await browser.waitUntil(async () => (await count(".session-row")) > 0, {
-      timeout: 20_000,
-      timeoutMsg: "the session row never appeared",
-    });
+    await showSessionRow("Linker");
   });
 
   it("opens Markdown formatted, with its picture and a drawn diagram", async () => {

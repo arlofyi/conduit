@@ -6,6 +6,7 @@
  * The list is FLAT, like a messenger's: the project rides on each row as a coloured label
  * rather than as a section header, and rows sort "needs you" first, then most recent.
  */
+import type { ChatMark } from "./outbox";
 import type { WireProjectsView, WireViewProject, WireViewSession } from "../bridge/protocol";
 import { accentFor } from "./accent";
 import { glyphStateFor, type GlyphState } from "./agents";
@@ -50,6 +51,9 @@ export interface Row {
   unread: number;
   /** silo / local-only sessions are listed but never opened from the phone */
   openable: boolean;
+  /** his own messages there: still waiting, or in need of a decision (logic/outbox.ts) */
+  mark: ChatMark["kind"] | null;
+  markText: string;
 }
 
 export interface Chip {
@@ -175,6 +179,7 @@ function rowFor(
   unread: Record<string, number>,
   now: number,
   pending: PendingItem | undefined,
+  mark: ChatMark | undefined,
 ): Row {
   const needs = isNeeds(s) || pending !== undefined;
   return {
@@ -193,6 +198,8 @@ function rowFor(
     preview: previewFor(s, pending),
     unread: unread[s.id] ?? 0,
     openable: !s.silo,
+    mark: mark?.kind ?? null,
+    markText: mark?.text ?? "",
   };
 }
 
@@ -212,6 +219,8 @@ export function buildRows(
     now: number;
     /** pushed, still-open questions/permissions by session (logic/pending.ts `openBySession`) */
     pending?: Record<string, PendingItem>;
+    /** what a session's row says about his own messages there (`chatMarks`) */
+    markOf?: (sessionId: string) => ChatMark | undefined;
   },
 ): Row[] {
   const { profileId, filter, unread, now } = opts;
@@ -222,7 +231,7 @@ export function buildRows(
     for (const s of p.sessions) {
       const pend = pending[s.id];
       if (!matches(filter, p, s, pend !== undefined)) continue;
-      items.push({ row: rowFor(p, s, unread, now, pend), at: lastActivity(s) });
+      items.push({ row: rowFor(p, s, unread, now, pend, opts.markOf?.(s.id)), at: lastActivity(s) });
     }
   }
   // Needs you first, then most recent. Stable sort: ties keep the desktop's order.

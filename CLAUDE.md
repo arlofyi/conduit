@@ -59,6 +59,12 @@ This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app c
   or `target_os = "linux"` block, that leg is the only thing that will ever compile or lint
   it. Note `not(windows)` means macOS AND Linux: a macOS-only assumption there (a path under
   `/Applications`, `open`, zsh) is a Linux bug. See "Where Linux lives".
+- **From Linux, `scripts/check-other-systems.sh` answers for the other systems before a push**: it
+  type-checks the desktop app and its tests for macOS and Windows (with stand-in C tools, so
+  nothing is run) and bundles the phone app for iOS and Android. It proves they compile, not
+  that they work: the tests run on real macOS and Windows machines in CI, and the Release
+  workflow, started by hand, builds the iOS app on a Mac and publishes nothing. `phone-build.yml`
+  builds both phone apps for a pull request that touches `mobile/`.
 - **Component tests are deliberately absent.** Testing `Terminal.tsx` needs a mounted
   xterm, a PTY, and the Tauri bridge, and a shallow render would assert nothing worth
   maintaining. Verify UI changes with `pnpm exec tsc --noEmit` / `pnpm build` **and by
@@ -78,6 +84,14 @@ This writes to `…/ConduitTauri-dev/state.json`, so dev and the installed app c
   a git checkout, or it will. The fixture needs the `sqlite3` CLI; without it `onPrepare`
   warns and the Continuity-view spec skips itself. See "Where the `conduit` CLI lives" and
   "Where the Continuity view lives".
+- **Two things in `wdio.conf.ts`'s `before` keep the suite honest** (found 2026-12-31, after it
+  had been red on every system for weeks). It leaves the welcome (`e2e/welcome.ts`), which
+  covers a fresh app and swallows its menus and keys. And it chooses the window once
+  (`switchToWindow`): until then `@wdio/tauri-service` looks for the focused window before
+  every element command, through a plugin this app does not carry, and waits 5 s each time,
+  longer than most of the specs' own waits. A spec that clicks a sidebar row calls
+  `showSessionRow` or `unfoldSessionRow` first. The run takes about 2 minutes; much more means
+  one of these is back.
 - **The e2e app is its own app, per checkout, and three things keep it that way**
   (`wdio.conf.ts`, `src-tauri/tauri.wdio.conf.json`, `e2e/sidebar.ts`). (1) Its bundle
   identifier is `com.conduit.tauri.e2e`. WebKit keeps `localStorage` by identifier, not by
@@ -1941,9 +1955,9 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
   that answer" (`rejected`), and a later `resolved` still settles it honestly.
 - **The phone app is `mobile/`** (Expo SDK 56 dev build; run/pairing steps in
   `mobile/README.md`). Pure logic lives in `mobile/src/logic` + `src/bridge` with jest tests;
-  `LiveProvider` owns the one socket. Chat messages go into the PTY as a bracketed paste +
-  `\r` (`promptInput`, the twin of `pty::paste_and_submit`) -- a bare `text + "\r"` leaves a
-  long message unsent in Claude's composer. To drive it end to end, run the desktop as
+  `LiveProvider` owns the one socket. Messages go through the outbox (see "Where phone messages
+  live"); `promptInput`, the bracketed paste a phone types itself, is only for a computer too old
+  to take them and for slash commands from the session sheet. To drive it end to end, run the desktop as
   `CONDUIT_DATA_DIR_NAME=ConduitTauri-dev CONDUIT_BRIDGE_TRUST_LOOPBACK=1 pnpm tauri dev`
   and pick ITS port in the Simulator's loopback scan. Without that variable (and in every
   release build, whatever the environment) loopback wants the local token, which the
@@ -1958,8 +1972,11 @@ it is doing, with no hook installer: wrappers, custom agents, agents with thin h
   clear a draft or close a sheet for a frame that was not sent; a row that sends is off with
   the reason while not connected (`logic/sessionSheet.ts controlRow`). Polls (`list`,
   `ports`) and frames re-sent on every connect (`attach`, the root chat open) may ignore it.
-- **The session sheet's Start is `attach`**, which the desktop answers by starting a session
-  with no process; Restart is `sessionaction stop`, then `attach` once the list shows it
+- **Opening a chat is `attach` with `read: true`** and starts nothing: the history comes at once
+  and the stream is picked up when a process appears (`STREAM_CHECK`). **The session sheet's Start
+  is `attach` without it** (`attach_plan`): for a paired phone the chat is read meanwhile
+  (`WakeAndRead`); only a helper on this computer waits up to 5 s for the process, on its own
+  socket's loop. Restart is `sessionaction stop`, then `attach` once the list shows it
   stopped (`lifecycleStep`). There is no phone `start` or `restart` frame. Delete is
   `sessionaction delete`.
 - **A sudo request is on the phone's screen only while connected** (`logic/sudo.ts
@@ -2092,9 +2109,18 @@ system notifications. iOS has in-app banners only.
   `banner.ts` it uses). jest (`watch.test.ts`) and JUnit (`WatchRulesTest.kt`) mirror each other
   case for case; change one side, change both tests. The TS state machine runs only in tests --
   the Kotlin is what ships -- which is why the JUnit suite exists.
-- **"Finished" settles.** A running -> done/idle flip only starts `FINISH_SETTLE_MS` (20 s); it
-  becomes a notification if the session stays quiet, and running/needs/failed/stopped or a held
-  item cancels it. A turn flips many times: the 3 s done-holdoff, an agy permission menu (agy's
+- **The computer decides when a turn is finished** (`turn_end.rs`, the session field `ended`:
+  null | `done` | `background`), because it is awake, knows what is still running
+  (`busy_among`, shared with idle auto-stop) and its frame is what wakes the phone. Quiet for
+  `SETTLE_MS` (20 s), nothing held, nothing it started still running; after `BACKGROUND_MS`
+  (2 min) it is told anyway as `background`, or a dev server left running would hide it for
+  ever. The look runs on its own thread, every 5 s, only while a socket has asked for the list
+  and only about undecided quiet turns; a changed answer re-sends the list. A private session
+  never says `background`.
+- **"Finished" settles on the phone only for an older computer** (a frame with no `ended`; absent
+  and null are different). A running -> done/idle flip then only starts `FINISH_SETTLE_MS`
+  (20 s); it becomes a notification if the session stays quiet, and
+  running/needs/failed/stopped or a held item cancels it. A turn flips many times: the 3 s done-holdoff, an agy permission menu (agy's
   `agent_state` reads as `idle`, not `needsInput`), a compaction, a background-task wake. Posting
   on the first flip notified once per tool step. In-app banners use the same rule.
 - **Failed** comes from Claude's `StopFailure` hook (verb `stopfailure`): `fleet.rs` sets `done`
@@ -2103,14 +2129,85 @@ system notifications. iOS has in-app banners only.
   either -- don't invent one.
 - **Stopped** and **computer unreachable** (10 min, shown only while a VPN is up, so turning
   Tailscale off on purpose never triggers it) are off by default and post on `agent_status`.
-- **Channel importance is fixed at creation**, so changing it needs a NEW channel id (that is
-  why finished alerts are `agent_finished_alert`). Notifications group per computer with a
+- **A channel's importance, sound and vibration are fixed at creation**, so changing any of them
+  needs a NEW id with the old one in `AlertChannels.RETIRED`. Vibration must be asked for:
+  Android's default for a channel is none, which is why alerts used to be still.
+- **Alerts in a burst are turned down by Android, not by Conduit** ("Notification cooldown", 15
+  and later: 30% within a minute, muted within 10 s after that, and everything for two minutes
+  after a boot). Only posts that sounded count; the silent group summary does not (measured).
+  Its state outlives an uninstall, so a test must start from a settled phone.
+- **A held item the app had already shown is posted `quiet`** (listed, no sound), not skipped.
+- `alertHealth()` reads what the system will really do (muted channel, silent mode, Do Not
+  Disturb); `logic/alertHealth.ts` words it for Settings. Notifications group per computer with a
   silent summary; lock-screen versions are content-free; private sessions use fixed wording.
 - **The watcher counts as a phone** (it is in `live`), so questions keep waiting for the phone
   while it runs. Its ongoing notification's Stop pauses it (in memory) until a Notify switch changes, the user resumes it in Settings, or the app restarts.
 - **Opening a chat from a notification carries a per-process nonce** (`EXTRA_NONCE`): the
   launcher activity is exported, and without it any app could open Conduit on a session of its
   choosing with a spoofed header.
+
+## Where phone messages live
+
+A message from the phone is written down on both sides before either says it has it, carries an
+id the phone made, and is handed to the agent by one worker thread. Computer: `phone_inbox.rs`
+(what is remembered, `<dataDir>/phone-inbox.json`), `phone_delivery.rs` (who is typed into and
+when, pure rules plus the worker), `phone_world.rs` (its view of the real Conduit),
+`src/phoneDeliver.ts` (the window's half: starting a session). Phone: `logic/outbox.ts`,
+`outboxSync.ts`, `outboxStore.ts`, `bridge/OutboxProvider.tsx`, `components/MessageState.tsx`.
+
+- **An id is delivered once.** A frame whose id is known is answered with its state and does
+  nothing else; ids are kept 30 days. On every connection the phone asks first (`messagesknown`)
+  and sends only what comes back `unknown`. An `unknown` for a message the computer had already
+  acknowledged is shown as unsure, never sent again by itself.
+- **Nothing that may have been typed is typed again.** `Typing` is saved before the first byte. An
+  entry found in `Typing` at start is Unsure, and only the person can send it again.
+- **`With` needs proof**: the agent's own record holds the words (`found`, matched on the text and
+  the computer's `typedAt`, each record used once). A message sent while Claude is busy is
+  recorded ONLY as an `attachment` of type `queued_command`; `transcript.rs` reads both, and each
+  user bubble carries its record's id (`rec`), which is how the phone puts a message in its own
+  place without ever comparing its clock with the computer's.
+- **The Enter is separate when files or a slash command are in the text**, and is not sent if the
+  agent left in between (`World::pane`): at a shell prompt it would run the text. "Not known"
+  (tmux did not answer) is not "gone": nothing is typed and nothing is restarted on it.
+- **Settled is settled** (`Entry::enter`): his "It's fine" or "Send again" and the worker can
+  answer the same message at once, so his goes through `decide` (only from Unsure) and the
+  worker's through `set_from` (only from the state it saw).
+- **An agent that left is replaced, its shells are not.** A session reported ended with a program
+  still in its pane is `busy` and waits (an agent that runs `claude -p` as a tool reports an end
+  too). A restart for a message stops the session with `keep_shells`, so a dev server beside it
+  goes on. `MAX_STARTS` starts that never took the message make it Failed, never a loop.
+- **One phone's unsure message holds another phone's back**, and says so (`other`); a phone that is
+  unpaired takes its open messages with it, or they would hold the others for ever.
+- **The window never types a phone's message** (`sendToSession`'s `neverType`): only a start may
+  carry it. A start that failed takes the prompt back out, or the session starter's own retry
+  would deliver what the phone was told was not sent.
+- **A lone word is not a prompt to a CLI**: `claude 'mcp'` runs its subcommand, `update` updates it.
+  `first_prompt` puts a space before one, as before a dash.
+- **Nothing is typed before the terminal can take it** (`PtyManager::listening`): until tmux's
+  client has put the terminal in raw mode an Enter arrives as a new line (measured, tmux 3.6), and
+  the text joins the next message. `write_machine` waits for it, so `fleet_send` does too.
+- **Rust starts no session.** It asks the main window (`phone-deliver`), and only once that window
+  has said it listens with its sessions loaded (`phone_deliver_ready`): a phone reconnects sooner
+  than a window draws, and an event nobody hears is gone.
+- **A start command gives its first message once** (`pty::prompt_once`). The `||` retry is for a
+  start that was refused; after a kill (status over 128) or a run of 30 s it brings the agent back
+  without the message. POSIX only: Windows still repeats it.
+- **The conversation can change under a message** (`/clear`, a crash). `phone_world::follow` drops
+  the old file at once, even before the new one exists.
+- **A private session is refused before anything is stored**, and one made private later loses its
+  waiting messages on both sides. No message text goes to a log: `ClientMsg::Message` prints it as
+  `<redacted>`, and the inbox drops the text once a message is settled.
+- **A session started with no first message is not a message** (`type_it`, `answered`,
+  `mergeOutbox`): it is `with` once the session runs, never typed (a bare Enter could answer a
+  menu) and never drawn as a bubble unless the start went wrong.
+- **Every message that needs him is drawn somewhere.** In its chat; above the list when it is a new
+  session still to start; and, when its chat was deleted or turned private, in the same place with
+  Copy and Delete (`withoutAPlace`, `MessagesWithNoChat`). "Send again" and Edit go to the session
+  a new one became (`targetNow`), never to a second one. An action that cannot be done says why.
+- **`mobile/scripts/delivery-check.mjs` is the proof** (Linux; see `mobile/README.md`): a real
+  Conduit, a stand-in agent, a link cut at every step. Run it after any change here. It found seven
+  faults the unit tests could not see. When it is changed, break something on purpose (send a
+  message again under a new id) and see it fail.
 
 ## Where the phone's offline copy lives
 
@@ -4367,6 +4464,12 @@ produce the bad value. The lenient read lives on the TYPE, not on a field's
 `deserialize_with`, because `AgentId` is also a map key (`default_accounts`). New persisted
 string enums must implement it, and a round-trip test pins the hand-written `from_wire`
 against the derived `Serialize`.
+
+**Name a tmux session with `tmux::exactly` / `exactly_pane`, never by its bare name.** tmux takes the
+start of a name for the name, and a session's shells are named after it (`cdt-<id>__term`): with
+the agent's session gone, `has-session -t cdt-<id>` said yes because a shell was there, and
+closing a first shell that had already exited closed another one
+(`a_shell_never_answers_for_its_session_in_a_real_tmux`).
 
 A reap is logged unconditionally (`[reap] retired …`). It is rare, and after the fact a
 reaped session is indistinguishable from one that lost its tmux server — so without a line

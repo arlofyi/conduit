@@ -49,6 +49,18 @@ describe("BridgeClient: every send says whether it went out", () => {
     c.close();
   });
 
+  it("opening a chat reads it, starts nothing, and leaving it is said", () => {
+    const { c, ws } = client();
+    ws.readyState = FakeSocket.OPEN;
+    c.attach("s1");
+    c.leave();
+    expect(ws.sent.map((f) => JSON.parse(f))).toEqual([
+      { type: "attach", session_id: "s1", read: true },
+      { type: "viewing", sessionId: null },
+    ]);
+    c.close();
+  });
+
   it("answer true once it is open", () => {
     const { c, ws } = client();
     ws.readyState = FakeSocket.OPEN;

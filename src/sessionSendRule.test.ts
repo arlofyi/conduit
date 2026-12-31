@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NO_PROMPT_AT_START, failureMessage, joinPrompts, planSend, type SendInput } from "./sessionSendRule";
+import { NO_PROMPT_AT_START, failureMessage, joinPrompts, planSend, withoutTyping, type SendInput } from "./sessionSendRule";
 import { AGENTS } from "./agents";
 
 const base: SendInput = { exists: true, spawnedHere: false, running: false, keptAlive: false, agent: "claude" };
@@ -34,6 +34,22 @@ describe("planSend", () => {
   it("names only real agents as taking no prompt", () => {
     const ids = AGENTS.map((a) => a.id as string);
     for (const a of NO_PROMPT_AT_START) expect(ids).toContain(a);
+  });
+});
+
+describe("withoutTyping", () => {
+  // Whether its agent is ready, asking or gone is not known here, so for a phone's message
+  // everything that would type becomes "start it and say so".
+  it("leaves only the ways in that type nothing", () => {
+    const kinds = ["gone", "type", "wait-then-type", "start-then-type", "start-with-prompt", "start-only"] as const;
+    expect(kinds.map((kind) => withoutTyping({ kind }).kind)).toEqual([
+      "gone",
+      "start-only",
+      "start-only",
+      "start-only",
+      "start-with-prompt",
+      "start-only",
+    ]);
   });
 });
 

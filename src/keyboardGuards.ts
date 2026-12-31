@@ -58,6 +58,18 @@ export function modalOpen(doc: { querySelector(selector: string): unknown } | un
 }
 
 /**
+ * True while a review (a proposed change, or the last turn) is drawn over this terminal. The
+ * terminal must not take the keyboard then: Escape would interrupt the agent instead of
+ * closing the review. A review covers the panes only, so the shells beside them stay usable.
+ */
+export function coveredByReview(
+  doc: { querySelector(selector: string): unknown } | undefined,
+  shellOnly: boolean,
+): boolean {
+  return !shellOnly && !!doc?.querySelector(".diff-review-overlay");
+}
+
+/**
  * True when the app is running on a Mac. Pass `navigator.platform || navigator.userAgent`.
  * `navigator.platform` is deprecated and occasionally empty in a webview, which is why the
  * caller ORs in the user agent; taking the resolved string keeps this pure and testable.

@@ -41,12 +41,13 @@ import { emptyPending, fromWire, pendingReducer, type Mine, type PendingEvent, t
 import { BridgeClient } from "./BridgeClient";
 import { initialConn, isStale, lifecycleAction, type ConnError, type ConnState } from "./connection";
 import { offlineStore } from "../data/offlineFs";
+import { outboxStore } from "../data/outboxFs";
 import { mayCacheSession, rootKey, sessionKey } from "../logic/offlineCache";
 import { awaySummary, type AwaySummary } from "../logic/catchUp";
 import { appendWire, mapHistory, mapProjectsView, sameView, statusPatch, type LivePatch } from "./live";
 import { probeLoopback as probeLoopbackWith, type LoopbackFound, type ProbeSocket } from "./probe";
 import { emptySudo, sudoReduce, type SudoEvent, type SudoState } from "../logic/sudo";
-import { answerMsg, approveMsg, attachMsg, sudoUnlockMsg, discoverMsg, pairMsg, portsMsg, sessionActionMsg, spawnMsg, uploadMsg, type ClientMsg, type WireMac } from "./protocol";
+import { answerMsg, approveMsg, attachMsg, sudoUnlockMsg, discoverMsg, pairMsg, portsMsg, sessionActionMsg, spawnMsg, uploadMsg, type ClientMsg, type WireMac, type WireMessageState } from "./protocol";
 import { parsePortsFrame, type WebPortsView } from "../logic/ports";
 import type { ActionResult, SessionAction } from "../logic/selection";
 import { chunkBase64, decodedBytes } from "../logic/attachments";
@@ -72,7 +73,7 @@ import {
   type WireFsText,
 } from "./protocol";
 import { applyFeed, applyToList, chatOf, EMPTY_FEED, FALLBACK_OPTIONS, optionsOf, type FeedEvent, type RootChat, type RootChatOptions, type RootFeed, type Scope } from "../logic/general";
-import { rootChatCreateMsg, rootChatHistoryMsg, rootChatOptionsMsg, rootChatScopeMsg, rootChatSendMsg, rootChatSettingsMsg, rootChatsMsg, rootChatStopMsg, type WireRootChatSettings } from "./protocol";
+import { rootChatCreateMsg, rootChatHistoryMsg, rootChatOptionsMsg, rootChatScopeMsg, rootChatSettingsMsg, rootChatsMsg, rootChatStopMsg, type WireRootChatSettings } from "./protocol";
 
 import { sessionOptionsMsg, sessionSetMsg, usageMsg, type SessionSetPatch } from "./protocol";
 import { parseSessionOptions, type SessionOptions } from "../logic/sessionOptions";
@@ -120,12 +121,29 @@ export interface PairingState {
   error: string | null;
 }
 
+/** What the outbox needs of the socket (OutboxProvider). The calls come from the socket's own
+ * callbacks, in order: `ready`, frames, `dropped`. */
+export interface LinkListener {
+  /** connected and trusted; `supports`: it takes `message` frames */
+  ready: (supports: boolean) => void;
+  dropped: () => void;
+  states: (items: readonly WireMessageState[]) => void;
+}
+export interface BridgeLink {
+  /** also answers `ready` at once when the socket already is */
+  listen: (l: LinkListener) => () => void;
+  /** false: it did not leave the phone */
+  send: (frame: ClientMsg) => boolean;
+}
+
 export interface HelloInfo {
   macName: string;
   conduitVersion: string;
 }
 
 export interface SessionLive {
+  /** the session all of this is about; the one before it is still here for a render */
+  id?: string;
   feed: ChatItem[];
   status: SessionStatus;
   /** when `status` last came from a hook (or the phone's own Stop); 0 = none since attach */
@@ -163,10 +181,12 @@ const SPAWN_TIMEOUT_MS = 12_000;
 
 let localSeq = 0;
 
-export type UploadOutcome = { ok: true; path: string } | { ok: false; error: string };
+/** `lost`: the link's fault, so the same file can be tried again later. */
+export type UploadOutcome = { ok: true; path: string } | { ok: false; error: string; lost?: boolean };
 type UploadStep = { kind: "progress" } | { kind: "result"; outcome: UploadOutcome };
 /** A 10 MB file over a slow cellular link still finishes well inside this. */
 const NOT_CONNECTED = "Not connected to your computer.";
+const NO_ANSWER = "Your computer didn't answer. Check the connection and try again.";
 /** The text of a message went out but its Enter could not (see `BridgeClient.prompt`). */
 const UNSUBMITTED = {
   title: "Message not sent",
@@ -238,6 +258,8 @@ export interface LiveValue {
   macs: SavedMac[];
   /** the Mac the app is connected to; null → the Connect screen */
   currentMac: SavedMac | null;
+  /** the socket, for messages (OutboxProvider); stable */
+  link: BridgeLink;
   /** full connection state of the current Mac's socket */
   conn: ConnState;
   /** the current Mac's last hello */
@@ -356,8 +378,6 @@ export interface LiveValue {
   loadRootChatOptions: () => Promise<RootChatOptions | null>;
   /** change one chat's model/effort/research/MCP servers (only the fields named) */
   setRootChatSettings: (chatId: string, patch: Omit<WireRootChatSettings, "agent">) => Promise<RootSettingsOutcome>;
-  /** send one message (shown at once); false = not connected */
-  sendRootChat: (chatId: string, text: string) => boolean;
   stopRootChat: (chatId: string) => void;
   /** change which projects a chat sees (`null` = every project) */
   setRootChatScope: (chatId: string, scope: Scope | null) => Promise<RootScopeOutcome>;
@@ -413,6 +433,20 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const connRef = useRef(conn);
   connRef.current = conn;
   const [hello, setHello] = useState<HelloInfo | null>(null);
+  const linkRef = useRef<{ listener: LinkListener | null; supports: boolean; ready: boolean }>({ listener: null, supports: false, ready: false });
+  const link = useMemo<BridgeLink>(
+    () => ({
+      listen: (l) => {
+        linkRef.current.listener = l;
+        if (linkRef.current.ready) l.ready(linkRef.current.supports);
+        return () => {
+          if (linkRef.current.listener === l) linkRef.current.listener = null;
+        };
+      },
+      send: (frame) => !!clientRef.current?.send(frame),
+    }),
+    [],
+  );
   const [notice, setNotice] = useState<ConnError | null>(null);
   const [discovered, setDiscovered] = useState<WireMac[] | null>(null);
   const [webPorts, setWebPorts] = useState<WebPortsView | null>(null);
@@ -643,7 +677,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const patchRootFeed = useCallback((chatId: string, e: FeedEvent) => {
     setRootFeeds((all) => {
       const prev = all[chatId];
-      if (!prev && e.t !== "history" && e.t !== "send") return all;
+      if (!prev && e.t !== "history") return all;
       const next = applyFeed(prev ?? EMPTY_FEED, e);
       return next === prev ? all : { ...all, [chatId]: next };
     });
@@ -743,17 +777,6 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       return chat ? { ok: true, chat } : { ok: false, error: "Your computer sent an unexpected answer." };
     },
     [rootWait],
-  );
-  const sendRootChat = useCallback(
-    (chatId: string, text: string): boolean => {
-      const trimmed = text.trim();
-      if (!trimmed) return false;
-      if (!rootSend(rootChatSendMsg(chatId, trimmed))) return false;
-      diag.count("messagesSent");
-      patchRootFeed(chatId, { t: "send", text: trimmed });
-      return true;
-    },
-    [rootSend, patchRootFeed],
   );
   const stopRootChat = useCallback(
     (chatId: string) => {
@@ -1003,6 +1026,10 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
             awayRef.current = { at, view: viewRef.current };
             void offlineStore.flush();
           }
+          if (wasReady && !ready) {
+            linkRef.current.ready = false;
+            linkRef.current.listener?.dropped();
+          }
           wasReady = ready;
           if (justReady) {
             aliveRef.current = Date.now();
@@ -1013,7 +1040,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
             // screen stays until the computer's `history` replaces it (no blank flash).
             streamingRef.current = attachedRef.current;
             if (attachedRef.current) {
-              setSessionLive((prev) => ({ ...EMPTY_LIVE, feed: prev.feed, cachedAt: prev.cachedAt }));
+              setSessionLive((prev) => ({ ...EMPTY_LIVE, id: prev.id, feed: prev.feed, cachedAt: prev.cachedAt }));
               client.attach(attachedRef.current);
             }
             // General-chat events are per socket: subscribe again, and catch the open chat up --
@@ -1023,6 +1050,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
               client.send(rootChatsMsg());
               if (rootOpenRef.current) client.send(rootChatHistoryMsg(rootOpenRef.current));
             }
+            linkRef.current.ready = true;
+            linkRef.current.listener?.ready(linkRef.current.supports);
           }
         },
         onEffect: (e) => {
@@ -1045,6 +1074,10 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
           switch (m.type) {
             case "hello":
               setHello({ macName: m.macName, conduitVersion: m.conduitVersion });
+              linkRef.current.supports = (m.messages ?? 0) >= 1;
+              break;
+            case "messageStates":
+              linkRef.current.listener?.states(m.items);
               break;
             case "spawned":
               // A late answer (after the sheet's timeout) still opens the chat it started, so
@@ -1071,7 +1104,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
                 // private while streaming): say so instead of an empty feed. A refusal for a
                 // chat already left is stale and ignored.
                 if (refusesOpenChat(m.message, m.sessionId, attachedRef.current)) {
-                  setSessionLive({ ...EMPTY_LIVE, refused: "private" });
+                  setSessionLive((prev) => ({ ...EMPTY_LIVE, id: prev.id, refused: "private" }));
                 }
                 // Never keep a private session's chat on the phone (it may have turned private).
                 if (m.sessionId) offlineStore.dropChat(mac.deviceId, sessionKey(m.sessionId));
@@ -1243,6 +1276,10 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     return () => {
       current = false;
       void offlineStore.flush();
+      if (linkRef.current.ready) {
+        linkRef.current.ready = false;
+        linkRef.current.listener?.dropped();
+      }
       client.close();
       if (clientRef.current === client) clientRef.current = null;
     };
@@ -1267,6 +1304,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       const id = deviceId ?? currentMac?.deviceId;
       if (!id) return;
       offlineStore.clearMac(id);
+      outboxStore.drop(id);
       await macStore.forget(id).catch(() => undefined);
       await refreshMacs();
       setCurrentMac((cur) => (cur?.deviceId === id ? null : cur));
@@ -1535,7 +1573,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     if (prevId && prevId !== sessionId && prevMac) void offlineStore.closeChat(prevMac, sessionKey(prevId));
     attachedRef.current = sessionId;
     streamingRef.current = sessionId;
-    setSessionLive(EMPTY_LIVE);
+    setSessionLive({ ...EMPTY_LIVE, id: sessionId });
     setContext(null);
     // opening a chat reads it, and answers its banner
     setUnread((u) => {
@@ -1560,6 +1598,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     const id = attachedRef.current;
     if (sessionId !== undefined && id !== sessionId) return;
     attachedRef.current = null;
+    if (id) clientRef.current?.leave();
     // the chat left the screen: what it had pending is written now
     const macId = macIdRef.current;
     if (id && macId) void offlineStore.closeChat(macId, sessionKey(id));
@@ -1648,7 +1687,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       };
       // A link that drops mid-upload never answers; say so instead of spinning forever.
       const timer = setTimeout(
-        () => finish({ kind: "result", outcome: { ok: false, error: "Your computer didn't answer. Check the connection and try again." } }),
+        () => finish({ kind: "result", outcome: { ok: false, error: NO_ANSWER } }),
         CHUNK_TIMEOUT_MS,
       );
       uploadsRef.current.set(requestId, { sessionId, step: finish });
@@ -1672,7 +1711,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         }
         return false;
       };
-      const attempt = async (): Promise<UploadOutcome & { lost?: boolean }> => {
+      const attempt = async (): Promise<UploadOutcome> => {
         if (!(await waitReady())) return { ok: false, error: "Not connected to your computer.", lost: true };
         const requestId = genId("up");
         const chunks = chunkBase64(data);
@@ -1682,17 +1721,17 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
           if (!clientRef.current?.send(uploadMsg(sessionId, requestId, name, chunks[seq], seq, done))) wait.cancel();
           const st = await wait.promise;
           if (st.kind === "result") {
-            const lost = !st.outcome.ok && (st.outcome.error === NOT_CONNECTED || st.outcome.error === OUT_OF_ORDER);
-            return lost ? { ...st.outcome, lost } : st.outcome;
+            const o = st.outcome;
+            return !o.ok && (o.error === NOT_CONNECTED || o.error === OUT_OF_ORDER) ? { ...o, lost: true } : o;
           }
         }
         return { ok: false, error: "Your computer didn't confirm the file." };
       };
       const run = async (): Promise<UploadOutcome> => {
         const first = await attempt();
-        const r = first.lost ? await attempt() : first;
+        const r = !first.ok && first.lost ? await attempt() : first;
         if (!r.ok) diag.warn("upload", "upload.failed", undefined, r.error);
-        return r.ok ? { ok: true, path: r.path } : { ok: false, error: r.error };
+        return r.ok ? { ok: true, path: r.path } : { ok: false, error: r.error, lost: !!r.lost || r.error === NO_ANSWER };
       };
       const next = uploadQueue.current.then(run, run);
       uploadQueue.current = next.catch(() => undefined);
@@ -1787,6 +1826,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       loaded,
       macs,
       currentMac,
+      link,
       conn,
       hello,
       address,
@@ -1847,7 +1887,6 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       openRootChat,
       closeRootChat,
       createRootChat,
-      sendRootChat,
       stopRootChat,
       setRootChatScope,
       rootChatOptions,
@@ -1871,7 +1910,6 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       openRootChat,
       closeRootChat,
       createRootChat,
-      sendRootChat,
       stopRootChat,
       setRootChatScope,
       rootChatOptions,
@@ -1897,6 +1935,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       loaded,
       macs,
       currentMac,
+      link,
       conn,
       hello,
       address,

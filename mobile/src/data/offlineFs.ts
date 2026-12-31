@@ -14,9 +14,8 @@
  */
 import { Platform } from "react-native";
 import { Directory, File, Paths } from "expo-file-system";
-import { OfflineStore, type CacheFs } from "../logic/offlineStore";
+import { OFFLINE_ROOT as ROOT, OfflineStore, type CacheFs } from "../logic/offlineStore";
 
-const ROOT = "conduit-offline";
 const IOS = Platform.OS === "ios";
 
 const root = () => new Directory(IOS ? Paths.cache : Paths.document, ROOT);

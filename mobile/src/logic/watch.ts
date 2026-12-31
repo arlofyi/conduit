@@ -13,7 +13,7 @@
  * stops being "desired" and its notification goes away.
  *
  * Time matters in two places, so the state is also stepped by `tick` (the service schedules one
- * at `nextWakeAt`): a finished turn is announced only once it has stayed finished for
+ * at `nextWakeAt`). From a computer that does not say when a turn has ended, a finished turn is announced only once it has stayed finished for
  * FINISH_SETTLE_MS (see banner.ts for why -- without it every chat bubble of an agy session
  * read as "finished"), and a link down for UNREACHABLE_MS becomes "can't reach your computer".
  *
@@ -23,7 +23,7 @@
 import type { WireProjectsView, WireViewSession } from "../bridge/protocol";
 import type { Prefs } from "../data/prefs";
 import type { SessionStatus } from "../data/types";
-import { FINISH_SETTLE_MS, failedText, nextSignal, quiet, settled, signalOf, transition, withoutFinish, type Signal, type Signals } from "./banner";
+import { FINISH_SETTLE_MS, failedText, finishedText, nextSignal, quiet, settled, signalOf, transition, withoutFinish, type Signal, type Signals } from "./banner";
 import type { PendingItem, PendingState } from "./pending";
 
 // ---------------------------------------------------------------- state machine (ported) ----
@@ -47,6 +47,10 @@ export interface WatchSession {
   stopped: boolean;
   /** the last turn ended on an error: its kind (null = it did not) */
   failed: string | null;
+  /** the agent's own last words (never the person's), for a finish; null = none known */
+  last: string | null;
+  /** the computer's word on whether the turn has ended; absent = it does not say (older) */
+  ended?: "done" | "background" | null;
 }
 
 /** One held question or permission, reduced to what a notification can say. */
@@ -77,11 +81,11 @@ export interface WatchState {
   signals: Signals;
   /** open items; `silent` = the app had already shown it before the hand-over */
   items: Record<string, WatchItem & { silent: boolean }>;
-  /** item ids the app already knew about (never announced again) */
+  /** item ids the app already knew about (listed while unanswered, never sounded again) */
   seen: string[];
   /** sessions that NEWLY need you per the view, with no held item to say what (other agents) */
   alerts: Record<string, "question" | "permission">;
-  /** sessions whose turn ended, and stayed ended for FINISH_SETTLE_MS, while watching */
+  /** sessions whose turn ended while watching (the computer's word, else FINISH_SETTLE_MS of quiet) */
   finished: Record<string, true>;
   /** sessions whose turn ended on an error while watching: the error's kind */
   failed: Record<string, string>;
@@ -180,7 +184,7 @@ export function nextWakeAt(s: WatchState): number | null {
     if (at === null || t < at) at = t;
   };
   if (s.link.lostSince === null) {
-    if (s.sessions) for (const sig of Object.values(s.signals)) if (sig.finishAt !== undefined) take(sig.finishAt + FINISH_SETTLE_MS);
+    if (s.sessions) for (const sig of Object.values(s.signals)) if (sig.finishAt !== undefined && sig.ended === undefined) take(sig.finishAt + FINISH_SETTLE_MS);
   } else if (!s.link.unreachable) take(s.link.lostSince + UNREACHABLE_MS);
   return at;
 }
@@ -199,6 +203,7 @@ export function watchStep(s: WatchState, ev: WatchEvent): WatchState {
         sessions[x.id] = x;
         const prev = s.signals[x.id];
         const raw: Signal = { needs: x.needs, status: x.status, running: x.running, stopped: x.stopped, failed: x.failed };
+        if (x.ended !== undefined) raw.ended = x.ended;
         let sig = nextSignal(prev, raw, ev.now);
         if (withItem.has(x.id)) sig = withoutFinish(sig);
         signals[x.id] = sig;
@@ -257,9 +262,9 @@ export function watchStep(s: WatchState, ev: WatchEvent): WatchState {
   }
 }
 
-/** `needs`: wants you (incl. a failed turn). `finished`: a turn or reply ended. `status`: a
- * session stopped, or the computer is out of reach. */
-export type WatchChannel = "needs" | "finished" | "status";
+/** `needs`: wants you. `failed`: a turn or reply ended on an error. `finished`: one ended well.
+ * `status`: a session stopped, or the computer is out of reach. */
+export type WatchChannel = "needs" | "failed" | "finished" | "status";
 
 /** What the bg-watch module needs to open a chat from a notification. */
 export interface WatchTarget {
@@ -280,6 +285,8 @@ export interface WatchNotification {
   body: string;
   /** null = open the app on its home (private sessions cannot be opened from the phone) */
   target: WatchTarget | null;
+  /** already seen in the app and still unanswered: listed, but without sound or vibration */
+  quiet: boolean;
 }
 
 export type WatchPrefs = Pick<
@@ -295,6 +302,7 @@ export const PRIVATE_STOPPED = "A private session stopped";
 /** what the lock screen shows when the reader hides sensitive content */
 export const PUBLIC_NEEDS = "An agent needs you";
 export const PUBLIC_FINISHED = "An agent finished";
+export const PUBLIC_FAILED = "An agent failed";
 export const PUBLIC_STATUS = "An update from your computer";
 export const STOPPED_BODY = "Stopped";
 export const UNREACHABLE_KEY = "unreachable";
@@ -333,11 +341,12 @@ function made(
   isPrivate: boolean,
   body: string,
   privateBody: string,
+  quiet = false,
 ): WatchNotification {
   // A private session says only that something happened, and opens the app.
-  if (isPrivate) return { key, channel, title: APP_TITLE, subtitle: null, body: privateBody, target: null };
+  if (isPrivate) return { key, channel, title: APP_TITLE, subtitle: null, body: privateBody, target: null, quiet };
   // An item whose session is not listed (deleted meanwhile) still says something, and opens the app.
-  if (!session) return { key, channel, title: APP_TITLE, subtitle: null, body, target: null };
+  if (!session) return { key, channel, title: APP_TITLE, subtitle: null, body, target: null, quiet };
   return {
     key,
     channel,
@@ -345,6 +354,7 @@ function made(
     subtitle: session.project || null,
     body,
     target: { sessionId: session.id, projectId: session.projectId, name: session.name, branch: session.branch },
+    quiet,
   };
 }
 
@@ -356,7 +366,6 @@ export function desiredNotifications(s: WatchState, prefs: WatchPrefs): WatchNot
   const withItem = new Set<string>();
   for (const it of Object.values(s.items)) {
     withItem.add(it.sessionId);
-    if (it.silent) continue;
     const isAsk = it.kind === "ask";
     if (isAsk ? !prefs.notifyQuestion : !prefs.notifyPermission) continue;
     const session = sessions[it.sessionId];
@@ -366,7 +375,7 @@ export function desiredNotifications(s: WatchState, prefs: WatchPrefs): WatchNot
       : it.kind === "sudo"
         ? sudoBody(it.summary)
         : permissionBody(it.toolName, it.summary);
-    out.push(made(`item:${it.id}`, "needs", session, priv, body, PRIVATE_NEEDS));
+    out.push(made(`item:${it.id}`, "needs", session, priv, body, PRIVATE_NEEDS, it.silent));
   }
   for (const [sid, kind] of Object.entries(s.alerts)) {
     // A held item says it better; the generic alert is for agents that hold nothing.
@@ -379,7 +388,7 @@ export function desiredNotifications(s: WatchState, prefs: WatchPrefs): WatchNot
   if (prefs.notifyFailed) {
     for (const [sid, kind] of Object.entries(s.failed)) {
       const session = sessions[sid];
-      out.push(made(`failed:${sid}`, "needs", session, !!session?.silo, failedText(kind), PRIVATE_FAILED));
+      out.push(made(`failed:${sid}`, "failed", session, !!session?.silo, failedText(kind), PRIVATE_FAILED));
     }
   }
   if (prefs.notifyStopped) {
@@ -391,7 +400,7 @@ export function desiredNotifications(s: WatchState, prefs: WatchPrefs): WatchNot
   if (prefs.notifyFinished) {
     for (const sid of Object.keys(s.finished)) {
       const session = sessions[sid];
-      out.push(made(`done:${sid}`, "finished", session, !!session?.silo, "Finished", PRIVATE_FINISHED));
+      out.push(made(`done:${sid}`, "finished", session, !!session?.silo, finishedText(session?.ended, session?.last ?? null), PRIVATE_FINISHED));
     }
   }
   for (const [chatId, body] of Object.entries(s.chatsDone)) {
@@ -400,18 +409,37 @@ export function desiredNotifications(s: WatchState, prefs: WatchPrefs): WatchNot
     const title = s.chatTitles[chatId]?.trim() || CHAT_DEFAULT_TITLE;
     out.push({
       key: `chat:${chatId}`,
-      channel: "finished",
+      channel: body === CHAT_FAILED ? "failed" : "finished",
       title,
       subtitle: "Chats",
       body: body || CHAT_REPLIED,
       target: { sessionId: `${CHAT_TARGET_PREFIX}${chatId}`, projectId: "", name: title, branch: null },
+      quiet: false,
     });
   }
   // Only with a tunnel up: with Tailscale switched off on purpose the computer is unreachable by design.
   if (prefs.notifyUnreachable && s.link.unreachable && s.tunnel) {
-    out.push({ key: UNREACHABLE_KEY, channel: "status", title: APP_TITLE, subtitle: null, body: UNREACHABLE_BODY, target: null });
+    out.push({ key: UNREACHABLE_KEY, channel: "status", title: APP_TITLE, subtitle: null, body: UNREACHABLE_BODY, target: null, quiet: false });
   }
   return out;
+}
+
+/** What the permanent notification says is going on. Kept identical to WatchRules.kt. */
+export function statusLine(s: WatchState): string {
+  if (!s.sessions) return "Connecting to your computer";
+  if (s.link.lostSince !== null) return "Reconnecting to your computer";
+  const asking = new Set(Object.values(s.items).map((i) => i.sessionId));
+  let working = 0;
+  let needs = 0;
+  for (const x of Object.values(s.sessions)) {
+    if (x.stopped) continue;
+    if (x.needs || asking.has(x.id)) needs += 1;
+    else if (x.status === "running") working += 1;
+  }
+  const parts: string[] = [];
+  if (working > 0) parts.push(`${working} working`);
+  if (needs > 0) parts.push(needs === 1 ? "1 needs you" : `${needs} need you`);
+  return parts.join(" · ") || "No agents working";
 }
 
 /** The body of a finished general chat's notification: the reply's start, else a plain line. */
@@ -468,6 +496,8 @@ export function watchSessionsOf(view: WireProjectsView): WatchSession[] {
         running: x.running,
         stopped: x.stopped,
         failed: x.failed ?? null,
+        last: x.lastMessage?.role === "assistant" ? x.lastMessage.text : null,
+        ...(x.ended === undefined ? {} : { ended: x.ended }),
       };
     }),
   );

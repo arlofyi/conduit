@@ -29,7 +29,7 @@ export function useAutoStopIdle() {
       const st = useStore.getState();
       const prefs = st.sessionLifecycle;
       if (!prefs.autoStopIdle) return;
-      const targets = idleStopTargets({
+      const candidates = (onPhone?: Set<string>) => idleStopTargets({
         now: Date.now(),
         sessions: st.projects.flatMap((p) =>
           p.sessions.map((s) => ({ ...s, projectId: p.id })),
@@ -42,11 +42,14 @@ export function useAutoStopIdle() {
           st.canvas.nodes.map((n) => n.ref),
         ),
         pinned: keepRunningIds(st.projects.flatMap((p) => p.sessions)),
+        onPhone,
         prefs,
       });
-      if (!targets.length) return;
+      if (!candidates().length) return;
       inFlight = true;
       try {
+        const targets = candidates(new Set(await invoke<string[]>("phone_viewing")));
+        if (!targets.length) return;
         // If the check itself fails, stop nothing: a wrong "idle" kills work, a wrong
         // "busy" only costs memory until the next tick.
         const busy = new Set(

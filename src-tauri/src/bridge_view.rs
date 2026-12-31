@@ -262,7 +262,8 @@ impl LastMessageCache {
 
 /// The `projects` frame. `last_message` resolves a (non-silo, Claude) session's preview;
 /// it is never called for a silo'd or non-Claude session. `usage_key` names the session's
-/// `usage` row (`phone_usage::session_usage_key`), or None.
+/// `usage` row (`phone_usage::session_usage_key`), or None. `ended` says whether the turn whose
+/// status was last reported at that time is really over (`turn_end`).
 #[allow(clippy::too_many_arguments)]
 pub fn projects_view(
     projects: &[Project],
@@ -274,6 +275,7 @@ pub fn projects_view(
     last_message: &dyn Fn(&Session) -> Value,
     usage_key: &dyn Fn(&Project, &Session) -> Option<String>,
     accounts: &AccountsCtx,
+    ended: &dyn Fn(&str, u64) -> Option<crate::turn_end::Ended>,
 ) -> Value {
     let mut profile_list = vec![json!({ "id": Value::Null, "name": "Default" })];
     profile_list.extend(
@@ -340,6 +342,11 @@ pub fn projects_view(
                         "failed": live
                             .and_then(|f| f.failed.as_deref())
                             .map(|k| if silo { "error" } else { k }),
+                        // Whether the turn is over, decided here (`turn_end`): the phone's
+                        // "finished" alert. A silo'd session never says something still runs.
+                        "ended": live
+                            .and_then(|f| ended(&s.id, f.updated_at))
+                            .map(|e| if silo { crate::turn_end::Ended::Done } else { e }.wire()),
                         "running": running.contains(&s.id),
                         "silo": silo,
                         "status": status,
@@ -564,6 +571,17 @@ pub struct TailCursor {
     seen_len: u64,
 }
 
+impl TailCursor {
+    /// Past everything `path` holds now: only what is appended later is read.
+    pub fn at_end(path: &Path) -> Self {
+        let len = std::fs::metadata(path).map_or(0, |m| m.len());
+        TailCursor {
+            offset: len,
+            seen_len: len,
+        }
+    }
+}
+
 /// The non-blank lines appended to `path` since `cursor`, advancing it. Reads only the new
 /// bytes. A trailing line with no newline yet is left for the next pass (Claude may be
 /// mid-write) unless it already parses as a whole JSON value. A file SHORTER than the
@@ -761,6 +779,7 @@ mod tests {
             &|_| Value::Null,
             &|_, _| None,
             &AccountsCtx::default(),
+            &|_, _| None,
         )
     }
 
@@ -791,6 +810,7 @@ mod tests {
                 "autoApprove",
                 "branch",
                 "effort",
+                "ended",
                 "failed",
                 "id",
                 "keepRunning",
@@ -834,6 +854,7 @@ mod tests {
             &|_| Value::Null,
             &|_, _| None,
             &ctx,
+            &|_, _| None,
         );
         let row = &v["projects"][0]["sessions"][0];
         assert_eq!(row["accountLabel"], "Arlo");
@@ -990,6 +1011,7 @@ mod tests {
             &|s| panic!("read attempted for {}", s.id),
             &|_, _| None,
             &AccountsCtx::default(),
+            &|_, _| None,
         );
         for i in 0..3 {
             assert!(v["projects"][0]["sessions"][i]["lastMessage"].is_null());
@@ -1008,6 +1030,7 @@ mod tests {
             &|s| json!({ "role": "user", "text": s.id, "at": null }),
             &|_, _| None,
             &AccountsCtx::default(),
+            &|_, _| None,
         );
         assert_eq!(
             v["projects"][0]["sessions"][0]["lastMessage"],
@@ -1031,6 +1054,7 @@ mod tests {
             &|_| Value::Null,
             &|_, _| None,
             &AccountsCtx::default(),
+            &|_, _| None,
         );
         assert_eq!(v["type"], "projects");
         assert_eq!(v["profiles"][0], json!({ "id": null, "name": "Default" }));
@@ -1046,6 +1070,7 @@ mod tests {
             &|_| Value::Null,
             &|_, _| None,
             &AccountsCtx::default(),
+            &|_, _| None,
         );
         assert!(none["activeProfileId"].is_null());
     }
@@ -1084,6 +1109,46 @@ mod tests {
         assert_eq!(s[2]["activity"], "Editing");
         assert_eq!(s[3]["status"], "idle");
         assert!(s[3]["activity"].is_null() && s[3]["updatedAt"].is_null());
+    }
+
+    #[test]
+    fn ended_is_sent_and_a_private_session_never_says_background() {
+        use crate::turn_end::Ended;
+        let mut private = sess("b");
+        private.silo = true;
+        let p = project("p1", vec![sess("a"), private, sess("c"), sess("d")]);
+        let mut fleet = HashMap::new();
+        for (id, at) in [("a", 1), ("b", 1), ("c", 2)] {
+            fleet.insert(
+                id.to_string(),
+                FleetStatus {
+                    status: "done".into(),
+                    updated_at: at,
+                    ..Default::default()
+                },
+            );
+        }
+        let v = projects_view(
+            &[p],
+            &[],
+            None,
+            &fleet,
+            &HashSet::new(),
+            &[],
+            &|_| Value::Null,
+            &|_, _| None,
+            &AccountsCtx::default(),
+            // "d" has never reported: it is not asked about
+            &|id, at| {
+                assert_ne!(id, "d");
+                (at == 1).then_some(Ended::Background)
+            },
+        );
+        let s = &v["projects"][0]["sessions"];
+        assert_eq!(s[0]["ended"], "background");
+        assert_eq!(s[1]["ended"], "done");
+        assert!(s[2]["ended"].is_null());
+        assert!(s[3]["ended"].is_null());
     }
 
     #[test]

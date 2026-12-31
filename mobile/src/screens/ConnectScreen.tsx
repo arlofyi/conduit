@@ -7,6 +7,7 @@ import { IS_SIMULATOR_OR_DEV, useLive, type PairTarget } from "../bridge/LivePro
 import type { LoopbackFound } from "../bridge/probe";
 import type { WireMac } from "../bridge/protocol";
 import { BigTitle, Button, Card, Notice, Para, Row, ScreenHeader, SectionLabel } from "../components/form";
+import { askForget, UnsentCard } from "../components/UnsentCard";
 import { connErrorText, forgetConfirm, qrErrorText } from "../logic/connCopy";
 import { isLoopbackMac, parseManualAddress } from "../logic/macs";
 import { parseQr } from "../logic/pairing";
@@ -191,11 +192,7 @@ export function ConnectScreen({ navigation }: ConnectProps) {
                   right={
                     <Pressable
                       onPress={() => {
-                        const c = forgetConfirm(m.macName);
-                        Alert.alert(c.title, c.body, [
-                          { text: "Cancel", style: "cancel" },
-                          { text: "Forget", style: "destructive", onPress: () => void forget(m.deviceId) },
-                        ]);
+                        void askForget((n) => forgetConfirm(m.macName, n), m.deviceId, () => void forget(m.deviceId));
                       }}
                       hitSlop={8}
                       accessibilityRole="button"
@@ -210,6 +207,8 @@ export function ConnectScreen({ navigation }: ConnectProps) {
             </Card>
           </>
         ) : null}
+
+        <UnsentCard />
 
         {IS_SIMULATOR_OR_DEV ? <LoopbackSection /> : null}
       </ScrollView>

@@ -23,6 +23,13 @@ pub struct FleetStatus {
     /// The last turn ended on an error (Claude's `StopFailure`): its kind, e.g. `rate_limit`.
     /// Cleared by the next turn. Never free text -- see [`failure_kind`].
     pub failed: Option<String>,
+    /// The agent left (`sessionend`) and nothing has shown it is back: its terminal is a bare
+    /// shell, where text would run as a command. Read by `phone_delivery` only.
+    #[serde(skip)]
+    pub ended: bool,
+    /// When the agent last showed it is up (`sessionstart`, `prompt`, `pretool`), unix millis.
+    #[serde(skip)]
+    pub awake_at: u64,
 }
 
 impl Default for FleetStatus {
@@ -34,11 +41,13 @@ impl Default for FleetStatus {
             todos_done: 0,
             updated_at: 0,
             failed: None,
+            ended: false,
+            awake_at: 0,
         }
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -56,6 +65,16 @@ pub fn apply_event(s: &mut FleetStatus, event: &str, body: &Value) {
 /// because refreshing the timestamp there would keep resetting the staleness window for a
 /// session nothing is actually happening in.
 pub fn apply_event_at(s: &mut FleetStatus, event: &str, body: &Value, now: u64) {
+    match event {
+        "sessionstart" | "prompt" | "pretool" => {
+            s.ended = false;
+            s.awake_at = now;
+        }
+        // Its tool came back, so it is here, whatever something that tool ran has said.
+        "tooluse" => s.ended = false,
+        "sessionend" => s.ended = true,
+        _ => {}
+    }
     match event {
         "stopfailure" => {
             // Claude's `StopFailure`: fires INSTEAD of `Stop` when an API error (rate limit,
@@ -605,6 +624,15 @@ impl FleetState {
             .map(|s| s.status.clone())
     }
 
+    /// Everything known about one session's agent, if it has ever reported.
+    pub fn full_status(&self, session: &str) -> Option<FleetStatus> {
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session)
+            .cloned()
+    }
+
     /// A clone of the whole status map (for fleet_list).
     pub fn snapshot(&self) -> HashMap<String, FleetStatus> {
         self.status
@@ -1064,6 +1092,35 @@ mod tests {
         }
         assert!(fleet.sweep_stale_working_at(t).is_empty());
         assert_eq!(fleet.snapshot()["asking"].status, "running");
+    }
+
+    #[test]
+    fn an_agent_that_left_is_ended_until_something_shows_it_is_back() {
+        let none = serde_json::json!({});
+        for back in ["sessionstart", "prompt", "pretool"] {
+            let mut s = FleetStatus::default();
+            apply_event_at(&mut s, "prompt", &none, 1_000);
+            assert_eq!((s.ended, s.awake_at), (false, 1_000));
+            // a stop is the end of a turn, not of the agent
+            apply_event_at(&mut s, "stop", &none, 2_000);
+            assert!(!s.ended);
+            apply_event_at(&mut s, "sessionend", &none, 3_000);
+            assert_eq!(
+                (s.ended, s.awake_at),
+                (true, 1_000),
+                "a goodbye is not a hello"
+            );
+            // even one that arrives inside the done-holdoff
+            apply_event_at(&mut s, back, &none, 3_001);
+            assert_eq!((s.ended, s.awake_at), (false, 3_001), "{back}");
+        }
+        // One it ran as a tool said goodbye in its name (`claude -p` posts through the same
+        // hooks); the tool's own end shows it is still here. It says nothing about a start.
+        let mut s = FleetStatus::default();
+        apply_event_at(&mut s, "prompt", &none, 1_000);
+        apply_event_at(&mut s, "sessionend", &none, 2_000);
+        apply_event_at(&mut s, "tooluse", &none, 2_001);
+        assert_eq!((s.ended, s.awake_at), (false, 1_000));
     }
 
     #[test]

@@ -37,6 +37,8 @@ export interface Prefs {
   /** file viewer: formatted Markdown text size, as a multiple of the default */
   docTextScale: number;
   theme: ThemeId;
+  /** which alert defaults these were saved under (parsePrefs moves an older one on, once) */
+  alertsVersion: number;
 }
 
 /** Text size multipliers the file viewer accepts. */
@@ -49,10 +51,13 @@ export function clampTextScale(v: number): number {
 
 export const PREFS_KEY = "prefs";
 
+/** Which set of alert defaults these settings were saved under; see `notifyFinished` in parsePrefs. */
+const ALERTS_VERSION = 2;
+
 export const DEFAULT_PREFS: Prefs = {
   notifyQuestion: true,
   notifyPermission: true,
-  notifyFinished: false,
+  notifyFinished: true,
   // a failure is something to act on and rare; a stop or a lost connection is often deliberate
   // (idle auto-stop, Tailscale switched off to save battery), so those are opt-in
   notifyFailed: true,
@@ -68,6 +73,7 @@ export const DEFAULT_PREFS: Prefs = {
   codeTextScale: 1,
   docTextScale: 1,
   theme: DEFAULT_THEME,
+  alertsVersion: ALERTS_VERSION,
 };
 
 type BoolKey =
@@ -106,7 +112,9 @@ export function parsePrefs(raw: string | null): Prefs {
   return {
     notifyQuestion: bool("notifyQuestion"),
     notifyPermission: bool("notifyPermission"),
-    notifyFinished: bool("notifyFinished"),
+    // Off by default until 0.64, and saved as "off" with everything else on every phone set
+    // up before then, so the new default alone would reach none of them. On once.
+    notifyFinished: r.alertsVersion === ALERTS_VERSION ? bool("notifyFinished") : true,
     notifyFailed: bool("notifyFailed"),
     notifyStopped: bool("notifyStopped"),
     notifyUnreachable: bool("notifyUnreachable"),
@@ -123,6 +131,7 @@ export function parsePrefs(raw: string | null): Prefs {
     codeTextScale: scale("codeTextScale"),
     docTextScale: scale("docTextScale"),
     theme,
+    alertsVersion: ALERTS_VERSION,
   };
 }
 

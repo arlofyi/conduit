@@ -83,14 +83,26 @@ describe("banners", () => {
     expect(bannerFromStatus({}, view(idle), "zz", "needsInput", null, ALL_ON).banner).toBeNull();
   });
 
+  it("a_status_frame_never_reuses_the_last_turns_ending", () => {
+    // the view last said the PREVIOUS turn had ended; a new turn runs and stops on status frames
+    const before = view(sess({ id: "a", name: "publish", status: "done", ended: "done" }));
+    let signals = bannersFromView({}, before, null, ALL_ON, 0).signals;
+    signals = bannerFromStatus(signals, before, "a", "running", null, ALL_ON, 1).signals;
+    signals = bannerFromStatus(signals, before, "a", "done", null, ALL_ON, 2).signals;
+    expect(dueBanners(signals, before, null, ALL_ON, 1_000_000).banners).toEqual([]);
+    const r = bannersFromView(signals, view(sess({ id: "a", name: "publish", status: "done", ended: "done" })), null, ALL_ON, 3);
+    expect(r.banners.map((b) => b.kind)).toEqual(["finished"]);
+  });
+
   it("banner_respects_toggles", () => {
     const running = sess({ id: "a", name: "publish", status: "running" });
     const done = sess({ id: "a", name: "publish", status: "done" });
     const perm = sess({ id: "a", name: "publish", status: "needsInput", needs: { kind: "input", text: null } });
-    // defaults: question on, permission on, finished off
+    // question on, permission on, finished off
+    const QUIET = { ...DEFAULT_PREFS, notifyFinished: false };
     expect(run([view(idle), view(asks)], null, DEFAULT_PREFS)).toHaveLength(1);
     expect(run([view(idle), view(perm)], null, DEFAULT_PREFS)).toHaveLength(1);
-    expect(run([view(running), view(done)], null, DEFAULT_PREFS)).toEqual([]);
+    expect(run([view(running), view(done)], null, QUIET)).toEqual([]);
     // finished on
     const fin = run([view(running), view(done)], null, ALL_ON);
     expect(fin).toHaveLength(1);

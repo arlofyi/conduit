@@ -24,7 +24,7 @@ import { DiffReviewOverlay } from "./DiffReviewOverlay";
 import { TurnReviewOverlay } from "./TurnReviewOverlay";
 import { diffKey } from "../ideBridge";
 import { fontForZoom } from "../terminalZoom";
-import { isMacPlatform } from "../keyboardGuards";
+import { coveredByReview, isMacPlatform } from "../keyboardGuards";
 import { markEnded, runtimeOf } from "../sessionRuntime";
 import { ensureSpawned } from "../sessionSpawn";
 import { channelLive, onMountAction } from "../terminalMount";
@@ -863,8 +863,8 @@ export function TerminalView({
       //
       // A session revealed with the rich view open must NOT pull focus either: the
       // terminal is behind the chat pane, so focusing it would put the caret somewhere
-      // invisible and swallow the next thing typed.
-      if (focusOnReveal && !chatOpenRef.current) term.focus();
+      // invisible and swallow the next thing typed. The same goes for one under a review.
+      if (focusOnReveal && !chatOpenRef.current && !coveredByReview(document, shellOnly)) term.focus();
       // Late fallback: catches a fit whose inputs settle AFTER the first frame -- the
       // gate must be evaluated INSIDE the timeout callback, not before it, or it would
       // just re-read the same DOM/store state the immediate fit above already saw and

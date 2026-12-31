@@ -65,8 +65,18 @@ use crate::tailscale::{self, TailscaleState};
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ClientMsg {
     List,
+    /// Follow a session's chat. With `read` a session that is not running is only read: its
+    /// history is sent and nothing starts. Without it (every phone before 0.65) it is woken.
     Attach {
         session_id: String,
+        #[serde(default)]
+        read: bool,
+    },
+    /// The chat on this phone's screen now, or none. Idle auto-stop leaves it alone.
+    #[serde(rename_all = "camelCase")]
+    Viewing {
+        #[serde(default)]
+        session_id: Option<String>,
     },
     Input {
         session_id: String,
@@ -108,6 +118,39 @@ pub enum ClientMsg {
         /// follows the project/global default.
         #[serde(default)]
         account: Option<String>,
+    },
+    /// Something he wrote, with an id the phone made. Kept here and handed to the agent
+    /// (`phone_delivery`); the same id again only answers where it is. It names exactly one
+    /// of a session, a general chat, or the project of a new session. Answered, and followed
+    /// by every change, with `messageStates`.
+    #[serde(rename_all = "camelCase")]
+    Message {
+        id: String,
+        text: String,
+        #[serde(default)]
+        session_id: Option<String>,
+        #[serde(default)]
+        chat_id: Option<String>,
+        #[serde(default)]
+        project_id: Option<String>,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        account: Option<String>,
+    },
+    /// Where are these messages? Asked on every connect. Answered with `messageStates`.
+    #[serde(rename = "messagesknown")]
+    MessagesKnown {
+        ids: Vec<String>,
+    },
+    /// What he chose for one: `withdraw`, `force`, `enter`, `again` or `fine`. Answered with
+    /// `messageStates`.
+    #[serde(rename = "messageact")]
+    MessageAct {
+        id: String,
+        act: String,
     },
     /// First frame from a paired phone: its device token (verified hash-to-hash).
     Auth {
@@ -359,8 +402,16 @@ impl std::fmt::Debug for ClientMsg {
         const R: &str = "<redacted>";
         match self {
             Self::List => f.write_str("List"),
-            Self::Attach { session_id } => f
-                .debug_struct("Attach")
+            Self::Attach { session_id, read } => {
+                let mut d = f.debug_struct("Attach");
+                d.field("session_id", session_id);
+                if *read {
+                    d.field("read", read);
+                }
+                d.finish()
+            }
+            Self::Viewing { session_id } => f
+                .debug_struct("Viewing")
                 .field("session_id", session_id)
                 .finish(),
             Self::Input { session_id, data } => f
@@ -407,6 +458,34 @@ impl std::fmt::Debug for ClientMsg {
                 .field("worktree", worktree)
                 .field("name", name)
                 .field("account", account)
+                .finish(),
+            Self::Message {
+                id,
+                session_id,
+                chat_id,
+                project_id,
+                agent,
+                name,
+                account,
+                ..
+            } => f
+                .debug_struct("Message")
+                .field("id", id)
+                .field("text", &R)
+                .field("session_id", session_id)
+                .field("chat_id", chat_id)
+                .field("project_id", project_id)
+                .field("agent", agent)
+                .field("name", &name.as_ref().map(|_| R))
+                .field("account", account)
+                .finish(),
+            Self::MessagesKnown { ids } => {
+                f.debug_struct("MessagesKnown").field("ids", ids).finish()
+            }
+            Self::MessageAct { id, act } => f
+                .debug_struct("MessageAct")
+                .field("id", id)
+                .field("act", act)
                 .finish(),
             Self::Auth { .. } => f.debug_struct("Auth").field("token", &R).finish(),
             Self::Pair {
@@ -864,11 +943,80 @@ fn status_payload(session_id: &str, event: &str, body: &serde_json::Value) -> se
     json!({ "type": "status", "sessionId": session_id, "event": event, "body": body })
 }
 
+/// The chat this message says is on the phone's screen (`Some(None)`: none is), or `None` when
+/// it says nothing about that. An older phone never says it left one, so what it attached to
+/// last counts for as long as it is connected.
+fn viewed_by(msg: &ClientMsg) -> Option<Option<&str>> {
+    match msg {
+        ClientMsg::Attach { session_id, .. } => Some(Some(session_id)),
+        ClientMsg::Viewing { session_id } => Some(session_id.as_deref()),
+        _ => None,
+    }
+}
+
+/// What an `attach` does, from whether the session exists, whether it has a process, and
+/// whether it asked only to read it. `phone`: a paired phone, not a helper on this computer.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum AttachPlan {
+    /// Follow the live process.
+    Stream,
+    /// Send the history and follow the transcript; start nothing.
+    Read,
+    /// Have the window start it, and wait: the local relay has nothing to show till then.
+    Wake,
+    /// Have the window start it, and read the chat meanwhile.
+    WakeAndRead,
+    NoSession,
+}
+
+fn attach_plan(exists: bool, process: bool, read: bool, phone: bool) -> AttachPlan {
+    if process {
+        AttachPlan::Stream
+    } else if !read && !phone {
+        AttachPlan::Wake
+    } else if !exists {
+        AttachPlan::NoSession
+    } else if read {
+        AttachPlan::Read
+    } else {
+        AttachPlan::WakeAndRead
+    }
+}
+
+/// The subscription id of a chat that is read while its session has no process. No real one
+/// has it, so unsubscribing it does nothing.
+const NO_STREAM: u64 = u64::MAX;
+
+fn no_stream() -> (u64, std::sync::mpsc::Receiver<String>) {
+    (NO_STREAM, std::sync::mpsc::channel().1)
+}
+
+/// How long a phone's keys wait for a terminal that is being opened.
+const TERMINAL_OPENS: Duration = Duration::from_secs(2);
+
+/// How long after an `attach` that started a session its keys still wait for the process.
+/// Older phones send text as keys right behind the `attach`, which used to answer only once
+/// the process was there.
+const PROCESS_STARTS: Duration = Duration::from_secs(5);
+
+/// What is left of [`PROCESS_STARTS`] for this session; nothing for one that was not woken.
+fn start_wait(woken: Option<&(String, Instant)>, session_id: &str, now: Instant) -> Duration {
+    match woken {
+        Some((id, at)) if id == session_id => {
+            PROCESS_STARTS.saturating_sub(now.saturating_duration_since(*at))
+        }
+        _ => Duration::ZERO,
+    }
+}
+
+/// How often a chat that is only read is checked for a process to follow.
+const STREAM_CHECK: Duration = Duration::from_millis(500);
+
 /// The session a client message acts on, if it is session-scoped. Private sessions are
 /// refused on exactly these.
 fn session_scope(msg: &ClientMsg) -> Option<&str> {
     match msg {
-        ClientMsg::Attach { session_id }
+        ClientMsg::Attach { session_id, .. }
         | ClientMsg::Input { session_id, .. }
         | ClientMsg::Resize { session_id, .. }
         | ClientMsg::Git { session_id, .. }
@@ -1159,7 +1307,10 @@ fn plan_session_action(
     (go, skipped)
 }
 
-fn take_spawn_slot(spawns: &Mutex<HashMap<String, VecDeque<Instant>>>, key: &str) -> bool {
+pub(crate) fn take_spawn_slot(
+    spawns: &Mutex<HashMap<String, VecDeque<Instant>>>,
+    key: &str,
+) -> bool {
     crate::fleet::rate_limited(spawns, key, SPAWNS_MAX, SPAWN_WINDOW)
 }
 
@@ -1253,6 +1404,102 @@ fn git_reply(
     }
 }
 
+/// Whose messages these are: ids are only unique within one phone.
+fn message_device(device: Option<&LiveConn>) -> String {
+    device.map_or_else(|| LOCAL_DEVICE_ID.to_string(), |d| d.device_id.clone())
+}
+
+/// Most ids one `messagesknown` is answered for.
+const KNOWN_MAX: usize = 200;
+
+/// Answer a message frame, and wake the worker for anything it may now do.
+fn message_reply(app: &AppHandle, device: &str, msg: &ClientMsg) -> serde_json::Value {
+    use crate::phone_delivery as delivery;
+    let inbox = app.state::<Arc<crate::phone_inbox::Inbox>>();
+    let now = crate::fleet::now_ms();
+    let frame = match msg {
+        ClientMsg::Message {
+            id,
+            text,
+            session_id,
+            chat_id,
+            project_id,
+            agent,
+            name,
+            account,
+        } => {
+            let message = delivery::NewMessage {
+                id: id.clone(),
+                text: text.clone(),
+                session_id: session_id.clone(),
+                chat_id: chat_id.clone(),
+                project_id: project_id.clone(),
+                agent: agent.clone(),
+                name: name.clone(),
+                account: account.clone(),
+            };
+            let projects = app.state::<Arc<Store>>().list();
+            let private = |s: &str| crate::bridge_view::session_is_private(&projects, s);
+            delivery::receive(&inbox, device, &message, private, now)
+        }
+        ClientMsg::MessageAct { id, act } if act == "enter" => {
+            app.state::<Arc<delivery::Worker>>().press_enter(device, id)
+        }
+        ClientMsg::MessageAct { id, act } => delivery::act(&inbox, device, id, act, now),
+        ClientMsg::MessagesKnown { ids } => {
+            delivery::known(&inbox, device, &ids[..ids.len().min(KNOWN_MAX)])
+        }
+        _ => delivery::known(&inbox, device, &[]),
+    };
+    app.state::<Arc<crate::fleet::FleetState>>()
+        .notify_changed();
+    frame
+}
+
+/// Create the session a phone asked for, in the store only: nothing is started.
+pub(crate) fn make_session(
+    store: &Store,
+    project_id: &str,
+    prompt: &str,
+    agent: Option<&str>,
+    worktree: bool,
+    name: Option<&str>,
+    account: Option<&str>,
+) -> Result<crate::store::Session, String> {
+    let agent_id = spawn_agent(agent).ok_or("unknown agent")?;
+    let project = store
+        .list()
+        .into_iter()
+        .find(|p| p.id == project_id)
+        .ok_or("unknown project")?;
+    // Resolved BEFORE the session exists: a refused account must not leave a session behind.
+    let accounts = store.list_accounts();
+    let account_id =
+        match crate::phone_accounts::choose(&accounts, agent_id, account.unwrap_or(""))? {
+            crate::phone_accounts::AccountChoice::Default => None,
+            crate::phone_accounts::AccountChoice::Account(a) => Some(a.id.clone()),
+        };
+    // A worktree needs a git repo; refuse rather than spawn a broken session.
+    if worktree && crate::git::current_branch(&project.path).is_none() {
+        return Err("worktree requested but project is not a git repo".into());
+    }
+    let mut session = store
+        .add_session(
+            project_id,
+            spawn_name(name, prompt),
+            worktree,
+            agent_id,
+            crate::store::SessionRole::Worker,
+        )
+        .ok_or("could not create session")?;
+    // Pinned before the window hears of the session: the spawn reads the account from the store.
+    if account_id.is_some() {
+        store.set_session_account(&session.id, account_id.clone());
+        session.account_id = account_id;
+    }
+    Ok(session)
+}
+
 /// Handle a `spawn` client message: create a session in the project and emit
 /// `fleet-spawn` so the frontend opens the tab, spawns the PTY, and injects the
 /// prompt (the same generic path fleet workers use — `mergeSpawnedSession` is not
@@ -1267,41 +1514,11 @@ fn spawn_reply(
     account: Option<&str>,
 ) -> serde_json::Value {
     use tauri::Emitter;
-    let Some(agent_id) = spawn_agent(agent) else {
-        return json!({ "type": "error", "message": "unknown agent" });
-    };
     let store = app.state::<Arc<Store>>();
-    let Some(project) = store.list().into_iter().find(|p| p.id == project_id) else {
-        return json!({ "type": "error", "message": "unknown project" });
-    };
-    // Resolved BEFORE the session exists: a refused account must not leave a session behind.
-    let accounts = store.list_accounts();
-    let account_id = match crate::phone_accounts::choose(&accounts, agent_id, account.unwrap_or(""))
-    {
-        Ok(crate::phone_accounts::AccountChoice::Default) => None,
-        Ok(crate::phone_accounts::AccountChoice::Account(a)) => Some(a.id.clone()),
+    let session = match make_session(&store, project_id, prompt, agent, worktree, name, account) {
+        Ok(s) => s,
         Err(why) => return json!({ "type": "error", "message": why }),
     };
-    // A worktree needs a git repo; refuse rather than spawn a broken session.
-    if worktree && crate::git::current_branch(&project.path).is_none() {
-        return json!({ "type": "error", "message": "worktree requested but project is not a git repo" });
-    }
-    let Some(session) = store.add_session(
-        project_id,
-        spawn_name(name, prompt),
-        worktree,
-        agent_id,
-        crate::store::SessionRole::Worker,
-    ) else {
-        return json!({ "type": "error", "message": "could not create session" });
-    };
-    // Pinned before `fleet-spawn`: the frontend spawns the PTY on that event, and the
-    // spawn reads the account from the store.
-    let mut session = session;
-    if account_id.is_some() {
-        store.set_session_account(&session.id, account_id.clone());
-        session.account_id = account_id;
-    }
     let _ = app.emit(
         "fleet-spawn",
         json!({ "projectId": project_id, "session": session, "task": prompt }),
@@ -1407,6 +1624,9 @@ fn hello_payload(mac_name: &str, version: &str) -> serde_json::Value {
         "macName": mac_name,
         "conduitVersion": version,
         "protocolVersion": PROTOCOL_VERSION,
+        // `message` frames are kept and answered here (`phone_delivery`), so a phone may
+        // send one again without it arriving twice.
+        "messages": 1,
     })
 }
 
@@ -1828,6 +2048,8 @@ pub struct BridgeController {
     fs_ops: Mutex<HashMap<String, VecDeque<Instant>>>,
     /// Last-message previews for the `projects` frame, keyed by transcript file state.
     last_messages: crate::bridge_view::LastMessageCache,
+    /// Which sessions' turns are really over: the phone's "finished" alert.
+    turn_ends: crate::turn_end::TurnEnds,
     /// The question registry and the desktop gate, so the last phone leaving can hand
     /// back the asks only it was holding. Wired once at startup (`wire_asks`).
     asks: OnceLock<(Arc<Asks>, Arc<AskGate>)>,
@@ -1860,6 +2082,7 @@ impl BridgeController {
             root_chat_sends: Mutex::new(HashMap::new()),
             fs_ops: Mutex::new(HashMap::new()),
             last_messages: Default::default(),
+            turn_ends: Default::default(),
             asks: OnceLock::new(),
             permissions: OnceLock::new(),
             web_ports: Default::default(),
@@ -1924,6 +2147,31 @@ impl BridgeController {
         }
     }
 
+    /// May `device` still send to this computer? (`local`: a peer that proved the local token.)
+    pub fn may_use(&self, device: &str) -> bool {
+        device == LOCAL_DEVICE_ID || self.devices.list().iter().any(|d| d.id == device)
+    }
+
+    /// Take one of this phone's new sessions for the hour.
+    pub fn take_new_session(&self, device: &str) -> bool {
+        take_spawn_slot(&self.spawns, device)
+    }
+
+    /// Take one of this phone's general-chat turns for the hour.
+    pub fn take_chat_turn(&self, device: &str) -> bool {
+        crate::fleet::rate_limited(
+            &self.root_chat_sends,
+            device,
+            ROOT_CHAT_SENDS_MAX,
+            ROOT_CHAT_WINDOW,
+        )
+    }
+
+    /// Is this general chat off-limits to `device` (see [`chat_hidden_from`])?
+    pub fn chat_is_hidden(&self, device: &str, chat: &crate::store::RootChat) -> bool {
+        chat_hidden_from(device != LOCAL_DEVICE_ID, Some(chat))
+    }
+
     /// Hand the controller the question registry and desktop gate. Once; later calls no-op.
     pub fn wire_asks(&self, asks: Arc<Asks>, gate: Arc<AskGate>) {
         let _ = self.asks.set((asks, gate));
@@ -1948,6 +2196,21 @@ impl BridgeController {
             .values()
             .flatten()
             .any(|slot| !conn_is_stale(slot.last_heard(), now))
+    }
+
+    /// The sessions whose chat is open on a phone now, sorted. A phone that went quiet or was
+    /// told to close reads nothing.
+    pub fn viewing(&self) -> Vec<String> {
+        let now = Instant::now();
+        let mut ids: Vec<String> = lock(&self.live)
+            .values()
+            .flatten()
+            .filter(|slot| !slot.is_closed() && !conn_is_stale(slot.last_heard(), now))
+            .filter_map(|slot| lock(&slot.viewing).clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     /// The last remote phone just left. Every ask or permission it alone was holding goes back to the
@@ -2016,10 +2279,53 @@ impl BridgeController {
                 let never = Arc::new(AtomicBool::new(false));
                 thread::spawn(move || accept_loop(listener, never, app, me));
             }
+            {
+                let (me, app) = (me.clone(), app.clone());
+                thread::spawn(move || loop {
+                    thread::sleep(crate::turn_end::CHECK_EVERY);
+                    me.look_for_ended_turns(&app);
+                });
+            }
             loop {
                 me.reconcile();
                 thread::sleep(RECONCILE_EVERY);
             }
+        });
+    }
+
+    /// One look at which turns are over (`turn_end`), while a phone is there to be told. On its
+    /// own thread: it may read the process table, which must never hold up a phone's socket.
+    fn look_for_ended_turns(&self, app: &AppHandle) {
+        let now = crate::fleet::now_ms();
+        if !self.turn_ends.wanted(now) {
+            return;
+        }
+        let held: HashSet<String> = {
+            let asks = app.state::<Arc<Asks>>().pending();
+            let permissions = app.state::<Arc<Broker>>().pending();
+            asks.into_iter()
+                .map(|a| a.session)
+                .chain(permissions.into_iter().map(|p| p.session))
+                .collect()
+        };
+        let turns: Vec<crate::turn_end::Turn> = app
+            .state::<Arc<crate::fleet::FleetState>>()
+            .snapshot()
+            .into_iter()
+            .map(|(id, s)| crate::turn_end::Turn {
+                held: held.contains(&id),
+                status: s.status,
+                updated_at: s.updated_at,
+                id,
+            })
+            .collect();
+        self.turn_ends.pass(&turns, now, |ids| {
+            crate::busy_among(
+                ids.to_vec(),
+                &app.state::<Arc<PtyManager>>(),
+                &app.state::<Arc<Store>>(),
+                &app.state::<Arc<crate::jobs::Jobs>>(),
+            )
         });
     }
 
@@ -2321,6 +2627,8 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
     // The attached session's Antigravity conversation, when it is an agy session: its chat
     // is read from agy's own database (`agy_transcript.rs`), not a Claude transcript.
     let mut agy_tail: Option<crate::agy_transcript::Tail> = None;
+    // the session this socket last had started, and when
+    let mut woken: Option<(String, Instant)> = None;
     let mut next_agy = Instant::now();
     // A `discover` probe's reply, produced on its own thread. One probe at a time.
     let (macs_tx, macs_rx) = std::sync::mpsc::channel::<String>();
@@ -2339,6 +2647,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
     // The phone asked (`list`) rather than a store save pushing: always answered.
     let mut list_requested = false;
     let mut projects_gen = 0u64;
+    let mut ended_gen = 0u64;
     let mut last_projects = Instant::now();
     // Hash of the last `projects` frame this socket sent: an identical one is skipped.
     let mut last_projects_hash: Option<u64> = None;
@@ -2353,6 +2662,9 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
     let mut next_private_check = Instant::now() + PRIVATE_RECHECK_EVERY;
     // When this (remote, authenticated) socket last sent a keepalive ping.
     let mut last_ping = Instant::now();
+    let mut next_stream = Instant::now();
+    // Where this phone's messages were when it last heard.
+    let mut messages = crate::phone_delivery::Pushes::default();
     // Claude sessions this socket spawned that have not sent `sessionstart` yet.
     let mut spawn_watch = SpawnWatch::default();
 
@@ -2533,12 +2845,20 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                             pty.unsubscribe(&old_sid, old_sub);
                         }
                         tail_conversation = None;
+                        if let Some(conn) = device.as_ref() {
+                            conn.flag.view(None);
+                        }
                     }
                     let refusal = crate::bridge_view::private_session_error(&private_sid);
                     if !send_text(&mut ws, refusal.to_string()) {
                         break 'conn;
                     }
                     msg = None;
+                }
+                if let (Some(conn), Some(viewed)) =
+                    (device.as_ref(), msg.as_ref().and_then(viewed_by))
+                {
+                    conn.flag.view(viewed);
                 }
                 match msg {
                     Some(ClientMsg::List) => {
@@ -2547,14 +2867,23 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                         want_projects = true;
                         list_requested = true;
                     }
-                    Some(ClientMsg::Attach { session_id }) => {
+                    Some(ClientMsg::Attach { session_id, read }) => {
                         // Auto-wake: an idle session has no live PTY (Conduit spawns it
                         // lazily when its tab is shown). Ask the desktop to open it, then
                         // poll briefly for the PTY to come up before giving up — so
-                        // `/conduit use` works on ANY session, not just running ones.
+                        // `/conduit use` works on ANY session, not just running ones. A phone
+                        // that only reads the chat starts nothing.
                         let mut sub = pty.subscribe(&session_id);
-                        if sub.is_none() {
+                        let exists = app.state::<Arc<Store>>().has_session(&session_id);
+                        let plan = attach_plan(exists, sub.is_some(), read, device.is_some());
+                        if matches!(plan, AttachPlan::Wake | AttachPlan::WakeAndRead) {
                             wake_session(&app, &session_id);
+                            woken = Some((session_id.clone(), Instant::now()));
+                        }
+                        if matches!(plan, AttachPlan::Read | AttachPlan::WakeAndRead) {
+                            sub = Some(no_stream());
+                        }
+                        if plan == AttachPlan::Wake {
                             for _ in 0..25 {
                                 std::thread::sleep(Duration::from_millis(200));
                                 sub = pty.subscribe(&session_id);
@@ -2636,9 +2965,28 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                             }
                         }
                     }
+                    // Taken up above, with every other frame that names the chat on screen.
+                    Some(ClientMsg::Viewing { .. }) => {}
+                    Some(
+                        ref m @ (ClientMsg::Message { .. }
+                        | ClientMsg::MessagesKnown { .. }
+                        | ClientMsg::MessageAct { .. }),
+                    ) => {
+                        let key = message_device(device.as_ref());
+                        let frame = message_reply(&app, &key, m);
+                        messages.sent(&frame);
+                        if !send_text(&mut ws, frame.to_string()) {
+                            break 'conn;
+                        }
+                    }
                     Some(ClientMsg::Input { session_id, data }) => {
-                        // A phone message is a person typing: it goes in at once and
-                        // counts as typing for the session's input gate.
+                        // A person typing: it goes in at once and counts as typing for the
+                        // session's input gate. Only a terminal still being opened is waited
+                        // for, or an Enter sent now would arrive as a new line.
+                        let starts = start_wait(woken.as_ref(), &session_id, Instant::now());
+                        if pty.wait_process(&session_id, starts) {
+                            pty.wait_listening(&session_id, TERMINAL_OPENS);
+                        }
                         let _ = pty.write_human(&session_id, &data);
                     }
                     Some(ClientMsg::Resize {
@@ -3370,6 +3718,26 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
             }
         }
 
+        // 1d. What became of the messages this phone sent.
+        if authed {
+            let inbox = app.state::<Arc<crate::phone_inbox::Inbox>>();
+            if let Some(frame) = messages.due(&inbox, &message_device(device.as_ref())) {
+                if !send_text(&mut ws, frame.to_string()) {
+                    break;
+                }
+            }
+        }
+
+        // 1e. A chat being read whose session has started since: follow its process.
+        if matches!(&attached, Some((_, NO_STREAM, _))) && Instant::now() >= next_stream {
+            next_stream = Instant::now() + STREAM_CHECK;
+            if let Some((sid, sub, rx)) = attached.as_mut() {
+                if let Some((id, live)) = pty.subscribe(sid) {
+                    (*sub, *rx) = (id, live);
+                }
+            }
+        }
+
         // 2. Flush any buffered PTY output for the attached session -- to loopback only; a
         //    remote phone's subscription is drained and dropped (see `streams_raw_output`).
         let raw_output = streams_raw_output(device.is_some());
@@ -3405,14 +3773,18 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
         // delete from this phone lands after its `sessionActionResult`, and a rename or a
         // new session on the computer would otherwise wait for the phone's next poll).
         if listed {
+            ctrl.turn_ends.listening(crate::fleet::now_ms());
             let gen = app.state::<Arc<Store>>().save_generation();
-            if gen != projects_gen && last_projects.elapsed() >= PROJECTS_PUSH_GAP {
+            // A turn that is now over is not a saved change, and is what the phone waits for.
+            let moved = gen != projects_gen || ctrl.turn_ends.generation() != ended_gen;
+            if moved && last_projects.elapsed() >= PROJECTS_PUSH_GAP {
                 want_projects = true;
             }
         }
         if want_projects {
             want_projects = false;
             projects_gen = app.state::<Arc<Store>>().save_generation();
+            ended_gen = ctrl.turn_ends.generation();
             last_projects = Instant::now();
             // Typed, whitelisted tree (see `bridge_view`); never the raw `Project`s.
             let running: HashSet<String> = pty.session_ids().into_iter().collect();
@@ -3458,6 +3830,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                     )
                 },
                 &accounts_ctx,
+                &|id, at| ctrl.turn_ends.of(id, at),
             );
             ctrl.last_messages.sweep();
             let text = view.to_string();
@@ -3923,6 +4296,8 @@ struct LiveConn {
 struct LiveSlot {
     closed: AtomicBool,
     heard: Mutex<Instant>,
+    /// The session whose chat is on its screen.
+    viewing: Mutex<Option<String>>,
 }
 
 impl LiveSlot {
@@ -3930,7 +4305,13 @@ impl LiveSlot {
         Self {
             closed: AtomicBool::new(false),
             heard: Mutex::new(now),
+            viewing: Mutex::new(None),
         }
+    }
+
+    /// The chat of `session` is on the phone's screen now (`None`: no chat is).
+    fn view(&self, session: Option<&str>) {
+        *lock(&self.viewing) = session.map(str::to_string);
     }
 
     fn close(&self) {
@@ -4413,7 +4794,8 @@ mod tests {
         assert_eq!(
             parse_client_msg(r#"{"type":"attach","session_id":"s1"}"#),
             Some(ClientMsg::Attach {
-                session_id: "s1".into()
+                session_id: "s1".into(),
+                read: false,
             })
         );
     }
@@ -5108,6 +5490,124 @@ b"
     }
 
     #[test]
+    fn the_message_debug_text_is_redacted() {
+        let m = parse_client_msg(
+            r#"{"type":"message","id":"m","text":"a private thought","sessionId":"s","name":"my title"}"#,
+        )
+        .unwrap();
+        let shown = format!("{m:?}");
+        assert!(shown.contains("redacted"));
+        assert!(
+            !shown.contains("thought") && !shown.contains("title"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_chat_open_on_a_phone_is_viewed_until_it_leaves_or_disconnects() {
+        let ctrl = controller();
+        assert!(ctrl.viewing().is_empty());
+        let phone = ctrl.register_live("phone");
+        let tablet = ctrl.register_live("tablet");
+        assert!(ctrl.viewing().is_empty(), "connected, with no chat open");
+        phone.view(Some("a"));
+        tablet.view(Some("b"));
+        assert_eq!(ctrl.viewing(), ["a", "b"]);
+        tablet.view(Some("a"));
+        assert_eq!(ctrl.viewing(), ["a"]);
+        phone.view(None);
+        assert_eq!(ctrl.viewing(), ["a"], "the tablet still has it");
+        ctrl.unregister_live("tablet", &tablet);
+        assert!(ctrl.viewing().is_empty());
+        // told to close, or not heard from: nobody is reading there
+        phone.view(Some("c"));
+        phone.close();
+        assert!(ctrl.viewing().is_empty());
+    }
+
+    /// Nothing tells this computer when an older phone leaves a chat, so what it attached to
+    /// last counts for as long as it is connected (it disconnects in the background).
+    #[test]
+    fn an_older_phone_counts_its_last_attached_chat() {
+        let m = parse_client_msg(r#"{"type":"attach","session_id":"a"}"#).unwrap();
+        assert_eq!(viewed_by(&m), Some(Some("a")));
+        let m = parse_client_msg(r#"{"type":"viewing","sessionId":null}"#).unwrap();
+        assert_eq!(viewed_by(&m), Some(None));
+        let m = parse_client_msg(r#"{"type":"viewing","sessionId":"b"}"#).unwrap();
+        assert_eq!(viewed_by(&m), Some(Some("b")));
+        // the background watcher only lists
+        assert_eq!(viewed_by(&ClientMsg::List), None);
+    }
+
+    #[test]
+    fn attach_with_read_starts_nothing_and_sends_the_history() {
+        assert_eq!(attach_plan(true, false, true, false), AttachPlan::Read);
+        assert_eq!(attach_plan(true, true, true, false), AttachPlan::Stream);
+        assert_eq!(
+            attach_plan(false, false, true, false),
+            AttachPlan::NoSession
+        );
+        // there is nothing to stream, and asking for more of it is not an error
+        let (id, rx) = no_stream();
+        assert_eq!(id, NO_STREAM);
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// An older phone sends `attach` and then his words as keys. The `attach` used to answer
+    /// only once the process was there; now they arrive before it, and were dropped.
+    #[test]
+    fn keys_wait_for_the_session_the_attach_started_and_for_no_other() {
+        let now = Instant::now();
+        let woken = Some(("a".to_string(), now));
+        let after = |ms| start_wait(woken.as_ref(), "a", now + Duration::from_millis(ms));
+        assert_eq!(after(0), PROCESS_STARTS);
+        assert_eq!(after(4_000), Duration::from_secs(1));
+        assert_eq!(after(60_000), Duration::ZERO);
+        assert_eq!(start_wait(woken.as_ref(), "b", now), Duration::ZERO);
+        assert_eq!(start_wait(None, "a", now), Duration::ZERO);
+    }
+
+    #[test]
+    fn attach_without_read_wakes_as_before() {
+        assert_eq!(attach_plan(true, false, false, false), AttachPlan::Wake);
+        assert_eq!(attach_plan(false, false, false, false), AttachPlan::Wake);
+        assert_eq!(attach_plan(true, true, false, false), AttachPlan::Stream);
+        let m = parse_client_msg(r#"{"type":"attach","session_id":"a"}"#).unwrap();
+        assert_eq!(
+            m,
+            ClientMsg::Attach {
+                session_id: "a".into(),
+                read: false
+            }
+        );
+    }
+
+    /// Start, pressed on the phone: the chat stays open while the session comes up, however
+    /// long that takes, and the phone's other messages are not held up by it.
+    #[test]
+    fn a_phone_that_starts_a_session_keeps_its_chat() {
+        assert_eq!(
+            attach_plan(true, false, false, true),
+            AttachPlan::WakeAndRead
+        );
+        assert_eq!(attach_plan(true, true, false, true), AttachPlan::Stream);
+        assert_eq!(attach_plan(true, false, true, true), AttachPlan::Read);
+        assert_eq!(
+            attach_plan(false, false, false, true),
+            AttachPlan::NoSession
+        );
+    }
+
+    #[test]
+    fn a_removed_phone_may_not_use_this_computer_and_a_local_peer_may() {
+        let ctrl = controller();
+        assert!(ctrl.may_use(LOCAL_DEVICE_ID));
+        assert!(!ctrl.may_use("nobody"));
+        let (d, _) = ctrl.devices.add_device("phone", None).unwrap();
+        assert!(ctrl.may_use(&d.id));
+    }
+
+    #[test]
     fn hello_shape() {
         let h = hello_payload("Uzair's MacBook", "0.50.0");
         assert_eq!(
@@ -5117,6 +5617,7 @@ b"
                 "macName": "Uzair's MacBook",
                 "conduitVersion": "0.50.0",
                 "protocolVersion": 1,
+                "messages": 1,
             })
         );
     }

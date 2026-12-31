@@ -31,7 +31,12 @@ class WatchRulesTest {
     running: Boolean = true,
     stopped: Boolean = false,
     failed: String? = null,
+    /** left out of the frame when null, as an older computer does; "" = null on the wire */
+    ended: String? = null,
+    last: JSONObject? = null,
   ): JSONObject = JSONObject()
+    .apply { if (ended != null) put("ended", ended.ifEmpty { JSONObject.NULL }) }
+    .put("lastMessage", last ?: JSONObject.NULL)
     .put("running", running)
     .put("stopped", stopped)
     .put("failed", failed ?: JSONObject.NULL)
@@ -79,11 +84,11 @@ class WatchRulesTest {
   }
 
   @Test
-  fun an_item_the_app_already_showed_is_not_announced_again() {
+  fun an_item_the_app_already_showed_makes_no_second_sound() {
     val r = rules(seen = setOf("1"))
     r.onProjects(projects(sess("a")))
     r.onSnapshot(listOf(ask("1", "a"), ask("2", "a")))
-    assertEquals(listOf("item:2"), r.keys())
+    assertEquals(listOf("item:2"), r.desired(all).filter { !it.quiet }.map { it.key })
   }
 
   @Test
@@ -386,6 +391,126 @@ class WatchRulesTest {
     assertEquals(listOf("chat:c1"), r.keys())
   }
 
+  // ---- the computer decides when a turn has ended ----
+
+  private val decided = Signal(null, "running", running = true, stopped = false, live = true, decides = true)
+
+  private fun said(text: String, role: String = "assistant") = JSONObject().put("role", role).put("text", text)
+
+  @Test
+  fun the_computers_word_ends_the_wait() {
+    val r = rules(signals = mapOf("a" to decided))
+    r.onProjects(projects(sess("a", status = "done", ended = "")))
+    r.onTick(10 * FINISH_SETTLE_MS)
+    assertEquals(emptyList<String>(), r.keys())
+    r.onProjects(projects(sess("a", status = "done", ended = "done")), 10 * FINISH_SETTLE_MS + 1)
+    assertEquals(listOf("done:a"), r.keys())
+  }
+
+  @Test
+  fun no_wake_is_needed_while_the_computer_decides() {
+    val r = rules(signals = mapOf("a" to decided))
+    r.onLink("watching", 0L)
+    r.onProjects(projects(sess("a", status = "done", ended = "")))
+    assertNull(r.nextWakeAt())
+  }
+
+  @Test
+  fun without_the_computers_word_the_phone_times_it() {
+    val r = rules(signals = mapOf("a" to running))
+    r.onProjects(projects(sess("a", status = "done")))
+    assertEquals(FINISH_SETTLE_MS, r.nextWakeAt())
+    r.settle()
+    assertEquals(listOf("done:a"), r.keys())
+  }
+
+  @Test
+  fun a_second_piece_of_work_is_announced_again() {
+    val r = rules(signals = mapOf("a" to decided))
+    r.onProjects(projects(sess("a", status = "done", ended = "done")))
+    assertEquals(listOf("done:a"), r.keys())
+    r.onProjects(projects(sess("a", status = "running", ended = "")), 1L)
+    assertEquals(emptyList<String>(), r.keys())
+    r.onProjects(projects(sess("a", status = "done", ended = "done")), 2L)
+    assertEquals(listOf("done:a"), r.keys())
+  }
+
+  @Test
+  fun a_session_already_finished_when_first_seen_is_not_news() {
+    val r = rules()
+    r.onProjects(projects(sess("a", status = "done", ended = "done")))
+    assertEquals(emptyList<String>(), r.keys())
+  }
+
+  @Test
+  fun a_finish_says_what_the_agent_said() {
+    fun body(silo: Boolean = false, last: JSONObject? = null): String {
+      val r = rules(signals = mapOf("a" to decided))
+      r.onProjects(projects(sess("a", status = "done", ended = "done", silo = silo, last = last)))
+      return r.desired(all).single().body
+    }
+    assertEquals("Finished: All 42 tests pass.", body(last = said("All 42 tests\n pass.")))
+    assertEquals("Finished: ".length + 140, body(last = said("x".repeat(500))).length)
+    assertEquals("Finished", body(last = said("go on", "user")))
+    assertEquals("Finished", body())
+    assertEquals(WatchRules.PRIVATE_FINISHED, body(silo = true, last = said("secret")))
+  }
+
+  @Test
+  fun a_finish_with_something_still_running_says_so() {
+    val r = rules(signals = mapOf("a" to decided))
+    r.onProjects(projects(sess("a", status = "done", ended = "background", last = said("Server is up."))))
+    assertEquals("Finished its turn. Something it started is still running.", r.desired(all).single().body)
+  }
+
+  @Test
+  fun the_computers_word_crosses_the_hand_over() {
+    val (seen, signals) = WatchRules.baselineOf(
+      """{"seen":[],"signals":{"a":{"needs":null,"status":"done","running":true,"stopped":false,"live":true,"ended":null,"finishAgoMs":5000}}}""", 9_000L,
+    )
+    val r = WatchRules(seen, signals)
+    r.onProjects(projects(sess("a", status = "done", ended = "")), 9_000L)
+    r.onTick(1_000_000L)
+    assertEquals(emptyList<String>(), r.keys())
+    r.onProjects(projects(sess("a", status = "done", ended = "done")), 1_000_001L)
+    assertEquals(listOf("done:a"), r.keys())
+  }
+
+  // ---- what a notification is for ----
+
+  @Test
+  fun an_item_the_app_had_shown_is_posted_quietly() {
+    val r = rules(seen = setOf("old"))
+    r.onProjects(projects(sess("a")))
+    r.onSnapshot(listOf(perm("old", "a"), perm("new", "a")))
+    assertEquals(listOf("item:old" to true, "item:new" to false), r.desired(all).map { it.key to it.quiet })
+  }
+
+  @Test
+  fun a_failure_has_its_own_channel() {
+    val r = rules()
+    r.onProjects(projects())
+    r.onChatEvent("error", "c1", null, false)
+    assertEquals(listOf("failed"), r.desired(all).map { it.channel })
+  }
+
+  @Test
+  fun the_status_line_says_what_is_going_on() {
+    val r = rules()
+    assertEquals("Connecting to your computer", r.statusLine())
+    r.onProjects(projects(sess("a")))
+    assertEquals("No agents working", r.statusLine())
+    r.onProjects(projects(sess("a", status = "running"), sess("b", status = "running"), sess("c", status = "needsInput")))
+    assertEquals("2 working · 1 needs you", r.statusLine())
+    r.onAdded(perm("p", "a"))
+    assertEquals("1 working · 2 need you", r.statusLine())
+    val stopped = rules()
+    stopped.onProjects(projects(sess("a", status = "running", stopped = true)))
+    assertEquals("No agents working", stopped.statusLine())
+    r.onLink("retrying", 5L)
+    assertEquals("Reconnecting to your computer", r.statusLine())
+  }
+
   // ---- failed, stopped and unreachable ----
 
   @Test
@@ -395,7 +520,7 @@ class WatchRulesTest {
     r.settle()
     val n = r.desired(all).single()
     assertEquals("failed:a", n.key)
-    assertEquals("needs", n.channel)
+    assertEquals("failed", n.channel)
     assertEquals("Stopped on an error: rate limit", n.body)
     assertEquals("name-a", n.title)
     assertEquals(emptyList<String>(), r.keys(all.copy(failed = false)))

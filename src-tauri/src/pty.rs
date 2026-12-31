@@ -393,6 +393,9 @@ pub struct PtyManager {
     /// reattach must not: tmux repaints the pane itself, and a replay on top of that prints
     /// the same screen twice.
     warm_spawns: DashMap<String, ()>,
+    /// When this run started each session's program itself (unix ms). Absent for one tmux
+    /// had kept. A program just started is not ready to be typed into (`phone_delivery`).
+    cold_starts: DashMap<String, u64>,
     /// The output-ring generation each session's snapshot was last written at. The 20 s
     /// scrollback timer used to rewrite every live terminal's 256 KB unconditionally -- an
     /// idle fleet still wrote ~1 GB/day per terminal into Roaming AppData, each write
@@ -463,6 +466,7 @@ impl PtyManager {
             #[cfg(not(windows))]
             tmux: std::sync::OnceLock::new(),
             warm_spawns: DashMap::new(),
+            cold_starts: DashMap::new(),
             saved_generation: DashMap::new(),
             lifecycle: Mutex::new(()),
             ide_host: std::sync::OnceLock::new(),
@@ -545,6 +549,11 @@ impl PtyManager {
             return None;
         }
         self.tmux_path()
+    }
+
+    /// When this run started the session's program (unix ms); `None` = tmux had kept it.
+    pub fn cold_since(&self, session_id: &str) -> Option<u64> {
+        self.cold_starts.get(session_id).map(|t| *t)
     }
 
     pub fn has(&self, session_id: &str) -> bool {
@@ -703,6 +712,7 @@ impl PtyManager {
             }
         }
 
+        let began = crate::fleet::now_ms();
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -728,6 +738,7 @@ impl PtyManager {
         // The prompt rides a file, never the command line (see `write_prompt_file_in`). A
         // spawn without one clears any file a spawn that never ran its script left behind,
         // so a prompt is never delivered twice.
+        let initial_prompt = initial_prompt.map(first_prompt);
         let prompt_file = match initial_prompt.as_deref() {
             _ if shell_only => None,
             Some(p) => write_prompt_file_in(&crate::store::data_dir(), &session_id, p),
@@ -1064,6 +1075,11 @@ impl PtyManager {
         let suppress_flag = Arc::new(AtomicBool::new(suppress_remote));
         let suppress_for_reader = suppress_flag.clone();
 
+        if self.warm_spawns.contains_key(&session_id) {
+            self.cold_starts.remove(&session_id);
+        } else {
+            self.cold_starts.insert(session_id.clone(), began);
+        }
         self.saved_generation.remove(&session_id);
         self.sessions.insert(
             session_id.clone(),
@@ -1242,6 +1258,24 @@ impl PtyManager {
         self.write(session_id, data)
     }
 
+    /// Whether text typed into this session now reaches its agent as typed. False while
+    /// tmux's client is still starting: until it has put the terminal in raw mode an Enter
+    /// arrives as a new line (measured, tmux 3.6), and its first output comes after that.
+    pub fn listening(&self, session_id: &str) -> bool {
+        self.sessions
+            .get(session_id)
+            .and_then(|e| {
+                let s = e.lock().ok()?;
+                Some(!s.tmux_wrapped || s.output.generation() > 0)
+            })
+            .unwrap_or(true)
+    }
+
+    /// Wait for [`Self::listening`], at most `limit`. Blocks the calling thread.
+    pub fn wait_listening(&self, session_id: &str, limit: Duration) -> bool {
+        wait_until(limit, || self.listening(session_id))
+    }
+
     /// How much longer a machine write into this session should hold.
     pub fn machine_wait(&self, session_id: &str) -> Duration {
         self.machine_wait_with(
@@ -1298,7 +1332,11 @@ impl PtyManager {
             if !self.has(session_id) {
                 return Err("no such session".to_string());
             }
-            let wait = self.machine_wait_with(session_id, quiet, draft);
+            let wait = if self.listening(session_id) {
+                self.machine_wait_with(session_id, quiet, draft)
+            } else {
+                POLL
+            };
             if wait.is_zero() {
                 self.write(session_id, data)?;
                 return Ok(MachineWrite::Sent);
@@ -1454,6 +1492,28 @@ impl PtyManager {
             }
         }
         self.registry_root_pid(session_id)
+    }
+
+    /// [`Self::session_root_pid`], or `None` when tmux did not say. Its client's own pid has
+    /// no children, so in place of an answer it would read as "the agent is gone".
+    pub fn pane_root_pid(&self, session_id: &str) -> Option<u32> {
+        #[cfg(not(windows))]
+        if self.under_tmux(session_id) {
+            return crate::tmux::pane_pid(self.tmux_path()?, session_id);
+        }
+        self.session_root_pid(session_id)
+    }
+
+    #[cfg(not(windows))]
+    fn under_tmux(&self, session_id: &str) -> bool {
+        self.sessions
+            .get(session_id)
+            .is_some_and(|e| e.lock().is_ok_and(|s| s.tmux_wrapped))
+    }
+
+    /// Wait for the session to have a process, at most `limit`. Blocks the calling thread.
+    pub fn wait_process(&self, session_id: &str, limit: Duration) -> bool {
+        wait_until(limit, || self.sessions.contains_key(session_id))
     }
 
     /// Ids of all currently-running sessions (for the bridge `list` message).
@@ -1697,6 +1757,7 @@ impl PtyManager {
         // The next spawn must be COLD either way, so it replays rather than assuming tmux
         // will repaint a pane that no longer exists.
         self.warm_spawns.remove(session_id);
+        self.cold_starts.remove(session_id);
         self.saved_generation.remove(session_id);
         if !how.keeps_snapshot() {
             crate::scrollback::remove(session_id);
@@ -2104,6 +2165,31 @@ fn remove_prompt_file(session_id: &str) {
 #[cfg_attr(windows, allow(dead_code))]
 const PROMPT_VAR: &str = "CONDUIT_INITIAL_PROMPT";
 
+/// Look every 20 ms until it is so, at most `limit`. Blocks the calling thread.
+fn wait_until(limit: Duration, so: impl Fn() -> bool) -> bool {
+    let until = std::time::Instant::now() + limit;
+    loop {
+        if so() {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A first prompt goes on the agent's command line, where one that starts with a dash (a
+/// bullet list) reads as an option: the agent prints "unknown option" and never starts. A
+/// single word can be one of its subcommands: `claude update` updates Claude.
+fn first_prompt(prompt: String) -> String {
+    if prompt.starts_with('-') || prompt.split_whitespace().count() == 1 {
+        format!(" {prompt}")
+    } else {
+        prompt
+    }
+}
+
 /// POSIX: the script prefix that loads the initial prompt, and the word `build_invocation`
 /// splices in for it. With a prompt file the prefix reads it into `PROMPT_VAR` and deletes
 /// it at once (the agent never needs the file, and both `||` branches share the variable),
@@ -2127,6 +2213,29 @@ fn posix_prompt(
         (Some(p), None) => (String::new(), Some(shell_quote(p))),
         (None, _) => (String::new(), None),
     }
+}
+
+/// How long a start may take to be refused (an unknown conversation, an id in use). An agent
+/// that has run longer had started.
+#[cfg_attr(windows, allow(dead_code))]
+const REFUSED_WITHIN_SECS: u64 = 30;
+
+/// POSIX: the `||` command of a prompted start is for one that was refused, and gets the
+/// prompt too. After a crash (or an out-of-memory kill) hours later the same `||` ran it
+/// again with the session's first message, as if just sent. So the prompt is dropped when the
+/// first command was killed (a status over 128) or had been running for `secs`; the agent
+/// still comes back, without it.
+#[cfg_attr(windows, allow(dead_code))]
+fn prompt_once(invocation: &str, secs: u64) -> String {
+    let word = format!("\"${PROMPT_VAR}\"");
+    let Some((first, second)) = invocation.split_once(&format!("{word} || ")) else {
+        return invocation.to_string();
+    };
+    // an empty prompt must be no argument, not an empty one
+    let second = second.replace(&word, &format!("${{{PROMPT_VAR}:+{word}}}"));
+    format!(
+        "CONDUIT_T0=$(date +%s); {first}{word} || {{ [ $? -gt 128 ] || [ $(($(date +%s) - CONDUIT_T0)) -ge {secs} ] && {PROMPT_VAR}=; {second}; }}"
+    )
 }
 
 /// The longest prompt Windows inlines into the spawn batch file. The invocation is one
@@ -2369,7 +2478,10 @@ fn build_script(
     } else {
         format!(
             "sh -c {}",
-            shell_quote(&format!("{load_prompt}{invocation}"))
+            shell_quote(&format!(
+                "{load_prompt}{}",
+                prompt_once(&invocation, REFUSED_WITHIN_SECS)
+            ))
         )
     };
     format!(
@@ -3708,6 +3820,18 @@ mod tests {
         assert_eq!(cmd_caret_escape(r"C:\x\y"), r"C:\x\y");
     }
 
+    /// `claude '- fix the tests'` answers "unknown option" and never starts (measured), so a
+    /// bullet list sent to a stopped session was lost with it.
+    #[test]
+    fn a_first_prompt_that_looks_like_an_option_does_not() {
+        assert_eq!(first_prompt("- fix\n- test".into()), " - fix\n- test");
+        assert_eq!(first_prompt("--help me".into()), " --help me");
+        assert_eq!(first_prompt("fix - now".into()), "fix - now");
+        // and `claude update` updates Claude instead of telling it anything (measured with mcp)
+        assert_eq!(first_prompt("update".into()), " update");
+        assert_eq!(first_prompt("update the docs".into()), "update the docs");
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn build_script_passes_initial_prompt_positional() {
@@ -3751,9 +3875,9 @@ mod tests {
             ),
             "prompt must be loaded from its file before the agent starts: {script}"
         );
-        assert_eq!(
-            inner.matches(" \"$CONDUIT_INITIAL_PROMPT\"").count(),
-            2,
+        assert!(
+            inner.contains(" \"$CONDUIT_INITIAL_PROMPT\" || ")
+                && inner.contains(" ${CONDUIT_INITIAL_PROMPT:+\"$CONDUIT_INITIAL_PROMPT\"}; }"),
             "both branches pass the prompt as one quoted positional: {script}"
         );
         assert!(script.ends_with("'; exec /bin/zsh -i -l"), "{script}");
@@ -3951,6 +4075,47 @@ mod tests {
             "the script deletes the prompt file"
         );
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The second command is for a start that was refused. An agent that ran and then died
+    /// took its first message long ago, and must not be given it again.
+    #[cfg(unix)]
+    #[test]
+    fn a_first_message_is_not_given_again_after_a_crash() {
+        let word = format!("\"${PROMPT_VAR}\"");
+        let line = format!("false {word} || printf '%s|' again --flag {word}");
+        let run = |secs: u64| {
+            let script = format!("{PROMPT_VAR}='do  it'; {}", prompt_once(&line, secs));
+            let out = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{script}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(run(60), "again|--flag|do  it|", "refused at once");
+        assert_eq!(run(0), "again|--flag|", "it had been running");
+
+        // killed: it had started, however soon that was
+        let killed = prompt_once(
+            &format!("sh -c 'kill -9 $$' x {word} || printf '%s|' again {word}"),
+            60,
+        );
+        let out = std::process::Command::new("sh")
+            .args(["-c", &format!("{PROMPT_VAR}=words; {killed}")])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "again|");
+
+        // one that worked runs nothing else, and a line of another shape is left alone
+        let ok = prompt_once(&format!("true {word} || echo no {word}"), 0);
+        let out = std::process::Command::new("sh")
+            .args(["-c", &ok])
+            .output()
+            .unwrap();
+        assert_eq!(out.stdout, b"");
+        let other = format!("agent run {word}; agent || agent --plain");
+        assert_eq!(prompt_once(&other, 0), other);
     }
 
     /// Windows has no `$(cat file)` and caps a command line at 32767 chars: a long or
@@ -4553,6 +4718,99 @@ mod tests {
             !drain(&rx, MS(300)).contains("MACHINE"),
             "a held write was written anyway"
         );
+        pty.kill("s");
+    }
+
+    /// Until tmux's client has taken the terminal over, the line discipline turns an Enter
+    /// into a new line: the message then sat in the agent's box and joined the next one.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_typed_until_tmux_has_the_terminal() {
+        let pty = PtyManager::default();
+        let rx = pty.insert_test_session("s", &["/bin/cat"]);
+        pty.sessions.get("s").unwrap().lock().unwrap().tmux_wrapped = true;
+        assert!(!pty.listening("s"));
+        let out = pty.write_machine_with("s", "EARLY\r", MS(200), MS(0), MS(0));
+        assert_eq!(out, Ok(MachineWrite::Held));
+        assert!(rx.recv_timeout(MS(200)).is_err(), "something was written");
+
+        let ring = pty
+            .sessions
+            .get("s")
+            .unwrap()
+            .lock()
+            .unwrap()
+            .output
+            .clone();
+        ring.push(b"\x1b[?1049h");
+        assert!(pty.listening("s"));
+        let out = pty.write_machine_with("s", "READY\r", MS(200), MS(0), MS(0));
+        assert_eq!(out, Ok(MachineWrite::Sent));
+        assert!(rx.recv_timeout(MS(2000)).unwrap().contains("READY"));
+        pty.kill("s");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_being_started_is_waited_for() {
+        let pty = Arc::new(PtyManager::default());
+        let t = std::time::Instant::now();
+        assert!(!pty.wait_process("s", MS(120)));
+        assert!(t.elapsed() >= MS(120));
+        let p = pty.clone();
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(MS(80));
+            p.insert_test_session("s", &["/bin/cat"])
+        });
+        assert!(pty.wait_process("s", MS(5000)));
+        assert!(t.elapsed() < MS(4000));
+        let _rx = later.join().unwrap();
+        pty.kill("s");
+    }
+
+    /// A session under tmux whose pane tmux did not name: its client is not its agent.
+    #[cfg(unix)]
+    #[test]
+    fn a_pane_tmux_does_not_name_is_not_known() {
+        let pty = PtyManager::default();
+        let _rx = pty.insert_test_session("s", &["/bin/cat"]);
+        assert!(
+            pty.pane_root_pid("s").is_some(),
+            "no tmux: the child is the root"
+        );
+        pty.sessions.get("s").unwrap().lock().unwrap().tmux_wrapped = true;
+        assert_eq!(pty.pane_root_pid("s"), None);
+        pty.kill("s");
+    }
+
+    /// A phone that types right after opening a session (`input`) waits for the same thing, but
+    /// not for ever.
+    #[cfg(unix)]
+    #[test]
+    fn a_phones_keys_wait_for_tmux_to_have_the_terminal() {
+        let pty = Arc::new(PtyManager::default());
+        let _rx = pty.insert_test_session("s", &["/bin/cat"]);
+        pty.sessions.get("s").unwrap().lock().unwrap().tmux_wrapped = true;
+        let t = std::time::Instant::now();
+        assert!(!pty.wait_listening("s", MS(120)));
+        assert!(t.elapsed() >= MS(120));
+
+        let ring = pty
+            .sessions
+            .get("s")
+            .unwrap()
+            .lock()
+            .unwrap()
+            .output
+            .clone();
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(MS(80));
+            ring.push(b"\x1b[?1049h");
+        });
+        assert!(pty.wait_listening("s", MS(5000)));
+        assert!(t.elapsed() < MS(4000));
+        later.join().unwrap();
+        assert!(pty.wait_listening("gone", MS(5000)), "nothing to wait for");
         pty.kill("s");
     }
 

@@ -22,6 +22,7 @@ jobs:
   engine:
     name: Engine (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -31,12 +32,12 @@ jobs:
         shell: bash
         working-directory: sidecars/agents
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
 
       # 24: the tests use node:sqlite, which older Node does not have.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
 

@@ -2,7 +2,6 @@ package expo.modules.bgwatch
 
 import android.app.AlarmManager
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -39,6 +38,8 @@ class BgWatchService : Service() {
   private val posted = HashMap<String, String>()
   /** what the group summary last said (null: not posted) */
   private var summarySig: String? = null
+  /** what the permanent notification last said */
+  private var ongoingSays: Pair<String, String>? = null
   private var netCallback: ConnectivityManager.NetworkCallback? = null
   /** the time-driven re-check (a finish settling, a lost link becoming news): WatchRules.nextWakeAt */
   private val wake = Runnable {
@@ -67,7 +68,7 @@ class BgWatchService : Service() {
     NativeLog.init(this)
     // A previous process may have left notifications nobody can cancel any more.
     cancelAllOurs(this)
-    (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)?.let { ensureChannels(it) }
+    (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)?.let { AlertChannels.ensure(it) }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -128,7 +129,6 @@ class BgWatchService : Service() {
         rules?.onLink(BgWatchState.phase, now())
       }
       applied = cfg
-      ongoing(cfg)
       render()
     }
   }
@@ -216,6 +216,7 @@ class BgWatchService : Service() {
     val desired = r.desired(cfg.prefs)
     val group = groupKey(cfg)
     val keep = HashSet<String>()
+    ongoing(cfg)
     // The summary goes up BEFORE a child posted with it, so the children never sit ungrouped.
     renderSummary(nm, cfg, group, desired)
     for (n in desired) {
@@ -246,22 +247,25 @@ class BgWatchService : Service() {
       return
     }
     val needs = desired.count { it.channel == "needs" }
+    val failed = desired.count { it.channel == "failed" }
     val done = desired.count { it.channel == "finished" }
-    val other = desired.size - needs - done
+    val other = desired.size - needs - failed - done
     val text = listOfNotNull(
       if (needs > 0) (if (needs == 1) "1 needs you" else "$needs need you") else null,
+      if (failed > 0) "$failed failed" else null,
       if (done > 0) "$done finished" else null,
       if (other > 0) (if (other == 1) "1 update" else "$other updates") else null,
     ).joinToString(" · ")
     val from = cfg.computer.takeIf { it.isNotBlank() } ?: "your computer"
-    val channel = if (needs > 0) CHANNEL_NEEDS else if (done > 0) CHANNEL_FINISHED else CHANNEL_STATUS
+    val kind = if (needs > 0) "needs" else if (failed > 0) "failed" else if (done > 0) "finished" else "status"
+    val channel = AlertChannels.idOf(kind)
     val sig = listOf(group, channel, from, text).toString()
     if (sig == summarySig) return
     summarySig = sig
     val public = NotificationCompat.Builder(this, channel)
       .setSmallIcon(android.R.drawable.stat_notify_chat)
       .setContentTitle(WatchRules.APP_TITLE)
-      .setContentText(if (needs > 0) WatchRules.PUBLIC_NEEDS else if (done > 0) WatchRules.PUBLIC_FINISHED else WatchRules.PUBLIC_STATUS)
+      .setContentText(WatchRules.publicText(kind))
       .build()
     val summary = NotificationCompat.Builder(this, channel)
       .setSmallIcon(android.R.drawable.stat_notify_chat)
@@ -282,22 +286,12 @@ class BgWatchService : Service() {
 
   private fun build(n: WatchNotification, group: String): Notification {
     val needs = n.channel == "needs"
-    val channel = when (n.channel) {
-      "needs" -> CHANNEL_NEEDS
-      "status" -> CHANNEL_STATUS
-      else -> CHANNEL_FINISHED
-    }
+    val channel = AlertChannels.idOf(n.channel)
     val open = openIntent(n.target, n.key)
     val public = NotificationCompat.Builder(this, channel)
       .setSmallIcon(android.R.drawable.stat_notify_chat)
       .setContentTitle(WatchRules.APP_TITLE)
-      .setContentText(
-        when (n.channel) {
-          "needs" -> WatchRules.PUBLIC_NEEDS
-          "status" -> WatchRules.PUBLIC_STATUS
-          else -> WatchRules.PUBLIC_FINISHED
-        },
-      )
+      .setContentText(WatchRules.publicText(n.channel))
       .build()
     return NotificationCompat.Builder(this, channel)
       .setSmallIcon(android.R.drawable.stat_notify_chat)
@@ -314,6 +308,8 @@ class BgWatchService : Service() {
       .setAutoCancel(true)
       .setGroup(group)
       .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+      // already seen in the app: it stays in the list until answered, without a second sound
+      .setSilent(n.quiet)
       .setContentIntent(open)
       .build()
   }
@@ -400,34 +396,38 @@ class BgWatchService : Service() {
   }
 
   private fun goForeground(cfg: WatchConfig?) {
+    ongoingSays = ongoingText(cfg)
     val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
     ServiceCompat.startForeground(this, ONGOING_ID, ongoingNotification(cfg), type)
   }
 
+  /** The permanent notification follows what the agents are doing; re-posted only when its words change. */
   private fun ongoing(cfg: WatchConfig) {
+    val says = ongoingText(cfg)
+    if (says == ongoingSays) return
+    ongoingSays = says
     val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
     runCatching { nm.notify(ONGOING_ID, ongoingNotification(cfg)) }
   }
 
+  /** Its title and text: the computer, and what is going on there (WatchRules.statusLine). */
+  private fun ongoingText(cfg: WatchConfig?): Pair<String, String> {
+    val computer = cfg?.computer?.takeIf { it.isNotBlank() }
+    return (if (computer == null) "Connected to your computer" else "Connected to $computer") to
+      (rules?.statusLine() ?: "Connecting to your computer")
+  }
+
   private fun ongoingNotification(cfg: WatchConfig?): Notification {
-    val from = cfg?.computer?.takeIf { it.isNotBlank() } ?: "your computer"
-    val needsOn = cfg == null || cfg.prefs.question || cfg.prefs.permission || cfg.prefs.failed
-    val finishedOn = cfg?.prefs?.finished == true || cfg?.prefs?.stopped == true
-    val text = when {
-      needsOn && finishedOn -> "You'll be notified when one needs you or finishes"
-      finishedOn -> "You'll be notified when one finishes or stops"
-      !needsOn && cfg?.prefs?.unreachable == true -> "You'll be notified if your computer goes out of reach"
-      else -> "You'll be notified when one needs you"
-    }
+    val (title, text) = ongoingText(cfg)
     val stop = PendingIntent.getService(
       this,
       1,
       Intent(this, BgWatchService::class.java).setAction(ACTION_STOP),
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
-    return NotificationCompat.Builder(this, CHANNEL_WATCH)
+    return NotificationCompat.Builder(this, AlertChannels.WATCH)
       .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
-      .setContentTitle("Watching for agents on $from")
+      .setContentTitle(title)
       .setContentText(text)
       .setOngoing(true)
       .setSilent(true)
@@ -436,43 +436,8 @@ class BgWatchService : Service() {
       .setPriority(NotificationCompat.PRIORITY_MIN)
       .setCategory(NotificationCompat.CATEGORY_SERVICE)
       .setContentIntent(openIntent(null, "ongoing"))
-      .addAction(0, "Stop", stop)
+      .addAction(0, "Stop alerts", stop)
       .build()
-  }
-
-  private fun ensureChannels(nm: NotificationManager) {
-    if (Build.VERSION.SDK_INT < 26) return
-    if (nm.getNotificationChannel(CHANNEL_NEEDS) == null) {
-      nm.createNotificationChannel(
-        NotificationChannel(CHANNEL_NEEDS, "Agent needs you", NotificationManager.IMPORTANCE_HIGH).apply {
-          description = "A session asks a question or needs a permission"
-        },
-      )
-    }
-    if (nm.getNotificationChannel(CHANNEL_FINISHED) == null) {
-      nm.createNotificationChannel(
-        NotificationChannel(CHANNEL_FINISHED, "Agent finished", NotificationManager.IMPORTANCE_HIGH).apply {
-          description = "A session or chat finished its turn"
-        },
-      )
-    }
-    if (nm.getNotificationChannel(CHANNEL_STATUS) == null) {
-      nm.createNotificationChannel(
-        NotificationChannel(CHANNEL_STATUS, "Sessions stopped, computer unreachable", NotificationManager.IMPORTANCE_HIGH).apply {
-          description = "A running session was stopped, or your computer has been out of reach for a while"
-        },
-      )
-    }
-    // 0.50.0-4 made it at default importance, which OriginOS files silently in the shade.
-    if (nm.getNotificationChannel(OLD_CHANNEL_FINISHED) != null) runCatching { nm.deleteNotificationChannel(OLD_CHANNEL_FINISHED) }
-    if (nm.getNotificationChannel(CHANNEL_WATCH) == null) {
-      nm.createNotificationChannel(
-        NotificationChannel(CHANNEL_WATCH, "Background connection", NotificationManager.IMPORTANCE_MIN).apply {
-          description = "Shown while Conduit stays connected in the background to notify you"
-          setShowBadge(false)
-        },
-      )
-    }
   }
 
   companion object {
@@ -486,22 +451,66 @@ class BgWatchService : Service() {
     const val ACTION_WAKE = "expo.modules.bgwatch.WAKE"
     /** BgWatchState.reason after the ongoing notification's Stop */
     const val REASON_STOPPED = "stopped"
-    private const val CHANNEL_NEEDS = "agent_needs_you"
-    // A channel's importance is fixed once created, so the heads-up version needs a new id.
-    private const val CHANNEL_FINISHED = "agent_finished_alert"
-    private const val OLD_CHANNEL_FINISHED = "agent_finished"
-    private const val CHANNEL_STATUS = "agent_status"
     /** a wake lands just after its deadline, never just before */
     private const val WAKE_SLACK_MS = 50L
     /** the alarm is only a backstop: it lands after the Handler's wake would have, when awake */
     private const val ALARM_SLACK_MS = 1_000L
-    private const val CHANNEL_WATCH = "bg_watch"
     private const val TAG_PREFIX = "bgwatch:"
     // under TAG_PREFIX, so cancelAllOurs takes the summary down too
     private const val SUMMARY_TAG = TAG_PREFIX + "summary"
     private const val GROUP_PREFIX = "expo.modules.bgwatch.group:"
     private const val ITEM_ID = 1
     private const val ONGOING_ID = 0x4257
+
+    private const val TEST_TAG = "bgtest"
+    // not under TAG_PREFIX: starting or stopping the watcher must leave it alone
+    private const val WAITING_TAG = "bgwaiting"
+    // its own request code: the same launch intent under a session's would replace that one's target
+    private const val WAITING_REQUEST = 0x5754
+
+    /** "2 messages waiting to send", with no sound: he has just put the phone away. */
+    fun postWaiting(ctx: Context, text: String): Boolean {
+      val nm = ctx.getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+      AlertChannels.ensure(nm)
+      val open = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.let {
+        PendingIntent.getActivity(ctx, WAITING_REQUEST, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+      }
+      val n = NotificationCompat.Builder(ctx, AlertChannels.STATUS)
+        .setSmallIcon(android.R.drawable.stat_notify_chat)
+        .setContentTitle(text)
+        .setContentText("Open Conduit while connected to send.")
+        .setSilent(true)
+        .setAutoCancel(true)
+        .setContentIntent(open)
+        .build()
+      return runCatching { nm.notify(WAITING_TAG, ITEM_ID, n) }
+        .onFailure { NativeLog.warn("bgwatch", "waiting.failed", it) }
+        .isSuccess
+    }
+
+    fun cancelWaiting(ctx: Context) {
+      val nm = ctx.getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+      runCatching { nm.cancel(WAITING_TAG, ITEM_ID) }
+    }
+
+    /** The Settings test: a real alert on the "needs you" channel. Replaced, so it sounds each time. */
+    fun postTest(ctx: Context): Boolean {
+      val nm = ctx.getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+      AlertChannels.ensure(nm)
+      nm.cancel(TEST_TAG, ITEM_ID)
+      val n = NotificationCompat.Builder(ctx, AlertChannels.NEEDS)
+        .setSmallIcon(android.R.drawable.stat_notify_chat)
+        .setContentTitle(WatchRules.APP_TITLE)
+        .setContentText("Test alert. This is how an agent asking for you sounds and feels.")
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setCategory(NotificationCompat.CATEGORY_REMINDER)
+        .setAutoCancel(true)
+        .setTimeoutAfter(60_000)
+        .build()
+      return runCatching { nm.notify(TEST_TAG, ITEM_ID, n) }
+        .onFailure { NativeLog.warn("bgwatch", "test.failed", it) }
+        .isSuccess
+    }
 
     /** Take down every notification this watcher posted (any process). */
     fun cancelAllOurs(ctx: Context) {

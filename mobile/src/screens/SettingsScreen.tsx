@@ -10,8 +10,10 @@ import { UpdateCard } from "../components/UpdateCard";
 import { DiagnosticsCard } from "../components/DiagnosticsCard";
 import { usePrefs } from "../data/PrefsProvider";
 import { useBgWatch } from "../data/BgWatchProvider";
+import { alertProblem } from "../logic/alertHealth";
 import { anyNotify } from "../logic/watch";
 import type { Prefs } from "../data/prefs";
+import { askForget } from "../components/UnsentCard";
 import { connStatus, forgetConfirm } from "../logic/connCopy";
 import { isLoopbackMac } from "../logic/macs";
 import type { SettingsProps } from "../navigation";
@@ -39,6 +41,9 @@ export function SettingsScreen({ navigation }: SettingsProps) {
     "notifyUnreachable",
   ];
 
+  /** what keeps an allowed alert quiet on this phone (silent mode, a muted channel), if anything */
+  const problem = bg.notificationsAllowed && anyNotify(prefs) ? alertProblem(bg.alertHealth) : null;
+
   const macName = hello?.macName ?? currentMac?.macName ?? "—";
   const status = connStatus(conn, macName);
   const route = !currentMac
@@ -49,14 +54,10 @@ export function SettingsScreen({ navigation }: SettingsProps) {
 
   const confirmForget = () => {
     if (!currentMac) return;
-    const c = forgetConfirm(currentMac.macName);
-    Alert.alert(c.title, c.body, [
-      { text: "Cancel", style: "cancel" },
-      { text: "Forget", style: "destructive", onPress: () => forget() },
-    ]);
+    void askForget((n) => forgetConfirm(currentMac.macName, n), currentMac.deviceId, () => void forget());
   };
 
-  const toggle = (key: keyof Omit<Prefs, "theme" | "splitListWidth" | "codeTextScale" | "docTextScale">, title: string, first?: boolean, subtitle?: string) => (
+  const toggle = (key: keyof Omit<Prefs, "theme" | "splitListWidth" | "codeTextScale" | "docTextScale" | "alertsVersion">, title: string, first?: boolean, subtitle?: string) => (
     <Row
       first={first}
       title={title}
@@ -90,7 +91,7 @@ export function SettingsScreen({ navigation }: SettingsProps) {
         <Card>
           {toggle("notifyQuestion", "A session asks a question", true)}
           {toggle("notifyPermission", "A permission is needed")}
-          {toggle("notifyFinished", "A session finishes")}
+          {toggle("notifyFinished", "A session finishes", false, "And nothing it started is still running")}
           {toggle("notifyFailed", "A turn fails", false, "It ended on an error: a rate limit, sign-in or API problem")}
           {toggle("notifyStopped", "A running session is stopped", false, "From your computer, this phone, or the idle auto-stop")}
           {bg.available &&
@@ -108,6 +109,25 @@ export function SettingsScreen({ navigation }: SettingsProps) {
               tone="accent"
               onPress={() => {
                 bg.requestNotifications().catch(() => {});
+              }}
+            />
+          )}
+          {problem && (
+            <Row
+              title={problem.title}
+              subtitle={problem.subtitle}
+              value={problem.kind ? "Open" : undefined}
+              tone={problem.kind ? "accent" : undefined}
+              onPress={problem.kind ? () => bg.openAlertSettings(problem.kind!) : undefined}
+            />
+          )}
+          {bg.alertHealth && bg.notificationsAllowed && (
+            <Row
+              title="Send a test alert"
+              subtitle="Sounds and vibrates like an agent asking for you"
+              tone="accent"
+              onPress={() => {
+                if (!bg.testAlert()) Alert.alert("No alert was sent", "Notifications are off for Conduit on this phone.");
               }}
             />
           )}

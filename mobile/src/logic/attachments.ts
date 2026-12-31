@@ -1,10 +1,11 @@
 /**
  * Files attached to a message from the phone (photos, camera shots, documents). Pure.
  *
- * A file is uploaded the moment it is picked (`upload` frame, see the desktop's uploads.rs);
- * the Mac writes it into the session's `.conduit-uploads/` and answers with a path relative
- * to the session directory. The message then names each file as `@<path>`, which Claude Code
- * resolves as an attachment. Design:
+ * A file is copied into the outbox with its message, then uploaded when the message goes
+ * (`upload` frame, see the desktop's uploads.rs; logic/outboxSync.ts); your computer writes it
+ * into the session's `.conduit-uploads/` and answers with a path relative to the session
+ * directory. The message then names each file as `@<path>`, which Claude Code resolves as an
+ * attachment. Design:
  * docs/superpowers/specs/2026-10-31-mobile-attachments-design.md.
  */
 
@@ -26,7 +27,8 @@ export type Attachment = {
   kind: "image" | "file";
   /** local URI, for an image thumbnail */
   uri: string;
-  state: "uploading" | "ready" | "failed";
+  /** failed: too big to send */
+  state: "ready" | "failed";
   /** relative path on your computer once uploaded */
   path?: string;
   error?: string;
@@ -73,9 +75,8 @@ export function composeMessage(text: string, attachments: readonly Attachment[])
   return body ? `${refs.join(" ")} ${body}` : `${refs.join(" ")} `;
 }
 
-/** Send is allowed with text or a ready file, and never while a file is still uploading. */
+/** Send is allowed with text or a file: its upload comes after, on the message's own time. */
 export function canSendWith(text: string, attachments: readonly Attachment[]): boolean {
-  if (attachments.some((a) => a.state === "uploading")) return false;
   return text.trim().length > 0 || attachments.some((a) => a.state === "ready");
 }
 
