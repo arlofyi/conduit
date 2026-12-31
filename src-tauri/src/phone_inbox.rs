@@ -58,6 +58,11 @@ pub enum Hold {
     Limit,
     /// Starting a session needs Conduit's window, and none is open.
     Window,
+    /// Its agent said goodbye, but something still runs in its terminal: a program he started
+    /// in the shell it left, or the agent itself (one it ran as a tool says goodbye as it).
+    Busy,
+    /// Another phone's message there waits for that phone's answer.
+    Other,
 }
 
 impl Hold {
@@ -70,6 +75,8 @@ impl Hold {
             Hold::Turn => "turn",
             Hold::Limit => "limit",
             Hold::Window => "window",
+            Hold::Busy => "busy",
+            Hold::Other => "other",
         }
     }
 }
@@ -152,6 +159,9 @@ pub struct Entry {
     /// It went in with the agent's start, so nothing of it can be left on the agent's line.
     #[serde(default)]
     pub rode_start: bool,
+    /// How often its agent was started for it and had to be started again.
+    #[serde(default)]
+    pub starts: u8,
     /// He said to send it even though the agent seems to be asking something.
     #[serde(default)]
     pub forced: bool,
@@ -181,7 +191,12 @@ impl Entry {
         }
     }
 
+    /// Settled is final. Several threads decide from copies, and one that decided before the
+    /// message was settled must not bring it back.
     fn enter(&mut self, state: State, now: u64) -> bool {
+        if self.state.settled() {
+            return false;
+        }
         if state.settled() {
             self.text = None;
         }
@@ -242,6 +257,10 @@ impl Inbox {
                     can_enter: false,
                     starting: false,
                 };
+            }
+            // Nothing can be sent without its words, and it must not hold up the others.
+            if e.text.is_none() && !e.state.settled() {
+                e.state = State::Withdrawn;
             }
         }
         Self {
@@ -321,6 +340,7 @@ impl Inbox {
             typed_at: None,
             session_id: None,
             rode_start: false,
+            starts: 0,
             forced: false,
             record: None,
         };
@@ -333,6 +353,55 @@ impl Inbox {
     pub fn set(&self, device: &str, id: &str, state: State, now: u64) -> io::Result<()> {
         self.update(device, id, |e| e.state != state && e.enter(state, now))
             .map(|_| ())
+    }
+
+    /// The same, but only if it still is as the caller saw it.
+    pub fn set_from(
+        &self,
+        device: &str,
+        id: &str,
+        seen: &State,
+        state: State,
+        now: u64,
+    ) -> io::Result<()> {
+        self.update(device, id, |e| e.state == *seen && e.enter(state, now))
+            .map(|_| ())
+    }
+
+    /// What he decided about an unsure message. Anything else has been answered meanwhile.
+    pub fn decide(&self, device: &str, id: &str, state: State, now: u64) -> io::Result<()> {
+        self.update(device, id, |e| {
+            let open = matches!(e.state, State::Unsure { .. }) && e.enter(state, now);
+            if open {
+                e.starts = 0;
+            }
+            open
+        })
+        .map(|_| ())
+    }
+
+    /// Its agent was started for it, but the message did not go with the start.
+    pub fn only_started(&self, device: &str, id: &str, now: u64) -> io::Result<()> {
+        self.update(device, id, |e| {
+            e.starts = e.starts.saturating_add(1);
+            e.enter(State::Saved, now)
+        })
+        .map(|_| ())
+    }
+
+    /// New messages behind one that only another phone can answer.
+    pub fn behind_another_phone(&self) -> Vec<Entry> {
+        let held = self.lock();
+        let mut first: std::collections::HashMap<_, &Entry> = std::collections::HashMap::new();
+        let mut behind = Vec::new();
+        for e in held.entries.iter().filter(|e| e.state.blocks()) {
+            let front = *first.entry(e.queue()).or_insert(e);
+            let theirs = matches!(front.state, State::Unsure { .. }) && front.device != e.device;
+            if theirs && e.state == State::Saved {
+                behind.push(e.clone());
+            }
+        }
+        behind
     }
 
     /// Take it for handing over. `false`: he took it back, or it is already being handled.
@@ -557,6 +626,73 @@ mod tests {
         i.prune(T0 + KEEP_MS + 1).unwrap();
         assert_eq!(i.of("phone", &["done".into()]).len(), 0);
         assert_eq!(i.of("phone", &["waits".into()]).len(), 1);
+    }
+
+    /// The worker writes what it decided from a copy. If he took the message back meanwhile,
+    /// that write brought it back without its words, and it blocked its chat for ever.
+    #[test]
+    fn what_is_settled_stays_settled() {
+        let i = Inbox::load(temp());
+        put(&i, "m1", to("s"), "one");
+        put(&i, "m2", to("s"), "two");
+        assert!(i.withdraw("phone", "m1", T0).unwrap());
+        i.set("phone", "m1", State::Held { why: Hold::Turn }, T0)
+            .unwrap();
+        assert_eq!(state(&i, "m1"), State::Withdrawn);
+        assert_eq!(heads(&i), ["m2"]);
+    }
+
+    #[test]
+    fn a_change_from_an_old_look_is_dropped() {
+        let i = Inbox::load(temp());
+        put(&i, "m1", to("s"), "one");
+        i.set("phone", "m1", State::Typing, T0).unwrap();
+        // the window's answer and the time limit, at once
+        let typed = State::Typed { confirmable: true };
+        i.set("phone", "m1", typed.clone(), T0).unwrap();
+        i.set_from("phone", "m1", &State::Typing, unsure(false), T0)
+            .unwrap();
+        assert_eq!(state(&i, "m1"), typed);
+        // and "Send again" for one that is no longer in doubt would send it twice
+        i.decide("phone", "m1", State::Saved, T0).unwrap();
+        assert_eq!(state(&i, "m1"), typed);
+        i.set("phone", "m1", unsure(true), T0).unwrap();
+        i.decide("phone", "m1", State::Saved, T0).unwrap();
+        assert_eq!(state(&i, "m1"), State::Saved);
+    }
+
+    #[test]
+    fn a_waiting_message_whose_words_are_gone_blocks_nothing() {
+        let path = temp();
+        let i = Inbox::load(path.clone());
+        put(&i, "m1", to("s"), "one");
+        put(&i, "m2", to("s"), "two");
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        file["entries"][0].as_object_mut().unwrap().remove("text");
+        std::fs::write(&path, file.to_string()).unwrap();
+        let i = Inbox::load(path);
+        assert_eq!(heads(&i), ["m2"]);
+        assert_eq!(state(&i, "m1"), State::Withdrawn);
+    }
+
+    #[test]
+    fn a_message_behind_another_phones_unsure_one_is_named() {
+        let i = Inbox::load(temp());
+        put(&i, "m1", to("s"), "one");
+        i.set("phone", "m1", unsure(true), T0).unwrap();
+        put(&i, "m2", to("s"), "mine too");
+        i.accept("tablet", "t1", to("s"), "theirs", T0).unwrap();
+        i.accept("tablet", "t2", to("other"), "elsewhere", T0)
+            .unwrap();
+        let behind: Vec<String> = i.behind_another_phone().into_iter().map(|e| e.id).collect();
+        assert_eq!(behind, ["t1"]);
+        // said once, not on every pass
+        i.set("tablet", "t1", State::Held { why: Hold::Other }, T0)
+            .unwrap();
+        assert!(i.behind_another_phone().is_empty());
+        // it still waits for its turn
+        assert_eq!(heads(&i), ["t2"]);
     }
 
     #[test]

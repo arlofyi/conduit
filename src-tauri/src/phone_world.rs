@@ -209,13 +209,10 @@ impl World for AppWorld {
         }
     }
 
-    fn agent_in_pane(&self, session: &str) -> bool {
-        let Some(root) = self.pty.session_root_pid(session) else {
-            return true;
-        };
+    fn pane(&self, session: &str) -> Option<bool> {
+        let root = self.pty.pane_root_pid(session)?;
         let procs = crate::agent_activity::process_table();
-        // no list = not known, which is what every check said before this one existed
-        procs.is_empty() || crate::agent_activity::has_running_command(&procs, root)
+        (!procs.is_empty()).then(|| crate::agent_activity::has_running_command(&procs, root))
     }
 
     fn write(&self, session: &str, data: &str) -> Wrote {

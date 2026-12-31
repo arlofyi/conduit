@@ -994,6 +994,21 @@ fn no_stream() -> (u64, std::sync::mpsc::Receiver<String>) {
 /// How long a phone's keys wait for a terminal that is being opened.
 const TERMINAL_OPENS: Duration = Duration::from_secs(2);
 
+/// How long after an `attach` that started a session its keys still wait for the process.
+/// Older phones send text as keys right behind the `attach`, which used to answer only once
+/// the process was there.
+const PROCESS_STARTS: Duration = Duration::from_secs(5);
+
+/// What is left of [`PROCESS_STARTS`] for this session; nothing for one that was not woken.
+fn start_wait(woken: Option<&(String, Instant)>, session_id: &str, now: Instant) -> Duration {
+    match woken {
+        Some((id, at)) if id == session_id => {
+            PROCESS_STARTS.saturating_sub(now.saturating_duration_since(*at))
+        }
+        _ => Duration::ZERO,
+    }
+}
+
 /// How often a chat that is only read is checked for a process to follow.
 const STREAM_CHECK: Duration = Duration::from_millis(500);
 
@@ -2612,6 +2627,8 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
     // The attached session's Antigravity conversation, when it is an agy session: its chat
     // is read from agy's own database (`agy_transcript.rs`), not a Claude transcript.
     let mut agy_tail: Option<crate::agy_transcript::Tail> = None;
+    // the session this socket last had started, and when
+    let mut woken: Option<(String, Instant)> = None;
     let mut next_agy = Instant::now();
     // A `discover` probe's reply, produced on its own thread. One probe at a time.
     let (macs_tx, macs_rx) = std::sync::mpsc::channel::<String>();
@@ -2861,6 +2878,7 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                         let plan = attach_plan(exists, sub.is_some(), read, device.is_some());
                         if matches!(plan, AttachPlan::Wake | AttachPlan::WakeAndRead) {
                             wake_session(&app, &session_id);
+                            woken = Some((session_id.clone(), Instant::now()));
                         }
                         if matches!(plan, AttachPlan::Read | AttachPlan::WakeAndRead) {
                             sub = Some(no_stream());
@@ -2965,7 +2983,10 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                         // A person typing: it goes in at once and counts as typing for the
                         // session's input gate. Only a terminal still being opened is waited
                         // for, or an Enter sent now would arrive as a new line.
-                        pty.wait_listening(&session_id, TERMINAL_OPENS);
+                        let starts = start_wait(woken.as_ref(), &session_id, Instant::now());
+                        if pty.wait_process(&session_id, starts) {
+                            pty.wait_listening(&session_id, TERMINAL_OPENS);
+                        }
                         let _ = pty.write_human(&session_id, &data);
                     }
                     Some(ClientMsg::Resize {
@@ -5530,6 +5551,20 @@ b"
         let (id, rx) = no_stream();
         assert_eq!(id, NO_STREAM);
         assert!(rx.try_recv().is_err());
+    }
+
+    /// An older phone sends `attach` and then his words as keys. The `attach` used to answer
+    /// only once the process was there; now they arrive before it, and were dropped.
+    #[test]
+    fn keys_wait_for_the_session_the_attach_started_and_for_no_other() {
+        let now = Instant::now();
+        let woken = Some(("a".to_string(), now));
+        let after = |ms| start_wait(woken.as_ref(), "a", now + Duration::from_millis(ms));
+        assert_eq!(after(0), PROCESS_STARTS);
+        assert_eq!(after(4_000), Duration::from_secs(1));
+        assert_eq!(after(60_000), Duration::ZERO);
+        assert_eq!(start_wait(woken.as_ref(), "b", now), Duration::ZERO);
+        assert_eq!(start_wait(None, "a", now), Duration::ZERO);
     }
 
     #[test]

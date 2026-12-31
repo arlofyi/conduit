@@ -1273,16 +1273,7 @@ impl PtyManager {
 
     /// Wait for [`Self::listening`], at most `limit`. Blocks the calling thread.
     pub fn wait_listening(&self, session_id: &str, limit: Duration) -> bool {
-        let until = std::time::Instant::now() + limit;
-        loop {
-            if self.listening(session_id) {
-                return true;
-            }
-            if std::time::Instant::now() >= until {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
+        wait_until(limit, || self.listening(session_id))
     }
 
     /// How much longer a machine write into this session should hold.
@@ -1501,6 +1492,28 @@ impl PtyManager {
             }
         }
         self.registry_root_pid(session_id)
+    }
+
+    /// [`Self::session_root_pid`], or `None` when tmux did not say. Its client's own pid has
+    /// no children, so in place of an answer it would read as "the agent is gone".
+    pub fn pane_root_pid(&self, session_id: &str) -> Option<u32> {
+        #[cfg(not(windows))]
+        if self.under_tmux(session_id) {
+            return crate::tmux::pane_pid(self.tmux_path()?, session_id);
+        }
+        self.session_root_pid(session_id)
+    }
+
+    #[cfg(not(windows))]
+    fn under_tmux(&self, session_id: &str) -> bool {
+        self.sessions
+            .get(session_id)
+            .is_some_and(|e| e.lock().is_ok_and(|s| s.tmux_wrapped))
+    }
+
+    /// Wait for the session to have a process, at most `limit`. Blocks the calling thread.
+    pub fn wait_process(&self, session_id: &str, limit: Duration) -> bool {
+        wait_until(limit, || self.sessions.contains_key(session_id))
     }
 
     /// Ids of all currently-running sessions (for the bridge `list` message).
@@ -2152,10 +2165,25 @@ fn remove_prompt_file(session_id: &str) {
 #[cfg_attr(windows, allow(dead_code))]
 const PROMPT_VAR: &str = "CONDUIT_INITIAL_PROMPT";
 
+/// Look every 20 ms until it is so, at most `limit`. Blocks the calling thread.
+fn wait_until(limit: Duration, so: impl Fn() -> bool) -> bool {
+    let until = std::time::Instant::now() + limit;
+    loop {
+        if so() {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A first prompt goes on the agent's command line, where one that starts with a dash (a
-/// bullet list) reads as an option: the agent prints "unknown option" and never starts.
+/// bullet list) reads as an option: the agent prints "unknown option" and never starts. A
+/// single word can be one of its subcommands: `claude update` updates Claude.
 fn first_prompt(prompt: String) -> String {
-    if prompt.starts_with('-') {
+    if prompt.starts_with('-') || prompt.split_whitespace().count() == 1 {
         format!(" {prompt}")
     } else {
         prompt
@@ -3799,6 +3827,9 @@ mod tests {
         assert_eq!(first_prompt("- fix\n- test".into()), " - fix\n- test");
         assert_eq!(first_prompt("--help me".into()), " --help me");
         assert_eq!(first_prompt("fix - now".into()), "fix - now");
+        // and `claude update` updates Claude instead of telling it anything (measured with mcp)
+        assert_eq!(first_prompt("update".into()), " update");
+        assert_eq!(first_prompt("update the docs".into()), "update the docs");
     }
 
     #[cfg(not(windows))]
@@ -4716,6 +4747,39 @@ mod tests {
         let out = pty.write_machine_with("s", "READY\r", MS(200), MS(0), MS(0));
         assert_eq!(out, Ok(MachineWrite::Sent));
         assert!(rx.recv_timeout(MS(2000)).unwrap().contains("READY"));
+        pty.kill("s");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_being_started_is_waited_for() {
+        let pty = Arc::new(PtyManager::default());
+        let t = std::time::Instant::now();
+        assert!(!pty.wait_process("s", MS(120)));
+        assert!(t.elapsed() >= MS(120));
+        let p = pty.clone();
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(MS(80));
+            p.insert_test_session("s", &["/bin/cat"])
+        });
+        assert!(pty.wait_process("s", MS(5000)));
+        assert!(t.elapsed() < MS(4000));
+        let _rx = later.join().unwrap();
+        pty.kill("s");
+    }
+
+    /// A session under tmux whose pane tmux did not name: its client is not its agent.
+    #[cfg(unix)]
+    #[test]
+    fn a_pane_tmux_does_not_name_is_not_known() {
+        let pty = PtyManager::default();
+        let _rx = pty.insert_test_session("s", &["/bin/cat"]);
+        assert!(
+            pty.pane_root_pid("s").is_some(),
+            "no tmux: the child is the root"
+        );
+        pty.sessions.get("s").unwrap().lock().unwrap().tmux_wrapped = true;
+        assert_eq!(pty.pane_root_pid("s"), None);
         pty.kill("s");
     }
 

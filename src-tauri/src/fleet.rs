@@ -70,6 +70,8 @@ pub fn apply_event_at(s: &mut FleetStatus, event: &str, body: &Value, now: u64) 
             s.ended = false;
             s.awake_at = now;
         }
+        // Its tool came back, so it is here, whatever something that tool ran has said.
+        "tooluse" => s.ended = false,
         "sessionend" => s.ended = true,
         _ => {}
     }
@@ -1112,6 +1114,13 @@ mod tests {
             apply_event_at(&mut s, back, &none, 3_001);
             assert_eq!((s.ended, s.awake_at), (false, 3_001), "{back}");
         }
+        // One it ran as a tool said goodbye in its name (`claude -p` posts through the same
+        // hooks); the tool's own end shows it is still here. It says nothing about a start.
+        let mut s = FleetStatus::default();
+        apply_event_at(&mut s, "prompt", &none, 1_000);
+        apply_event_at(&mut s, "sessionend", &none, 2_000);
+        apply_event_at(&mut s, "tooluse", &none, 2_001);
+        assert_eq!((s.ended, s.awake_at), (false, 1_000));
     }
 
     #[test]

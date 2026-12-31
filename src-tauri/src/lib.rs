@@ -3794,11 +3794,23 @@ fn idle_stop_targets(
 #[tauri::command(async)]
 fn stop_session(
     session_id: String,
+    keep_shells: Option<bool>,
     store: State<Arc<Store>>,
     pty: State<Arc<PtyManager>>,
     fleet: State<Arc<crate::fleet::FleetState>>,
 ) {
-    retire_session(&store, &pty, &fleet, &session_id);
+    let keep = keep_shells.unwrap_or(false);
+    retire_session_with(&store, &pty, &fleet, &session_id, keep);
+}
+
+/// `retire`, never `kill`: the session is coming back, so its scrollback snapshot has to
+/// outlive the teardown. `kill` means destroy and deletes it. `keep_shells`: only the agent is
+/// replaced, and what he runs in the shells beside it is his.
+fn retire_processes(pty: &PtyManager, session_id: &str, keep_shells: bool) {
+    pty.retire(session_id);
+    if !keep_shells {
+        pty.retire_shells(session_id);
+    }
 }
 
 /// What "stop" means, for the sidebar's command above and for an agent's `session_stop`
@@ -3809,10 +3821,17 @@ pub(crate) fn retire_session(
     fleet: &crate::fleet::FleetState,
     session_id: &str,
 ) {
-    // `retire`, never `kill`: the session is coming back, so its scrollback snapshot has to
-    // outlive the teardown. `kill` means destroy and deletes it.
-    pty.retire(session_id);
-    pty.retire_shells(session_id);
+    retire_session_with(store, pty, fleet, session_id, false);
+}
+
+fn retire_session_with(
+    store: &Store,
+    pty: &PtyManager,
+    fleet: &crate::fleet::FleetState,
+    session_id: &str,
+    keep_shells: bool,
+) {
+    retire_processes(pty, session_id, keep_shells);
     // The status mirror is hook-driven; with the agent gone no hook will ever clear a
     // stale "running", which would keep the quit guard warning about a dead process.
     fleet.set_running(session_id, false);
@@ -6139,6 +6158,22 @@ mod tests {
     }
     fn id_set(v: &[&str]) -> std::collections::HashSet<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Starting an exited agent again for a phone's message must not end the dev server he
+    /// runs in the shell beside it.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_real_stop_ends_the_shells_too() {
+        let pty = PtyManager::new();
+        for keep in [true, false] {
+            let _a = pty.insert_test_session("s", &["/bin/cat"]);
+            let _b = pty.insert_test_session("s::term", &["/bin/cat"]);
+            retire_processes(&pty, "s", keep);
+            assert!(!pty.wait_process("s", std::time::Duration::ZERO));
+            assert_eq!(pty.wait_process("s::term", std::time::Duration::ZERO), keep);
+        }
+        pty.kill("s::term");
     }
 
     #[test]

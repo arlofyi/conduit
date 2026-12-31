@@ -47,6 +47,10 @@ pub struct Facts {
     pub forced: bool,
 }
 
+/// How often an agent that takes no first message is started for one, when it is gone again
+/// each time the message could be typed.
+const MAX_STARTS: u8 = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     /// Paste it and press Enter.
@@ -128,11 +132,19 @@ fn is_slash_command(text: &str) -> bool {
     c.next() == Some('/') && c.next().is_some_and(|c| c.is_ascii_alphabetic()) && !t.contains('\n')
 }
 
+/// Whether it opens with a command: `/review`, on one line or several, but not a path.
+fn names_a_command(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or("");
+    first.strip_prefix('/').is_some_and(|name| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic()) && !name.contains('/')
+    })
+}
+
 /// Whether the agent's own record can show that it took this message. Commands are recorded
 /// in another form or not at all, and only these two agents' records are read.
 pub fn confirmable(agent: AgentId, text: &str) -> bool {
     matches!(agent, AgentId::Claude | AgentId::Antigravity)
-        && !is_slash_command(text)
+        && !names_a_command(text)
         && !text.trim_start().starts_with(['!', '#'])
 }
 
@@ -307,15 +319,11 @@ pub fn known(inbox: &Inbox, device: &str, ids: &[String]) -> Value {
 /// What he chose for a message. (`enter` needs the terminal: [`Worker::press_enter`].)
 pub fn act(inbox: &Inbox, device: &str, id: &str, act: &str, now: u64) -> Value {
     let ids = [id.to_string()];
-    let unsure = inbox
-        .of(device, &ids)
-        .first()
-        .is_some_and(|e| matches!(e.state, State::Unsure { .. }));
     let done = match act {
         "withdraw" => inbox.withdraw(device, id, now).map(|_| ()),
         "force" => inbox.force(device, id, now).map(|_| ()),
-        "again" if unsure => inbox.set(device, id, State::Saved, now),
-        "fine" if unsure => inbox.set(device, id, State::Typed { confirmable: false }, now),
+        "again" => inbox.decide(device, id, State::Saved, now),
+        "fine" => inbox.decide(device, id, State::Typed { confirmable: false }, now),
         _ => Ok(()),
     };
     if let Err(e) = done {
@@ -427,8 +435,9 @@ pub trait World: Send + Sync {
     fn agent(&self, session: &str) -> AgentId;
     /// Since when its agent has been doing nothing; `None` while it works or asks.
     fn quiet_since(&self, session: &str) -> Option<u64>;
-    /// Something other than a shell runs in its terminal, from the process list.
-    fn agent_in_pane(&self, session: &str) -> bool;
+    /// Whether something other than a shell runs in its terminal, from the process list.
+    /// `None`: that cannot be told now.
+    fn pane(&self, session: &str) -> Option<bool>;
     fn write(&self, session: &str, data: &str) -> Wrote;
     fn pause(&self, d: Duration);
     /// A message is about to go in: what the person says from here on is evidence.
@@ -494,7 +503,15 @@ impl Worker {
     pub fn pass(&self) -> Duration {
         let before = self.inbox.generation();
         for e in self.inbox.open() {
-            self.follow(&e);
+            if self.world.paired(&e.device) {
+                self.follow(&e);
+            } else {
+                // nobody is left to ask about it, and it must not hold up his other phone
+                self.set(&e, State::Withdrawn);
+            }
+        }
+        for e in self.inbox.behind_another_phone() {
+            self.set(&e, State::Held { why: Hold::Other });
         }
         for e in self.inbox.heads() {
             self.hand_over(&e);
@@ -520,7 +537,17 @@ impl Worker {
     /// A write that fails leaves the message in the state it had, on disk and here, so the
     /// worst a full disk does is ask him about a message that arrived.
     fn set(&self, e: &Entry, state: State) {
-        if let Err(err) = self.inbox.set(&e.device, &e.id, state, self.world.now()) {
+        self.wrote(self.inbox.set(&e.device, &e.id, state, self.world.now()));
+    }
+
+    /// [`Self::set`], unless something else has happened to it since `e` was read.
+    fn set_if_same(&self, e: &Entry, state: State) {
+        let now = self.world.now();
+        self.wrote(self.inbox.set_from(&e.device, &e.id, &e.state, state, now));
+    }
+
+    fn wrote(&self, done: std::io::Result<()>) {
+        if let Err(err) = done {
             crate::diag::warn_once(
                 "phone-inbox-write",
                 "phone",
@@ -540,7 +567,7 @@ impl Worker {
         let now = self.world.now();
         let since = now.saturating_sub(e.changed_at);
         match e.state {
-            State::Typing if since >= ANSWER_LIMIT_MS => self.set(
+            State::Typing if since >= ANSWER_LIMIT_MS => self.set_if_same(
                 e,
                 State::Unsure {
                     can_enter: false,
@@ -569,7 +596,7 @@ impl Worker {
         }
         if let Some(d) = facts.loading {
             if d >= LOADING_LIMIT {
-                self.set(
+                self.set_if_same(
                     e,
                     State::Unsure {
                         can_enter: false,
@@ -585,7 +612,7 @@ impl Worker {
         };
         if quiet >= UNSEEN_LIMIT_MS {
             let can_enter = !e.rode_start && facts.process && !facts.ended;
-            self.set(
+            self.set_if_same(
                 e,
                 State::Unsure {
                     can_enter,
@@ -596,9 +623,6 @@ impl Worker {
     }
 
     fn hand_over(&self, e: &Entry) {
-        if !self.world.paired(&e.device) {
-            return self.set(e, State::Withdrawn);
-        }
         let Some(text) = e.text.as_deref() else {
             return;
         };
@@ -613,9 +637,14 @@ impl Worker {
             ..self.world.facts(session)
         };
         let mut step = decide(&facts);
-        if step == Step::Type && !self.world.agent_in_pane(session) {
+        if step == Step::Type && self.world.pane(session) == Some(false) {
             facts.ended = true;
             step = decide(&facts);
+        } else if step == Step::Restart && self.world.pane(session) == Some(true) {
+            step = Step::Hold(Hold::Busy);
+        }
+        if matches!(step, Step::Start | Step::Restart) && e.starts >= MAX_STARTS {
+            step = Step::Fail(NEVER_READY);
         }
         match step {
             Step::Hold(why) => self.set(e, State::Held { why }),
@@ -630,6 +659,11 @@ impl Worker {
             }
             Step::Type => self.type_it(e, session, text),
         }
+    }
+
+    /// The window started it, but the message has to be typed.
+    fn only_started(&self, e: &Entry) {
+        self.wrote(self.inbox.only_started(&e.device, &e.id, self.world.now()));
     }
 
     fn start_with(
@@ -689,7 +723,7 @@ impl Worker {
         if !wait.is_zero() {
             self.world.pause(wait);
             // at a shell prompt the Enter would run the message as a command
-            let here = !self.world.facts(session).ended && self.world.agent_in_pane(session);
+            let here = !self.world.facts(session).ended && self.world.pane(session) != Some(false);
             if !here || self.world.write(session, "\r") != Wrote::Sent {
                 return self.set(
                     e,
@@ -771,7 +805,7 @@ impl Worker {
                 (Some(session), Some(text)) => self.typed(session, text),
                 _ => State::Typed { confirmable: false },
             },
-            Answer::OnlyStarted => State::Saved,
+            Answer::OnlyStarted => return self.only_started(&e),
             Answer::Failed(reason) => State::Failed { reason },
         };
         self.set(&e, state);
@@ -791,7 +825,7 @@ impl Worker {
             ) = (&e.state, e.session(), e.text.as_deref())
             {
                 if decide(&self.world.facts(session)) == Step::Type
-                    && self.world.agent_in_pane(session)
+                    && self.world.pane(session) != Some(false)
                     && self.world.write(session, "\r") == Wrote::Sent
                 {
                     self.set(&e, self.typed(session, text));
@@ -1021,6 +1055,17 @@ mod tests {
     fn a_command_cannot_be_confirmed_from_the_record() {
         for t in ["/compact", " /model opus", "!ls", "#note this"] {
             assert!(!confirmable(AgentId::Claude, t), "{t}");
+        }
+        // measured: on several lines it still runs, recorded in the form of a command
+        for t in ["/review\nthe last commit", "/plan\n\n- one\n- two"] {
+            assert!(!confirmable(AgentId::Claude, t), "{t}");
+        }
+        for t in [
+            "/home/me/notes.txt is wrong",
+            "/etc/hosts\nlook at it",
+            "/ 2",
+        ] {
+            assert!(confirmable(AgentId::Claude, t), "{t}");
         }
         assert!(confirmable(AgentId::Claude, "yes"));
         assert!(confirmable(AgentId::Antigravity, "yes"));
@@ -1276,8 +1321,9 @@ mod tests {
         >,
         /// Runs between the paste and the Enter.
         between: Mutex<Option<Between>>,
-        agent_here: Mutex<bool>,
-        paired: Mutex<bool>,
+        pane: Mutex<Option<bool>>,
+        /// Phones this computer has let go of.
+        gone: Mutex<Vec<String>>,
     }
     impl Desk {
         fn new() -> Arc<Self> {
@@ -1293,8 +1339,8 @@ mod tests {
                 chat_said: Mutex::default(),
                 spawns: Mutex::default(),
                 between: Mutex::default(),
-                agent_here: Mutex::new(true),
-                paired: Mutex::new(true),
+                pane: Mutex::new(Some(true)),
+                gone: Mutex::default(),
             })
         }
         fn tick(&self, ms: u64) {
@@ -1305,8 +1351,8 @@ mod tests {
         fn now(&self) -> u64 {
             *self.now.lock().unwrap()
         }
-        fn paired(&self, _: &str) -> bool {
-            *self.paired.lock().unwrap()
+        fn paired(&self, device: &str) -> bool {
+            !self.gone.lock().unwrap().iter().any(|d| d == device)
         }
         fn facts(&self, _: &str) -> Facts {
             *self.facts.lock().unwrap()
@@ -1317,8 +1363,8 @@ mod tests {
         fn quiet_since(&self, _: &str) -> Option<u64> {
             *self.quiet.lock().unwrap()
         }
-        fn agent_in_pane(&self, _: &str) -> bool {
-            *self.agent_here.lock().unwrap()
+        fn pane(&self, _: &str) -> Option<bool> {
+            *self.pane.lock().unwrap()
         }
         fn write(&self, session: &str, data: &str) -> Wrote {
             write_to(&self.pty, session, data)
@@ -1450,7 +1496,7 @@ mod tests {
         let d = Desk::new();
         let rx = terminal(&d);
         let (w, i) = worker(&d);
-        *d.between.lock().unwrap() = Some(Box::new(|d| *d.agent_here.lock().unwrap() = false));
+        *d.between.lock().unwrap() = Some(Box::new(|d| *d.pane.lock().unwrap() = Some(false)));
         send(&i, "m1", "look @.conduit-uploads/a.png");
         w.pass();
         let got = read_for(&rx, "\u{1b}[201~");
@@ -1470,7 +1516,7 @@ mod tests {
     fn a_shell_with_no_agent_in_it_is_never_typed_into() {
         let d = Desk::new();
         let (w, i) = worker(&d);
-        *d.agent_here.lock().unwrap() = false;
+        *d.pane.lock().unwrap() = Some(false);
         send(&i, "m1", "rm -rf build");
         w.pass();
         let asked = d.asked.lock().unwrap();
@@ -1870,10 +1916,120 @@ mod tests {
         d.facts.lock().unwrap().asking = true;
         send(&i, "m1", "hello");
         w.pass();
-        *d.paired.lock().unwrap() = false;
+        d.gone.lock().unwrap().push("phone".into());
         d.facts.lock().unwrap().asking = false;
         w.pass();
         assert_eq!(state(&i, "m1"), State::Withdrawn);
+    }
+
+    /// Reinstalling the phone app makes it a new phone. The old one's unsure message then
+    /// had nobody who could answer it, and everything he sent to that chat waited behind it.
+    #[cfg(unix)]
+    #[test]
+    fn a_removed_phones_unsure_message_does_not_hold_up_the_next_phone() {
+        let d = Desk::new();
+        let rx = terminal(&d);
+        let (w, i) = worker(&d);
+        send(&i, "m1", "hello");
+        w.pass();
+        read_for(&rx, "\r");
+        d.tick(30_000);
+        w.pass();
+        assert!(matches!(state(&i, "m1"), State::Unsure { .. }));
+        receive(
+            &i,
+            "new phone",
+            &msg("n1", "s", "are you there"),
+            |_| false,
+            T,
+        );
+        w.pass();
+        nothing_arrives(&rx);
+        // while the first phone is still his, the second one says what it waits for
+        let f = known(&i, "new phone", &["n1".into()]);
+        assert_eq!(item(&f)["state"], "held");
+        assert_eq!(item(&f)["reason"], "other");
+        d.gone.lock().unwrap().push("phone".into());
+        w.pass();
+        w.pass();
+        assert!(read_for(&rx, "\r").contains("are you there"));
+        assert_eq!(state(&i, "m1"), State::Withdrawn);
+    }
+
+    /// He deletes a waiting message while another one is being typed.
+    #[cfg(unix)]
+    #[test]
+    fn a_message_taken_back_during_a_pass_does_not_come_back() {
+        let d = Desk::new();
+        let _rx = terminal(&d);
+        let (w, i) = worker(&d);
+        *d.chat_busy.lock().unwrap() = true;
+        send(&i, "m1", "look @.conduit-uploads/a.png");
+        let m = NewMessage {
+            id: "c1".into(),
+            text: "never mind".into(),
+            chat_id: Some("chat".into()),
+            ..Default::default()
+        };
+        receive(&i, "phone", &m, |_| false, T);
+        let his = i.clone();
+        *d.between.lock().unwrap() = Some(Box::new(move |_| {
+            act(&his, "phone", "c1", "withdraw", T);
+        }));
+        w.pass();
+        assert_eq!(state(&i, "c1"), State::Withdrawn);
+    }
+
+    /// An agent that runs `claude -p` as a tool shares its hooks with it, so that one's end
+    /// is reported as the agent's own (measured). Restarting would kill the work under way.
+    #[cfg(unix)]
+    #[test]
+    fn a_goodbye_while_something_still_runs_there_restarts_nothing() {
+        let d = Desk::new();
+        let rx = terminal(&d);
+        let (w, i) = worker(&d);
+        d.facts.lock().unwrap().ended = true;
+        send(&i, "m1", "hello");
+        w.pass();
+        assert_eq!(state(&i, "m1"), State::Held { why: Hold::Busy });
+        assert!(d.asked.lock().unwrap().is_empty());
+        nothing_arrives(&rx);
+        // the agent went on: its next tool call says so
+        d.facts.lock().unwrap().ended = false;
+        w.pass();
+        assert!(read_for(&rx, "\r").contains("hello"));
+        // it really left, or nobody can tell: the goodbye stands
+        for (id, pane) in [("m2", Some(false)), ("m3", None)] {
+            d.facts.lock().unwrap().ended = true;
+            *d.pane.lock().unwrap() = pane;
+            send(&i, id, "hello");
+            w.pass();
+            let ask = d.asked.lock().unwrap().pop().unwrap();
+            assert!(ask.restart, "{id}");
+            w.answered(&ask.key, Answer::Delivered);
+        }
+    }
+
+    #[test]
+    fn an_agent_that_never_stays_up_is_given_up() {
+        let d = Desk::new();
+        let (w, i) = worker(&d);
+        *d.agent.lock().unwrap() = AgentId::Gemini;
+        *d.pane.lock().unwrap() = Some(false);
+        send(&i, "m1", "hello");
+        for _ in 0..2 {
+            w.pass();
+            let ask = d.asked.lock().unwrap().pop().expect("started again");
+            w.answered(&ask.key, Answer::OnlyStarted);
+        }
+        w.pass();
+        assert!(d.asked.lock().unwrap().is_empty());
+        assert_eq!(
+            state(&i, "m1"),
+            State::Failed {
+                reason: NEVER_READY.into()
+            }
+        );
     }
 
     #[test]
