@@ -1271,6 +1271,20 @@ impl PtyManager {
             .unwrap_or(true)
     }
 
+    /// Wait for [`Self::listening`], at most `limit`. Blocks the calling thread.
+    pub fn wait_listening(&self, session_id: &str, limit: Duration) -> bool {
+        let until = std::time::Instant::now() + limit;
+        loop {
+            if self.listening(session_id) {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// How much longer a machine write into this session should hold.
     pub fn machine_wait(&self, session_id: &str) -> Duration {
         self.machine_wait_with(
@@ -4702,6 +4716,37 @@ mod tests {
         let out = pty.write_machine_with("s", "READY\r", MS(200), MS(0), MS(0));
         assert_eq!(out, Ok(MachineWrite::Sent));
         assert!(rx.recv_timeout(MS(2000)).unwrap().contains("READY"));
+        pty.kill("s");
+    }
+
+    /// A phone that types right after opening a session (`input`) waits for the same thing, but
+    /// not for ever.
+    #[cfg(unix)]
+    #[test]
+    fn a_phones_keys_wait_for_tmux_to_have_the_terminal() {
+        let pty = Arc::new(PtyManager::default());
+        let _rx = pty.insert_test_session("s", &["/bin/cat"]);
+        pty.sessions.get("s").unwrap().lock().unwrap().tmux_wrapped = true;
+        let t = std::time::Instant::now();
+        assert!(!pty.wait_listening("s", MS(120)));
+        assert!(t.elapsed() >= MS(120));
+
+        let ring = pty
+            .sessions
+            .get("s")
+            .unwrap()
+            .lock()
+            .unwrap()
+            .output
+            .clone();
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(MS(80));
+            ring.push(b"\x1b[?1049h");
+        });
+        assert!(pty.wait_listening("s", MS(5000)));
+        assert!(t.elapsed() < MS(4000));
+        later.join().unwrap();
+        assert!(pty.wait_listening("gone", MS(5000)), "nothing to wait for");
         pty.kill("s");
     }
 

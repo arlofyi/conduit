@@ -991,6 +991,9 @@ fn no_stream() -> (u64, std::sync::mpsc::Receiver<String>) {
     (NO_STREAM, std::sync::mpsc::channel().1)
 }
 
+/// How long a phone's keys wait for a terminal that is being opened.
+const TERMINAL_OPENS: Duration = Duration::from_secs(2);
+
 /// How often a chat that is only read is checked for a process to follow.
 const STREAM_CHECK: Duration = Duration::from_millis(500);
 
@@ -2959,8 +2962,10 @@ fn handle_conn(stream: TcpStream, peer: IpAddr, app: AppHandle, ctrl: Arc<Bridge
                         }
                     }
                     Some(ClientMsg::Input { session_id, data }) => {
-                        // A phone message is a person typing: it goes in at once and
-                        // counts as typing for the session's input gate.
+                        // A person typing: it goes in at once and counts as typing for the
+                        // session's input gate. Only a terminal still being opened is waited
+                        // for, or an Enter sent now would arrive as a new line.
+                        pty.wait_listening(&session_id, TERMINAL_OPENS);
                         let _ = pty.write_human(&session_id, &data);
                     }
                     Some(ClientMsg::Resize {
