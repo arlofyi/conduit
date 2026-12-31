@@ -1,7 +1,8 @@
 # Phone messages that never disappear
 
-Status: DRAFT 3, 2026-12-31, after one builder review against the code and one visual
-review. For the owner's review. Nothing here is built.
+Status: APPROVED by the owner, 2026-12-31 (after one builder review against the code and one
+visual review). Phone alerts were added to step 1 the same day and have their own design,
+`2026-12-31-phone-alerts-design.md`; they are built first.
 
 This is step 1 of the phone work. The main part is message delivery. Two small parts go with
 it: copying part of a message, and an approval that cannot be missed. Resizing the chat has
