@@ -9,6 +9,7 @@ import {
   stateLine,
   syncPlan,
   waitingText,
+  withoutAPlace,
   wireMessage,
   type OutMsg,
   type OutState,
@@ -186,6 +187,26 @@ describe("one bubble, never two", () => {
     expect(later.settled).toEqual(["1"]);
   });
 
+  // The computer streams the agent's record at once and names it (`rec`) up to a second later.
+  it("the agent's record takes its place before the computer has named it", () => {
+    const at = (n: number) => new Date(NOW + n).toISOString();
+    const typed = (id: string, over: Partial<OutMsg> = {}) =>
+      out(id, { text: "yes", state: "typed", confirmable: true, typedAt: NOW, target: { t: "session", id: "s" }, ...over });
+    const old = bubble("b0", "yes", { rec: "R0", at: at(-5_000) });
+    const said = bubble("b1", "yes", { rec: "R1", at: at(300) });
+    const one = mergeOutbox([old, said], [typed("1")], live);
+    expect(one.feed.map((i) => i.id)).toEqual(["b0", "b1"]);
+    expect(one.feed[1]).toMatchObject({ out: { id: "1" } });
+    expect(one.settled).toEqual([]);
+    // two of them and one record: the other still waits at the end
+    const two = mergeOutbox([old, said], [typed("1"), typed("2")], live);
+    expect(two.feed.map((i) => i.id)).toEqual(["b0", "b1", "out-2"]);
+    // a record that is known to be another message's is not this one's
+    const known = mergeOutbox([said], [typed("1"), typed("2", { state: "with", rec: "R1", withAt: NOW })], live);
+    expect(known.feed.map((i) => i.id)).toEqual(["b1", "out-1"]);
+    expect(known.feed[0]).toMatchObject({ out: { id: "2" } });
+  });
+
   it("a session started with no first message leaves no empty bubble", () => {
     const bare = (state: OutState) => out("1", { text: "", files: [], state, sessionId: "s", withAt: NOW });
     expect(mergeOutbox([], [bare("typing")], live)).toEqual({ feed: [], settled: [] });
@@ -308,6 +329,8 @@ describe("how far each message got", () => {
     expect(say({ state: "computer" })).toBe("On your computer");
     expect(say({ state: "held", reason: "asking" })).toBe("On your computer, waiting: Claude is asking you something");
     expect(say({ state: "held", reason: "consent" })).toBe("On your computer, waiting for your yes there");
+    expect(say({ state: "held", reason: "busy" })).toBe("On your computer, waiting: something else is running in its terminal");
+    expect(say({ state: "held", reason: "other" })).toBe("On your computer, waiting: a message from another phone needs an answer first");
     // a newer computer's word is not shown raw
     expect(say({ state: "held", reason: "moon-phase" })).toBe("On your computer, waiting");
     expect(say({ state: "failed", reason: "The folder is gone." })).toBe("Not sent. The folder is gone.");
@@ -365,5 +388,28 @@ describe("how far each message got", () => {
     expect(waitingText(0)).toBe(null);
     expect(waitingText(1)).toBe("1 message waiting to send");
     expect(waitingText(3)).toBe("3 messages waiting to send");
+  });
+});
+
+describe("messages whose chat is gone", () => {
+  const places = { sessions: new Set(["here"]), chats: new Set(["talk"]) };
+  const to = (id: string, target: OutTarget, over: Partial<OutMsg> = {}) => out(id, { state: "failed", target, ...over });
+
+  // The mark hangs on the chat's row. With the row gone, the words and the reason were nowhere.
+  it("are listed when they need him and no row can show them", () => {
+    const all = [
+      to("1", { t: "session", id: "here" }),
+      to("2", { t: "session", id: "deleted" }),
+      to("3", { t: "chat", id: "talk" }),
+      to("4", { t: "chat", id: "deleted" }),
+      to("5", { t: "session", id: "deleted" }, { state: "unsure" }),
+      to("6", { t: "session", id: "deleted" }, { state: "waiting" }),
+      to("7", { t: "new", projectId: "p", agent: "claude", name: "", account: "" }),
+      to("8", { t: "new", projectId: "p", agent: "claude", name: "", account: "" }, { sessionId: "deleted" }),
+    ];
+    expect(withoutAPlace(all, "session", places.sessions).map((m) => m.id)).toEqual(["2", "5", "8"]);
+    expect(withoutAPlace(all, "chat", places.chats).map((m) => m.id)).toEqual(["4"]);
+    // the list has not arrived: nothing is known to be gone
+    expect(withoutAPlace(all, "chat", null)).toEqual([]);
   });
 });

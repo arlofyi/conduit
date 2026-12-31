@@ -44,6 +44,11 @@ export function privateSessionIds(view: WireProjectsView | null): Set<string> {
   return out;
 }
 
+/** The sessions in a view a phone can open and write to. */
+export function openSessionIds(view: WireProjectsView | null): Set<string> {
+  return new Set((view?.projects ?? []).flatMap((p) => p.sessions.filter((s) => !s.silo).map((s) => s.id)));
+}
+
 /** Whether a session's chat may be stored: it must be in the view AND not private. A session
  * the phone cannot vouch for (no view, not listed) is not stored either. */
 export function mayCacheSession(view: WireProjectsView | null, sessionId: string): boolean {

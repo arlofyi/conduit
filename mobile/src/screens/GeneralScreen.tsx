@@ -12,6 +12,7 @@ import { FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View }
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ChatMarkIcon } from "../components/MessageState";
 import { useOutbox } from "../bridge/OutboxProvider";
+import { MessagesWithNoChat } from "../components/WaitingSessions";
 import { rootKey } from "../logic/offlineCache";
 import { chatMarks, type ChatMark } from "../logic/outbox";
 import { useLive } from "../bridge/LiveProvider";
@@ -127,6 +128,7 @@ export function GeneralScreen({ navigation }: GeneralProps) {
             onOpen={() => openGeneralPane({ chatId: item.id, title: item.title }, split)}
           />
         )}
+        ListHeaderComponent={<MessagesWithNoChat inset={16} kind="chat" />}
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{ paddingBottom: tabBarClearance(24, insets.bottom, Platform.OS), flexGrow: 1 }}
         refreshControl={

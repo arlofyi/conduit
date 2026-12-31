@@ -87,10 +87,14 @@ export function chatKeyOf(m: Pick<OutMsg, "target" | "sessionId">): string {
   return m.sessionId ? sessionKey(m.sessionId) : `new:${m.target.projectId}`;
 }
 
+/** Where its words belong now: the session a new one became, or where he sent it. */
+export const targetNow = (m: Pick<OutMsg, "target" | "sessionId">): OutTarget =>
+  m.target.t === "new" && m.sessionId ? { t: "session", id: m.sessionId } : m.target;
+
 /** The new-session form has one draft, whichever project is picked in it. */
 export const NEW_DRAFT = "new";
 /** The box a message goes back to when he takes it back to change. */
-export const draftKeyOf = (m: Pick<OutMsg, "target" | "sessionId">): string => (m.target.t === "new" ? NEW_DRAFT : chatKeyOf(m));
+export const draftKeyOf = (m: Pick<OutMsg, "target" | "sessionId">): string => (m.target.t === "new" && !m.sessionId ? NEW_DRAFT : chatKeyOf(m));
 
 /** How long the new-session form waits before it goes back to the list, which shows the rest. */
 const START_WAIT_MS = 12_000;
@@ -113,10 +117,20 @@ export const newSessionTitle = (m: OutMsg): string =>
 
 export const bySeq = (a: OutMsg, b: OutMsg): number => a.seq - b.seq;
 
-const hasProblem = (m: OutMsg): boolean => m.state === "failed" || m.state === "unsure";
+export const hasProblem = (m: OutMsg): boolean => m.state === "failed" || m.state === "unsure";
 
 /** New sessions that are not there yet: the list shows them above the others. */
 export const startingSessions = (all: readonly OutMsg[]): OutMsg[] => all.filter((m) => m.target.t === "new" && !m.sessionId);
+
+/** Messages that need him, whose chat is not (or no longer) among `there`: no row can show them.
+ * `there` null: the list has not arrived. */
+export function withoutAPlace(all: readonly OutMsg[], kind: "session" | "chat", there: ReadonlySet<string> | null): OutMsg[] {
+  if (!there) return [];
+  return all.filter((m) => {
+    const t = targetNow(m);
+    return t.t === kind && hasProblem(m) && !there.has(t.id);
+  });
+}
 
 /** Not on the computer yet, as far as this phone knows. */
 export const isWaiting = (m: OutMsg): boolean => (m.state === "waiting" || m.state === "files") && !m.leaving;
@@ -244,6 +258,10 @@ function heldText(reason: string | undefined, agent: string): string {
       return "On your computer, waiting for your yes there";
     case "turn":
       return "On your computer. It goes next, after this reply";
+    case "busy":
+      return "On your computer, waiting: something else is running in its terminal";
+    case "other":
+      return "On your computer, waiting: a message from another phone needs an answer first";
     case "limit":
       return "On your computer, waiting: the hourly limit is reached";
     case "window":
@@ -369,6 +387,7 @@ export function mergeOutbox(
   const ticked = new Map<number, OutMsg>();
   const trailing: OutMsg[] = [];
   const taken = new Set<number>();
+  const named = new Set(mine.map((m) => m.rec));
   let lastReply = -1;
   let newest = -Infinity;
   feed.forEach((it, i) => {
@@ -393,6 +412,15 @@ export function mergeOutbox(
         // the ticks are his answer until the agent's own is there
         if (i < lastReply) settled.push(m.id);
         else ticked.set(i, m);
+        continue;
+      }
+    }
+    // Its record is in the chat up to a second before the computer has said which one it is.
+    if (!m.rec && m.target.t !== "chat" && (m.state === "typing" || m.state === "typed")) {
+      const text = words(agentText(m));
+      const i = place((it) => it.kind === "bubble" && !(it.rec && named.has(it.rec)) && words(it.text) === text && ms(it.at) >= (m.typedAt ?? NaN));
+      if (i >= 0) {
+        ticked.set(i, m);
         continue;
       }
     }

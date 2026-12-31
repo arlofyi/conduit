@@ -72,7 +72,7 @@ export function connStatus(c: ConnState, macName: string): { tone: ConnTone; tex
  * one in the Connect list. Forgetting is local: it works while that computer is out of reach. */
 export function forgetConfirm(macName: string, waiting = 0): { title: string; body: string } {
   const lost =
-    waiting === 0 ? "" : waiting === 1 ? "1 message has not been sent to it and will be deleted. " : `${waiting} messages have not been sent to it and will be deleted. `;
+    waiting === 0 ? "" : `${waiting} message${waiting === 1 ? "" : "s"} may not have reached it and will be deleted. `;
   return {
     title: `Forget ${macName}?`,
     body: lost + "This phone will need to pair again to reach it. To also remove the phone on your computer, use Settings → Mobile there.",

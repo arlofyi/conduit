@@ -8,7 +8,7 @@
  * gets a message once, when he presses Send, and nothing by itself.
  */
 import type { ClientMsg, MessageAct, WireMessageState } from "../bridge/protocol";
-import { agentText, applyStates, isWaiting, nextToSend, syncPlan, wireMessage, type OutFile, type OutMsg } from "./outbox";
+import { agentText, applyStates, isWaiting, nextToSend, syncPlan, targetNow, wireMessage, type OutFile, type OutMsg } from "./outbox";
 import type { NewOut, OutboxStore } from "./outboxStore";
 
 /** How long a frame goes unanswered on a link that holds before it is sent again. */
@@ -19,6 +19,7 @@ export const RETRY_MS = 10_000;
 const UPLOAD_KEPT_MS = 6 * 86_400_000;
 
 const NOT_CONNECTED = "Not connected to your computer, which may already have this message. Try again once it is connected.";
+const OLD = "Conduit on your computer is too old for this, and a newer one there may already have this message. Update Conduit on your computer first.";
 const PRIVATE = "This session is private, so it cannot be written to from a phone.";
 
 /** `lost`: the link's fault, not the computer's answer. */
@@ -37,6 +38,8 @@ export interface SyncDeps {
   legacy: (m: OutMsg, text: string) => boolean;
   /** he took it back to change it */
   toBox: (m: OutMsg) => void;
+  /** what he pressed could not be done after all: say why */
+  refused: (why: string) => void;
   changed: () => void;
   now: () => number;
 }
@@ -213,9 +216,11 @@ export class OutboxSync {
       const r = await this.d.upload(sessionId, f);
       const m = this.find(id);
       if (!m) return;
-      if (!r.ok) {
-        this.patch(r.lost ? { ...m, state: "waiting" } : { ...m, state: "failed", reason: r.error });
-        if (r.lost) this.holdFor(id, RETRY_MS);
+      // Heard while this computer is gone, it is another one's answer: he switched meanwhile.
+      const lost = this.state === "off" || (!r.ok && !!r.lost);
+      if (lost || !r.ok) {
+        this.patch(lost ? { ...m, state: "waiting" } : { ...m, state: "failed", reason: r.ok ? undefined : r.error });
+        if (lost) this.holdFor(id, RETRY_MS);
         this.pump();
         return;
       }
@@ -239,7 +244,7 @@ export class OutboxSync {
     const lost = m.state === "unsure" && m.reason === "lost";
     if (act === "delete" || act === "edit") return this.takeBack(m, act, lost);
     if (act === "again" && (m.state === "failed" || lost)) {
-      void this.renew(m);
+      void this.renew(m).then((why) => why && this.d.refused(why));
       return null;
     }
     if (act === "again" && isWaiting(m)) {
@@ -251,6 +256,7 @@ export class OutboxSync {
       this.drop(id);
       return null;
     }
+    if (this.state === "old") return OLD;
     return this.d.send({ type: "messageact", id, act }) ? null : NOT_CONNECTED;
   }
 
@@ -261,26 +267,30 @@ export class OutboxSync {
       this.drop(m.id, act === "edit");
       return null;
     }
-    if (this.state === "off" && (m.acked || act === "edit")) return NOT_CONNECTED;
+    const cannotAsk = this.state === "off" ? NOT_CONNECTED : this.state === "old" ? OLD : null;
+    if (cannotAsk && (m.acked || act === "edit")) return cannotAsk;
     // The computer may have it: it goes from here once the computer has let go of it.
     this.patch({ ...m, leaving: act });
     this.d.send({ type: "messageact", id: m.id, act: "withdraw" });
     return null;
   }
 
-  /** The same words and files as a new message, in the old one's place. */
-  private async renew(m: OutMsg): Promise<void> {
+  /** The same words and files as a new message, in the old one's place; else why not. */
+  private async renew(m: OutMsg): Promise<string | null> {
     const { store, mac } = this.d;
     const files = m.files.map((f) => ({ name: f.name, kind: f.kind, uri: store.uriOf(mac, f) }));
-    const r = await this.add({ target: m.target, text: m.text, files });
-    if (r.ok) this.drop(m.id);
+    const r = await this.add({ target: targetNow(m), text: m.text, files });
+    if (!r.ok) return r.error;
+    this.drop(m.id);
+    return null;
   }
 
   settle(ids: readonly string[]): void {
     for (const id of ids) this.drop(id);
   }
 
-  nowPrivate(sessions: ReadonlySet<string>): void {
-    this.d.store.nowPrivate(this.d.mac, sessions);
+  /** `open`: the sessions that are there and not private. */
+  nowPrivate(sessions: ReadonlySet<string>, open: ReadonlySet<string> = new Set()): void {
+    this.d.store.nowPrivate(this.d.mac, sessions, open);
   }
 }

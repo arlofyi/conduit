@@ -248,6 +248,21 @@ describe("messages on the phone", () => {
     expect(s.all("mac").map((m) => m.text)).toEqual(["for a private session"]);
     s.patch("mac", { ...s.all("mac")[0], state: "failed" });
     expect(p.text()).not.toMatch(/private/);
+    // no longer private: what is still here is kept again
+    s.nowPrivate("mac", new Set(), new Set(["a"]));
+    expect(p.text()).toMatch(/for a private session/);
+    expect(p.text()).toMatch(/half a private thought/);
+  });
+
+  it("forgetting a computer counts everything that would go with it", async () => {
+    const p = phone();
+    const s = p.open();
+    for (const state of ["waiting", "failed", "unsure", "held", "typed", "with"] as const) {
+      const r = await s.add("mac", draft(state));
+      if (r.ok) s.patch("mac", { ...r.msg, state });
+    }
+    // held: the computer has it, and delivers it without this phone
+    expect(await s.unsent("mac")).toBe(3);
   });
 });
 

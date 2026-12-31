@@ -1,7 +1,7 @@
 /**
- * Messages for a computer this phone is no longer paired with. They cannot be sent any more
- * (pairing again makes this a new phone to that computer), but the words are his: each can be
- * copied, and they go only when he deletes them.
+ * Messages that may not have reached a computer this phone is no longer paired with. They
+ * cannot be sent any more (pairing again makes this a new phone to that computer), but the
+ * words are his: each can be copied, and they go only when he deletes them.
  */
 import * as Clipboard from "expo-clipboard";
 import React, { useCallback, useEffect, useState } from "react";
@@ -37,7 +37,7 @@ export function UnsentCard() {
   const messages = left.flatMap((l) => l.messages);
   if (messages.length === 0) return null;
   const deleteAll = () =>
-    Alert.alert("Delete these messages?", "They were never sent, and this phone has the only copy.", [
+    Alert.alert("Delete these messages?", "They may never have arrived, and this phone may have the only copy.", [
       { text: "Cancel", style: "cancel" },
       {
         text: "Delete",
@@ -62,7 +62,7 @@ export function UnsentCard() {
   return (
     <>
       <SectionLabel>Not sent</SectionLabel>
-      <Para style={{ marginBottom: 8 }}>These were waiting for a computer this phone is no longer paired with.</Para>
+      <Para style={{ marginBottom: 8 }}>These were for a computer this phone is no longer paired with, and may not have reached it.</Para>
       <Card>
         {messages.map((m, i) => (
           <Row

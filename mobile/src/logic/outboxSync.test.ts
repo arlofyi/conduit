@@ -70,6 +70,7 @@ function pair(disk = memory()) {
   const uploads: string[] = [];
   const legacy: string[] = [];
   const back: { text: string; files: number }[] = [];
+  const refused: string[] = [];
   let onUpload: (name: string) => Promise<Uploaded> = async (name) => ({ ok: true, path: `.conduit-uploads/${name}` });
   const deps: SyncDeps = {
     mac: "mac",
@@ -93,6 +94,7 @@ function pair(disk = memory()) {
     },
     toBox: (m) => void back.push({ text: m.text, files: m.files.length }),
     changed: () => {},
+    refused: (why) => void refused.push(why),
     now: () => Date.now(),
   };
   const sync = new OutboxSync(deps);
@@ -108,6 +110,7 @@ function pair(disk = memory()) {
     uploads,
     legacy,
     back,
+    refused,
     disk,
     flush,
     setUpload: (f: typeof onUpload) => (onUpload = f),
@@ -346,6 +349,25 @@ describe("files", () => {
     expect(p.all().map((m) => [m.state, m.reason])).toEqual([["failed", "That file is too large."], ["computer", undefined]]);
   });
 
+  // He switched to another computer meanwhile: that one's answer says nothing about this message.
+  it("an answer that comes while this computer is gone is not its answer", async () => {
+    for (const other of [{ ok: false, error: "No such session." }, { ok: true, path: "elsewhere/1.jpg" }] as Uploaded[]) {
+      const p = pair();
+      await p.on();
+      p.setUpload(async () => {
+        p.link.up = false;
+        p.sync.dropped();
+        return other;
+      });
+      await p.type("look", session("a"), [{ name: "1.jpg", kind: "image", uri: "file:///1.jpg" }]);
+      expect(p.all()[0]).toMatchObject({ state: "waiting" });
+      expect(p.all()[0].files[0].path).toBeUndefined();
+      p.setUpload(async (name) => ({ ok: true, path: name }));
+      await p.on();
+      expect(p.pc.texts()).toEqual(["@1.jpg look"]);
+    }
+  });
+
   it("deleting it while a file goes up sends nothing", async () => {
     const p = pair();
     await p.on();
@@ -430,6 +452,34 @@ describe("what he can do with one", () => {
     expect(p.all().map((m) => m.id)).not.toContain(failed.id);
   });
 
+  it("send again: when there is no room he is told, and the failed one stays", async () => {
+    const p = pair();
+    await p.on();
+    p.setUpload(async () => ({ ok: false, error: "No." }));
+    await p.type("look", session("a"), [{ name: "1.jpg", kind: "image", uri: "file:///1.jpg" }]);
+    p.disk.fs.write = () => {
+      throw new Error("ENOSPC");
+    };
+    p.sync.act(p.all()[0].id, "again");
+    await p.flush();
+    expect(p.refused).toEqual([expect.stringMatching(/storage|room|space/i)]);
+    expect(p.all()).toHaveLength(1);
+  });
+
+  // The session was made and its start failed: it is there, and "again" made a second one.
+  it("send again and edit go to the session a new one became", async () => {
+    const p = pair();
+    await p.on();
+    await p.type("build it", fresh);
+    const id = p.all()[0].id;
+    p.sync.states([{ id, state: "failed", reason: "It did not start.", sessionId: "s9" }]);
+    expect(draftKeyOf(p.all()[0])).toBe("s:s9");
+    p.sync.act(id, "again");
+    await p.flush();
+    expect(p.pc.order).toHaveLength(2);
+    expect(p.pc.got.get(p.pc.order[1])!.frame).toMatchObject({ text: "build it", sessionId: "s9" });
+  });
+
   it("one the computer has forgotten: again makes a new one, fine lets it go", async () => {
     const lost = async () => {
       const p = pair();
@@ -489,6 +539,25 @@ describe("an older computer", () => {
     expect(p.legacy).toEqual(["offline words"]);
   });
 
+  // It was handed to a newer Conduit, which may have it. The older one cannot say, or let go.
+  it("cannot take back what a newer one may have, and says so", async () => {
+    const p = pair();
+    await p.on();
+    p.link.loseReply = true;
+    await p.type("maybe there");
+    await p.off();
+    await p.on(false);
+    const id = p.all()[0].id;
+    for (const act of ["edit", "enter", "fine", "force"] as const) {
+      expect(p.sync.act(id, act)).toMatch(/Update Conduit on your computer/);
+    }
+    expect(p.back).toEqual([]);
+    expect(p.sync.messages().map((m) => m.text)).toEqual(["maybe there"]);
+    // deleting it needs no answer now: a newer Conduit is told when it is back
+    expect(p.sync.act(id, "delete")).toBeNull();
+    expect(p.sync.messages()).toEqual([]);
+  });
+
   it("once it is updated, what was waiting goes by itself", async () => {
     const p = pair();
     await p.type("offline words");
@@ -508,6 +577,18 @@ describe("a private session", () => {
     expect(r).toEqual({ ok: false, error: "This session is private, so it cannot be written to from a phone." });
     expect([...p.disk.files.values()].join()).not.toContain("thought");
     expect(p.pc.order).toEqual([]);
+  });
+
+  it("can be written to again once it is not private any more", async () => {
+    const p = pair();
+    await p.on();
+    p.sync.nowPrivate(new Set(["a"]), new Set(["b"]));
+    // a list that does not name it says nothing about it
+    p.sync.nowPrivate(new Set(), new Set(["b"]));
+    expect(await p.type("too soon")).toMatchObject({ ok: false });
+    p.sync.nowPrivate(new Set(), new Set(["a", "b"]));
+    expect(await p.type("hello")).toMatchObject({ ok: true });
+    expect(p.pc.texts()).toEqual(["hello"]);
   });
 });
 

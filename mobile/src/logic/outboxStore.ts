@@ -12,7 +12,7 @@
  * Map under jest).
  */
 import { macFolder } from "./offlineCache";
-import { bySeq, isWaiting, type OutFile, type OutMsg, type OutTarget } from "./outbox";
+import { bySeq, hasProblem, isWaiting, type OutFile, type OutMsg, type OutTarget } from "./outbox";
 
 export const OUTBOX_ROOT = "conduit-outbox";
 /** Most messages kept waiting for one computer. */
@@ -237,10 +237,16 @@ export class OutboxStore {
     return id !== undefined && b.secret.has(`s:${id}`);
   }
 
-  /** These sessions are private: whatever was written about them comes off the disk, and
+  /** `sessions` are private and `open` are not (one in neither is as it was). Private: whatever was written about them comes off the disk, and
    * nothing more is written. What is in memory stays until the app closes, to be copied. */
-  nowPrivate(mac: string, sessions: ReadonlySet<string>): void {
+  nowPrivate(mac: string, sessions: ReadonlySet<string>, open: ReadonlySet<string> = new Set()): void {
     const b = this.box(mac);
+    const kept = b.messages.filter((m) => this.isSecret(b, m));
+    const opened = [...open].filter((id) => !sessions.has(id) && b.secret.delete(`s:${id}`));
+    if (opened.length > 0) {
+      for (const m of kept) this.patch(mac, m);
+      this.writeDrafts(mac);
+    }
     const added = [...sessions].map((id) => `s:${id}`).filter((k) => !b.secret.has(k));
     if (added.length === 0) return;
     for (const k of added) b.secret.add(k);
@@ -285,10 +291,10 @@ export class OutboxStore {
 
   // ---- computers this phone is no longer paired with ----
 
-  /** How many messages this computer would lose if it were forgotten now. */
+  /** How many messages would be deleted with this computer that it may never have had. */
   async unsent(mac: string): Promise<number> {
     await this.load(mac);
-    return this.waiting(mac);
+    return this.box(mac).messages.filter((m) => isWaiting(m) || (hasProblem(m) && !m.leaving)).length;
   }
 
   /** What was never delivered to computers other than these (`known`: paired device ids). */

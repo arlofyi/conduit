@@ -3,7 +3,7 @@ import { Alert, BackHandler, FlatList, Platform, Pressable, RefreshControl, Scro
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useIsFocused } from "@react-navigation/native";
 import { ChatMarkIcon } from "../components/MessageState";
-import { WaitingSessions } from "../components/WaitingSessions";
+import { MessagesWithNoChat, WaitingSessions } from "../components/WaitingSessions";
 import { useOutbox } from "../bridge/OutboxProvider";
 import { useLive, useUsagePolling } from "../bridge/LiveProvider";
 import { useIsSplit, useSplitCurrent } from "../components/SplitFrame";
@@ -273,6 +273,7 @@ export function ChatsScreen({ navigation }: ChatsProps) {
               inset={GUTTER + 2}
               onEdit={(m) => m.target.t === "new" && navigation.navigate("NewChat", { projectId: m.target.projectId, agent: m.target.agent, title: m.target.name })}
             />
+            <MessagesWithNoChat inset={GUTTER + 2} kind="session" />
           </>
         }
         ListEmptyComponent={

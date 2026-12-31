@@ -7,7 +7,7 @@ import { Alert, AppState } from "react-native";
 import { BgWatch } from "../../modules/bg-watch";
 import { diag } from "../data/diagnostics";
 import { outboxStore, savedFile } from "../data/outboxFs";
-import { privateSessionIds } from "../logic/offlineCache";
+import { openSessionIds, privateSessionIds } from "../logic/offlineCache";
 import { chatKeyOf, draftKeyOf, isWaiting, waitingText, type OutMsg, type OutTarget } from "../logic/outbox";
 import { OutboxSync, type OutAct, type OutLink } from "../logic/outboxSync";
 import { useLive } from "./LiveProvider";
@@ -81,6 +81,7 @@ export function OutboxProvider({ children }: { children: React.ReactNode }) {
         cameBack.current.set(key, [...(cameBack.current.get(key) ?? []), ...files]);
         wake();
       },
+      refused: (why) => Alert.alert("Couldn't send it again", why),
       changed: bump,
       now: () => Date.now(),
     });
@@ -111,10 +112,9 @@ export function OutboxProvider({ children }: { children: React.ReactNode }) {
     };
   }, [sync, mac, link]);
 
-
   useEffect(() => {
     if (!sync || !view) return;
-    sync.nowPrivate(privateSessionIds(view));
+    sync.nowPrivate(privateSessionIds(view), openSessionIds(view));
     bump();
   }, [sync, view]);
 
