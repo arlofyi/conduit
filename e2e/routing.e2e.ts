@@ -1,4 +1,4 @@
-import { showSessionRow, skipUnlessPainting } from "./sidebar";
+import { showSessionRow, skipUnlessPainting, unfoldSessionRow } from "./sidebar";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -123,6 +123,7 @@ describe("pages are real pages", () => {
   });
 
   it("comes back to the same, still-running shell", async function () {
+    await unfoldSessionRow("route-session");
     await clickSessionRow("route-session");
     await browser.waitUntil(async () => (await hash()).startsWith("#/project/"), {
       timeout: 10_000,

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 
 import { createContinuityDb } from "./e2e/continuityFixture";
+import { leaveWelcome } from "./e2e/welcome";
 import { e2eDataDirName } from "./src/e2eDataDirName";
 
 /**
@@ -60,6 +61,12 @@ if (!NAMED && CHECKOUT_TAG && !process.env.TAURI_WEBDRIVER_PORT) {
  */
 export const E2E_CONTINUITY_DB = join(tmpdir(), `conduit-e2e-continuity${E2E_TAG}`, "continuity.db");
 process.env.CONTINUITY_DB_PATH = E2E_CONTINUITY_DB;
+
+/** Lists are sorted by the system's language, and a CI runner has none: "C" puts P before i. */
+if (platform() === "linux") {
+  delete process.env.LC_ALL;
+  process.env.LANG = "en_US.UTF-8";
+}
 
 /**
  * A stand-in `ssh`, first on the app's PATH, so the Machines spec signs in to nothing
@@ -150,13 +157,19 @@ export const config: WebdriverIO.Config = {
    * reasons that have nothing to do with the code under test, and writes into that app.
    * The plugins folder is inside the data directory, so its path names which app answered.
    */
-  async before() {
+  async before(_capabilities, specs) {
     const dir = (await browser.execute(() =>
       (window as any).__TAURI__.core.invoke("open_plugins_dir"),
     )) as string;
     if (!dir.includes(E2E_DATA_DIR)) {
       throw new Error(`the window under test is not the e2e app: its data is at ${dir}`);
     }
+    // Before every element command the service looks for the focused window, through a plugin
+    // this app does not carry, and waits 5 s for the answer: longer than most of the specs'
+    // own waits. It stops looking once a window has been chosen, and there is only one.
+    await browser.switchToWindow(await browser.getWindowHandle());
+    // The tour photographs the welcome, and leaves it itself.
+    if (!specs.some((s) => s.includes(".manual."))) await leaveWelcome();
   },
 
   /**

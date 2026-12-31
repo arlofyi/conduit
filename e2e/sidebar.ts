@@ -3,28 +3,46 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { e2eDataDir } from "../wdio.conf";
 
+/** One look for the session's row; when it is not there, opens the next closed Quiet fold. */
+const lookForRow = (sessionName: string): Promise<boolean> =>
+  browser.execute((want: string) => {
+    const shown = Array.from(document.querySelectorAll(".session-row")).some((r) =>
+      (r.textContent ?? "").includes(want),
+    );
+    if (!shown) document.querySelector<HTMLElement>('.quiet-toggle[aria-expanded="false"]')?.click();
+    return shown;
+  }, sessionName) as Promise<boolean>;
+
 /**
- * Puts a session's row on screen. The sidebar folds a project with nothing running into
- * Quiet, and a spec's project is exactly that (its session is stopped, or was just made),
- * so a spec that looked for the row straight away found none. The selected project is
- * never quiet, so this goes to the session's project by its route and waits for the row.
- * Going there starts nothing: arriving at a route never starts a session.
+ * Opens the sidebar's Quiet folds until the session's row is on screen, as a person would, and
+ * leaves the page as it is. A project with nothing running folds away whole, and a session that
+ * is not in front (another page is, or a file's tab) folds away inside its project.
+ */
+export async function unfoldSessionRow(sessionName: string): Promise<void> {
+  await browser.waitUntil(() => lookForRow(sessionName), {
+    timeout: 20_000,
+    interval: 300,
+    timeoutMsg: `the row of session ${sessionName} never appeared`,
+  });
+}
+
+/**
+ * Goes to the session's project and puts its row on screen. Going there starts nothing:
+ * arriving at a route never starts a session.
  */
 export async function showSessionRow(sessionName: string): Promise<void> {
   await browser.waitUntil(
-    async () =>
-      (await browser.execute(async (want: string) => {
+    async () => {
+      await browser.execute(async (want: string) => {
         const projects = (await (window as any).__TAURI__.core.invoke("load_projects")) as {
           id: string;
           sessions: { name: string }[];
         }[];
         const project = projects.find((p) => p.sessions.some((s) => s.name === want));
-        if (!project) return false;
-        if (!location.hash.startsWith(`#/project/${project.id}`)) location.hash = `#/project/${project.id}`;
-        return Array.from(document.querySelectorAll(".session-row")).some((r) =>
-          (r.textContent ?? "").includes(want),
-        );
-      }, sessionName)) as boolean,
+        if (project && !location.hash.startsWith(`#/project/${project.id}`)) location.hash = `#/project/${project.id}`;
+      }, sessionName);
+      return lookForRow(sessionName);
+    },
     { timeout: 20_000, interval: 300, timeoutMsg: `the row of session ${sessionName} never appeared` },
   );
 }

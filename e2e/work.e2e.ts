@@ -105,8 +105,6 @@ describe("the Work page", () => {
   let taskId = "";
 
   before(async () => {
-    // The welcome covers a fresh app, and the Work view's keys rightly stand down under it.
-    await click("Skip setup");
     engine = await invoke("agents_endpoint").then(
       () => true,
       () => false,
